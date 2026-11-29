@@ -461,9 +461,6 @@ func (l *CodexCapacityLedger) quotaSpendDeadline(account codex.AccountKey, bucke
 	}
 	l.mu.RLock()
 	entry, ok := l.windows[account][quota.Window7Day]
-	if !ok {
-		entry, ok = l.windows[account][quota.Window5Hour]
-	}
 	l.mu.RUnlock()
 	observed := entry.fact.ObservedAt
 	if !ok || entry.fact.backfilledUsage || observed.IsZero() || observed.After(now) || now.Sub(observed) >= l.maxAge ||

@@ -992,6 +992,10 @@ func expandResetSearchEvent(node resetSearchNode, event simulationEvent) []reset
 	advanced := cloneResetSearchNode(node)
 	advanced.state = advanceSimulationTo(advanced.state, event.at)
 	if event.kind == simulationEventConsumption {
+		if weekly, ok := advanced.state.accounts[event.accountKey].windows[quota.Window7Day]; ok && weekly.remaining == 100 {
+			delete(advanced.state.credits, event.creditID)
+			return []resetSearchNode{advanced}
+		}
 		state, restored, applied := applySimulationCredit(advanced.state, event.accountKey, event.creditID)
 		if !applied {
 			return nil

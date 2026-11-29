@@ -106,6 +106,31 @@ func TestCodexReserveFollowsNextAcceptedReset(t *testing.T) {
 	}
 }
 
+func TestCodexReserveKeepsFiveHourQuotaProtectedWithoutWeeklyWindow(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	ledger := NewCodexCapacityLedger(func() time.Time { return now }, time.Hour)
+	reserve, err := OpenCodexReserve(fsutil.NewMemFS(), "/state/reserve.json", ledger, &reserveInventory{active: "system"}, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger.Reserve = reserve
+	ledger.ObserveQuotaSnapshot("system", QuotaSnapshot{FetchedAt: now, Result: quota.Result{Windows: map[quota.WindowName]quota.Window{
+		quota.Window5Hour: {RemainingPct: 5, ResetAtUnix: now.Add(4 * time.Hour).Unix()},
+	}}})
+	if _, err := reserve.Control("set", quota.Window5Hour, 5); err != nil {
+		t.Fatal(err)
+	}
+	at := now.Add(time.Hour)
+	reserve.Schedule = func() (codex.ResetAutomationState, error) {
+		return codex.ResetAutomationState{Enabled: true, Mode: codex.ResetAutomationFixed, Entries: []codex.ResetAutomationEntry{
+			{AccountKey: "system", At: &at, State: codex.ResetAutomationPending},
+		}}, nil
+	}
+	if got := reserve.Status(); !got.Blocked || got.Reason != "reserve_reached" {
+		t.Fatalf("short allowance lost reserve to an ineligible reset: %+v", got)
+	}
+}
+
 func TestCodexReserveReleasesBeforeNaturalReset(t *testing.T) {
 	start := time.Unix(1800000000, 0)
 	now := start

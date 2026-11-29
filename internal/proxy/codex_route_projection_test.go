@@ -12,6 +12,20 @@ import (
 	"github.com/jacobcxdev/cq/internal/quota"
 )
 
+func TestCreditPriorityRequiresWeeklyQuotaObservation(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	capacity := NewCodexCapacityLedger(func() time.Time { return now }, time.Hour)
+	capacity.ResetCreditExpiry = func(codex.AccountKey, time.Time) time.Time { return now.Add(time.Hour) }
+	capacity.ObserveQuotaSnapshot("short-only", QuotaSnapshot{FetchedAt: now, Result: quota.Result{
+		Status: quota.StatusOK, Windows: map[quota.WindowName]quota.Window{
+			quota.Window5Hour: {RemainingPct: 80, ResetAtUnix: now.Add(4 * time.Hour).Unix()},
+		},
+	}})
+	if deadline, credit := capacity.quotaSpendDeadline("short-only", CapacityBucketBase, now); !deadline.IsZero() || credit {
+		t.Fatalf("five-hour-only balance gained weekly credit priority: %v %t", deadline, credit)
+	}
+}
+
 func TestProjectCodexRoutePolicyCandidatesPrioritisesExpiringResetCredit(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	expiry := now.Add(48 * time.Hour)

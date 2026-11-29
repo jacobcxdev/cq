@@ -53,7 +53,7 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 		haveBankedHistory = haveBankedHistory || start > w.ResetAtUnix-period
 		state.totalDemand[name] += multiplier * w.BurnRate(w.ResetAtUnix-start, now)
 		supply += multiplier * current.remaining
-		if a.result.BankedResets == nil {
+		if _, hasWeekly := a.result.Windows[quota.Window7Day]; a.result.BankedResets == nil || !hasWeekly {
 			continue
 		}
 		for _, at := range a.result.BankedResets.ScheduledAtUnix {
@@ -74,7 +74,14 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 	}
 
 	projected := simulateBankedResetForecast(state, name, firstReset)
-	result.ScheduledResetCount, result.NextScheduledResetAtUnix = resetCount, firstReset
+	if projected.scheduledResetCount == 0 && !haveBankedHistory {
+		return
+	}
+	if projected.firstScheduledReset != firstReset {
+		firstReset = projected.firstScheduledReset
+		projected = simulateBankedResetForecast(state, name, firstReset)
+	}
+	result.ScheduledResetCount, result.NextScheduledResetAtUnix = projected.scheduledResetCount, firstReset
 	result.GapStartS, result.GapDurationS, result.Burndown = 0, 0, 0
 	result.WastedPct, result.WasteDeadlineS = 0, 0
 	result.GaugePos, result.GaugeOverride = -1, ""
@@ -110,6 +117,8 @@ type bankedResetProjection struct {
 	nextResetRemaining, nextResetWeight float64
 	discardedThroughNext                float64
 	naturalSupplyBeforeNext             float64
+	firstScheduledReset                 int64
+	scheduledResetCount                 int
 }
 
 func simulateBankedResetForecast(state simulationState, name quota.WindowName, firstReset int64) bankedResetProjection {
@@ -132,6 +141,16 @@ func simulateBankedResetForecast(state simulationState, name quota.WindowName, f
 		state = advanceSimulationTo(state, until)
 		if !hasEvent {
 			break
+		}
+		if event.kind == simulationEventConsumption {
+			if state.accounts[event.accountKey].windows[quota.Window7Day].remaining == 100 {
+				delete(state.credits, event.creditID)
+				continue
+			}
+			if p.scheduledResetCount == 0 {
+				p.firstScheduledReset = until.Unix()
+			}
+			p.scheduledResetCount++
 		}
 		if event.kind == simulationEventConsumption || (event.kind == simulationEventNaturalReset && event.window == name) {
 			account := state.accounts[event.accountKey]
