@@ -341,8 +341,9 @@ func StageExecutable(source, runtimeRoot string) (string, error) {
 		return "", err
 	}
 	if runtime.GOOS == "windows" {
-		if filepath.Ext(resolved) != ".exe" || fsutil.ValidateExternalCacheFile(inputFS, before) != nil {
-			return "", errors.New("Dots executable source must be an owner-controlled regular executable")
+		// The MSI can install cq.exe with Administrators as its owner.
+		if filepath.Ext(resolved) != ".exe" || fsutil.ValidateRetainedExternalImportFile(inputFS, before) != nil {
+			return "", errors.New("Dots executable source must have a trusted owner and no untrusted writers")
 		}
 	} else if !before.Mode().IsRegular() || before.Mode().Perm()&0o111 == 0 || before.Mode().Perm()&0o022 != 0 {
 		return "", errors.New("Dots executable source must be a regular executable without shared writes")
