@@ -428,6 +428,31 @@ func TestWindowsDotsStagedHelperAndOperationLock(t *testing.T) {
 	}
 }
 
+func TestWindowsDotsStagesInstalledMSIExecutable(t *testing.T) {
+	source := os.Getenv("CQ_TEST_DOTS_MSI_SOURCE")
+	if source == "" {
+		t.Skip("set CQ_TEST_DOTS_MSI_SOURCE to the installed Windows MSI executable")
+	}
+	runtimeRoot := filepath.Join(windowsDotsTestRoot(t), "runtime")
+	if err := PrivateDirectory(runtimeRoot); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := StageExecutable(source, runtimeRoot)
+	if err != nil {
+		t.Fatalf("stage MSI executable: %v", err)
+	}
+	if err := windowsValidatePrivateFile(staged); err != nil {
+		t.Fatalf("staged helper ACL: %v", err)
+	}
+	want, err := os.ReadFile(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(staged); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("staged helper differs from the installed executable: %v", err)
+	}
+}
+
 func TestWindowsDotsCurrentUserStartMenuReadOnly(t *testing.T) {
 	if os.Getenv("CQ_TEST_WINDOWS_DOTS_START_MENU") != "1" {
 		t.Skip("set CQ_TEST_WINDOWS_DOTS_START_MENU=1 for read-only Start Menu ACL qualification")

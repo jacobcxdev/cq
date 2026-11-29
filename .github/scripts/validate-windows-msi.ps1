@@ -327,6 +327,17 @@ try {
 
     Invoke-MSI -Action install -Path $CurrentMSI -Log (Join-Path $temporaryRoot "install-unconfigured.log")
     $null = Wait-ServiceStatus -Version $CurrentVersion
+    if ($env:PROCESSOR_ARCHITECTURE -eq "AMD64") {
+        $env:CQ_TEST_DOTS_MSI_SOURCE = $installedCQ
+        try {
+            & go test -race -count=1 -timeout 2m ./internal/dots -run '^TestWindowsDotsStagesInstalledMSIExecutable$'
+            if ($LASTEXITCODE -ne 0) {
+                throw "failed to stage the installed MSI executable as a Dots helper"
+            }
+        } finally {
+            Remove-Item Env:CQ_TEST_DOTS_MSI_SOURCE
+        }
+    }
     Invoke-MSI -Action uninstall -Path $CurrentMSI -Log (Join-Path $temporaryRoot "uninstall-unconfigured.log")
     if (Test-Path -LiteralPath $installedCQ) {
         throw "CQ executable remains after unconfigured MSI uninstall"
