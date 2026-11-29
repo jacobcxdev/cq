@@ -35,6 +35,7 @@ func TestServerNativeCodexOwnsOnlyRoutePolicy(t *testing.T) {
 		"emitCodexTrace(ctx, CodexTraceEvent{\n\tPhase: \"ingress\", Outcome: \"accepted\", Method: r.Method, Path: r.URL.Path,\n})",
 		"if wrapped, rec := s.wrapDiagnosticsResponseWriter(w); rec != nil",
 		"if s.CodexNativeHTTP != nil",
+		"if httpMode, _ := s.codexRoutingHealth(); httpMode.Configured == CodexRoutingEnforce",
 		"legacy := s.codexLegacyNativeHTTP",
 		"if legacy == nil",
 		"model = legacy.Handle(w, r)",
@@ -72,7 +73,13 @@ func TestServerNativeCodexOwnsOnlyRoutePolicy(t *testing.T) {
 		"return",
 	})
 
-	fallback := requireCodexNativeIf(t, handler.Body.List[11])
+	required := requireCodexNativeIf(t, handler.Body.List[10])
+	assertCodexNativeStatementShape(t, fileSet, required.Body.List, []string{
+		`writeError(w, http.StatusServiceUnavailable, "api_error", "Codex native HTTP routing unavailable")`,
+		"return",
+	})
+
+	fallback := requireCodexNativeIf(t, handler.Body.List[12])
 	assertCodexNativeStatementShape(t, fileSet, fallback.Body.List, []string{
 		"legacy = newLegacyCodexNativeHTTPHandler(s)",
 	})
@@ -92,6 +99,7 @@ func TestServerNativeCodexOwnsOnlyRoutePolicy(t *testing.T) {
 		"rec.statusCode":                       3,
 		"sessionCorrelation":                   1,
 		"s.CodexNativeHTTP.TryServe":           1,
+		"s.codexRoutingHealth":                 1,
 		"s.emitDiagnostics":                    1,
 		"s.withCodexRequestIngressObservation": 1,
 		"s.wrapDiagnosticsResponseWriter":      1,
@@ -101,6 +109,7 @@ func TestServerNativeCodexOwnsOnlyRoutePolicy(t *testing.T) {
 		"time.Since(start).Milliseconds":       2,
 		"withCodexTrace":                       1,
 		"withRouteDiagnostics":                 1,
+		"writeError":                           1,
 	}
 	gotCalls := make(map[string]int)
 	ast.Inspect(handler.Body, func(node ast.Node) bool {
