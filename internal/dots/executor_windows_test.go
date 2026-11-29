@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsSecondaryExecutorPrivateStartup(t *testing.T) {
@@ -65,6 +67,9 @@ func TestWindowsSecondaryExecutorPrivateStartup(t *testing.T) {
 					home, tmp, work := filepath.Join(root, "home"), filepath.Join(root, "tmp"), filepath.Join(root, "work")
 					if cmd.Path != filepath.Join(s.AppPath, "app", "resources", "codex.exe") || cmd.Dir != work {
 						t.Fatalf("unexpected secondary command %q in %q", cmd.Path, cmd.Dir)
+					}
+					if cmd.SysProcAttr == nil || cmd.SysProcAttr.CreationFlags&windows.DETACHED_PROCESS == 0 {
+						t.Fatal("background secondary executor would allocate a console")
 					}
 					for _, dir := range []string{root, home, tmp, work} {
 						if err := privateDirectory(dir); err != nil {
