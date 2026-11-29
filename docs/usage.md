@@ -161,8 +161,9 @@ approved credits. To add new credits automatically, run
 Automatic redemption uses the seven-day allowance. Adaptive mode plans dates
 and recommended burn together, and a flexible reset waits for the weekly
 allowance to run out. CQ rechecks that allowance before redeeming. A five-hour
-limit alone leaves the credit banked. If available quota would run out before the next refill and no
-credit can be used yet, the plan includes a slower pace to bridge the gap.
+limit alone leaves the credit banked. If available quota would run out before
+the next refill and no credit can be used yet, the plan includes a slower pace
+to bridge the gap.
 `schedule status` shows the next planned pace change as a percentage of
 observed burn. Pace is guidance for your workload. Use an explicit pin to
 authorise a specific date.

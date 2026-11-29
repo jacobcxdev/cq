@@ -777,9 +777,12 @@ func (a *CodexResetApp) executeAutomationEntry(ctx context.Context, state codex.
 			if early {
 				return nil
 			}
-			return block(resetAppError("weekly_quota_unavailable", errors.New("weekly quota is required for automatic reset redemption")))
+			return a.finishAutomationEntry(ctx, state.Revision, entry.ID, codex.ResetAutomationBlocked, "weekly_quota_unavailable")
 		}
-		remaining := weekly.RemainingPercent()
+		remaining := float64(weekly.RemainingPct)
+		if weekly.RemainingPctExact != nil {
+			remaining = *weekly.RemainingPctExact
+		}
 		if !time.Unix(weekly.ResetAtUnix, 0).After(a.now()) || !finiteResetRemaining(remaining) {
 			return block(errors.New("usage_windows_invalid"))
 		}
@@ -981,6 +984,9 @@ func (a *CodexResetApp) finishAutomationEntry(ctx context.Context, revision uint
 		e.State = status
 		e.LastError = reason
 		e.UpdatedAt = a.now()
+		if status == codex.ResetAutomationBlocked {
+			e.NextAttemptAt = resetTimePointer(e.UpdatedAt.Add(5 * time.Minute))
+		}
 		state.PlanValid = false
 		state.NextReplanAt = nil
 		state.NextPace = nil
