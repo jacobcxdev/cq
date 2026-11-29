@@ -86,6 +86,7 @@ func (h *recordingResetHistory) UpdateAndGetEstimates(_ context.Context, _ map[s
 
 type recordingResetAttempts struct {
 	pending     map[codexprov.AccountKey][]codexprov.ResetAttempt
+	pendingErr  error
 	ensureCalls int
 	removeCalls int
 	ensureHook  func()
@@ -93,7 +94,7 @@ type recordingResetAttempts struct {
 }
 
 func (a *recordingResetAttempts) Pending(account codexprov.AccountKey) ([]codexprov.ResetAttempt, error) {
-	return append([]codexprov.ResetAttempt(nil), a.pending[account]...), nil
+	return append([]codexprov.ResetAttempt(nil), a.pending[account]...), a.pendingErr
 }
 
 func (a *recordingResetAttempts) Ensure(account codexprov.AccountKey, creditID string, now time.Time) (codexprov.ResetAttempt, error) {
@@ -255,7 +256,7 @@ func TestCodexResetRecommendIncompleteClearsActionableTiming(t *testing.T) {
 	}
 }
 
-func TestCodexResetRecommendSingleSharedWindow(t *testing.T) {
+func TestCodexResetRecommendRequiresWeeklyWindow(t *testing.T) {
 	for _, name := range []quota.WindowName{quota.Window5Hour, quota.Window7Day} {
 		t.Run(string(name), func(t *testing.T) {
 			now := time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
@@ -266,14 +267,20 @@ func TestCodexResetRecommendSingleSharedWindow(t *testing.T) {
 				usage.results[index].Windows = map[quota.WindowName]quota.Window{name: window}
 			}
 			got, err := app.Recommend(context.Background())
-			if err != nil || !got.Complete || len(got.Blockers) != 0 || len(got.Items) != 3 {
+			if err != nil || !got.Complete || len(got.Blockers) != 0 || backend.consumeCalls != 0 {
 				t.Fatalf("Recommend() = %+v, %v", got, err)
+			}
+			if name == quota.Window5Hour {
+				if len(got.Items) != 0 {
+					t.Fatalf("scheduled with only a five-hour allowance: %+v", got.Items)
+				}
+				return
+			}
+			if len(got.Items) != 3 {
+				t.Fatalf("weekly recommendation = %+v", got.Items)
 			}
 			if got.Items[0].Status != "due_now" || len(got.Items[0].RestoredPct) != 1 || got.Items[0].RestoredPct[name] != 100 {
 				t.Fatalf("first recommendation = %+v", got.Items[0])
-			}
-			if backend.consumeCalls != 0 {
-				t.Fatal("recommendation consumed a reset credit")
 			}
 		})
 	}

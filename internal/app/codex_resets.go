@@ -584,6 +584,9 @@ func resetScheduleAccountInput(account codexprov.ResetAccount, result quota.Resu
 	if len(input.Windows) == 0 {
 		return aggregate.ResetScheduleAccountInput{}, false
 	}
+	if _, hasWeekly := input.Windows[quota.Window7Day]; !hasWeekly {
+		return input, true
+	}
 	for _, credit := range credits {
 		if credit.Status != codexprov.ResetCreditAvailable {
 			continue

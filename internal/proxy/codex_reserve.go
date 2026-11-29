@@ -278,10 +278,14 @@ func (r *CodexReserve) statusForIdentityLocked(key codex.AccountKey, email strin
 		return status
 	}
 	if allowAutomatic && r.Schedule != nil {
-		if schedule, err := r.Schedule(); err == nil {
-			if account, ok := schedule.NextResetAccount(now); ok && account == key {
-				status.Reason = "scheduled_reset"
-				return status
+		weekly, weeklyObserved, hasWeekly := r.ledger.windowObservation(key, quota.Window7Day)
+		if hasWeekly && weekly.ResetAtUnix > now.Unix() && !weeklyObserved.IsZero() && !weeklyObserved.After(now) &&
+			now.Sub(weeklyObserved) <= reserveFreshnessLimit(windowRemaining(weekly), d.Percent) {
+			if schedule, err := r.Schedule(); err == nil {
+				if account, ok := schedule.NextResetAccount(now); ok && account == key {
+					status.Reason = "scheduled_reset"
+					return status
+				}
 			}
 		}
 	}

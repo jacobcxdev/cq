@@ -32,7 +32,7 @@ func codexResetForecastFrom(
 	forecasts := make(map[string]quota.BankedResetForecast)
 	unresolved := make(map[codex.AccountKey]bool)
 	for _, entry := range state.Entries {
-		if entry.State == codex.ResetAutomationRunning || entry.State == codex.ResetAutomationRetrying ||
+		if entry.Claimed() ||
 			(entry.State == codex.ResetAutomationBlocked && entry.LastError == "consume_indeterminate") {
 			unresolved[entry.AccountKey] = true
 		}

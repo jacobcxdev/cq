@@ -39,21 +39,25 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 		key := strconv.Itoa(i)
 		multiplier := float64(a.multiplier)
 		windows := map[quota.WindowName]simulationWindow{name: current}
-		if name == quota.Window5Hour {
-			if weekly, exists := a.result.Windows[quota.Window7Day]; exists {
-				gate, valid := reportSimulationWindow(quota.Window7Day, weekly, now)
-				if !valid {
-					return
-				}
-				windows[quota.Window7Day] = gate
+		other := quota.Window7Day
+		if name == quota.Window7Day {
+			other = quota.Window5Hour
+		}
+		if otherWindow, exists := a.result.Windows[other]; exists {
+			gate, valid := reportSimulationWindow(other, otherWindow, now)
+			if !valid {
+				return
 			}
+			windows[other] = gate
+			start, _ := a.result.BankedResets.WindowBounds(other, otherWindow, now)
+			state.totalDemand[other] += multiplier * otherWindow.BurnRate(otherWindow.ResetAtUnix-start, now)
 		}
 		state.accounts[key] = simulationAccount{key: key, multiplier: multiplier, windows: windows}
 		start, _ := a.result.BankedResets.WindowBounds(name, w, now)
 		haveBankedHistory = haveBankedHistory || start > w.ResetAtUnix-period
 		state.totalDemand[name] += multiplier * w.BurnRate(w.ResetAtUnix-start, now)
 		supply += multiplier * current.remaining
-		if a.result.BankedResets == nil {
+		if _, hasWeekly := a.result.Windows[quota.Window7Day]; a.result.BankedResets == nil || !hasWeekly {
 			continue
 		}
 		for _, at := range a.result.BankedResets.ScheduledAtUnix {
@@ -74,7 +78,14 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 	}
 
 	projected := simulateBankedResetForecast(state, name, firstReset)
-	result.ScheduledResetCount, result.NextScheduledResetAtUnix = resetCount, firstReset
+	if projected.scheduledResetCount == 0 && !haveBankedHistory {
+		return
+	}
+	if projected.firstScheduledReset != firstReset {
+		firstReset = projected.firstScheduledReset
+		projected = simulateBankedResetForecast(state, name, firstReset)
+	}
+	result.ScheduledResetCount, result.NextScheduledResetAtUnix = projected.scheduledResetCount, firstReset
 	result.GapStartS, result.GapDurationS, result.Burndown = 0, 0, 0
 	result.WastedPct, result.WasteDeadlineS = 0, 0
 	result.GaugePos, result.GaugeOverride = -1, ""
@@ -110,6 +121,8 @@ type bankedResetProjection struct {
 	nextResetRemaining, nextResetWeight float64
 	discardedThroughNext                float64
 	naturalSupplyBeforeNext             float64
+	firstScheduledReset                 int64
+	scheduledResetCount                 int
 }
 
 func simulateBankedResetForecast(state simulationState, name quota.WindowName, firstReset int64) bankedResetProjection {
@@ -132,6 +145,17 @@ func simulateBankedResetForecast(state simulationState, name quota.WindowName, f
 		state = advanceSimulationTo(state, until)
 		if !hasEvent {
 			break
+		}
+		if event.kind == simulationEventConsumption {
+			var skipped bool
+			state, skipped = skipFullWeeklyScheduledReset(state, event)
+			if skipped {
+				continue
+			}
+			if p.scheduledResetCount == 0 {
+				p.firstScheduledReset = until.Unix()
+			}
+			p.scheduledResetCount++
 		}
 		if event.kind == simulationEventConsumption || (event.kind == simulationEventNaturalReset && event.window == name) {
 			account := state.accounts[event.accountKey]
@@ -173,7 +197,11 @@ func bankedResetPaceAdvice(state simulationState, name quota.WindowName, nextRes
 	phase := state
 	phase.horizon = cutoff
 	projectAt := func(pct int) bankedResetProjection {
-		phase.totalDemand = map[quota.WindowName]float64{name: state.totalDemand[name] * float64(pct) / 100}
+		demand := make(map[quota.WindowName]float64, len(state.totalDemand))
+		for window, rate := range state.totalDemand {
+			demand[window] = rate * float64(pct) / 100
+		}
+		phase.totalDemand = demand
 		return simulateBankedResetForecast(phase, name, nextReset)
 	}
 	// Search in whole percentages so the displayed pace itself clears the

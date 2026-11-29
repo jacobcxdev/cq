@@ -12,6 +12,95 @@ import (
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 )
 
+func TestNormalProxyTransportHTTPRecoversWithScheduledCredit(t *testing.T) {
+	harness := newNormalTransportGateCodexCallerHarness(t, normalTransportGateHTTPAllHardLimit)
+	harness.backend.scenario = normalTransportGateHTTPSuccess
+	account := codexInstalledHTTPValidationAccountA
+	metadata := CodexTurnMetadata{SessionID: "credit-session", ThreadID: "credit-thread", TurnID: "credit-turn", RequestKind: CodexRequestTurn}
+	harness.backend.mu.Lock()
+	harness.backend.httpHardLimitAccounts = map[string]bool{"validation-upstream-a": true, "validation-upstream-b": true}
+	harness.backend.mu.Unlock()
+	harness.httpPlanner.RecoverScheduledQuota = func(ctx context.Context, accounts []codex.AccountKey) bool {
+		if len(accounts) != 2 || accounts[0] != account || accounts[1] != codexInstalledHTTPValidationAccountB {
+			t.Errorf("recovery candidates = %v, want exhausted accounts A and B", accounts)
+			return false
+		}
+		harness.backend.mu.Lock()
+		delete(harness.backend.httpHardLimitAccounts, "validation-upstream-a")
+		harness.backend.mu.Unlock()
+		restoreTestCodexQuota(harness.httpPlanner.Capacity, account, time.Now())
+		if _, err := harness.continuity.RedistributeTaskAffinitiesForReset(ctx, account, "refill-a"); err != nil {
+			t.Errorf("notify routing of reset: %v", err)
+			return false
+		}
+		return true
+	}
+	status, body := normalTransportGateHTTPCall(t, harness, normalTransportGateHTTPBody(t, metadata))
+	if status != http.StatusOK || bytes.Contains(body, []byte("usage_limit_reached")) || !bytes.Contains(body, []byte(`"type":"response.completed"`)) {
+		t.Fatalf("scheduled recovery = %d %q, want only successful response", status, body)
+	}
+	receipts := normalTransportGateReceipts(harness.backend.snapshot(), "http")
+	if len(receipts) != 3 || receipts[0].status != http.StatusTooManyRequests || receipts[1].status != http.StatusTooManyRequests || receipts[2].status != http.StatusOK ||
+		receipts[0].accountID != receipts[2].accountID || receipts[0].payload != receipts[2].payload {
+		t.Fatalf("receipts = %#v, want exact replay on refilled account", receipts)
+	}
+}
+
+func TestNormalProxyTransportHTTPKeepsAnchorWhenScheduledCreditRefills(t *testing.T) {
+	harness := newNormalTransportGateCodexCallerHarness(t, normalTransportGateHTTPSuccess)
+	harness.backend.httpTurnState = true
+	metadata := CodexTurnMetadata{SessionID: "credit-anchor-session", ThreadID: "credit-anchor-thread", TurnID: "credit-anchor-turn", RequestKind: CodexRequestTurn}
+	if status, body := normalTransportGateHTTPCall(t, harness, normalTransportGateHTTPBody(t, metadata)); status != http.StatusOK {
+		t.Fatalf("seed = %d %q", status, body)
+	}
+	harness.backend.mu.Lock()
+	harness.backend.httpHardLimitAccounts = map[string]bool{"validation-upstream-a": true}
+	harness.backend.mu.Unlock()
+	harness.httpPlanner.RecoverScheduledQuota = func(ctx context.Context, accounts []codex.AccountKey) bool {
+		if len(accounts) != 1 || accounts[0] != codexInstalledHTTPValidationAccountA {
+			t.Errorf("anchored recovery candidates = %v, want only bound account A", accounts)
+			return false
+		}
+		harness.backend.mu.Lock()
+		delete(harness.backend.httpHardLimitAccounts, "validation-upstream-a")
+		harness.backend.mu.Unlock()
+		restoreTestCodexQuota(harness.httpPlanner.Capacity, accounts[0], time.Now())
+		if _, err := harness.continuity.RedistributeTaskAffinitiesForReset(ctx, accounts[0], "refill-anchor"); err != nil {
+			t.Errorf("notify routing of anchored reset: %v", err)
+			return false
+		}
+		return true
+	}
+	encoded := normalTransportGateHTTPContinuationBody(t, metadata, "normal-transport-http")
+	status, body := normalTransportGateHTTPCall(t, harness, encoded, http.Header{"X-Codex-Turn-State": {"state-validation-upstream-a"}})
+	if status != http.StatusOK || !bytes.Contains(body, []byte(`"type":"response.completed"`)) {
+		t.Fatalf("anchored recovery = %d %q", status, body)
+	}
+	receipts := normalTransportGateReceipts(harness.backend.snapshot(), "http")
+	if len(receipts) != 3 || receipts[1].status != http.StatusTooManyRequests || receipts[2].status != http.StatusOK ||
+		receipts[1].accountID != receipts[2].accountID || receipts[1].payload != receipts[2].payload ||
+		receipts[1].turnState != "state-validation-upstream-a" || receipts[2].turnState != receipts[1].turnState {
+		t.Fatalf("receipts = %#v, want byte-identical continuation with its original turn state", receipts)
+	}
+}
+
+func TestNormalProxyTransportHTTPHealthyFallbackPreservesScheduledCredit(t *testing.T) {
+	harness := newNormalTransportGateCodexCallerHarness(t, normalTransportGateHTTPHardLimit)
+	harness.httpPlanner.RecoverScheduledQuota = func(context.Context, []codex.AccountKey) bool {
+		t.Error("healthy account fallback should not advance a reset")
+		return false
+	}
+	metadata := CodexTurnMetadata{SessionID: "credit-fallback-session", ThreadID: "credit-fallback-thread", TurnID: "credit-fallback-turn", RequestKind: CodexRequestTurn}
+	if status, body := normalTransportGateHTTPCall(t, harness, normalTransportGateHTTPBody(t, metadata)); status != http.StatusOK {
+		t.Fatalf("ordinary fallback = %d %q", status, body)
+	}
+	receipts := normalTransportGateReceipts(harness.backend.snapshot(), "http")
+	if len(receipts) != 2 || receipts[0].status != http.StatusTooManyRequests || receipts[1].status != http.StatusOK ||
+		receipts[0].accountID == receipts[1].accountID {
+		t.Fatalf("receipts = %#v, want ordinary fallback to another account", receipts)
+	}
+}
+
 func TestNormalProxyTransportHTTPFreshQuotaFailureProbesHistoricalExclusion(t *testing.T) {
 	for _, test := range []struct {
 		name       string

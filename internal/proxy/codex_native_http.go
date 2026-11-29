@@ -219,6 +219,10 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 	// Freeze the retry budget from the first plan so a changing inventory cannot
 	// keep one downstream request retrying indefinitely.
 	remainingQuotaRetries := -1
+	var scheduledRetry *codexScheduledQuotaRetry
+	if claim == nil {
+		scheduledRetry = newCodexScheduledQuotaRetry(handler.planner)
+	}
 	fallback, _ := request.Context().Value(codexHTTPSubscriptionFallbackKey{}).(responsesProviderRoute)
 	for {
 		trace := codexInstalledHTTPTraceFromContext(request.Context())
@@ -236,6 +240,9 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 		}()
 		if err != nil {
 			var limit *CachedUsageLimitError
+			if errors.As(err, &limit) && scheduledRetry.try(request.Context()) {
+				continue
+			}
 			if claim == nil && fallback != nil && errors.As(err, &limit) {
 				if handled, model := fallback(writer, request, encoded); handled {
 					return true, model
@@ -329,6 +336,7 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 			Phase: "upstream_response", Outcome: codexTraceHTTPOutcome(result.Response.StatusCode),
 			UpstreamStatus: result.Response.StatusCode, AccountHint: codexTraceAccountHint(result.Choice.AccountKey), Attempt: result.Attempt.Ordinal,
 		})
+		scheduledRetry.record(result.quotaRejected...)
 
 		// The session has durably rejected this account before any response bytes
 		// reached the client. A full create can now acquire a replacement binding.
@@ -354,6 +362,10 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 		}
 
 		if result.Response.StatusCode < http.StatusOK || result.Response.StatusCode >= http.StatusMultipleChoices {
+			if result.hardQuotaRejected && scheduledRetry.try(request.Context()) {
+				closeCodexHTTPResponseBody(result.Response.Body)
+				continue
+			}
 			defer closeCodexHTTPResponseBody(result.Response.Body)
 			if claim == nil && result.quotaExhausted && fallback != nil {
 				if handled, routedModel := fallback(writer, request, encoded); handled {

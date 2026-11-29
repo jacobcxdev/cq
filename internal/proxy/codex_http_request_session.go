@@ -399,8 +399,10 @@ type CodexHTTPRequestSessionResult struct {
 	Attempt   CandidateAttempt
 	Lifecycle CodexHTTPRequestLifecycle
 
-	quotaExhausted   bool
-	reserveProtected bool
+	quotaExhausted    bool
+	reserveProtected  bool
+	hardQuotaRejected bool
+	quotaRejected     []codex.AccountKey
 }
 
 // CodexHTTPAttemptSlotPlan is one raw-free bridge entry for the durable lease
@@ -543,6 +545,7 @@ accountsLoop:
 		}
 		for attemptIndex := 0; attemptIndex < len(attempts); attemptIndex++ {
 			attempt := attempts[attemptIndex]
+			result.hardQuotaRejected = false
 			emitCodexTrace(ctx, CodexTraceEvent{
 				Phase: "attempt", Stage: "prepare", Outcome: "started", AccountHint: codexTraceAccountHint(choice.AccountKey),
 				Attempt: attempt.Ordinal, Retry: attemptIndex > 0 || accountIndex > 0, Failover: accountIndex > 0,
@@ -664,6 +667,10 @@ accountsLoop:
 			authRejected := failure == CodexPinnedAuthFailure
 			hardRejected := failure == CodexPinnedHardLimit
 			cyberRejected := failure == CodexPinnedCyberUnavailable
+			result.hardQuotaRejected = hardRejected
+			if hardRejected && CapacityBucketForModel(choice.EffectiveModel) == CapacityBucketBase {
+				result.quotaRejected = append(result.quotaRejected, choice.AccountKey)
+			}
 			if cyberRejected && session.CyberEligibility != nil && protocol.CyberEnabled() {
 				session.CyberEligibility.MarkIneligible(choice.AccountKey, protocol.Model, protocol.CyberAccessProgram)
 			}

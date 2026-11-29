@@ -63,6 +63,8 @@ type proxyCodexNativeHTTPDependencies struct {
 	Upstream          string
 	Now               func() time.Time
 
+	RecoverScheduledQuota func(context.Context, []codexprov.AccountKey) bool
+
 	newHandler         func(proxy.CodexNativeHTTPRequestPlanner, proxy.CodexNativeHTTPRequestSession, string) (proxy.CodexNativeHTTPRoutingHandler, error)
 	newRetainedHandler func(proxy.CodexRetainedNativeHTTPRequestPlanner, proxy.CodexNativeHTTPRequestSession, string) (proxy.CodexNativeHTTPRoutingHandler, error)
 }
@@ -85,6 +87,8 @@ type proxyCodexWebSocketDependencies struct {
 	TurnReceipts      *proxy.CodexTurnReceiptStore
 	Upstream          string
 	Now               func() time.Time
+
+	RecoverScheduledQuota func(context.Context, []codexprov.AccountKey) bool
 
 	newHandler func(proxy.CodexNativeHTTPRequestPlanner, proxy.ExplicitWebSocketExecutor, codexprov.CredentialReferenceRefresher, *proxy.CodexCapacityLedger, string) (proxy.CodexWebSocketRoutingHandler, error)
 }
@@ -151,6 +155,8 @@ func newProxyCodexNativeHTTP(deps proxyCodexNativeHTTPDependencies) (proxy.Codex
 		Headroom:          deps.Headroom,
 		HeadroomMode:      deps.HeadroomMode,
 		Now:               deps.Now,
+
+		RecoverScheduledQuota: deps.RecoverScheduledQuota,
 	}
 	session := &proxy.CodexHTTPRequestSession{
 		Executor:         deps.Executor,
@@ -215,6 +221,8 @@ func newProxyCodexWebSocket(deps proxyCodexWebSocketDependencies) (proxy.CodexWe
 		TransportKind:     "websocket",
 		Authority:         proxyCodexEnforcementAuthority(deps.Status, deps.PeerStatus),
 		Now:               deps.Now,
+
+		RecoverScheduledQuota: deps.RecoverScheduledQuota,
 	}
 	newHandler := deps.newHandler
 	if newHandler == nil {

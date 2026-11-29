@@ -159,12 +159,218 @@ func TestAdaptiveResetPreflightProtectsUsableWeeklyQuota(t *testing.T) {
 	window := usage.results[0].Windows[quota.Window5Hour]
 	window.RemainingPct = 0
 	usage.results[0].Windows[quota.Window5Hour] = window
-	if err := a.executeAutomationEntry(context.Background(), state, state.Entries[0]); err != nil {
+	if err := a.executeAutomationEntry(context.Background(), state, state.Entries[0], false); err != nil {
 		t.Fatal(err)
 	}
 	saved, err := a.Schedule.Load()
 	if err != nil || backend.consumeCalls != 0 || saved.Entries[0].At != nil || saved.Entries[0].LastError != "quota_remaining" {
 		t.Fatalf("adaptive preflight replaced live weekly quota: %+v, %v, consumes=%d", saved, err, backend.consumeCalls)
+	}
+}
+
+func TestScheduledResetRequiresWeeklyQuota(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		missing bool
+		want    codex.ResetAutomationEntryState
+	}{
+		{name: "full weekly quota", want: codex.ResetAutomationSkipped},
+		{name: "only five-hour quota", missing: true, want: codex.ResetAutomationBlocked},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, backend, usage, _ := automationFixture(t)
+			at := a.now()
+			automationChange(t, a, CodexResetScheduleChange{Action: "add", Reference: "a@example.com", At: &at})
+			automationChange(t, a, CodexResetScheduleChange{Action: "enable"})
+			windows := usage.results[0].Windows
+			weekly, short := windows[quota.Window7Day], windows[quota.Window5Hour]
+			weekly.RemainingPct, short.RemainingPct = 100, 0
+			windows[quota.Window7Day], windows[quota.Window5Hour] = weekly, short
+			if test.missing {
+				delete(windows, quota.Window7Day)
+			}
+			if err := a.StepSchedule(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := a.Schedule.Load()
+			if err != nil || backend.consumeCalls != 0 || saved.Entries[0].State != test.want {
+				t.Fatalf("short-window depletion: state=%+v consumes=%d err=%v", saved, backend.consumeCalls, err)
+			}
+		})
+	}
+}
+
+func TestScheduledResetRedeemsEarlyOnlyForDepletedAdaptiveAccount(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		change    func(*codex.ResetAutomationState, time.Time)
+		positive  bool
+		shortOnly bool
+		other     bool
+		want      bool
+	}{
+		{name: "queued adaptive credit", want: true},
+		{name: "no advertised expiry", want: true, change: func(s *codex.ResetAutomationState, _ time.Time) { s.Entries[0].ExpiresAt = nil }},
+		{name: "usable weekly balance", positive: true},
+		{name: "only five-hour allowance", shortOnly: true},
+		{name: "different account", other: true},
+		{name: "paused", change: func(s *codex.ResetAutomationState, _ time.Time) { s.Enabled = false }},
+		{name: "fixed", change: func(s *codex.ResetAutomationState, _ time.Time) { s.Mode = codex.ResetAutomationFixed }},
+		{name: "pinned date", change: func(s *codex.ResetAutomationState, _ time.Time) { s.Entries[0].Pinned = true }},
+		{name: "untimed credit", change: func(s *codex.ResetAutomationState, _ time.Time) { s.Entries[0].At = nil }},
+		{name: "stale plan", change: func(s *codex.ResetAutomationState, now time.Time) { s.NextReplanAt = &now }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, backend, usage, _ := automationFixture(t)
+			ctx := context.Background()
+			now := a.now()
+			at, next := now.Add(time.Minute), now.Add(5*time.Minute)
+			state := automationChange(t, a, CodexResetScheduleChange{Action: "add", Reference: "a@example.com", At: &at})
+			state, err := a.Schedule.Update(ctx, func(s *codex.ResetAutomationState) error {
+				s.Enabled, s.PlanValid, s.Mode = true, true, codex.ResetAutomationAdaptive
+				s.LastReplanAt, s.NextReplanAt = &now, &next
+				s.Entries[0].Pinned = false
+				if test.change != nil {
+					test.change(s, now)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !test.positive {
+				window := usage.results[0].Windows[quota.Window7Day]
+				window.RemainingPct = 0
+				window.RemainingPctExact = nil
+				usage.results[0].Windows[quota.Window7Day] = window
+			}
+			if test.shortOnly {
+				delete(usage.results[0].Windows, quota.Window7Day)
+				window := usage.results[0].Windows[quota.Window5Hour]
+				window.RemainingPct = 0
+				usage.results[0].Windows[quota.Window5Hour] = window
+			}
+			target := state.Entries[0].AccountKey
+			account := target
+			if test.other {
+				account = "other"
+			}
+			got, err := a.RedeemScheduledReset(ctx, []codex.AccountKey{account})
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := a.Schedule.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.want {
+				if got != target || backend.consumeCalls != 1 || saved.Entries[0].State != codex.ResetAutomationCompleted || saved.PlanValid {
+					t.Fatalf("early redemption = %q, consumes=%d, schedule=%+v", got, backend.consumeCalls, saved)
+				}
+				again, err := a.RedeemScheduledReset(ctx, []codex.AccountKey{account})
+				if err != nil || again != "" || backend.consumeCalls != 1 {
+					t.Fatalf("repeated rejection consumed twice: %q, %v", again, err)
+				}
+			} else if got != "" || backend.consumeCalls != 0 || saved.Revision != state.Revision {
+				t.Fatalf("ineligible rejection changed schedule: %q, consumes=%d, revision=%d", got, backend.consumeCalls, saved.Revision)
+			}
+		})
+	}
+}
+
+func TestScheduledResetChoosesDepletedAccountAfterFreshUsageCheck(t *testing.T) {
+	a, backend, usage, _ := automationFixture(t)
+	ctx := context.Background()
+	now := a.now()
+	first, second, next := now.Add(time.Minute), now.Add(2*time.Minute), now.Add(5*time.Minute)
+	automationChange(t, a, CodexResetScheduleChange{Action: "add", Reference: "a@example.com", At: &first})
+	automationChange(t, a, CodexResetScheduleChange{Action: "add", Reference: "b@example.com", At: &second})
+	if _, err := a.Schedule.Update(ctx, func(s *codex.ResetAutomationState) error {
+		s.Enabled, s.PlanValid, s.Mode = true, true, codex.ResetAutomationAdaptive
+		s.LastReplanAt, s.NextReplanAt = &now, &next
+		s.Entries[0].Pinned, s.Entries[1].Pinned = false, false
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	window := usage.results[1].Windows[quota.Window7Day]
+	window.RemainingPct = 0
+	usage.results[1].Windows[quota.Window7Day] = window
+	account, err := a.RedeemScheduledReset(ctx, []codex.AccountKey{"account-a", "account-b"})
+	if err != nil || account != "account-b" || backend.consumeCalls != 1 {
+		t.Fatalf("redeemed account=%q calls=%d err=%v, want one reset on B", account, backend.consumeCalls, err)
+	}
+	saved, err := a.Schedule.Load()
+	if err != nil || saved.Entries[0].State != codex.ResetAutomationPending || saved.Entries[1].State != codex.ResetAutomationCompleted {
+		t.Fatalf("schedule after redeeming B = %+v, err=%v", saved, err)
+	}
+}
+
+func TestScheduledResetNeverReplaysClaimWithoutDurableAttempt(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		crash      bool
+		readFailed bool
+	}{
+		{name: "cancelled before send"},
+		{name: "crashed after claim", crash: true},
+		{name: "attempt lookup unavailable", readFailed: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a, backend, usage, attempts := automationFixture(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			now := a.now()
+			at, next := now.Add(4*time.Minute), now.Add(5*time.Minute)
+			automationChange(t, a, CodexResetScheduleChange{Action: "add", Reference: "a@example.com", At: &at})
+			if _, err := a.Schedule.Update(ctx, func(s *codex.ResetAutomationState) error {
+				s.Enabled, s.PlanValid, s.Mode = true, true, codex.ResetAutomationAdaptive
+				s.LastReplanAt, s.NextReplanAt = &now, &next
+				s.Entries[0].Pinned = false
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			window := usage.results[0].Windows[quota.Window7Day]
+			window.RemainingPct = 0
+			usage.results[0].Windows[quota.Window7Day] = window
+			a.ScheduleClaim = func(_ context.Context, claim func() error) error {
+				if err := claim(); err != nil {
+					return err
+				}
+				if test.crash {
+					return errors.New("simulated interruption")
+				}
+				if test.readFailed {
+					attempts.pendingErr = errors.New("attempt store unavailable")
+				}
+				backend.snapshotErr = context.Canceled
+				cancel()
+				return nil
+			}
+			if got, err := a.RedeemScheduledReset(ctx, []codex.AccountKey{"account-a"}); got != "" || err == nil {
+				t.Fatalf("interrupted redemption = %q, %v", got, err)
+			}
+			if test.crash || test.readFailed {
+				saved, err := a.Schedule.Load()
+				if err != nil || saved.Entries[0].State != codex.ResetAutomationBlocked || !saved.Entries[0].At.Equal(at) {
+					t.Fatalf("legacy worker could treat unstarted claim as a retry: %+v, %v", saved, err)
+				}
+			}
+			a.ScheduleClaim = nil
+			backend.snapshotErr = nil
+			attempts.pendingErr = nil
+			a.Clock = resetTestClock{now.Add(2 * time.Minute)}
+			usage.results = resetAppUsage(a.now(), "a", "b", "c")
+			if err := a.StepSchedule(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := a.Schedule.Load()
+			if err != nil || backend.consumeCalls != 0 || attempts.ensureCalls != 0 ||
+				saved.Entries[0].State != codex.ResetAutomationPending || !saved.Entries[0].At.Equal(at) {
+				t.Fatalf("unstarted claim was replayed: state=%+v calls=%d attempts=%d err=%v", saved, backend.consumeCalls, attempts.ensureCalls, err)
+			}
+		})
 	}
 }
 

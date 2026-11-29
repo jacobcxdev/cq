@@ -1365,6 +1365,10 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 	if err != nil {
 		return fmt.Errorf("Codex turn receipts: %w", err)
 	}
+	recoverScheduledQuota := func(ctx context.Context, accounts []codexprov.AccountKey) bool {
+		account, err := resetService.RedeemScheduledReset(ctx, accounts)
+		return err == nil && account != "" && codexCapacity.Capacity(account, proxy.CapacityBucketBase).State == proxy.CapacityPositive
+	}
 	codexNativeHTTP, err := newProxyCodexNativeHTTP(proxyCodexNativeHTTPDependencies{
 		Status:            codexRouting.HTTP,
 		PeerStatus:        codexRouting.WebSocket,
@@ -1385,6 +1389,8 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		HeadroomMode:      resolvedMode,
 		Upstream:          cfg.CodexUpstream,
 		Now:               time.Now,
+
+		RecoverScheduledQuota: recoverScheduledQuota,
 	})
 	if err != nil {
 		return fmt.Errorf("Codex native HTTP routing: %w", err)
@@ -1407,6 +1413,8 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		TurnReceipts:      codexTurnReceipts,
 		Upstream:          cfg.CodexUpstream,
 		Now:               time.Now,
+
+		RecoverScheduledQuota: recoverScheduledQuota,
 	})
 	if err != nil {
 		return fmt.Errorf("Codex WebSocket routing: %w", err)

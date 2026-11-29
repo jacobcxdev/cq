@@ -20,7 +20,7 @@ func (s ResetAutomationState) AdaptiveCreditExpiries(now time.Time) map[AccountK
 	unresolved := make(map[AccountKey]bool)
 	for _, entry := range s.Entries {
 		switch {
-		case entry.State == ResetAutomationRunning || entry.State == ResetAutomationRetrying ||
+		case entry.Claimed() ||
 			(entry.State == ResetAutomationBlocked && entry.LastError == "consume_indeterminate"):
 			unresolved[entry.AccountKey] = true
 		case entry.State == ResetAutomationPending && !entry.Pinned && entry.ExpiresAt != nil && entry.ExpiresAt.After(now) &&
@@ -54,7 +54,7 @@ func (s ResetAutomationState) NextResetAccount(now time.Time) (AccountKey, bool)
 	var first *ResetAutomationEntry
 	for i := range s.Entries {
 		entry := &s.Entries[i]
-		if entry.State == ResetAutomationRunning || entry.State == ResetAutomationRetrying {
+		if entry.Claimed() {
 			return "", false
 		}
 		if (entry.State != ResetAutomationPending && entry.State != ResetAutomationBlocked) || entry.AccountKey == "" || entry.At == nil || entry.At.IsZero() ||

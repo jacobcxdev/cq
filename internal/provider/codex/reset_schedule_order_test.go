@@ -42,6 +42,10 @@ func TestResetAutomationNextResetAccount(t *testing.T) {
 		}, "system"},
 		{"running blocks", func(s *ResetAutomationState) { s.Entries[0].State = ResetAutomationRunning }, ""},
 		{"retrying blocks", func(s *ResetAutomationState) { s.Entries[0].State = ResetAutomationRetrying }, ""},
+		{"quota recovery claim blocks", func(s *ResetAutomationState) {
+			s.Entries[0].State = ResetAutomationBlocked
+			s.Entries[0].Source = "quota_recovery:adaptive"
+		}, ""},
 		{"completed ignored", func(s *ResetAutomationState) { s.Entries[1].State = ResetAutomationCompleted }, "other"},
 		{"expired ignored", func(s *ResetAutomationState) { s.Entries[1].ExpiresAt = &expired }, "other"},
 		{"undated ignored", func(s *ResetAutomationState) { s.Entries[1].At = nil }, "other"},
@@ -66,5 +70,22 @@ func TestResetAutomationNextResetAccount(t *testing.T) {
 				t.Fatalf("next = %q, %t; want %q", got, ok, test.want)
 			}
 		})
+	}
+}
+
+func TestAdaptiveCreditExpiryExcludesQuotaRecoveryAccount(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	next, at, expiry := now.Add(5*time.Minute), now.Add(time.Hour), now.Add(2*time.Hour)
+	state := ResetAutomationState{
+		Enabled: true, Mode: ResetAutomationAdaptive, PlanValid: true, LastReplanAt: &now, NextReplanAt: &next,
+		Entries: []ResetAutomationEntry{
+			{AccountKey: "claimed", At: &at, ExpiresAt: &expiry, State: ResetAutomationBlocked, Source: "quota_recovery:adaptive"},
+			{AccountKey: "claimed", At: &at, ExpiresAt: &expiry, State: ResetAutomationPending},
+			{AccountKey: "other", At: &at, ExpiresAt: &expiry, State: ResetAutomationPending},
+		},
+	}
+	got := state.AdaptiveCreditExpiries(now)
+	if len(got) != 1 || !got["other"].Equal(expiry) {
+		t.Fatalf("expiry priority = %v, want only unrelated account", got)
 	}
 }

@@ -158,14 +158,24 @@ Adaptive schedules created before auto-enrolment keep their previously
 approved credits. To add new credits automatically, run
 `cq codex resets schedule mode adaptive` and confirm the expanded scope.
 
-Adaptive mode plans dates and recommended burn together. A flexible reset
-waits for the account's weekly allowance to run out, using the session
-allowance when there is no weekly window. CQ rechecks that allowance before
-redeeming. If available quota would run out before the next refill and no
-credit can be used yet, the plan includes a slower pace to bridge the gap.
+Automatic redemption uses the seven-day allowance. Adaptive mode plans dates
+and recommended burn together, and a flexible reset waits for the weekly
+allowance to run out. CQ rechecks that allowance before redeeming. A five-hour
+limit alone leaves the credit banked. If available quota would run out before
+the next refill and no credit can be used yet, the plan includes a slower pace
+to bridge the gap.
 `schedule status` shows the next planned pace change as a percentage of
 observed burn. Pace is guidance for your workload. Use an explicit pin to
 authorise a specific date.
+
+If Codex rejects a request for shared quota before accepting it, CQ first
+tries any ordinary failover. When that runs out, CQ can advance one dated,
+unpinned credit from a fresh adaptive plan for an eligible, depleted account.
+CQ checks the remaining allowance again before redeeming and retries the
+request once after it observes restored capacity. Fixed dates and pins retain
+their scheduled times, and CQ does not replay requests already accepted by
+Codex. An anchored WebSocket can retry on its existing upstream connection.
+If that connection closed, CQ asks the client to resynchronise.
 
 An approved adaptive credit that expires before its account's natural refill
 can give that account priority for new Codex requests that spend shared quota.

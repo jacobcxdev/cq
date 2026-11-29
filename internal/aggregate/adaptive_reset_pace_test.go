@@ -48,6 +48,24 @@ func TestAdaptiveResetWaitsOutSessionGateWithoutWastingWeeklyAllowance(t *testin
 	}
 }
 
+func TestAdaptiveRefillLookaheadSkipsPinWithFullWeeklyQuota(t *testing.T) {
+	now := time.Date(2026, 11, 29, 4, 0, 0, 0, time.UTC)
+	pin, natural := now.Add(time.Hour), now.Add(2*time.Hour)
+	state := simulationState{
+		now: now,
+		accounts: map[string]simulationAccount{
+			"account": {key: "account", multiplier: 20, windows: map[quota.WindowName]simulationWindow{
+				quota.Window7Day:  {remaining: 100, resetAt: now.Add(7 * 24 * time.Hour), period: 7 * 24 * time.Hour},
+				quota.Window5Hour: {remaining: 0, resetAt: natural, period: 5 * time.Hour},
+			}},
+		},
+		credits: map[string]simulationCredit{"pinned": {id: "pinned", accountKey: "account", supported: true, fixedAt: &pin}},
+	}
+	if got := nextAdaptiveRefill(state); !got.Equal(natural) {
+		t.Fatalf("next refill = %s, want natural five-hour refill at %s", got, natural)
+	}
+}
+
 func TestAdaptiveResetCanUseCreditAfterExpiryReminderIfQuotaRunsOut(t *testing.T) {
 	now := time.Date(2026, 11, 28, 4, 0, 0, 0, time.UTC)
 	expiry := now.Add(time.Hour + 2*time.Minute)

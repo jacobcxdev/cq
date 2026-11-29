@@ -205,6 +205,7 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64) (string, [
 	rows := make([]TTYWindowRow, 0, len(keys))
 	currentBucket := ""
 	showedSchedule := false
+	forecast := r.BankedResets.WithWeeklyUsage(r.Windows[quota.Window7Day], nowEpoch)
 	for _, winName := range keys {
 		bucket := quota.WindowBucket(winName)
 		if bucket == "" {
@@ -222,13 +223,13 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64) (string, [
 
 		row := TTYWindowRow{Label: windowLabel(string(quota.BaseWindow(winName)))}
 		pacePeriod, paceReset, burnPeriod := periodS, w.ResetAtUnix, periodS
-		if id == provider.Codex && r.BankedResets != nil && (winName == quota.Window5Hour || winName == quota.Window7Day) {
-			start, next := r.BankedResets.WindowBounds(winName, w, nowEpoch)
+		if id == provider.Codex && forecast != nil && (winName == quota.Window5Hour || winName == quota.Window7Day) {
+			start, next := forecast.WindowBounds(winName, w, nowEpoch)
 			if start <= nowEpoch && next > nowEpoch {
 				pacePeriod, paceReset = next-start, next
 				burnPeriod = w.ResetAtUnix - start
 			}
-			if scheduled := r.BankedResets.ScheduledAtUnix; !showedSchedule && len(scheduled) > 0 {
+			if scheduled := forecast.ScheduledAtUnix; !showedSchedule && len(scheduled) > 0 {
 				note := "Scheduled reset in " + fmtDuration(scheduled[0]-nowEpoch)
 				if len(scheduled) > 1 {
 					note += ", then " + fmtDuration(scheduled[1]-scheduled[0]) + " later"

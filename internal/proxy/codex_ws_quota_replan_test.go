@@ -12,7 +12,99 @@ import (
 
 	"github.com/gorilla/websocket"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/quota"
 )
+
+func restoreTestCodexQuota(capacity *CodexCapacityLedger, account codex.AccountKey, now time.Time) {
+	usage := resetTestSnapshot(now, quota.Window7Day, 100)
+	exact := 100.0
+	usage.Result.Windows[quota.Window5Hour] = quota.Window{RemainingPct: 100, RemainingPctExact: &exact, ResetAtUnix: now.Add(4 * time.Hour).Unix()}
+	capacity.ObserveLivePositiveQuotaSnapshot(capacity.NewObservationStream(), account, usage)
+}
+
+func TestCodexTerminatingWSBrokerRecoversWithScheduledCredit(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		handshake bool
+		anchor    string
+	}{
+		{name: "application"},
+		{name: "handshake", handshake: true},
+		{name: "anchored continuation", anchor: "response-a-seed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			coordinator, _, factory, ctx := codexWSQuotaReplanFixtureWithAnchor(t, test.anchor)
+			inventory := factory.Inventory.(*codexHTTPRequestPlanTestInventory)
+			inventory.inventory.Accounts = inventory.inventory.Accounts[:1]
+			factory.Capacity = NewCodexCapacityLedger(factory.Now, time.Hour)
+			factory.RecoverScheduledQuota = func(ctx context.Context, accounts []codex.AccountKey) bool {
+				if !reflect.DeepEqual(accounts, []codex.AccountKey{"account-a"}) {
+					t.Errorf("recovery candidates = %v, want account A", accounts)
+					return false
+				}
+				restoreTestCodexQuota(factory.Capacity, "account-a", factory.Now())
+				if _, err := coordinator.RedistributeTaskAffinitiesForReset(ctx, "account-a", "refill-a"); err != nil {
+					t.Errorf("notify routing of reset: %v", err)
+					return false
+				}
+				return true
+			}
+			extra := ""
+			if test.anchor != "" {
+				extra = `,"previous_response_id":"` + test.anchor + `"`
+			}
+			frame := codexTerminatingWSFrame("turn-a", extra)
+			created := []byte(`{"type":"response.created","response":{"id":"refilled-response"}}`)
+			completed := []byte(`{"type":"response.completed","response":{"id":"refilled-response","end_turn":true}}`)
+			rejected := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{{messageType: websocket.TextMessage, payload: codexWSBrokerHard429()}}}
+			refilled := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{{messageType: websocket.TextMessage, payload: created}, {messageType: websocket.TextMessage, payload: completed}}}
+			dialer := &codexWSBrokerDialerStub{connections: map[codex.AccountKey][]websocketRelayConn{"account-a": {rejected, refilled}}}
+			if test.handshake {
+				dialer.connections["account-a"] = []websocketRelayConn{refilled}
+				dialer.outcomes = map[codex.AccountKey][]codexWSBrokerDialOutcome{"account-a": {
+					{response: &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header)}, body: codexWSBrokerHard429(), err: errors.New("quota rejected")},
+				}}
+			}
+			var downstream *codexWSBrokerConnStub
+			wantDials, wantWrites := []codex.AccountKey{"account-a", "account-a"}, [][]byte{frame}
+			if test.anchor != "" {
+				candidate := inventory.inventory.Accounts[0].Candidates[0]
+				rejected.reads = append(rejected.reads, refilled.reads...)
+				refilled = rejected
+				active := codexWSActiveUpstream{conn: refilled, account: "account-a", generation: 1,
+					attempt: CandidateAttempt{Candidate: candidate.Ref, Source: candidate.Source}}
+				defer closeCodexWSActiveUpstream(&active)
+				pending, err := newCodexWSPendingFrame(websocket.TextMessage, frame)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer pending.Release()
+				broker, err := newCodexTerminatingWSBroker(codexTerminatingWSBrokerConfig{
+					Plans: factory, Upstream: dialer, UpstreamURL: "wss://example.invalid/responses", DownstreamGeneration: 1,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				downstream = &codexWSBrokerConnStub{controlWrites: make(chan codexWSBrokerWrite, 16)}
+				if err := broker.serveFrame(ctx, downstream, pending, &active); err != nil {
+					t.Fatal(err)
+				}
+				wantDials, wantWrites = nil, [][]byte{frame, frame}
+			} else {
+				downstream = codexWSQuotaReplanServe(t, ctx, factory, dialer, frame)
+			}
+			if got := downstream.writtenPayloads(); !reflect.DeepEqual(got, [][]byte{created, completed}) || len(downstream.controlWrites) != 0 {
+				t.Fatalf("downstream writes = %q, dials=%v, closes=%d, want uninterrupted refilled response", got, dialer.accounts, len(downstream.controlWrites))
+			}
+			if got := dialer.accounts; !reflect.DeepEqual(got, wantDials) {
+				t.Fatalf("dial accounts = %v, want %v", got, wantDials)
+			}
+			if got := refilled.writtenPayloads(); !reflect.DeepEqual(got, wantWrites) {
+				t.Fatalf("replay frame = %q, want original frame", got)
+			}
+		})
+	}
+}
 
 func TestCodexTerminatingWSBrokerReplansAuthenticatedPortableQuotaRejection(t *testing.T) {
 	for _, handshake := range []bool{false, true} {
@@ -119,6 +211,10 @@ func TestCodexTerminatingWSBrokerBoundsAuthenticatedPortableQuotaReplans(t *test
 
 func TestCodexTerminatingWSBrokerDoesNotReplanAuthenticatedQuotaAfterAdmission(t *testing.T) {
 	_, _, factory, ctx := codexWSQuotaReplanFixture(t)
+	factory.RecoverScheduledQuota = func(context.Context, []codex.AccountKey) bool {
+		t.Error("admitted response must not trigger a scheduled reset retry")
+		return false
+	}
 	frame := codexTerminatingWSFrame("turn-a", "")
 	created := []byte(`{"type":"response.created","response":{"id":"response-a-current"}}`)
 	upstream := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{{messageType: websocket.TextMessage, payload: created}, {messageType: websocket.TextMessage, payload: codexWSBrokerHard429()}}}
@@ -133,6 +229,11 @@ func TestCodexTerminatingWSBrokerDoesNotReplanAuthenticatedQuotaAfterAdmission(t
 }
 
 func codexWSQuotaReplanFixture(t *testing.T, previouslyExhausted ...codex.AccountKey) (*CodexContinuityCoordinator, CodexLeaseRequestPlan, *CodexHTTPRequestPlanFactory, context.Context) {
+	t.Helper()
+	return codexWSQuotaReplanFixtureWithAnchor(t, "", previouslyExhausted...)
+}
+
+func codexWSQuotaReplanFixtureWithAnchor(t *testing.T, responseAnchor string, previouslyExhausted ...codex.AccountKey) (*CodexContinuityCoordinator, CodexLeaseRequestPlan, *CodexHTTPRequestPlanFactory, context.Context) {
 	t.Helper()
 	coordinator, _, now := openCodexLeaseRuntimeTestCoordinator(t)
 	runtimeLease := newCodexLeaseRuntimeTest(t, coordinator)
@@ -172,7 +273,9 @@ func codexWSQuotaReplanFixture(t *testing.T, previouslyExhausted ...codex.Accoun
 	if err != nil {
 		t.Fatal(err)
 	}
-	handle, err = handle.ProviderCompleted(CodexHTTPCompletionEvidence{EndTurn: false})
+	handle, err = handle.ProviderCompleted(CodexHTTPCompletionEvidence{
+		CodexHTTPResponseEvidence: CodexHTTPResponseEvidence{ResponseAnchor: responseAnchor, HasResponseAnchor: responseAnchor != ""},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

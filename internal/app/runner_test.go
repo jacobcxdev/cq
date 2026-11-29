@@ -199,6 +199,31 @@ func TestRunnerBankedResetForecastSkipsBalanceCachedBeforeRedemption(t *testing.
 	}
 }
 
+func TestRunnerSuppressesScheduledRefillsForFiveHourOnlyQuota(t *testing.T) {
+	now := time.Date(2026, 11, 28, 4, 0, 0, 0, time.UTC)
+	redeemed := now.Add(-time.Hour).Unix()
+	runner := &Runner{
+		Clock: fixedClock(now),
+		Services: map[provider.ID]provider.Services{provider.Codex: {Usage: &mockProvider{results: []quota.Result{{
+			AccountKey: "account-a", Status: quota.StatusExhausted, RateLimitTier: "codex_pro_20x",
+			Windows: map[quota.WindowName]quota.Window{quota.Window5Hour: {ResetAtUnix: now.Add(4 * time.Hour).Unix()}},
+		}}}}},
+		CodexResetForecast: func(context.Context, time.Time) map[string]quota.BankedResetForecast {
+			return map[string]quota.BankedResetForecast{
+				"account-a": {LastRedeemedAtUnix: redeemed, ScheduledAtUnix: []int64{now.Add(time.Hour).Unix()}},
+			}
+		},
+	}
+	report, err := runner.BuildReport(context.Background(), RunRequest{Providers: []provider.ID{provider.Codex}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	forecast := report.Providers[0].Results[0].BankedResets
+	if forecast == nil || forecast.LastRedeemedAtUnix != redeemed || len(forecast.ScheduledAtUnix) != 0 {
+		t.Fatalf("forecast = %+v, want confirmed history only", forecast)
+	}
+}
+
 func TestRunnerReportsSharedBudgetAggregatesByDefault(t *testing.T) {
 	check := func(providerID string, windows ...quota.SharedBudgetWindow) SharedBudgetCheck {
 		return SharedBudgetCheck{

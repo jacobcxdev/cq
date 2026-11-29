@@ -114,7 +114,7 @@ func (r *Runner) BuildReport(ctx context.Context, req RunRequest) (Report, error
 				// valid starting point for projecting the new allowance.
 				if found && result.IsUsable() &&
 					(result.CacheAge == 0 || forecast.LastRedeemedAtUnix < now.Unix()-result.CacheAge) {
-					result.BankedResets = &forecast
+					result.BankedResets = forecast.WithWeeklyUsage(result.Windows[quota.Window7Day], now.Unix())
 				}
 			}
 			fetched[provider.Codex] = results
