@@ -369,7 +369,7 @@ jobs:
           go test -race -count=1 ./internal/provider/codex ./internal/provider/grok ./internal/provider/zai/zcode -run '^TestWindows'
       - name: Validate isolated proxy configuration
         if: matrix.architecture == 'amd64'
-        run: go test -race -count=1 ./internal/proxy -run '^(TestConfig|TestSaveConfig|TestLoadExistingConfig|TestRescueBootstrap|TestGeneratedConfig|TestCodexEgressRescue|TestWireGuardConfigurationPersists)'
+        run: go test -race -count=1 ./internal/proxy -run '^(TestConfig|TestSaveConfig|TestLoadExistingConfig|TestRescueBootstrap|TestGeneratedConfig|TestCodexEgressRescue|TestWireGuardConfigurationPersists|TestStandaloneCallerIngress)'
       - name: Validate per-user MSI install, upgrade, and uninstall
         shell: pwsh
         env:
@@ -411,7 +411,7 @@ jobs:
       # These tests create the user-local CQ root, which the MSI preflight needs absent.
       - name: Validate mapped Windows Dots helper recovery
         if: matrix.architecture == 'amd64'
-        run: go test -race -count=1 ./internal/dots -run '^(TestDesktop|TestWindowsDesktopStagesBeforeMappedWatchdog)'
+        run: go test -race -count=1 ./internal/dots -run '^(TestDesktop|TestWindowsDesktopStagesBeforeMappedWatchdog|TestWindowsDotsTaskbarPropertiesUseCQIconAndRelaunch)'
       - name: Validate isolated Codex routing
         if: matrix.architecture == 'amd64'
         run: go test -race -count=1 ./internal/proxy -run '^(TestCodexInstalledHTTPValidationRuntimeCore|TestCodexInstalledHTTPValidationExercise)'

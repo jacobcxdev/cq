@@ -5,8 +5,12 @@ import (
 	"crypto/rand"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jacobcxdev/cq/internal/fsutil"
 )
 
 func TestStandaloneCallerIngressAttachesExactCodexIdentity(t *testing.T) {
@@ -63,5 +67,52 @@ func TestStandaloneCallerIngressAttachesExactCodexIdentity(t *testing.T) {
 	serve("/responses", "Bearer renewed-token", http.StatusNoContent)
 	if len(consumer.consumed) != 2 {
 		t.Fatalf("consumed %d admissions, want 2", len(consumer.consumed))
+	}
+}
+
+func TestStandaloneCallerIngressPersistsAdmission(t *testing.T) {
+	dir := t.TempDir()
+	protectProxyConfigTestRoot(t, dir)
+	path := filepath.Join(dir, "admissions")
+	fsys, err := fsutil.NewPrivateDestinationFileSystem(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenNormalCallerAdmissionStore(fsys, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	source := func(context.Context) ([]NormalCallerCredentialV1, error) {
+		return []NormalCallerCredentialV1{{Domain: NormalCallerLocal, Bearer: "local-token", SubjectID: "local-owner"}}, nil
+	}
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		caller, ok := runtimeCallerAuthority(r.Context())
+		if !ok || caller.Domain != NormalCallerLocal {
+			t.Error("missing local caller authority")
+		}
+		if _, err := os.Stat(filepath.Join(path, "consumed-"+caller.AdmissionID+".json")); err != nil {
+			t.Errorf("durable admission unavailable before dispatch: %v", err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := newStandaloneCallerIngress(next, NewNormalCallerBranchClassifier(nil), source, store, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/responses", nil)
+	request.Header.Set("Authorization", "Bearer local-token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
 	}
 }
