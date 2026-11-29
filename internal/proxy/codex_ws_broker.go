@@ -18,6 +18,14 @@ import (
 )
 
 var errCodexWSQuotaReplan = errors.New("Codex WebSocket quota rejection requires replanning")
+var errCodexWSScheduledQuotaRetry = errors.New("Codex WebSocket scheduled reset restored quota")
+
+type codexWSScheduledQuotaRetryKey struct{}
+
+func codexWSScheduledQuotaRetry(ctx context.Context) *codexScheduledQuotaRetry {
+	retry, _ := ctx.Value(codexWSScheduledQuotaRetryKey{}).(*codexScheduledQuotaRetry)
+	return retry
+}
 
 // CodexWebSocketRoutingHandler owns one accepted downstream WebSocket while
 // readiness-gated routing selects and supervises account-bound upstreams.
@@ -872,6 +880,9 @@ func (broker *codexTerminatingWSBroker) stopIdleUpstreamKeepalive(active *codexW
 }
 
 func (broker *codexTerminatingWSBroker) serveFrame(ctx context.Context, downstream websocketRelayConn, pending *codexWSPendingFrame, active *codexWSActiveUpstream) error {
+	if retry := newCodexScheduledQuotaRetry(broker.config.Plans); retry != nil {
+		ctx = context.WithValue(ctx, codexWSScheduledQuotaRetryKey{}, retry)
+	}
 	return broker.serveFrameReserveAttempt(ctx, downstream, pending, active, -1)
 }
 
@@ -965,6 +976,10 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		prepared, err = broker.config.Plans.Build(ctx, input)
 	}
 	if err != nil {
+		var limit *CachedUsageLimitError
+		if errors.As(err, &limit) && codexWSScheduledQuotaRetry(ctx).try(ctx) {
+			return broker.serveFrameReserveAttempt(ctx, downstream, pending, active, reserveRetries)
+		}
 		if broker.shouldResetCyberPlanFailure(err, pending, active) {
 			closeCodexWSActiveUpstream(active)
 			emitCodexTrace(ctx, CodexTraceEvent{Phase: "failover", Outcome: "resynchronise", Reason: "cyber_access_unavailable", Retry: true})
@@ -988,6 +1003,14 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 	accounts := codexWSDispatchAccounts(prepared.Dispatch)
 	if len(accounts) == 0 {
 		return codexWSAbandonPrepared(ctx, prepared.Lifecycle, prepared.Dispatch.TerminalError())
+	}
+	if retry := codexWSScheduledQuotaRetry(ctx); retry != nil && retry.restored && !pending.portable &&
+		!codexWSActiveUpstreamMatchesAnchoredCandidate(active, accounts[0]) {
+		if err := codexWSAbandonPreparedHandle(ctx, prepared.leaseHandle, nil); err != nil {
+			return err
+		}
+		closeCodexWSActiveUpstream(active)
+		return writeCodexWSAccountUnavailableClose(downstream)
 	}
 	resetAvailable := len(prepared.Dispatch.AccountUnavailableResetCandidates()) != 0
 	if reserveRetries < 0 {
@@ -1106,6 +1129,9 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		}
 		lifecycle := dial.lifecycle
 		rotated, err := broker.serveDispatchedFrame(ctx, downstream, requestFrame, lifecycle, accounts, &accountIndex, resetAvailable, resetAvailable && reserveRetries > 0 && len(accounts) == 1, active, dial)
+		if err == errCodexWSScheduledQuotaRetry {
+			return broker.serveFrameReserveAttempt(ctx, downstream, pending, active, reserveRetries)
+		}
 		if err == errCodexWSQuotaReplan {
 			broker.config.Headers = broker.config.Headers.Clone()
 			deleteCodexTurnStateHeader(broker.config.Headers)
@@ -1207,7 +1233,7 @@ func (broker *codexTerminatingWSBroker) serveDispatchedFrame(ctx context.Context
 		if rotated && err == nil {
 			return
 		}
-		if err != nil {
+		if err != nil && err != errCodexWSScheduledQuotaRetry {
 			closeCodexWSActiveUpstream(active)
 		}
 		if cleanupErr := lifecycle.cleanupAfterBrokerExit(ctx); cleanupErr != nil {
@@ -1657,6 +1683,9 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			emitCodexTrace(ctx, CodexTraceEvent{Phase: "account_unavailable", Outcome: "observed", AccountHint: terminalAccountHint, Reason: reason, Retry: true})
 			if result.HardUsageLimit {
 				broker.observeHardLimit(accounts[*accountIndex], nil)
+				if result.DefinitePreAdmissionRejection && CapacityBucketForModel(accounts[*accountIndex].Choice().EffectiveModel) == CapacityBucketBase {
+					codexWSScheduledQuotaRetry(ctx).record(active.account)
+				}
 			}
 			if result.DefinitePreAdmissionRejection && result.AuthFailure {
 				retryAccount, retryAvailable := broker.applicationAuthRetryAccount(ctx, accounts[*accountIndex], active.attempt)
@@ -1703,6 +1732,11 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			if unavailableErr != nil {
 				return false, unavailableErr
 			}
+			if !pending.portable && result.HardUsageLimit && result.DefinitePreAdmissionRejection && codexWSScheduledQuotaRetry(ctx).try(ctx) {
+				// The previous response is scoped to this upstream socket.
+				// Leave it open while we prepare a new authorised attempt.
+				return false, errCodexWSScheduledQuotaRetry
+			}
 			closeCodexWSActiveUpstream(active)
 			if lifecycle.attemptAdmitted {
 				if result.AuthFailure && !resetAvailable {
@@ -1725,6 +1759,9 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			// definite rejection, rebuild this full create through normal routing.
 			if result.HardUsageLimit && result.DefinitePreAdmissionRejection && lifecycle.turnAdmitted && pending.portable && replanQuota {
 				return false, errCodexWSQuotaReplan
+			}
+			if pending.portable && result.HardUsageLimit && result.DefinitePreAdmissionRejection && codexWSScheduledQuotaRetry(ctx).try(ctx) {
+				return false, errCodexWSScheduledQuotaRetry
 			}
 			if hasFallback || (!pending.portable && resetAvailable) {
 				markCodexWSProviderTerminal(ctx, string(result.Kind), reason, reason, terminalAccountHint, 0)
@@ -1861,6 +1898,9 @@ func (broker *codexTerminatingWSBroker) finishHandshakeFailure(ctx context.Conte
 		}
 		if dial.wrapped.HardUsageLimit {
 			broker.observeHardLimit(accounts[*accountIndex], dial.response)
+			if !lifecycle.attemptAdmitted && CapacityBucketForModel(accounts[*accountIndex].Choice().EffectiveModel) == CapacityBucketBase {
+				codexWSScheduledQuotaRetry(ctx).record(accounts[*accountIndex].Choice().AccountKey)
+			}
 		}
 		replacementSlot := uint32(0)
 		if pending.portable && *accountIndex+1 < len(accounts) {
@@ -1885,6 +1925,9 @@ func (broker *codexTerminatingWSBroker) finishHandshakeFailure(ctx context.Conte
 		}
 		if dial.wrapped.HardUsageLimit && !lifecycle.attemptAdmitted && lifecycle.turnAdmitted && pending.portable && replanQuota {
 			return false, errCodexWSQuotaReplan
+		}
+		if dial.wrapped.HardUsageLimit && !lifecycle.attemptAdmitted && codexWSScheduledQuotaRetry(ctx).try(ctx) {
+			return false, errCodexWSScheduledQuotaRetry
 		}
 		if !pending.portable && resetAvailable {
 			return false, writeCodexWSAccountUnavailableClose(downstream)

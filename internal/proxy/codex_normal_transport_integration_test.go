@@ -199,6 +199,7 @@ func (backend *normalTransportGateBackend) serveHTTP(writer http.ResponseWriter,
 	status := http.StatusOK
 	backend.mu.Lock()
 	authRecovered := backend.httpAuthRecovered
+	hardLimited := backend.httpHardLimitAccounts[accountID]
 	backend.mu.Unlock()
 	switch backend.scenario {
 	case normalTransportGateHTTPAuthRetry:
@@ -234,7 +235,7 @@ func (backend *normalTransportGateBackend) serveHTTP(writer http.ResponseWriter,
 	case normalTransportGateHTTPAllHardLimit:
 		status = http.StatusTooManyRequests
 	}
-	if backend.httpHardLimitAccounts[accountID] {
+	if hardLimited {
 		status = http.StatusTooManyRequests
 	}
 	backend.record(normalTransportGateReceipt{

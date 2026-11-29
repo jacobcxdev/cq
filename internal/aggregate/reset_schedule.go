@@ -1123,18 +1123,17 @@ func resetCreditUseful(state simulationState, credit simulationCredit) bool {
 	if !ok {
 		return false
 	}
-	if state.adaptivePace {
-		if weekly, ok := account.windows[quota.Window7Day]; ok {
+	if weekly, ok := account.windows[quota.Window7Day]; ok {
+		if state.adaptivePace {
 			return weekly.remaining == 0
 		}
-		return account.windows[quota.Window5Hour].remaining == 0
+		return 100-weekly.remaining >= 1
 	}
-	for _, name := range sharedResetWindows() {
-		if window, ok := account.windows[name]; ok && 100-window.remaining >= 1 {
-			return true
-		}
+	if state.adaptivePace {
+		return false
 	}
-	return false
+	short, ok := account.windows[quota.Window5Hour]
+	return ok && 100-short.remaining >= 1
 }
 
 func cloneResetSearchNode(node resetSearchNode) resetSearchNode {

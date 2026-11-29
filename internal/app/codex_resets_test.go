@@ -86,6 +86,7 @@ func (h *recordingResetHistory) UpdateAndGetEstimates(_ context.Context, _ map[s
 
 type recordingResetAttempts struct {
 	pending     map[codexprov.AccountKey][]codexprov.ResetAttempt
+	pendingErr  error
 	ensureCalls int
 	removeCalls int
 	ensureHook  func()
@@ -93,7 +94,7 @@ type recordingResetAttempts struct {
 }
 
 func (a *recordingResetAttempts) Pending(account codexprov.AccountKey) ([]codexprov.ResetAttempt, error) {
-	return append([]codexprov.ResetAttempt(nil), a.pending[account]...), nil
+	return append([]codexprov.ResetAttempt(nil), a.pending[account]...), a.pendingErr
 }
 
 func (a *recordingResetAttempts) Ensure(account codexprov.AccountKey, creditID string, now time.Time) (codexprov.ResetAttempt, error) {

@@ -280,8 +280,8 @@ func renderCodexAutomation(w io.Writer, state codex.ResetAutomationState, execut
 	}
 	sort.SliceStable(upcoming, func(i, j int) bool {
 		left, right := upcoming[i], upcoming[j]
-		leftInFlight := left.State == codex.ResetAutomationRunning || left.State == codex.ResetAutomationRetrying
-		rightInFlight := right.State == codex.ResetAutomationRunning || right.State == codex.ResetAutomationRetrying
+		leftInFlight := left.Claimed()
+		rightInFlight := right.Claimed()
 		if leftInFlight != rightInFlight {
 			return leftInFlight
 		}
@@ -368,6 +368,12 @@ func codexResetEntryStatus(entry codex.ResetAutomationEntry) string {
 	case codex.ResetAutomationRetrying:
 		return "Confirming previous attempt"
 	case codex.ResetAutomationBlocked:
+		if entry.Claimed() {
+			if entry.NextAttemptAt != nil {
+				return "Confirming previous attempt"
+			}
+			return "Redeeming"
+		}
 		return codexResetScheduleExplanation(entry.LastError)
 	case codex.ResetAutomationCompleted:
 		if entry.Outcome == codex.ConsumeAlreadyRedeemed {
@@ -398,6 +404,8 @@ func codexResetScheduleExplanation(code string) string {
 		return "Waiting for a plan that preserves the quota reserve"
 	case "time_required":
 		return "Needs a scheduled time"
+	case "weekly_quota_unavailable":
+		return "Waiting for weekly quota data"
 	case "":
 		return "Blocked"
 	default:

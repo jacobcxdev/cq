@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/aggregate"
@@ -48,7 +50,7 @@ func (a *CodexResetApp) PrepareSchedule(ctx context.Context, change CodexResetSc
 	switch change.Action {
 	case "accept":
 		for _, e := range state.Entries {
-			if !e.Terminal() && e.State != codex.ResetAutomationRunning && e.State != codex.ResetAutomationRetrying && !change.Replace {
+			if !e.Terminal() && !e.Claimed() && !change.Replace {
 				return CodexResetSchedulePlan{}, errors.New("schedule already has pending entries; use --replace")
 			}
 		}
@@ -84,7 +86,7 @@ func (a *CodexResetApp) PrepareSchedule(ctx context.Context, change CodexResetSc
 			} // Unresolved accounts cannot authorise another credit.
 			busy := false
 			for _, e := range state.Entries {
-				if e.AccountKey == account.AccountKey && (e.State == codex.ResetAutomationRunning || e.State == codex.ResetAutomationRetrying) {
+				if e.AccountKey == account.AccountKey && e.Claimed() {
 					busy = true
 				}
 			}
@@ -118,7 +120,7 @@ func (a *CodexResetApp) PrepareSchedule(ctx context.Context, change CodexResetSc
 		existed := state.Revision != 0
 		for i := range state.Entries {
 			e := &state.Entries[i]
-			if !e.Terminal() && e.State != codex.ResetAutomationRunning && e.State != codex.ResetAutomationRetrying {
+			if !e.Terminal() && !e.Claimed() {
 				e.State = codex.ResetAutomationCancelled
 				e.UpdatedAt = now
 			}
@@ -189,7 +191,7 @@ func (a *CodexResetApp) PrepareSchedule(ctx context.Context, change CodexResetSc
 		invalidate = true
 	case "set":
 		entry := state.Entry(change.EntryID)
-		if entry == nil || entry.Terminal() || entry.State == codex.ResetAutomationRunning || entry.State == codex.ResetAutomationRetrying {
+		if entry == nil || entry.Terminal() || entry.Claimed() {
 			return CodexResetSchedulePlan{}, errors.New("entry cannot be edited")
 		}
 		if (change.At == nil) == !change.FollowMode {
@@ -221,7 +223,7 @@ func (a *CodexResetApp) PrepareSchedule(ctx context.Context, change CodexResetSc
 			state.PlanError = ""
 			for i := range state.Entries {
 				e := &state.Entries[i]
-				if e.Terminal() || e.Pinned || e.State == codex.ResetAutomationRunning || e.State == codex.ResetAutomationRetrying {
+				if e.Terminal() || e.Pinned || e.Claimed() {
 					continue
 				}
 				if !state.PlanValid {
@@ -255,7 +257,7 @@ func (a *CodexResetApp) PrepareSchedule(ctx context.Context, change CodexResetSc
 				continue
 			}
 			found = true
-			if !entry.Terminal() && entry.State != codex.ResetAutomationRunning && entry.State != codex.ResetAutomationRetrying {
+			if !entry.Terminal() && !entry.Claimed() {
 				entry.State = codex.ResetAutomationCancelled
 				entry.UpdatedAt = now
 			}
@@ -361,7 +363,7 @@ func (a *CodexResetApp) replanAutomationState(ctx context.Context, state *codex.
 	}
 	for i := range state.Entries {
 		entry := &state.Entries[i]
-		if unresolved[entry.AccountKey] || entry.Terminal() || entry.Pinned || entry.State == codex.ResetAutomationRunning || entry.State == codex.ResetAutomationRetrying {
+		if unresolved[entry.AccountKey] || entry.Terminal() || entry.Pinned || entry.Claimed() {
 			continue
 		}
 		if !state.PlanValid {
@@ -410,7 +412,7 @@ func (a *CodexResetApp) unresolvedResetAccounts(state codex.ResetAutomationState
 		return unresolved, errors.New("reset attempt storage unavailable")
 	}
 	for _, entry := range state.Entries {
-		if entry.State == codex.ResetAutomationRunning || entry.State == codex.ResetAutomationRetrying {
+		if entry.Claimed() {
 			unresolved[entry.AccountKey] = true
 		}
 	}
@@ -532,7 +534,7 @@ func (a *CodexResetApp) StepSchedule(ctx context.Context) error {
 	needsReplan := state.NextReplanAt == nil || !state.NextReplanAt.After(now)
 	if state.PlanValid {
 		for _, entry := range state.Entries {
-			if !entry.Terminal() && !entry.Pinned && entry.State != codex.ResetAutomationRunning && entry.State != codex.ResetAutomationRetrying && entry.At != nil && !entry.At.After(now) {
+			if !entry.Terminal() && !entry.Pinned && !entry.Claimed() && entry.At != nil && !entry.At.After(now) {
 				needsReplan = true
 			}
 		}
@@ -569,7 +571,7 @@ func (a *CodexResetApp) StepSchedule(ctx context.Context) error {
 		if entry.Terminal() {
 			continue
 		}
-		retry := entry.State == codex.ResetAutomationRunning || entry.State == codex.ResetAutomationRetrying
+		retry := entry.Claimed()
 		if a.Attempts == nil {
 			return errors.New("reset attempt storage unavailable")
 		}
@@ -594,9 +596,93 @@ func (a *CodexResetApp) StepSchedule(ctx context.Context) error {
 		if !retry && state.Mode == codex.ResetAutomationAdaptive && !entry.Pinned && !state.PlanValid {
 			continue
 		}
-		return a.executeAutomationEntry(ctx, state, entry)
+		return a.executeAutomationEntry(ctx, state, entry, false)
 	}
 	return nil
+}
+
+// RedeemScheduledReset advances one timed adaptive credit for an account that a
+// request has exhausted. The ordinary executor owns the same durable claim.
+func (a *CodexResetApp) RedeemScheduledReset(ctx context.Context, accounts []codex.AccountKey) (codex.AccountKey, error) {
+	state, err := a.Schedule.Load()
+	if err != nil || !state.FreshAdaptivePlan(a.now()) {
+		return "", err
+	}
+	var candidates []codex.ResetAutomationEntry
+	now := a.now()
+	for _, entry := range state.Entries {
+		if slices.Contains(accounts, entry.AccountKey) && canAdvanceReset(entry, now) {
+			candidates = append(candidates, entry)
+		}
+	}
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	slices.SortStableFunc(candidates, func(a, b codex.ResetAutomationEntry) int { return a.At.Compare(*b.At) })
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		lock, err := a.Schedule.AcquireExecutor()
+		if err == nil {
+			defer lock.Close()
+			break
+		}
+		if !errors.Is(err, fsutil.ErrExclusiveLockHeld) {
+			return "", err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	state, err = a.Schedule.Load()
+	if err != nil {
+		return "", err
+	}
+	checked := make(map[codex.AccountKey]bool)
+	for _, candidate := range candidates {
+		entry := state.Entry(candidate.ID)
+		if entry == nil || entry.AccountKey != candidate.AccountKey || entry.CreditID != candidate.CreditID {
+			continue
+		}
+		if completedReset(entry) {
+			return entry.AccountKey, nil // The background executor won the claim.
+		}
+		now = a.now()
+		if checked[entry.AccountKey] || !state.FreshAdaptivePlan(now) || entry.State != codex.ResetAutomationPending || !canAdvanceReset(*entry, now) {
+			continue
+		}
+		checked[entry.AccountKey] = true
+		executeErr := a.executeAutomationEntry(ctx, state, *entry, true)
+		saved, err := a.Schedule.Load()
+		if err != nil {
+			return "", errors.Join(executeErr, err)
+		}
+		if completedReset(saved.Entry(candidate.ID)) {
+			return candidate.AccountKey, nil
+		}
+		if executeErr != nil {
+			return "", executeErr
+		}
+		if saved.Revision != state.Revision {
+			return "", nil // A claim or schedule edit needs reconciliation first.
+		}
+	}
+	return "", nil
+}
+
+func canAdvanceReset(entry codex.ResetAutomationEntry, now time.Time) bool {
+	return !entry.Pinned && entry.At != nil && entry.LastError == "" && entry.NextAttemptAt == nil &&
+		(entry.ExpiresAt == nil || (entry.ExpiresAt.After(now) && entry.At.Before(*entry.ExpiresAt))) &&
+		(entry.State == codex.ResetAutomationPending || entry.Claimed())
+}
+
+func completedReset(entry *codex.ResetAutomationEntry) bool {
+	return entry != nil && entry.State == codex.ResetAutomationCompleted &&
+		(entry.Outcome == codex.ConsumeReset || entry.Outcome == codex.ConsumeAlreadyRedeemed)
 }
 
 func (a *CodexResetApp) cleanupScheduleAttempts(state codex.ResetAutomationState) error {
@@ -622,11 +708,12 @@ func (a *CodexResetApp) cleanupScheduleAttempts(state codex.ResetAutomationState
 	return nil
 }
 
-func (a *CodexResetApp) executeAutomationEntry(ctx context.Context, state codex.ResetAutomationState, entry codex.ResetAutomationEntry) error {
+func (a *CodexResetApp) executeAutomationEntry(ctx context.Context, state codex.ResetAutomationState, entry codex.ResetAutomationEntry, early bool) error {
+	originalSource, quotaRecovery := strings.CutPrefix(entry.Source, codex.ResetAutomationQuotaRecoverySourcePrefix)
 	// A crash between the schedule claim and attempt creation, or an older
 	// manual client, can leave a durable claim without its replay record.
 	// Rebuild only that claimed credit's deterministic request; never select a replacement.
-	if entry.State == codex.ResetAutomationRunning || entry.State == codex.ResetAutomationRetrying {
+	if entry.Claimed() {
 		pending, err := a.Attempts.Pending(entry.AccountKey)
 		if err != nil {
 			return a.blockAutomationEntry(ctx, state.Revision, entry, err)
@@ -641,64 +728,86 @@ func (a *CodexResetApp) executeAutomationEntry(ctx context.Context, state codex.
 			if len(pending) != 0 {
 				return a.blockAutomationEntry(ctx, state.Revision, entry, resetAppError("consume_indeterminate", errors.New("account has an unresolved reset attempt")))
 			}
+			if quotaRecovery {
+				// A request-triggered claim without an attempt never reached POST.
+				// Restore its planned time and require fresh depletion on the next use.
+				_, err := a.Schedule.Update(ctx, func(current *codex.ResetAutomationState) error {
+					e := current.Entry(entry.ID)
+					if current.Revision != state.Revision || e == nil {
+						return errResetScheduleNoWork
+					}
+					e.State, e.Source, e.LastError = codex.ResetAutomationPending, originalSource, ""
+					e.NextAttemptAt = nil
+					e.UpdatedAt = a.now()
+					return nil
+				})
+				if errors.Is(err, errResetScheduleNoWork) {
+					return nil
+				}
+				return err
+			}
 			if _, err := a.Attempts.Ensure(entry.AccountKey, entry.CreditID, entry.UpdatedAt); err != nil {
 				return a.blockAutomationEntry(ctx, state.Revision, entry, err)
 			}
 		}
 	}
 	// Target-only preflight keeps explicit fixed authority independent of forecast failures.
+	block := func(cause error) error {
+		if early {
+			return cause
+		}
+		return a.blockAutomationEntry(ctx, state.Revision, entry, cause)
+	}
 	plan, err := a.prepareUse(ctx, string(entry.AccountKey), entry.CreditID, false)
 	if err != nil {
-		return a.blockAutomationEntry(ctx, state.Revision, entry, err)
+		return block(err)
 	}
 	if plan.account.AccountKey != entry.AccountKey || plan.AccountID != entry.AccountID {
-		return a.blockAutomationEntry(ctx, state.Revision, entry, errors.New("account_identity_changed"))
+		return block(errors.New("account_identity_changed"))
 	}
-	{
-		if len(plan.CurrentWindows) == 0 {
-			return a.blockAutomationEntry(ctx, state.Revision, entry, errors.New("usage_windows_invalid"))
+	if early && plan.selection.Resume {
+		return nil // Leave unresolved attempts to their existing executor.
+	}
+	if len(plan.CurrentWindows) == 0 {
+		return block(errors.New("usage_windows_invalid"))
+	}
+	if !plan.selection.Resume {
+		weekly, hasWeekly := plan.CurrentWindows[quota.Window7Day]
+		if !hasWeekly {
+			if early {
+				return nil
+			}
+			return block(resetAppError("weekly_quota_unavailable", errors.New("weekly quota is required for automatic reset redemption")))
 		}
-		full := true
-		for _, window := range plan.CurrentWindows {
-			remaining := float64(window.RemainingPct)
-			if window.RemainingPctExact != nil {
-				remaining = *window.RemainingPctExact
-			}
-			if !time.Unix(window.ResetAtUnix, 0).After(a.now()) || !finiteResetRemaining(remaining) {
-				return a.blockAutomationEntry(ctx, state.Revision, entry, errors.New("usage_windows_invalid"))
-			}
-			if remaining < 100 {
-				full = false
-			}
+		remaining := weekly.RemainingPercent()
+		if !time.Unix(weekly.ResetAtUnix, 0).After(a.now()) || !finiteResetRemaining(remaining) {
+			return block(errors.New("usage_windows_invalid"))
 		}
-		if !plan.selection.Resume {
-			if state.Mode == codex.ResetAutomationAdaptive && !entry.Pinned {
-				window, weekly := plan.CurrentWindows[quota.Window7Day]
-				if !weekly {
-					window = plan.CurrentWindows[quota.Window5Hour]
+		if state.Mode == codex.ResetAutomationAdaptive && !entry.Pinned {
+			if remaining > 0 {
+				if early {
+					return nil
 				}
-				if window.RemainingPercent() > 0 {
-					_, err := a.Schedule.Update(ctx, func(current *codex.ResetAutomationState) error {
-						e := current.Entry(entry.ID)
-						if current.Revision != state.Revision || e == nil {
-							return errResetScheduleChanged
-						}
-						e.At = nil
-						e.UseBy = nil
-						e.LastError = "quota_remaining"
-						current.PlanValid = false
-						current.NextPace = nil
-						current.NextReplanAt = resetTimePointer(a.now().Add(5 * time.Minute))
-						return nil
-					})
-					if errors.Is(err, errResetScheduleChanged) {
-						return nil
+				_, err := a.Schedule.Update(ctx, func(current *codex.ResetAutomationState) error {
+					e := current.Entry(entry.ID)
+					if current.Revision != state.Revision || e == nil {
+						return errResetScheduleChanged
 					}
-					return err
+					e.At = nil
+					e.UseBy = nil
+					e.LastError = "quota_remaining"
+					current.PlanValid = false
+					current.NextPace = nil
+					current.NextReplanAt = resetTimePointer(a.now().Add(5 * time.Minute))
+					return nil
+				})
+				if errors.Is(err, errResetScheduleChanged) {
+					return nil
 				}
-			} else if full {
-				return a.finishAutomationEntry(ctx, state.Revision, entry.ID, codex.ResetAutomationSkipped, "nothing_to_reset")
+				return err
 			}
+		} else if remaining == 100 {
+			return a.finishAutomationEntry(ctx, state.Revision, entry.ID, codex.ResetAutomationSkipped, "nothing_to_reset")
 		}
 	}
 	// The claim and durable attempt precede the POST. Cancellation before this
@@ -706,7 +815,8 @@ func (a *CodexResetApp) executeAutomationEntry(ctx context.Context, state codex.
 	claim := func() error {
 		_, err := a.Schedule.Update(ctx, func(current *codex.ResetAutomationState) error {
 			e := current.Entry(entry.ID)
-			if !current.Enabled || current.Revision != state.Revision || e == nil || e.Terminal() {
+			if !current.Enabled || current.Revision != state.Revision || e == nil || e.Terminal() ||
+				(early && !current.FreshAdaptivePlan(a.now())) {
 				return errResetScheduleNoWork
 			}
 			if !plan.selection.Resume && plan.Credit.ExpiresAt != nil && !plan.Credit.ExpiresAt.After(a.now()) {
@@ -715,6 +825,14 @@ func (a *CodexResetApp) executeAutomationEntry(ctx context.Context, state codex.
 			e.State = codex.ResetAutomationRunning
 			e.LastError = ""
 			e.UpdatedAt = a.now()
+			if early || quotaRecovery {
+				// A legacy worker must wait for the original date and recheck
+				// quota if a crash leaves this claim without a durable attempt.
+				e.State = codex.ResetAutomationBlocked
+			}
+			if early {
+				e.Source = codex.ResetAutomationQuotaRecoverySourcePrefix + e.Source
+			}
 			return nil
 		})
 		return err
@@ -731,6 +849,11 @@ func (a *CodexResetApp) executeAutomationEntry(ctx context.Context, state codex.
 		return err
 	}
 	result, consumeErr := a.executeUse(ctx, plan, true)
+	unstarted := false
+	if early && consumeErr != nil {
+		pending, err := a.Attempts.Pending(entry.AccountKey)
+		unstarted = err == nil && len(pending) == 0
+	}
 	// Completion merges into current state; it never restores old mode/enabled flags.
 	_, saveErr := a.Schedule.Update(context.WithoutCancel(ctx), func(current *codex.ResetAutomationState) error {
 		e := current.Entry(entry.ID)
@@ -740,11 +863,19 @@ func (a *CodexResetApp) executeAutomationEntry(ctx context.Context, state codex.
 		e.UpdatedAt = a.now()
 		e.NextAttemptAt = nil
 		if consumeErr != nil {
+			if unstarted {
+				e.State, e.Source, e.LastError = codex.ResetAutomationPending, originalSource, ""
+				return nil
+			}
 			e.State = codex.ResetAutomationRetrying
+			if early || quotaRecovery {
+				e.State = codex.ResetAutomationBlocked
+			}
 			e.LastError = resetAutomationErrorCode(consumeErr)
 			e.NextAttemptAt = resetTimePointer(a.now().Add(time.Minute))
 			return nil
 		}
+		e.Source = originalSource
 		applyAutomationUseResult(current, e, result, a.now())
 		return nil
 	})
@@ -825,7 +956,7 @@ func (a *CodexResetApp) blockAutomationEntry(ctx context.Context, revision uint6
 		if e == nil || e.Terminal() {
 			return nil
 		}
-		if e.State != codex.ResetAutomationRunning && e.State != codex.ResetAutomationRetrying {
+		if !e.Claimed() {
 			e.State = codex.ResetAutomationBlocked
 		}
 		e.LastError = resetAutomationErrorCode(cause)

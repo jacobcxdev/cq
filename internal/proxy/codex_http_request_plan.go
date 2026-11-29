@@ -404,6 +404,8 @@ type CodexHTTPRequestPlanFactory struct {
 	TransportKind     string
 	TurnReceipts      *CodexTurnReceiptStore
 
+	RecoverScheduledQuota func(context.Context, []codex.AccountKey) bool
+
 	operations codexHTTPRequestPlanFactoryOperations
 }
 

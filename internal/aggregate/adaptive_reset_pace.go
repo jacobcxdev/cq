@@ -47,10 +47,9 @@ func simulationSpendAccount(state simulationState) (string, float64) {
 				continue
 			}
 			window, weekly := account.windows[quota.Window7Day]
-			if !weekly {
-				window = account.windows[quota.Window5Hour]
+			if weekly {
+				choose(account, quota.ResetCreditSpendDeadline(state.now, window.resetAt, *credit.expiresAt), true)
 			}
-			choose(account, quota.ResetCreditSpendDeadline(state.now, window.resetAt, *credit.expiresAt), true)
 		}
 		if key != "" {
 			for _, account := range state.accounts {
@@ -74,9 +73,7 @@ func branchAdaptiveReserveSpend(node resetSearchNode, event simulationEvent) (re
 	}
 	account := state.accounts[event.accountKey]
 	window := account.windows[event.window]
-	_, weekly := account.windows[quota.Window7Day]
-	if window.reservePct <= 0 || window.reserveReleased || window.remaining != window.reservePct ||
-		(weekly && event.window != quota.Window7Day) {
+	if event.window != quota.Window7Day || window.reservePct <= 0 || window.reserveReleased || window.remaining != window.reservePct {
 		return node, false
 	}
 	var next simulationCredit

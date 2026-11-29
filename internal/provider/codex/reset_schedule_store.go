@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
@@ -19,6 +20,8 @@ import (
 
 type ResetAutomationMode string
 type ResetAutomationEntryState string
+
+const ResetAutomationQuotaRecoverySourcePrefix = "quota_recovery:"
 
 const (
 	ResetAutomationFixed     ResetAutomationMode       = "fixed"
@@ -55,6 +58,13 @@ type ResetAutomationEntry struct {
 
 func (e ResetAutomationEntry) Terminal() bool {
 	return e.State == ResetAutomationCompleted || e.State == ResetAutomationSkipped || e.State == ResetAutomationMissed || e.State == ResetAutomationCancelled
+}
+
+// Claimed reports an entry whose execution or reconciliation has started.
+// A blocked request-triggered claim keeps its original date for legacy workers.
+func (e ResetAutomationEntry) Claimed() bool {
+	return e.State == ResetAutomationRunning || e.State == ResetAutomationRetrying ||
+		(e.State == ResetAutomationBlocked && strings.HasPrefix(e.Source, ResetAutomationQuotaRecoverySourcePrefix))
 }
 
 type ResetAutomationState struct {
