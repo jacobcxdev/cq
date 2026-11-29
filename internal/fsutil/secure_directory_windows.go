@@ -866,6 +866,16 @@ func (file *windowsSecureFile) Stat() (os.FileInfo, error) {
 }
 func (file *windowsSecureFile) Close() error { return file.file.Close() }
 
+// WindowsChildOutputFile borrows the validated file for direct inheritance by
+// os/exec. The caller must keep the secure file open through process start.
+func WindowsChildOutputFile(file DurableFile) (*os.File, error) {
+	secure, ok := file.(*windowsSecureFile)
+	if !ok {
+		return nil, ErrSecureCapabilityUnavailable
+	}
+	return secure.file, nil
+}
+
 func windowsPrivateSecurityDescriptor() (*windows.SECURITY_DESCRIPTOR, error) {
 	user, err := currentWindowsUserSID()
 	if err != nil {
