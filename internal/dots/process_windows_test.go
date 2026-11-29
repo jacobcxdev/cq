@@ -5,15 +5,116 @@ package dots
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/windows"
 )
+
+const windowsWatcherFixture = "CQ_TEST_WINDOWS_WATCHER_FIXTURE"
+
+func init() {
+	if os.Getenv(windowsWatcherFixture) != "worker" {
+		return
+	}
+	if len(os.Args) != 4 || os.Args[1] != "__dots" || os.Args[2] != "account-watch" {
+		os.Exit(1)
+	}
+	codePage, _ := windows.GetConsoleCP()
+	if _, err := fmt.Fprintf(os.Stdout, "watcher console code page: %d\n", codePage); err != nil {
+		os.Exit(2)
+	}
+	gate := filepath.Join(os.Args[3], "launcher-exited")
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		if _, err := os.Stat(gate); err == nil {
+			if _, err := fmt.Fprintln(os.Stdout, "watcher survived launcher exit"); err != nil {
+				os.Exit(3)
+			}
+			os.Exit(0)
+		}
+	}
+	os.Exit(4)
+}
+
+func TestWindowsDotsWatcherSurvivesHeadlessLauncher(t *testing.T) {
+	if os.Getenv(windowsWatcherFixture) == "launcher" {
+		runtimeRoot, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		settings := &Settings{RuntimeRoot: runtimeRoot}
+		env := setEnvironment(os.Environ(), windowsWatcherFixture, "worker")
+		child, err := SpawnHelper(settings, helperExecutable(settings), "account-watch", nil, env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Println(child.Pid)
+		os.Exit(0)
+	}
+
+	root := windowsDotsTestRoot(t)
+	runtimeRoot := filepath.Join(root, "runtime")
+	if err := PrivateDirectory(runtimeRoot); err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	image, err := os.ReadFile(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(root, "cq-test.exe")
+	if err := os.WriteFile(source, image, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	windowsDotsTestACL(t, source, false)
+	if _, err := StageExecutable(source, runtimeRoot); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	launcher := exec.CommandContext(ctx, executable, "-test.run=^TestWindowsDotsWatcherSurvivesHeadlessLauncher$")
+	launcher.Dir = runtimeRoot
+	launcher.Env = setEnvironment(os.Environ(), windowsWatcherFixture, "launcher")
+	launcher.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	output, err := launcher.CombinedOutput()
+	if err != nil {
+		t.Fatalf("headless launcher: %v\n%s", err, output)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(output)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("headless launcher did not return its watcher PID: %q", output)
+	}
+	child, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatalf("watcher disappeared after the launcher exited: %v", err)
+	}
+	defer child.Release()
+	if err := os.WriteFile(filepath.Join(root, "launcher-exited"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, waitErr := child.Wait()
+	logs, err := filepath.Glob(filepath.Join(runtimeRoot, "release-account-watch-*.log"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("expected one watcher log: %v, %v", logs, err)
+	}
+	log, err := os.ReadFile(logs[0])
+	if waitErr != nil || !state.Success() {
+		t.Fatalf("watcher could not complete after the launcher exited: %v, %v; log=%q (%v)", state, waitErr, log, err)
+	}
+	if err != nil || string(log) != "watcher console code page: 0\nwatcher survived launcher exit\n" {
+		t.Fatalf("watcher did not run without a console after the launcher exited: %q, %v", log, err)
+	}
+}
 
 func TestWindowsRealtimePortAllowsMissingPrivateFile(t *testing.T) {
 	root := filepath.Join(windowsDotsTestRoot(t), "runtime")

@@ -12,9 +12,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"unsafe"
 
+	"github.com/jacobcxdev/cq/internal/executil"
+	"github.com/jacobcxdev/cq/internal/fsutil"
 	"golang.org/x/sys/windows"
 )
 
@@ -284,11 +285,17 @@ func SpawnHelper(s *Settings, executable, role string, args, env []string) (*os.
 	if err != nil {
 		return nil, err
 	}
+	// Giving os/exec the file itself keeps logging independent of the launcher.
+	inheritedLog, err := fsutil.WindowsChildOutputFile(log)
+	if err != nil {
+		_ = log.Close()
+		return nil, err
+	}
 	command := exec.Command(executable, append([]string{"__dots", role, filepath.Dir(s.RuntimeRoot)}, args...)...)
 	command.Dir = s.RuntimeRoot
 	command.Env = env
-	command.Stdout, command.Stderr = log, log
-	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	command.Stdout, command.Stderr = inheritedLog, inheritedLog
+	executil.SuppressConsoleWindow(command)
 	if err := command.Start(); err != nil {
 		_ = log.Close()
 		return nil, err
