@@ -241,6 +241,10 @@ func (s *Server) ServeAdoptedListener(ctx context.Context, listener net.Listener
 }
 
 func (s *Server) serve(ctx context.Context, listener net.Listener) error {
+	return s.serveWithIngress(ctx, listener, nil)
+}
+
+func (s *Server) serveWithIngress(ctx context.Context, listener net.Listener, wrap func(http.Handler) (http.Handler, error)) error {
 	if s == nil || listener == nil || ctx == nil {
 		if listener != nil {
 			_ = listener.Close()
@@ -252,6 +256,9 @@ func (s *Server) serve(ctx context.Context, listener net.Listener) error {
 		return errors.New("Codex HTTP startup validation requires a serving attestor")
 	}
 	handler, err := s.handler()
+	if err == nil && wrap != nil {
+		handler, err = wrap(handler)
+	}
 	if err != nil {
 		_ = listener.Close()
 		return err
@@ -872,8 +879,8 @@ func (s *Server) handleCodexHTTPRoute(w http.ResponseWriter, r *http.Request, ro
 	defer resp.Body.Close()
 
 	fmt.Fprintf(os.Stderr, "cq: proxy %s %s → %d (codex %s)\n", r.Method, r.URL.Path, resp.StatusCode, logKind)
-	statusCode = resp.StatusCode
-	if err := relayCodexHTTPResponse(w, resp, false); err != nil {
+	statusCode, err = relayCodexHTTPResponse(w, r, resp, false)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "cq: codex %s response copy: %v\n", logKind, err)
 	}
 }
@@ -1223,6 +1230,10 @@ func (s *Server) handleNativeCodex(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if httpMode, _ := s.codexRoutingHealth(); httpMode.Configured == CodexRoutingEnforce {
+		writeError(w, http.StatusServiceUnavailable, "api_error", "Codex native HTTP routing unavailable")
+		return
+	}
 
 	legacy := s.codexLegacyNativeHTTP
 	if legacy == nil {
@@ -1262,7 +1273,7 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 	routeKind := "codex_legacy_websocket"
 	diagnosticsProvider := "codex"
 	_, wsMode := s.codexRoutingHealth()
-	webSocketEnforcing := wsMode.Effective == CodexRoutingEnforce
+	webSocketEnforcing := wsMode.Configured == CodexRoutingEnforce || wsMode.Effective == CodexRoutingEnforce
 	if webSocketEnforcing {
 		routeKind = "codex_websocket_broker"
 	}

@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"io"
 	"net/http"
@@ -39,36 +40,68 @@ func (s *Server) codexHTTPAvailable() bool {
 	return s != nil && (s.CodexRequests != nil || s.CodexTransport != nil)
 }
 
-func relayCodexHTTPResponse(w http.ResponseWriter, response *http.Response, flush bool) error {
+const codexRoutingAuthenticationUnavailable = "codex_routing_authentication_unavailable"
+const codexRoutedAuthErrorEvent = `{"type":"error","status":502,"error":{"type":"` + codexRoutingAuthenticationUnavailable + `","message":"Codex routing account authentication unavailable"}}`
+
+// Only the outbound credential can establish whether a provider rejection is
+// about the caller. Retained responses can lack this provenance.
+func codexSameCallerCredential(callerRequest, upstreamRequest *http.Request) bool {
+	caller, callerErr := exactBearer(callerRequest)
+	upstream, upstreamErr := exactBearer(upstreamRequest)
+	return callerErr == nil && upstreamErr == nil &&
+		subtle.ConstantTimeCompare([]byte(caller), []byte(upstream)) == 1 &&
+		callerRequest.Header.Get("ChatGPT-Account-ID") == upstreamRequest.Header.Get("ChatGPT-Account-ID")
+}
+
+func relayCodexHTTPResponse(w http.ResponseWriter, request *http.Request, response *http.Response, flush bool) (int, error) {
+	status := response.StatusCode
+	if (status == http.StatusUnauthorized || status == http.StatusForbidden) && !codexSameCallerCredential(request, response.Request) {
+		authRejected := status == http.StatusUnauthorized
+		if status == http.StatusForbidden {
+			payload, complete, err := inspectAttemptResponseForClassification(response)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "api_error", "Codex upstream response unavailable")
+				return http.StatusBadGateway, err
+			}
+			if complete {
+				wrapped, err := parseCodexHTTPError(payload, status)
+				authRejected = err == nil && wrapped.AuthFailure
+			}
+		}
+		if authRejected {
+			writeError(w, http.StatusBadGateway, codexRoutingAuthenticationUnavailable, "Codex routing account authentication unavailable")
+			return http.StatusBadGateway, nil
+		}
+	}
 	for key, values := range response.Header {
 		for _, value := range values {
 			w.Header().Add(key, value)
 		}
 	}
-	w.WriteHeader(response.StatusCode)
+	w.WriteHeader(status)
 	if !flush {
 		_, err := io.Copy(w, response.Body)
-		return err
+		return status, err
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		_, err := io.Copy(w, response.Body)
-		return err
+		return status, err
 	}
 	buffer := make([]byte, 4096)
 	for {
 		read, err := response.Body.Read(buffer)
 		if read > 0 {
 			if _, writeErr := w.Write(buffer[:read]); writeErr != nil {
-				return writeErr
+				return status, writeErr
 			}
 			flusher.Flush()
 		}
 		if err != nil {
 			if err == io.EOF {
-				return nil
+				return status, nil
 			}
-			return err
+			return status, err
 		}
 	}
 }

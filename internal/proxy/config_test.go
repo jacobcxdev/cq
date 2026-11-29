@@ -249,14 +249,14 @@ func TestConfigPreservesUnknownFieldsAcrossLoadSave(t *testing.T) {
 	}
 }
 
-func TestGeneratedConfigDefaultsCodexRoutingOff(t *testing.T) {
+func TestGeneratedConfigDefaultsCodexRoutingEnforce(t *testing.T) {
 	paths := proxyConfigTestPaths(t)
 	cfg, err := loadOrGenerateConfig(paths.ConfigFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.CodexTurnRouting != CodexRoutingOff || cfg.CodexWSTurnRouting != CodexRoutingOff {
-		t.Fatalf("modes = %q/%q, want off/off", cfg.CodexTurnRouting, cfg.CodexWSTurnRouting)
+	if cfg.CodexTurnRouting != CodexRoutingEnforce || cfg.CodexWSTurnRouting != CodexRoutingEnforce {
+		t.Fatalf("modes = %q/%q, want enforce/enforce", cfg.CodexTurnRouting, cfg.CodexWSTurnRouting)
 	}
 	if cfg.CodexLeaseRetentionDays != 7 {
 		t.Fatalf("retention = %d, want 7", cfg.CodexLeaseRetentionDays)
@@ -268,8 +268,8 @@ func TestGeneratedConfigDefaultsCodexRoutingOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"codex_turn_routing": "off"`) || !strings.Contains(string(data), `"codex_ws_turn_routing": "off"`) {
-		t.Fatalf("generated config missing explicit safe modes: %s", data)
+	if !strings.Contains(string(data), `"codex_turn_routing": "enforce"`) || !strings.Contains(string(data), `"codex_ws_turn_routing": "enforce"`) {
+		t.Fatalf("generated config missing enforced modes: %s", data)
 	}
 	if strings.Contains(string(data), "codex_routing_default_account_key") {
 		t.Fatalf("generated config persisted an unconfigured routing default: %s", data)

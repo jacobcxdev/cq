@@ -116,7 +116,7 @@ func TestBuildCodexFrozenDispatchPlanPreservesSystemAccount(t *testing.T) {
 		{name: "same pool", ordinaryValue: 10, systemValue: 10, ordinaryRemaining: 1, want: []codex.AccountKey{"ordinary", "system"}},
 		{name: "maximum pool value", ordinaryValue: ^PoolValue(0), ordinaryRemaining: 1, want: []codex.AccountKey{"ordinary", "system"}},
 		{name: "system affinity", ordinaryRemaining: 1, systemAffinity: true, want: []codex.AccountKey{"ordinary", "system"}},
-		{name: "unknown ordinary capacity", ordinaryRemaining: -1, want: []codex.AccountKey{"ordinary", "system"}},
+		{name: "unknown ordinary capacity yields to positive system", ordinaryRemaining: -1, want: []codex.AccountKey{"system", "ordinary"}},
 		{name: "ordinary exhausted", ordinaryRemaining: 0, want: []codex.AccountKey{"system"}},
 		{name: "ordinary unroutable", ordinaryRemaining: 1, ordinaryUnroutable: true, want: []codex.AccountKey{"system"}},
 		{name: "hard continuation", ordinaryRemaining: 1, boundSystem: true, want: []codex.AccountKey{"system"}},
@@ -194,7 +194,7 @@ func TestBuildCodexFrozenDispatchPlanPrefersIncludedQuota(t *testing.T) {
 		{name: "all included quota depleted preserves system last", includedSystem: true, includedZero: true, want: []codex.AccountKey{"credit", "included"}},
 		{name: "hard credit continuation stays bound", boundCredit: true, want: []codex.AccountKey{"credit"}},
 		{name: "authenticated zero without earlier allowance stays fallback", includedValue: 10, zeroOnly: true, want: []codex.AccountKey{"included", "credit"}},
-		{name: "unknown included quota retains ordinary selection", includedValue: 10, unknownIncluded: true, want: []codex.AccountKey{"credit", "included"}},
+		{name: "unknown included quota follows positive capacity", includedValue: 10, unknownIncluded: true, want: []codex.AccountKey{"included", "credit"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			now := time.Unix(1_800_000_000, 0)

@@ -1563,9 +1563,9 @@ func TestNormalProxyTransportHTTPRejectedTurnCanRetry(t *testing.T) {
 			}
 			body := normalTransportGateHTTPBody(t, metadata)
 
-			firstStatus, _ := normalTransportGateHTTPCall(t, harness, body)
-			if firstStatus != test.authStatus {
-				t.Fatalf("first status = %d, want %d", firstStatus, test.authStatus)
+			firstStatus, firstBody := normalTransportGateHTTPCall(t, harness, body)
+			if firstStatus != http.StatusBadGateway || !bytes.Contains(firstBody, []byte(codexRoutingAuthenticationUnavailable)) {
+				t.Fatalf("first rejection = %d %q, want routed authentication failure", firstStatus, firstBody)
 			}
 			harness.backend.allowHTTPAuthRecovery()
 			secondStatus, secondBody := normalTransportGateHTTPCall(t, harness, body)
@@ -2038,9 +2038,9 @@ func TestNormalProxyTransportHTTPAdmittedAuthRetryKeepsBinding(t *testing.T) {
 
 			continuation := normalTransportGateHTTPContinuationBody(t, metadata, "normal-transport-http")
 			harness.backend.armHTTPAuthFailure(authStatus)
-			rejectedStatus, _ := normalTransportGateHTTPCall(t, harness, continuation)
-			if rejectedStatus != authStatus {
-				t.Fatalf("admitted auth rejection = %d, want %d", rejectedStatus, authStatus)
+			rejectedStatus, rejectedBody := normalTransportGateHTTPCall(t, harness, continuation)
+			if rejectedStatus != http.StatusBadGateway || !bytes.Contains(rejectedBody, []byte(codexRoutingAuthenticationUnavailable)) {
+				t.Fatalf("admitted auth rejection = %d %q, want routed authentication failure", rejectedStatus, rejectedBody)
 			}
 			harness.backend.allowHTTPAuthRecovery()
 			retryStatus, retryBody := normalTransportGateHTTPCall(t, harness, continuation)
@@ -2360,11 +2360,11 @@ func TestNormalProxyTransportWebSocketDirectAuthUsesManagedRefreshFallback(t *te
 			wantSlot:       3,
 		},
 		{
-			name:              "refresh failure surfaces exact final auth",
+			name:              "refresh failure surfaces routed authentication error",
 			scenario:          normalTransportGateWSDirectAuthRefreshAllFailure,
 			wantAccounts:      []string{"validation-upstream-a"},
 			wantCandidates:    []string{"validation-candidate-a-stale"},
-			wantProviderError: http.StatusUnauthorized,
+			wantProviderError: http.StatusBadGateway,
 			wantSlot:          1,
 		},
 	} {
@@ -2748,7 +2748,7 @@ func TestNormalProxyTransportWebSocketAllAuthFailuresRestartFreshCycle(t *testin
 			if err := connection.WriteMessage(websocket.TextMessage, frame); err != nil {
 				t.Fatal(err)
 			}
-			normalTransportGateReadWSFinalAuthFailure(t, connection, test.authStatus, test.admitted)
+			normalTransportGateReadWSFinalAuthFailure(t, connection, test.admitted)
 			_ = connection.Close()
 
 			snapshot, err := harness.continuity.LoadRouteSnapshot(
@@ -3015,14 +3015,14 @@ func TestNormalProxyTransportWebSocketCredentialRetriesUseExactDurableSlots(t *t
 			scenario:          normalTransportGateWSCredentialAllUnauthorized,
 			wantStatuses:      []int{http.StatusUnauthorized, http.StatusUnauthorized},
 			wantAttemptState:  CodexAttemptAccountUnavailable,
-			wantProviderError: http.StatusUnauthorized,
+			wantProviderError: http.StatusBadGateway,
 		},
 		{
 			name:              "both forbidden",
 			scenario:          normalTransportGateWSCredentialAllForbidden,
 			wantStatuses:      []int{http.StatusForbidden, http.StatusForbidden},
 			wantAttemptState:  CodexAttemptAccountUnavailable,
-			wantProviderError: http.StatusForbidden,
+			wantProviderError: http.StatusBadGateway,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -3412,19 +3412,13 @@ func normalTransportGateReadWSAdmissionThenProviderFailure(t *testing.T, connect
 	if err != nil || messageType != websocket.TextMessage || !bytes.Contains(payload, []byte(`"type":"response.created"`)) {
 		t.Fatalf("admitted response = type %d payload %q err %v", messageType, payload, err)
 	}
-	messageType, payload, err = connection.ReadMessage()
-	if err != nil || messageType != websocket.TextMessage {
-		t.Fatalf("admitted provider failure = type %d payload %q err %v", messageType, payload, err)
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		status = http.StatusBadGateway
 	}
-	errorType := "authentication_error"
-	if status == http.StatusTooManyRequests {
-		errorType = "usage_limit_reached"
-	}
-	want := []byte(fmt.Sprintf(`{"type":"error","status":%d,"error":{"type":%q}}`, status, errorType))
-	normalTransportGateRequireSemanticJSON(t, payload, want, "admitted provider failure")
+	normalTransportGateReadWSFinalProviderFailure(t, connection, status)
 }
 
-func normalTransportGateReadWSFinalAuthFailure(t *testing.T, connection *websocket.Conn, status int, admitted bool) {
+func normalTransportGateReadWSFinalAuthFailure(t *testing.T, connection *websocket.Conn, admitted bool) {
 	t.Helper()
 	if err := connection.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
@@ -3435,12 +3429,7 @@ func normalTransportGateReadWSFinalAuthFailure(t *testing.T, connection *websock
 			t.Fatalf("final auth admission = type %d payload %q err %v", messageType, payload, err)
 		}
 	}
-	messageType, payload, err := connection.ReadMessage()
-	want := []byte(fmt.Sprintf(`{"type":"error","status":%d,"error":{"type":"authentication_error"}}`, status))
-	if err != nil || messageType != websocket.TextMessage {
-		t.Fatalf("final auth failure = type %d payload %q err %v, want exact %q", messageType, payload, err, want)
-	}
-	normalTransportGateRequireSemanticJSON(t, payload, want, "final auth failure")
+	normalTransportGateReadWSFinalProviderFailure(t, connection, http.StatusBadGateway)
 }
 
 func normalTransportGateReadWSFinalProviderFailure(t *testing.T, connection *websocket.Conn, status int) {
@@ -3449,6 +3438,10 @@ func normalTransportGateReadWSFinalProviderFailure(t *testing.T, connection *web
 		t.Fatal(err)
 	}
 	messageType, payload, err := connection.ReadMessage()
+	if status == http.StatusBadGateway && err == nil && messageType == websocket.TextMessage {
+		normalTransportGateRequireSemanticJSON(t, payload, []byte(codexRoutedAuthErrorEvent), "routed auth failure")
+		return
+	}
 	errorType := "authentication_error"
 	if status == http.StatusTooManyRequests {
 		errorType = "usage_limit_reached"

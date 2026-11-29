@@ -383,8 +383,15 @@ func codexRoutePolicyCandidateLess(left, right CodexRoutePolicyCandidate, affini
 	if left.UsesCreditDeadline {
 		return quota.CreditSpendTieBefore(string(left.Choice.AccountKey), string(right.Choice.AccountKey), left.SystemAccount, right.SystemAccount)
 	}
+	leftView := codexRoutePolicyCapacity(left)
+	rightView := codexRoutePolicyCapacity(right)
+	leftCapacity := codexRoutePolicyCapacityRank(leftView.State)
+	rightCapacity := codexRoutePolicyCapacityRank(rightView.State)
+	if leftCapacity != rightCapacity {
+		return leftCapacity > rightCapacity
+	}
 	// Preserve the system account for clients and hosts outside CQ when quota
-	// expiry has equal priority. Hard continuation binding is handled first.
+	// expiry and capacity state have equal priority.
 	if left.SystemAccount != right.SystemAccount || left.Value != right.Value {
 		return codexRoutePolicyAccountValueLess(left, right)
 	}
@@ -392,13 +399,6 @@ func codexRoutePolicyCandidateLess(left, right CodexRoutePolicyCandidate, affini
 	rightAffinity := affinity != "" && right.Choice.AccountKey == affinity && (affinityModel == "" || codexRoutePolicySameModel(right.Choice.EffectiveModel, affinityModel))
 	if leftAffinity != rightAffinity {
 		return leftAffinity
-	}
-	leftView := codexRoutePolicyCapacity(left)
-	rightView := codexRoutePolicyCapacity(right)
-	leftCapacity := codexRoutePolicyCapacityRank(leftView.State)
-	rightCapacity := codexRoutePolicyCapacityRank(rightView.State)
-	if leftCapacity != rightCapacity {
-		return leftCapacity > rightCapacity
 	}
 	if leftView.State == CapacityPositive && leftView.RemainingPct != rightView.RemainingPct {
 		return leftView.RemainingPct > rightView.RemainingPct

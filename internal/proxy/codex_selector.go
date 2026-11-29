@@ -319,11 +319,11 @@ func betterRoute(candidate, current struct {
 	if candidate.usesCreditDeadline {
 		return quota.CreditSpendTieBefore(string(candidate.choice.AccountKey), string(current.choice.AccountKey), candidate.system, current.system)
 	}
-	if candidate.system != current.system {
-		return !candidate.system
-	}
 	if candidate.state != current.state {
 		return candidate.state > current.state
+	}
+	if candidate.system != current.system {
+		return !candidate.system
 	}
 	if candidate.state == CapacityPositive && candidate.remaining != current.remaining {
 		return candidate.remaining > current.remaining

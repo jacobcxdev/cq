@@ -241,10 +241,10 @@ func (c *Config) setDefaults() {
 		c.CodexUpstream = DefaultCodexUpstream
 	}
 	if c.CodexTurnRouting == "" {
-		c.CodexTurnRouting = CodexRoutingOff
+		c.CodexTurnRouting = CodexRoutingEnforce
 	}
 	if c.CodexWSTurnRouting == "" {
-		c.CodexWSTurnRouting = CodexRoutingOff
+		c.CodexWSTurnRouting = CodexRoutingEnforce
 	}
 	if c.CodexLeaseRetentionDays == 0 {
 		c.CodexLeaseRetentionDays = 7
@@ -498,8 +498,8 @@ func generateDefaultConfig(path string) (*Config, error) {
 		ClaudeUpstream:          DefaultUpstream,
 		CodexUpstream:           DefaultCodexUpstream,
 		LocalToken:              token,
-		CodexTurnRouting:        CodexRoutingOff,
-		CodexWSTurnRouting:      CodexRoutingOff,
+		CodexTurnRouting:        CodexRoutingEnforce,
+		CodexWSTurnRouting:      CodexRoutingEnforce,
 		CodexLeaseRetentionDays: 7,
 	}
 	if err := saveConfig(path, cfg); err != nil {

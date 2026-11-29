@@ -12,6 +12,35 @@ import (
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 )
 
+func TestEnforcedCodexIngressFailsClosedWithoutRoutingHandlers(t *testing.T) {
+	t.Parallel()
+	fallback := &codexLegacyNativeHTTPFallbackStub{status: http.StatusOK}
+	server := &Server{
+		Config:                &Config{CodexTurnRouting: CodexRoutingEnforce, CodexWSTurnRouting: CodexRoutingEnforce},
+		codexLegacyNativeHTTP: fallback,
+	}
+	for _, test := range []struct {
+		method string
+		path   string
+		serve  http.HandlerFunc
+	}{
+		{http.MethodPost, codexResponsesPath, server.handleNativeCodex},
+		{http.MethodPost, codexResponsesPath + "/compact", func(w http.ResponseWriter, r *http.Request) {
+			server.handleNativeCodexCompact(w, r, r.URL.Path)
+		}},
+		{http.MethodGet, legacyCodexResponsesPath, server.proxyCodexUpgrade},
+	} {
+		writer := httptest.NewRecorder()
+		test.serve(writer, httptest.NewRequest(test.method, test.path, nil))
+		if writer.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s %s returned %d, want %d", test.method, test.path, writer.Code, http.StatusServiceUnavailable)
+		}
+	}
+	if fallback.calls != 0 {
+		t.Fatalf("enforced route called legacy fallback %d times", fallback.calls)
+	}
+}
+
 func TestServerNativeCodexUsesInjectedLegacyFallbackWithoutRoutingHandler(t *testing.T) {
 	t.Parallel()
 

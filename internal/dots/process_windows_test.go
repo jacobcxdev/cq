@@ -75,6 +75,12 @@ func TestWindowsDesktopStagesBeforeMappedWatchdog(t *testing.T) {
 	if reused, err := StageExecutable(source, s.RuntimeRoot); err != nil || reused != staged {
 		t.Fatalf("reuse staged executable with watchdog running: %q, %v", reused, err)
 	}
+	if err := os.WriteFile(source, []byte("next version"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StageExecutable(source, s.RuntimeRoot); !errors.Is(err, errReplaceDotsHelper) {
+		t.Fatalf("mapped older image did not expose a retryable replacement failure: %v", err)
+	}
 }
 
 func TestWindowsProcessIdentityReadsCurrentOwnedImage(t *testing.T) {
