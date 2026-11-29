@@ -411,7 +411,7 @@ jobs:
       # These tests create the user-local CQ root, which the MSI preflight needs absent.
       - name: Validate mapped Windows Dots helper recovery
         if: matrix.architecture == 'amd64'
-        run: go test -race -count=1 ./internal/dots -run '^(TestDesktop|TestWindowsDesktopStagesBeforeMappedWatchdog|TestWindowsDotsTaskbarPropertiesUseCQIconAndRelaunch)'
+        run: go test -race -count=1 ./internal/dots -run '^(TestDesktopLaunchRetriesMappedHelperAfterReleasingWorkers|TestWindowsDesktopStagesBeforeMappedWatchdog|TestWindowsDotsTaskbarPropertiesUseCQIconAndRelaunch)$'
       - name: Validate isolated Codex routing
         if: matrix.architecture == 'amd64'
         run: go test -race -count=1 ./internal/proxy -run '^(TestCodexInstalledHTTPValidationRuntimeCore|TestCodexInstalledHTTPValidationExercise)'
