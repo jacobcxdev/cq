@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/executil"
 )
 
 var executorEnvironmentPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -171,6 +173,8 @@ func executorCommandFor(s *Settings, root string, port int, environment, capabil
 	if forward {
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
+	} else {
+		executil.SuppressConsoleWindow(cmd)
 	}
 	return cmd, nil
 }
