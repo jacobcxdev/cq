@@ -18,6 +18,7 @@ type desktopWatchdog interface{ Kill() error }
 // user's actual app, workers, LaunchServices and installation.
 type desktopDependencies struct {
 	stage   func(*Settings, string) (string, error)
+	stop    func(context.Context, Controller) error
 	spawn   func(*Settings, string, string, []string, []string) (desktopWatchdog, error)
 	start   func(context.Context, Controller) (map[string]any, error)
 	repair  func(context.Context, Controller) error
@@ -28,7 +29,7 @@ type desktopDependencies struct {
 }
 
 func desktopDefaults() desktopDependencies {
-	return desktopDependencies{
+	deps := desktopDependencies{
 		stage: func(s *Settings, source string) (string, error) {
 			if runtime.GOOS == "windows" {
 				// Windows cannot replace the helper once the watchdog runs it.
@@ -64,6 +65,13 @@ func desktopDefaults() desktopDependencies {
 		wait:    waitContext,
 		appPath: currentDesktopAppPath,
 	}
+	if runtime.GOOS == "windows" {
+		deps.stop = func(ctx context.Context, c Controller) error {
+			_, err := c.Execute(ctx, Request{Operation: "stop"})
+			return err
+		}
+	}
+	return deps
 }
 
 func ensureDesktopExecutable(s *Settings, source string) (string, error) {
@@ -128,13 +136,34 @@ func runDesktopLaunch(ctx context.Context, s *Settings, c Controller, deps deskt
 		defer cancel()
 		return deps.recover(recovery, s) == nil
 	}
+	reopenTray := func() bool {
+		if ctx.Err() == nil && openCurrent() == nil {
+			return true
+		}
+		return recoverNow()
+	}
+	quitTray := errors.New("Quit ChatGPT from the system tray, then reopen ChatGPT via CQ to start Dots")
 	executable, err := deps.stage(s, c.Executable)
 	if err != nil {
 		if repairNow() {
 			return activateRepaired()
 		}
-		recoverNow()
-		return failure("prepare the Dots helper executable")
+		if deps.stop != nil && errors.Is(err, errReplaceDotsHelper) {
+			// Old workers can still map the staged image after Desktop quits.
+			// The controller checks that Desktop stays closed before stopping them.
+			stopErr := deps.stop(ctx, c)
+			if errors.Is(stopErr, errNormalDesktopRunning) {
+				reopenTray()
+				return quitTray
+			}
+			if stopErr == nil {
+				executable, err = deps.stage(s, c.Executable)
+			}
+		}
+		if err != nil {
+			recoverNow()
+			return failure("prepare the Dots helper executable")
+		}
 	}
 	env := os.Environ()
 	if c.BaseURL != "" {
@@ -170,11 +199,8 @@ func runDesktopLaunch(ctx context.Context, s *Settings, c Controller, deps deskt
 		if runtime.GOOS == "windows" {
 			// Closing the window can leave the browser process in the tray.
 			// Its normal activation restores the existing session in place.
-			stopWatchdog = ctx.Err() == nil && openCurrent() == nil
-			if !stopWatchdog {
-				stopWatchdog = recoverNow()
-			}
-			return errors.New("Quit ChatGPT from the system tray, then reopen ChatGPT via CQ to start Dots")
+			stopWatchdog = reopenTray()
+			return quitTray
 		}
 		stopWatchdog = recoverNow()
 		return errors.New("Quit ChatGPT, then reopen ChatGPT via CQ. Active work has not been interrupted.")

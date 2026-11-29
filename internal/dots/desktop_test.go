@@ -106,6 +106,54 @@ func TestDesktopLaunchUsesRefreshedAppPathAfterStart(t *testing.T) {
 	}
 }
 
+func TestDesktopLaunchRetriesMappedHelperAfterReleasingWorkers(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		active bool
+	}{
+		{name: "cold launch"},
+		{name: "stock browser remains open", active: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, c, deps, watchdog := desktopFixture(t)
+			var calls []string
+			released := false
+			deps.stage = func(*Settings, string) (string, error) {
+				calls = append(calls, "stage")
+				if !released {
+					return "", errors.Join(errReplaceDotsHelper, os.ErrPermission)
+				}
+				return helperExecutable(s), nil
+			}
+			deps.stop = func(context.Context, Controller) error {
+				calls = append(calls, "stop")
+				if tc.active {
+					return errNormalDesktopRunning
+				}
+				released = true
+				return nil
+			}
+			deps.recover = func(context.Context, *Settings) error {
+				t.Error("mapped helper sent the shortcut to stock-app recovery")
+				return nil
+			}
+			deps.open = func(context.Context, string) error {
+				calls = append(calls, "open")
+				return nil
+			}
+			err := runDesktopLaunch(t.Context(), s, c, deps)
+			if tc.active {
+				if err == nil || !strings.Contains(err.Error(), "system tray") ||
+					strings.Join(calls, ",") != "stage,stop,open" || watchdog.kills != 0 {
+					t.Fatalf("active Desktop: lifecycle %v, result %v, watchdog stops %d", calls, err, watchdog.kills)
+				}
+			} else if err != nil || strings.Join(calls, ",") != "stage,stop,stage,open" || watchdog.kills != 1 {
+				t.Fatalf("cold launch: lifecycle %v, result %v, watchdog stops %d", calls, err, watchdog.kills)
+			}
+		})
+	}
+}
+
 func TestDesktopStartupCancellationUsesIndependentRecoveryAndKeepsFailedWatchdog(t *testing.T) {
 	for _, recoveryFails := range []bool{false, true} {
 		t.Run(map[bool]string{false: "recovered", true: "watchdog-survives"}[recoveryFails], func(t *testing.T) {

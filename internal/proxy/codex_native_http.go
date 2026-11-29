@@ -372,7 +372,7 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 					return true, routedModel
 				}
 			}
-			relayErr := relayCodexHTTPResponse(writer, result.Response, false)
+			_, relayErr := relayCodexHTTPResponse(writer, request, result.Response, false)
 			emitCodexTrace(request.Context(), CodexTraceEvent{Phase: "relay", Outcome: codexTraceRelayOutcome(relayErr), UpstreamStatus: result.Response.StatusCode, Reason: codexTraceErrorReason(relayErr)})
 			trace.relayedResponse(false, true, relayErr)
 			return true, model
@@ -382,7 +382,8 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 		if compact {
 			mode = codexHTTPResponseModeCompact
 		}
-		relayErr := relayCodexAcceptedHTTPResponse(request.Context(), writer, result.Response, mode, result.Lifecycle)
+		relayErr := relayCodexAcceptedHTTPResponse(request.Context(), writer, result.Response, mode, result.Lifecycle,
+			codexSameCallerCredential(request, result.Response.Request))
 		emitCodexTrace(request.Context(), CodexTraceEvent{Phase: "relay", Outcome: codexTraceRelayOutcome(relayErr), UpstreamStatus: result.Response.StatusCode, Reason: codexTraceErrorReason(relayErr)})
 		trace.relayedResponse(true, false, relayErr)
 		return true, model

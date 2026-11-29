@@ -20,8 +20,8 @@ Config lives at `proxy.json` in the platform CQ configuration directory describe
 | `headroom` | `false` | Enable request headroom compression. |
 | `headroom_mode` | omitted; effective `cache` | `cache` or `token`; setting this field also enables compression, even with `headroom:false`. |
 | `pinned_claude_account` | unset | Claude email/account UUID pin. Prefer `cq proxy pin claude`. |
-| `codex_turn_routing` | `off` | Codex HTTP routing mode: `off`, `observe`, or `enforce`. |
-| `codex_ws_turn_routing` | `off` | Codex WebSocket routing mode: `off`, `observe`, or `enforce`. |
+| `codex_turn_routing` | `enforce` | Installed Codex HTTP routing uses the account-bound router. |
+| `codex_ws_turn_routing` | `enforce` | Installed Codex WebSocket routing uses the account-bound router. |
 | `codex_routing_default_account_key` | unset | Default opaque Codex account key. |
 | `codex_routing_pinned_account_key` | unset | Pinned opaque Codex account key. |
 | `codex_routing_account_keys` | unset | Explicit eligible Codex account allowlist. |
@@ -40,8 +40,8 @@ CQ creates `proxy.json` with a generated `local_token`; preserve it. The followi
 
 ```json
 {
-  "codex_turn_routing": "observe",
-  "codex_ws_turn_routing": "off",
+  "codex_turn_routing": "enforce",
+  "codex_ws_turn_routing": "enforce",
   "codex_lease_retention_days": 7,
   "codex_window_priming": {
     "enabled": false,
@@ -58,7 +58,7 @@ Remove the synthetic override or replace its model ID with an available compatib
 | `port` | Use a free TCP port from 1–65535 on loopback; restart and reconnect clients after a port change. `proxy start --port` overrides foreground listening. |
 | `local_token` | Required, generated secret. Controls authenticated local operations and CQ compact-state readability. Do not rotate casually or put it in examples. |
 | Upstream URLs | Use the intended provider origin/path and normal TLS verification. A different upstream does not grant compatible authentication or model access. Restart required. |
-| `codex_turn_routing`, `codex_ws_turn_routing` | `off`, `observe`, `enforce`; restart required. Configured mode and effective readiness can differ. Enforced routing requires the installed-client readiness evidence described in [release operations](releases.md). |
+| `codex_turn_routing`, `codex_ws_turn_routing` | Installed proxy startup applies `enforce` to both transports, including on upgrade from a config saved with `off` or `observe`. |
 | Codex pin/default/allowlist | Opaque AccountKeys; allowlists must contain unique nonempty keys and include an explicitly configured default. A pin/default never removes hard continuity requirements. Restart required. Prefer CLI selectors. |
 | `pinned_claude_account` | Email/UUID selector; hot-reloaded. |
 | Retention | Integer 1–365 days; omitted/zero resolves to 7. It does not make incompatible continuations portable. Restart required. |

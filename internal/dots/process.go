@@ -246,6 +246,9 @@ func runtimeProcesses(ctx context.Context, s *Settings, ops processOperations) (
 	return rows, nil
 }
 
+var errNormalDesktopRunning = errors.New("Quit the normal desktop app before stopping Dots; CQ will not interrupt its tasks")
+var errReplaceDotsHelper = errors.New("could not replace the existing Windows Dots helper")
+
 // StopRuntime refuses to interrupt any ordinary app and never escalates beyond SIGTERM.
 func StopRuntime(ctx context.Context, s *Settings, preserveWatcher bool) error {
 	ops := defaultProcessOperations()
@@ -262,7 +265,7 @@ func stopRuntime(ctx context.Context, s *Settings, preserveWatcher bool, ops pro
 			return err
 		}
 		if running {
-			return errors.New("Quit the normal desktop app before stopping Dots; CQ will not interrupt its tasks")
+			return errNormalDesktopRunning
 		}
 		return nil
 	}
@@ -446,6 +449,9 @@ func StageExecutable(source, runtimeRoot string) (string, error) {
 		}
 	}
 	if err = directory.(fsutil.IdentityBoundRenamer).RenameChecked(temporary, name, identity); err != nil {
+		if runtime.GOOS == "windows" && existing != nil && !errors.Is(err, fsutil.ErrCommitIndeterminate) {
+			return "", fmt.Errorf("%w: %w", errReplaceDotsHelper, err)
+		}
 		return "", err
 	}
 	if err = directory.Sync(); err != nil {

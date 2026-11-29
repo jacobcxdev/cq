@@ -353,7 +353,7 @@ func closeCodexHTTPResponseBody(body io.Closer) (err error) {
 // relayCodexAcceptedHTTPResponse consumes response.Body. The body is closed
 // before terminal persistence and Drain so durable socket extinction never
 // precedes release of the live upstream response.
-func relayCodexAcceptedHTTPResponse(ctx context.Context, writer http.ResponseWriter, response *http.Response, mode codexHTTPResponseMode, lifecycle CodexHTTPRequestLifecycle) error {
+func relayCodexAcceptedHTTPResponse(ctx context.Context, writer http.ResponseWriter, response *http.Response, mode codexHTTPResponseMode, lifecycle CodexHTTPRequestLifecycle, usesCallerCredential bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -369,6 +369,9 @@ func relayCodexAcceptedHTTPResponse(ctx context.Context, writer http.ResponseWri
 		return observer.Finish(errors.Join(errors.New("Codex accepted response writer is nil"), closeErr))
 	}
 	for key, values := range response.Header {
+		if mode == codexHTTPResponseModeSSE && http.CanonicalHeaderKey(key) == "Content-Length" {
+			continue
+		}
 		for _, value := range values {
 			writer.Header().Add(key, value)
 		}
@@ -376,7 +379,7 @@ func relayCodexAcceptedHTTPResponse(ctx context.Context, writer http.ResponseWri
 	writer.WriteHeader(response.StatusCode)
 	var relayErr error
 	if mode == codexHTTPResponseModeSSE {
-		relayErr = relayCodexNormalisedHTTPBody(ctx, writer, response.Body, observer.Observe)
+		relayErr = relayCodexNormalisedHTTPBody(ctx, writer, response.Body, observer.Observe, usesCallerCredential)
 	} else {
 		relayErr = relayCodexObservedHTTPBody(ctx, writer, response.Body, false, observer.Observe)
 	}
@@ -403,9 +406,17 @@ func (reader codexHTTPNormalisedReader) Read(buffer []byte) (int, error) {
 	return read, err
 }
 
-func relayCodexNormalisedHTTPBody(ctx context.Context, writer http.ResponseWriter, body io.Reader, observe func([]byte) error) error {
+func relayCodexNormalisedHTTPBody(ctx context.Context, writer http.ResponseWriter, body io.Reader, observe func([]byte) error, usesCallerCredential bool) error {
 	source := codexHTTPNormalisedReader{ctx: ctx, body: body, observe: observe}
-	return copyNormalisedResponsesSSE(zaiFlushWriter{writer}, source, plaintextCollaborationResponse, true)
+	return copyNormalisedResponsesSSE(zaiFlushWriter{writer}, source, func(data []byte) ([]byte, error) {
+		if !usesCallerCredential {
+			wrapped, err := ParseCodexWrappedError(data)
+			if err == nil && wrapped.AuthFailure {
+				return []byte(codexRoutedAuthErrorEvent), nil
+			}
+		}
+		return plaintextCollaborationResponse(data)
+	}, true)
 }
 
 func relayCodexObservedHTTPBody(ctx context.Context, writer http.ResponseWriter, body io.Reader, flush bool, observe func([]byte) error) error {

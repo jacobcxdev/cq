@@ -159,7 +159,7 @@ func (handler *legacyCodexNativeHTTPHandler) Handle(w http.ResponseWriter, r *ht
 
 	fmt.Fprintf(os.Stderr, "cq: proxy POST %s → %d (codex native)\n", upstreamURL, resp.StatusCode)
 
-	if err := relayCodexHTTPResponse(w, resp, true); err != nil {
+	if _, err := relayCodexHTTPResponse(w, r, resp, true); err != nil {
 		fmt.Fprintf(os.Stderr, "cq: codex native response copy: %v\n", err)
 	}
 	return model

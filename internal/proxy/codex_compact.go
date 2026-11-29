@@ -113,6 +113,10 @@ func (s *Server) handleNativeCodexCompact(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	if httpMode, _ := s.codexRoutingHealth(); httpMode.Configured == CodexRoutingEnforce {
+		writeError(w, http.StatusServiceUnavailable, "api_error", "Codex native HTTP routing unavailable")
+		return
+	}
 
 	if !s.codexHTTPAvailable() {
 		writeError(w, http.StatusServiceUnavailable, "api_error", "no codex accounts configured")
@@ -213,7 +217,7 @@ func (s *Server) handleNativeCodexCompact(w http.ResponseWriter, r *http.Request
 
 	fmt.Fprintf(os.Stderr, "cq: proxy POST %s → %d (codex native compact)\n", upstreamURL, resp.StatusCode)
 
-	if err := relayCodexHTTPResponse(w, resp, true); err != nil {
+	if _, err := relayCodexHTTPResponse(w, r, resp, true); err != nil {
 		fmt.Fprintf(os.Stderr, "cq: codex compact response copy: %v\n", err)
 	}
 }

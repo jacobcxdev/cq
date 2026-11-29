@@ -806,8 +806,12 @@ func TestCodexTerminatingWSBrokerDoesNotReplayAdmittedAccountUnavailableOutcome(
 			if got := dialer.accounts; !reflect.DeepEqual(got, []codex.AccountKey{"account-a"}) {
 				t.Fatalf("dial accounts = %#v, admitted outcome must not replay", got)
 			}
-			if got := downstream.writtenPayloads(); !reflect.DeepEqual(got, [][]byte{created, test.frame}) {
-				t.Fatalf("downstream writes = %#v, want exact admitted outcome", got)
+			want := test.frame
+			if test.wantReason == "auth_rejected" {
+				want = []byte(codexRoutedAuthErrorEvent)
+			}
+			if got := downstream.writtenPayloads(); !reflect.DeepEqual(got, [][]byte{created, want}) {
+				t.Fatalf("downstream writes = %q, want admitted response and %s", got, want)
 			}
 			resolved, err := coordinator.store.LoadLane(
 				LeaseKey{Lane: LaneKey{Session: "runtime-session", Thread: "runtime-thread", Namespace: CodexResponsesNamespace}, Turn: "turn-a"},
@@ -2961,7 +2965,7 @@ func TestCodexTerminatingWSBrokerReconnectsKnownClosedIdleUpstreamBeforeDispatch
 	}
 }
 
-func TestCodexTerminatingWSBrokerPreservesHandledHandshakeFailureWithoutLoggingBody(t *testing.T) {
+func TestCodexTerminatingWSBrokerProtectsCallerFromRoutedHandshakeRejection(t *testing.T) {
 	tracePath := filepath.Join(t.TempDir(), "routes.jsonl")
 	diagnostics, traceErr := OpenDiagnosticsWriter(tracePath)
 	if traceErr != nil {
@@ -2992,7 +2996,7 @@ func TestCodexTerminatingWSBrokerPreservesHandledHandshakeFailureWithoutLoggingB
 		}
 	})
 	writes := downstream.writtenPayloads()
-	const wantFrame = `{"error":{"type":"authentication_error","message":"re-authenticate before retry","code":"token_expired"},"status":401,"type":"error"}`
+	const wantFrame = codexRoutedAuthErrorEvent
 	if len(writes) != 1 || string(writes[0]) != wantFrame {
 		t.Fatalf("translated writes = %q, want %q", writes, wantFrame)
 	}

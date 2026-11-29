@@ -348,8 +348,9 @@ try {
     $proxyConfig = Join-Path $roamingCQ "proxy.json"
     $proxyState = Join-Path $localCQ "state\proxy-resilience"
     $codexAuth = Join-Path $codexRoot "auth.json"
-    New-Item -ItemType Directory -Path $proxyState -Force | Out-Null
+    New-Item -ItemType Directory -Path $proxyState, $codexRoot -Force | Out-Null
     Set-PrivateTree -Root $localCQ
+    Set-PrivateTree -Root $codexRoot
     & $probeExecutable fixtures --config $proxyConfig --auth $codexAuth --state-root $proxyState --upstream $upstream --port $Port
     if ($LASTEXITCODE -ne 0) {
         throw "failed to write synthetic acceptance fixtures"
@@ -382,6 +383,8 @@ try {
     }
     & $probeExecutable probe --address "http://127.0.0.1:$Port" --token "cq-native-local"
     if ($LASTEXITCODE -ne 0) {
+        Select-String -LiteralPath $foregroundStderr -Pattern '^cq: Codex route trace transport=http event=(plan_failed|session_failed) ' |
+            Select-Object -Last 10 | ForEach-Object { Write-Host "foreground CQ: $($_.Line)" }
         throw "foreground CQ proxy transport probe failed"
     }
     Stop-Process -Id $foregroundProxy.Id -Force

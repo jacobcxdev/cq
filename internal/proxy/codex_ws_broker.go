@@ -365,16 +365,17 @@ func emitAcceptedCodexWSFrameObservation(ctx context.Context, diagnostics *route
 }
 
 type codexWSActiveUpstream struct {
-	conn       websocketRelayConn
-	account    codex.AccountKey
-	attempt    CandidateAttempt
-	generation uint64
-	readCancel context.CancelFunc
-	readFrames <-chan codexWSUpstreamRead
-	readDone   <-chan struct{}
-	idleCancel context.CancelFunc
-	idleDone   <-chan error
-	prewarm    CodexPrewarmReservation
+	conn                 websocketRelayConn
+	account              codex.AccountKey
+	attempt              CandidateAttempt
+	generation           uint64
+	usesCallerCredential bool
+	readCancel           context.CancelFunc
+	readFrames           <-chan codexWSUpstreamRead
+	readDone             <-chan struct{}
+	idleCancel           context.CancelFunc
+	idleDone             <-chan error
+	prewarm              CodexPrewarmReservation
 }
 
 func codexWSActiveUpstreamMatchesFirstAttempt(active *codexWSActiveUpstream, account CodexFrozenDispatchAccount) bool {
@@ -1342,7 +1343,7 @@ func (broker *codexTerminatingWSBroker) servePrewarm(ctx context.Context, downst
 				continue
 			}
 			broker.cancelActivePrewarm(active)
-			frame, status := canonicalCodexWSHandshakeError(dial.response, dial.wrapped, dial.body)
+			frame, status := broker.downstreamHandshakeError(dial)
 			markCodexWSDialTerminal(ctx, dial, codexTraceAccountHint(account.Choice().AccountKey), status)
 			if err := writeCodexWSMessage(ctx, downstream, websocket.TextMessage, frame); err != nil {
 				return fmt.Errorf("Codex downstream WebSocket write failed")
@@ -1411,6 +1412,7 @@ func (broker *codexTerminatingWSBroker) connectPrewarm(ctx context.Context, acco
 			active.account = choice.AccountKey
 			active.attempt = actual
 			active.generation = generation
+			active.usesCallerCredential = broker.usesCallerCredential(response)
 			return codexWSDialResult{response: response}
 		}
 		wrapped, providerBody, parseErr := codexWSDialError(response, body)
@@ -1496,6 +1498,9 @@ func (broker *codexTerminatingWSBroker) readPrewarmResponse(ctx, activeCtx conte
 		}
 		if observation.TurnState != "" {
 			turnState = observation.TurnState
+		}
+		if observation.Kind == CodexSSEError && observation.Error.AuthFailure && !active.usesCallerCredential {
+			frame = []byte(codexRoutedAuthErrorEvent)
 		}
 		if err := writeCodexWSMessage(ctx, downstream, messageType, frame); err != nil {
 			return false, fmt.Errorf("Codex downstream WebSocket write failed")
@@ -1583,7 +1588,10 @@ func (broker *codexTerminatingWSBroker) connect(ctx context.Context, handle *Cod
 			emitCodexWSHandshakePayload(ctx, response, body, choice, actual, dialErr)
 		}
 		if dialErr == nil && conn != nil {
-			*active = codexWSActiveUpstream{conn: conn, account: choice.AccountKey, attempt: actual, generation: generation}
+			*active = codexWSActiveUpstream{
+				conn: conn, account: choice.AccountKey, attempt: actual, generation: generation,
+				usesCallerCredential: broker.usesCallerCredential(response),
+			}
 			return codexWSDialResult{lifecycle: lifecycle, response: response}
 		}
 		wrapped, providerBody, parseErr := codexWSDialError(response, body)
@@ -1736,6 +1744,9 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 				// The previous response is scoped to this upstream socket.
 				// Leave it open while we prepare a new authorised attempt.
 				return false, errCodexWSScheduledQuotaRetry
+			}
+			if result.AuthFailure && !active.usesCallerCredential {
+				frame = []byte(codexRoutedAuthErrorEvent)
 			}
 			closeCodexWSActiveUpstream(active)
 			if lifecycle.attemptAdmitted {
@@ -1944,7 +1955,7 @@ func (broker *codexTerminatingWSBroker) finishHandshakeFailure(ctx context.Conte
 			return false, err
 		}
 	}
-	frame, status := canonicalCodexWSHandshakeError(dial.response, dial.wrapped, dial.body)
+	frame, status := broker.downstreamHandshakeError(dial)
 	markCodexWSDialTerminal(ctx, dial, codexTraceAccountHint(accounts[*accountIndex].Choice().AccountKey), status)
 	if err := writeCodexWSMessage(ctx, downstream, websocket.TextMessage, frame); err != nil {
 		return false, fmt.Errorf("Codex downstream WebSocket write failed")
@@ -2150,6 +2161,17 @@ func reportCodexWSHandshakeFailure(ctx context.Context, response *http.Response,
 		wrapped.AuthFailure,
 		wrapped.HardUsageLimit,
 	)
+}
+
+func (broker *codexTerminatingWSBroker) usesCallerCredential(response *http.Response) bool {
+	return response != nil && codexSameCallerCredential(&http.Request{Header: broker.config.Headers}, response.Request)
+}
+
+func (broker *codexTerminatingWSBroker) downstreamHandshakeError(dial codexWSDialResult) ([]byte, int) {
+	if dial.wrapped.AuthFailure && !broker.usesCallerCredential(dial.response) {
+		return []byte(codexRoutedAuthErrorEvent), http.StatusBadGateway
+	}
+	return canonicalCodexWSHandshakeError(dial.response, dial.wrapped, dial.body)
 }
 
 func canonicalCodexWSHandshakeError(response *http.Response, wrapped CodexWrappedError, providerBody []byte) ([]byte, int) {

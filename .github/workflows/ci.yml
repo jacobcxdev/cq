@@ -369,7 +369,7 @@ jobs:
           go test -race -count=1 ./internal/provider/codex ./internal/provider/grok ./internal/provider/zai/zcode -run '^TestWindows'
       - name: Validate isolated proxy configuration
         if: matrix.architecture == 'amd64'
-        run: go test -race -count=1 ./internal/proxy -run '^(TestConfig|TestSaveConfig|TestLoadExistingConfig|TestRescueBootstrap|TestGeneratedConfig|TestCodexEgressRescue|TestWireGuardConfigurationPersists)'
+        run: go test -race -count=1 ./internal/proxy -run '^(TestConfig|TestSaveConfig|TestLoadExistingConfig|TestRescueBootstrap|TestGeneratedConfig|TestCodexEgressRescue|TestWireGuardConfigurationPersists|TestStandaloneCallerIngress)'
       - name: Validate per-user MSI install, upgrade, and uninstall
         shell: pwsh
         env:
@@ -409,6 +409,9 @@ jobs:
           .\.github\scripts\build-windows-legacy-patch.ps1 -PreviousMSI $legacyMSI -Executable $quietExecutable -Architecture $architecture -Output $legacyPatch -Wix $wix
           .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $legacyMSI -CurrentMSI $currentMSI -PreviousVersion 0.53.5 -CurrentVersion $version -LegacyPatch $legacyPatch -VerifyLegacyRollback
       # These tests create the user-local CQ root, which the MSI preflight needs absent.
+      - name: Validate mapped Windows Dots helper recovery
+        if: matrix.architecture == 'amd64'
+        run: go test -race -count=1 ./internal/dots -run '^(TestDesktopLaunchRetriesMappedHelperAfterReleasingWorkers|TestWindowsDesktopStagesBeforeMappedWatchdog|TestWindowsDotsTaskbarPropertiesUseCQIconAndRelaunch)$'
       - name: Validate isolated Codex routing
         if: matrix.architecture == 'amd64'
         run: go test -race -count=1 ./internal/proxy -run '^(TestCodexInstalledHTTPValidationRuntimeCore|TestCodexInstalledHTTPValidationExercise)'

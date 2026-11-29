@@ -70,7 +70,7 @@ func TestCodexRoutePolicyValuePreservesHigherValueCapacity(t *testing.T) {
 	assertRoutePolicyAccounts(t, plan, "account-lower-value", "account-higher-value")
 }
 
-func TestCodexRoutePolicyValueAppliesAfterEligibilityBeforeAffinity(t *testing.T) {
+func TestCodexRoutePolicyPrefersPositiveCapacityOverUnknownAffinity(t *testing.T) {
 	t.Parallel()
 
 	unknown := routePolicyCandidate("account-unknown", CapacityUnknown, -1)
@@ -80,27 +80,26 @@ func TestCodexRoutePolicyValueAppliesAfterEligibilityBeforeAffinity(t *testing.T
 	valuable := routePolicyCandidate("account-valuable", CapacityPositive, 90)
 	valuable.Value = 10
 	plan, err := BuildCodexRoutePlan(context.Background(), []CodexRoutePolicyCandidate{valuable, depleted, unknown}, CodexRoutePolicyHints{
-		AffinityAccountKey: "account-valuable",
+		AffinityAccountKey: "account-unknown",
 		DefaultAccountKey:  "account-valuable",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertRoutePolicyAccounts(t, plan, "account-unknown", "account-valuable")
+	assertRoutePolicyAccounts(t, plan, "account-valuable", "account-unknown")
 }
 
-func TestCodexRoutePolicyLowerValueUnknownCapacityStaysFirst(t *testing.T) {
+func TestCodexRoutePolicyPrefersPositiveSystemCapacityOverUnknown(t *testing.T) {
 	t.Parallel()
 
 	unknown := routePolicyCandidate("account-unknown", CapacityUnknown, -1)
-	unknown.Value = 0
-	valuable := routePolicyCandidate("account-valuable", CapacityPositive, 90)
-	valuable.Value = 10
-	plan, err := BuildCodexRoutePlan(context.Background(), []CodexRoutePolicyCandidate{valuable, unknown}, CodexRoutePolicyHints{DefaultAccountKey: "account-valuable"})
+	system := routePolicyCandidate("account-system", CapacityPositive, 90)
+	system.SystemAccount = true
+	plan, err := BuildCodexRoutePlan(context.Background(), []CodexRoutePolicyCandidate{system, unknown}, CodexRoutePolicyHints{DefaultAccountKey: "account-system"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertRoutePolicyAccounts(t, plan, "account-unknown", "account-valuable")
+	assertRoutePolicyAccounts(t, plan, "account-system", "account-unknown")
 }
 
 func TestCodexRoutePolicyWarmAffinityOnlyBreaksForHardQuotaOrModelChange(t *testing.T) {

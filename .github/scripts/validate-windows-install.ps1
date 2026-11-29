@@ -409,6 +409,7 @@ try {
     Wait-File -Path $addressFile
     $upstream = (Get-Content -LiteralPath $addressFile -Raw).Trim()
     Set-PrivateTree -Root $localCQ
+    Set-PrivateTree -Root $codexRoot
     & $probeExecutable fixtures --config $proxyConfig --auth $codexAuth --state-root $proxyState --upstream $upstream --port $Port
     if ($LASTEXITCODE -ne 0) {
         throw "failed to write synthetic acceptance fixtures"

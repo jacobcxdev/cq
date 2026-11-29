@@ -3570,7 +3570,7 @@ func TestServerLegacyNativeCodexPersistsOneSafeRequestShapeInEveryMode(t *testin
 	}
 }
 
-func TestServer_NativeCodex_ExhaustedResponsePassthrough(t *testing.T) {
+func TestServer_NativeCodex_ExhaustedResponseRelay(t *testing.T) {
 	hard429Prefix := `{"type":"error","status":429,"error":{"type":"usage_limit_reached"}}`
 	oversized429 := hard429Prefix + strings.Repeat(" ", codexAttemptResponseLimit+1) + "\nopaque-429-suffix"
 	tests := []struct {
@@ -3614,17 +3614,24 @@ func TestServer_NativeCodex_ExhaustedResponsePassthrough(t *testing.T) {
 
 			srv.handleNativeCodex(recorder, request)
 
-			if recorder.Code != test.status {
-				t.Fatalf("status = %d, want %d; body = %q", recorder.Code, test.status, recorder.Body.String())
-			}
-			if values := recorder.Header().Values("X-Cq-Upstream"); !slices.Equal(values, test.headerVals) {
-				t.Fatalf("X-Cq-Upstream = %v, want %v", values, test.headerVals)
-			}
-			if got := recorder.Header().Get("Content-Type"); got != "application/x-cq-sentinel" {
-				t.Fatalf("Content-Type = %q, want application/x-cq-sentinel", got)
-			}
-			if got := recorder.Body.String(); got != test.body {
-				t.Fatalf("body length = %d, want %d; suffix present = %v", len(got), len(test.body), strings.HasSuffix(got, "opaque-429-suffix"))
+			if test.status == http.StatusUnauthorized {
+				if recorder.Code != http.StatusBadGateway || !strings.Contains(recorder.Body.String(), codexRoutingAuthenticationUnavailable) ||
+					strings.Contains(recorder.Body.String(), "upstream-401-sentinel") || recorder.Header().Get("X-Cq-Upstream") != "" {
+					t.Fatalf("routed rejection = %d %q, headers %v", recorder.Code, recorder.Body, recorder.Header())
+				}
+			} else {
+				if recorder.Code != test.status {
+					t.Fatalf("status = %d, want %d; body = %q", recorder.Code, test.status, recorder.Body.String())
+				}
+				if values := recorder.Header().Values("X-Cq-Upstream"); !slices.Equal(values, test.headerVals) {
+					t.Fatalf("X-Cq-Upstream = %v, want %v", values, test.headerVals)
+				}
+				if got := recorder.Header().Get("Content-Type"); got != "application/x-cq-sentinel" {
+					t.Fatalf("Content-Type = %q, want application/x-cq-sentinel", got)
+				}
+				if got := recorder.Body.String(); got != test.body {
+					t.Fatalf("body length = %d, want %d; suffix present = %v", len(got), len(test.body), strings.HasSuffix(got, "opaque-429-suffix"))
+				}
 			}
 			if body.closeCalls != 1 {
 				t.Fatalf("body close calls = %d, want 1", body.closeCalls)

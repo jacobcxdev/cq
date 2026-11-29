@@ -869,6 +869,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 	if intent != nil {
 		return runInstalledHTTPValidationStartupFn(context.Background(), cfg, version, intent)
 	}
+	useAuthoritativeCodexRouting(cfg)
 	if workerRole == nil && opts.LinuxValidationCandidateFD == 0 {
 		handled, err := runProxyOwnedRuntimeFn(context.Background(), cfg.Port, serveRuntimeSupervisor)
 		if handled {
@@ -1016,7 +1017,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 	}
 	proxyCtx, proxyCancel := context.WithCancel(context.Background())
 	defer proxyCancel()
-	startProxyConfigReload(proxyCtx, selector, codexRouting)
+	startProxyConfigReload(proxyCtx, selector)
 
 	accountsMgr := &claudeprov.Accounts{HTTP: refreshClient}
 	switcher := proxy.AccountSwitcher(func(ctx context.Context, email string) error {
@@ -1048,14 +1049,15 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 	if err != nil {
 		return fmt.Errorf("Codex routing inventory: %w", err)
 	}
-	if codexRouting.HTTP.Effective == proxy.CodexRoutingEnforce && codexDispatchableAccountCount(codexInventory) == 0 {
-		return errors.New("Codex HTTP enforcement has no allowed dispatchable account")
-	}
 	codexCallerInventory, err := codexContinuityInventory.List(context.Background())
 	if err != nil {
 		return fmt.Errorf("Codex caller inventory: %w", err)
 	}
-	runtimeCallerCredentials, err := normalCallerCredentialsFromInventory(context.Background(), cfg, accounts, codexCallerInventory, codexContinuityInventory, credentialControl)
+	buildCallerCredentials := normalCallerCredentialsFromInventory
+	if standaloneListener != nil {
+		buildCallerCredentials = standaloneSystemCallerCredentials
+	}
+	runtimeCallerCredentials, err := buildCallerCredentials(context.Background(), cfg, accounts, codexCallerInventory, codexContinuityInventory, credentialControl)
 	if err != nil {
 		return fmt.Errorf("normal caller index: %w", err)
 	}
@@ -1566,22 +1568,22 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		return fmt.Errorf("legacy credential endpoint finalise verifier: %w", err)
 	}
 
+	credentialSource := proxy.NormalCallerCredentialSource(func(ctx context.Context) ([]proxy.NormalCallerCredentialV1, error) {
+		current, listErr := codexContinuityInventory.List(ctx)
+		if listErr != nil {
+			return nil, listErr
+		}
+		return buildCallerCredentials(ctx, cfg, accounts, current, codexContinuityInventory, credentialControl)
+	})
 	if workerRole != nil {
 		handler, handlerErr := srv.RuntimeHandler()
 		if handlerErr != nil {
 			return handlerErr
 		}
-		credentialSource := proxy.NormalCallerCredentialSource(func(ctx context.Context) ([]proxy.NormalCallerCredentialV1, error) {
-			current, listErr := codexContinuityInventory.List(ctx)
-			if listErr != nil {
-				return nil, listErr
-			}
-			return normalCallerCredentialsFromInventory(ctx, cfg, accounts, current, codexContinuityInventory, credentialControl)
-		})
 		err = proxy.RunRuntimeWorkerRoleWithHandlerAndCallerCredentialSource(proxyCtx, *workerRole, workerFiles, handler, credentialSource)
 		workerFiles = proxy.RuntimeRoleFiles{}
 	} else if standaloneListener != nil {
-		err = srv.ServeAdoptedListener(proxyCtx, standaloneListener)
+		err = srv.ServeAdoptedListenerWithCallerAuthority(proxyCtx, standaloneListener, roots.State, credentialSource)
 	} else {
 		err = srv.ListenAndServe(proxyCtx)
 	}
@@ -1710,7 +1712,14 @@ func clearPersistedClaudePin(pin string) {
 	fmt.Fprintf(os.Stderr, "cq: cleared expired claude pin: %s\n", pin)
 }
 
-func startProxyConfigReload(ctx context.Context, selector *proxy.PinnedClaudeSelector, routing *proxy.CodexRoutingRuntime) {
+// Older configuration files can contain off or observe. Installed traffic
+// always uses the account-bound router on both transports.
+func useAuthoritativeCodexRouting(cfg *proxy.Config) {
+	cfg.CodexTurnRouting = proxy.CodexRoutingEnforce
+	cfg.CodexWSTurnRouting = proxy.CodexRoutingEnforce
+}
+
+func startProxyConfigReload(ctx context.Context, selector *proxy.PinnedClaudeSelector) {
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
@@ -1719,13 +1728,13 @@ func startProxyConfigReload(ctx context.Context, selector *proxy.PinnedClaudeSel
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				reloadProxyConfig(selector, routing)
+				reloadProxyConfig(selector)
 			}
 		}
 	}()
 }
 
-func reloadProxyConfig(selector *proxy.PinnedClaudeSelector, routing *proxy.CodexRoutingRuntime) {
+func reloadProxyConfig(selector *proxy.PinnedClaudeSelector) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "cq: proxy config reload panic: %v\n", r)
@@ -1738,9 +1747,6 @@ func reloadProxyConfig(selector *proxy.PinnedClaudeSelector, routing *proxy.Code
 		return
 	}
 	selector.SetPin(cfg.PinnedClaudeAccount)
-	if routing.ConfiguredModesDiffer(cfg) {
-		fmt.Fprintln(os.Stderr, "cq: proxy config reload: Codex routing mode change requires restart")
-	}
 }
 
 func runProxyStatus(opts proxyCommandOptions) error {
@@ -1809,10 +1815,10 @@ func setProxyStatusConfigDefaults(cfg *proxy.Config) {
 		cfg.CodexUpstream = proxy.DefaultCodexUpstream
 	}
 	if cfg.CodexTurnRouting == "" {
-		cfg.CodexTurnRouting = proxy.CodexRoutingOff
+		cfg.CodexTurnRouting = proxy.CodexRoutingEnforce
 	}
 	if cfg.CodexWSTurnRouting == "" {
-		cfg.CodexWSTurnRouting = proxy.CodexRoutingOff
+		cfg.CodexWSTurnRouting = proxy.CodexRoutingEnforce
 	}
 	if cfg.CodexLeaseRetentionDays == 0 {
 		cfg.CodexLeaseRetentionDays = 7

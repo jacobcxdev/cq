@@ -61,7 +61,7 @@ func TestRelayCodexAcceptedHTTPResponseRelaysSSETerminalOutcomes(t *testing.T) {
 			}
 			writer := newCodexHTTPObserverWriter()
 
-			if err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, codexHTTPResponseModeSSE, lifecycle); err != nil {
+			if err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, codexHTTPResponseModeSSE, lifecycle, true); err != nil {
 				t.Fatal(err)
 			}
 			if got := writer.body.String(); got != test.body {
@@ -94,6 +94,34 @@ func TestRelayCodexAcceptedHTTPResponseRelaysSSETerminalOutcomes(t *testing.T) {
 	}
 }
 
+func TestRelayCodexAcceptedHTTPResponseProtectsCallerFromRoutedSSERejection(t *testing.T) {
+	t.Parallel()
+	const upstream = `{"type":"error","status":401,"error":{"type":"authentication_error","code":"token_revoked"}}`
+	const created = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"response-a\"}}\n\n"
+	for _, test := range []struct {
+		name                 string
+		usesCallerCredential bool
+		want                 string
+	}{
+		{name: "routed account", want: codexRoutedAuthErrorEvent},
+		{name: "caller account", usesCallerCredential: true, want: upstream},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := &codexHTTPObserverLifecycleCalls{}
+			response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
+				Body: newCodexHTTPObserverBody([]string{created, "data: " + upstream + "\n\n"}, nil, calls)}
+			writer := newCodexHTTPObserverWriter()
+			lifecycle := &codexHTTPObserverLifecycle{calls: calls, generation: 1}
+			if err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, codexHTTPResponseModeSSE, lifecycle, test.usesCallerCredential); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := writer.body.String(), created+"data: "+test.want+"\n\n"; got != want {
+				t.Fatalf("body = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestRelayCodexAcceptedHTTPResponseMarksCollaborationCallsPlaintext(t *testing.T) {
 	t.Parallel()
 	bodyBytes := "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"namespace\":\"collaboration\",\"name\":\"spawn_agent\",\"arguments\":\"{\\\"message\\\":\\\"reply\\\"}\"}}\n\n" +
@@ -103,7 +131,7 @@ func TestRelayCodexAcceptedHTTPResponseMarksCollaborationCallsPlaintext(t *testi
 	response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}
 	writer := newCodexHTTPObserverWriter()
 
-	if err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, codexHTTPResponseModeSSE, &codexHTTPObserverLifecycle{calls: calls, generation: 1}); err != nil {
+	if err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, codexHTTPResponseModeSSE, &codexHTTPObserverLifecycle{calls: calls, generation: 1}, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Count(writer.body.String(), `"encrypted_function_args":[]`); got != 2 {
@@ -125,7 +153,7 @@ func TestRelayCodexAcceptedHTTPResponsePersistsStreamedTurnStateBeforeRelay(t *t
 	response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}
 	writer := newCodexHTTPObserverWriter()
 
-	if err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, codexHTTPResponseModeSSE, &codexHTTPObserverLifecycle{calls: calls, generation: 1}); err != nil {
+	if err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, codexHTTPResponseModeSSE, &codexHTTPObserverLifecycle{calls: calls, generation: 1}, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := writer.body.String(); got != bodyBytes {
@@ -152,7 +180,7 @@ func TestRelayCodexAcceptedHTTPResponseStagesFirstTurnStatePerChunk(t *testing.T
 	response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}
 	writer := newCodexHTTPObserverWriter()
 
-	if err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, codexHTTPResponseModeSSE, &codexHTTPObserverLifecycle{calls: calls, generation: 1}); err != nil {
+	if err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, codexHTTPResponseModeSSE, &codexHTTPObserverLifecycle{calls: calls, generation: 1}, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := writer.body.String(); got != bodyBytes {
@@ -177,7 +205,7 @@ func TestRelayCodexAcceptedHTTPResponseWithholdsUnpersistedTurnState(t *testing.
 	response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}
 	writer := newCodexHTTPObserverWriter()
 
-	err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, codexHTTPResponseModeSSE, &codexHTTPObserverLifecycle{calls: calls, generation: 1})
+	err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, codexHTTPResponseModeSSE, &codexHTTPObserverLifecycle{calls: calls, generation: 1}, true)
 	if !errors.Is(err, admissionErr) {
 		t.Fatalf("relay error = %v, want admission failure", err)
 	}
@@ -205,7 +233,7 @@ func TestRelayCodexAcceptedHTTPResponseRelaysCompactCompletion(t *testing.T) {
 	response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}
 	writer := newCodexHTTPObserverWriter()
 
-	if err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, codexHTTPResponseModeCompact, lifecycle); err != nil {
+	if err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, codexHTTPResponseModeCompact, lifecycle, true); err != nil {
 		t.Fatal(err)
 	}
 	if got := writer.body.String(); got != raw {
@@ -269,7 +297,7 @@ func TestRelayCodexAcceptedHTTPResponseMarksAmbiguousOutcomesIndeterminate(t *te
 			response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}
 			writer := newCodexHTTPObserverWriter()
 
-			err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, test.mode, lifecycle)
+			err := relayCodexAcceptedHTTPResponse(context.Background(), writer, response, test.mode, lifecycle, true)
 			if err == nil {
 				t.Fatal("relay error = nil, want ambiguous outcome")
 			}
@@ -322,7 +350,7 @@ func TestRelayCodexAcceptedHTTPResponseTransportUncertaintyDominatesTerminalByte
 			writer := newCodexHTTPObserverWriter()
 			writer.writeErr = test.writeErr
 
-			err := relayCodexAcceptedHTTPResponse(ctx, writer, response, codexHTTPResponseModeSSE, lifecycle)
+			err := relayCodexAcceptedHTTPResponse(ctx, writer, response, codexHTTPResponseModeSSE, lifecycle, true)
 			if !errors.Is(err, test.wantErr) {
 				t.Fatalf("relay error = %v, want %v", err, test.wantErr)
 			}
@@ -347,7 +375,7 @@ func TestRelayCodexAcceptedHTTPResponseRecoversBodyClosePanicAndDrains(t *testin
 	body.closePanic = true
 	response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}
 
-	err := relayCodexAcceptedHTTPResponse(context.Background(), newCodexHTTPObserverWriter(), response, codexHTTPResponseModeSSE, &codexHTTPObserverLifecycle{calls: calls, generation: 1})
+	err := relayCodexAcceptedHTTPResponse(context.Background(), newCodexHTTPObserverWriter(), response, codexHTTPResponseModeSSE, &codexHTTPObserverLifecycle{calls: calls, generation: 1}, true)
 	if err == nil {
 		t.Fatal("relay error = nil, want private-safe close uncertainty")
 	}
@@ -370,7 +398,7 @@ func TestRelayCodexAcceptedHTTPResponseRecoversBodyReadPanicAndDrains(t *testing
 	body.readPanic = true
 	response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}
 
-	err := relayCodexAcceptedHTTPResponse(context.Background(), newCodexHTTPObserverWriter(), response, codexHTTPResponseModeSSE, &codexHTTPObserverLifecycle{calls: calls, generation: 1})
+	err := relayCodexAcceptedHTTPResponse(context.Background(), newCodexHTTPObserverWriter(), response, codexHTTPResponseModeSSE, &codexHTTPObserverLifecycle{calls: calls, generation: 1}, true)
 	if err == nil {
 		t.Fatal("relay error = nil, want private-safe read uncertainty")
 	}
@@ -439,7 +467,7 @@ func TestCodexHTTPResponseObserverDoesNotRetryStaleTerminalCallbacks(t *testing.
 	body := newCodexHTTPObserverBody([]string{"data: {\"type\":\"response.completed\",\"response\":{}}\n\n"}, nil, calls)
 	response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}
 
-	err := relayCodexAcceptedHTTPResponse(context.Background(), newCodexHTTPObserverWriter(), response, codexHTTPResponseModeSSE, lifecycle)
+	err := relayCodexAcceptedHTTPResponse(context.Background(), newCodexHTTPObserverWriter(), response, codexHTTPResponseModeSSE, lifecycle, true)
 	if !errors.Is(err, terminalErr) || !errors.Is(err, drainErr) {
 		t.Fatalf("relay error = %v, want terminal and drain errors", err)
 	}
@@ -486,7 +514,7 @@ func TestCodexHTTPResponseObserverRejectsOversizedCompactAnchorBeforeCompletion(
 	body := newCodexHTTPObserverBody([]string{bodyBytes}, nil, calls)
 	response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}
 
-	err := relayCodexAcceptedHTTPResponse(context.Background(), newCodexHTTPObserverWriter(), response, codexHTTPResponseModeCompact, &codexHTTPObserverLifecycle{calls: calls, generation: 1})
+	err := relayCodexAcceptedHTTPResponse(context.Background(), newCodexHTTPObserverWriter(), response, codexHTTPResponseModeCompact, &codexHTTPObserverLifecycle{calls: calls, generation: 1}, true)
 	if !errors.Is(err, errCodexHTTPResponseMalformed) {
 		t.Fatalf("relay error = %v, want privacy-safe malformed error", err)
 	}
@@ -508,7 +536,7 @@ func TestCodexHTTPResponseObserverRedactsProviderControlledCompactParserErrors(t
 	body := newCodexHTTPObserverBody([]string{bodyBytes}, nil, calls)
 	response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}
 
-	err := relayCodexAcceptedHTTPResponse(context.Background(), newCodexHTTPObserverWriter(), response, codexHTTPResponseModeCompact, &codexHTTPObserverLifecycle{calls: calls, generation: 1})
+	err := relayCodexAcceptedHTTPResponse(context.Background(), newCodexHTTPObserverWriter(), response, codexHTTPResponseModeCompact, &codexHTTPObserverLifecycle{calls: calls, generation: 1}, true)
 	if !errors.Is(err, errCodexHTTPResponseMalformed) {
 		t.Fatalf("relay error = %v, want privacy-safe malformed error", err)
 	}

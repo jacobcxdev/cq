@@ -425,7 +425,7 @@ func TestProxyPinPreservesFutureConfigFields(t *testing.T) {
 	}
 }
 
-func TestProxyConfigReloadAppliesPinButNotRoutingModes(t *testing.T) {
+func TestProxyConfigReloadAppliesPin(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	configDir := filepath.Join(dir, "cq")
@@ -443,16 +443,9 @@ func TestProxyConfigReloadAppliesPinButNotRoutingModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	selector := proxy.NewPinnedClaudeSelector(nil, nil, "", nil)
-	runtime := &proxy.CodexRoutingRuntime{
-		HTTP:      proxy.CodexModeStatus{Configured: proxy.CodexRoutingOff, Effective: proxy.CodexRoutingOff},
-		WebSocket: proxy.CodexModeStatus{Configured: proxy.CodexRoutingOff, Effective: proxy.CodexRoutingOff},
-	}
-	reloadProxyConfig(selector, runtime)
+	reloadProxyConfig(selector)
 	if selector.Pin() != "person@example.test" {
 		t.Fatalf("pin = %q, want reloaded pin", selector.Pin())
-	}
-	if runtime.HTTP.Configured != proxy.CodexRoutingOff || runtime.WebSocket.Configured != proxy.CodexRoutingOff {
-		t.Fatalf("routing modes hot-reloaded: %+v", runtime)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

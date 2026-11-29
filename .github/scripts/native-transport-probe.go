@@ -21,8 +21,11 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/jacobcxdev/cq/internal/auth"
+	"github.com/jacobcxdev/cq/internal/compat"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	cqhttputil "github.com/jacobcxdev/cq/internal/httputil"
+	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
@@ -146,6 +149,10 @@ func fixtures(args []string) error {
 	if *configPath == "" || !filepath.IsAbs(*configPath) || *authPath == "" || !filepath.IsAbs(*authPath) {
 		return errors.New("fixture output paths must be absolute")
 	}
+	codexDir := filepath.Dir(*authPath)
+	if filepath.Clean(*authPath) != *authPath || filepath.Base(codexDir) != ".codex" || filepath.Base(*authPath) != "auth.json" {
+		return errors.New("fixture auth path must name .codex/auth.json")
+	}
 	if *stateRoot == "" || !filepath.IsAbs(*stateRoot) || filepath.Clean(*stateRoot) != *stateRoot {
 		return errors.New("fixture state root must be a clean absolute path")
 	}
@@ -167,16 +174,22 @@ func fixtures(args []string) error {
 	if err != nil {
 		return err
 	}
-	auth, err := json.Marshal(map[string]any{
+	credential := auth.CodexTokenResponse{
+		IDToken:      syntheticJWT(),
+		AccessToken:  upstreamToken,
+		RefreshToken: "cq-native-refresh",
+	}
+	created := time.Now().UTC()
+	systemAuth, err := json.Marshal(map[string]any{
 		"auth_mode":      "chatgpt",
 		"OPENAI_API_KEY": nil,
 		"tokens": map[string]any{
-			"id_token":      syntheticJWT(),
-			"access_token":  upstreamToken,
-			"refresh_token": "cq-native-refresh",
+			"id_token":      credential.IDToken,
+			"access_token":  credential.AccessToken,
+			"refresh_token": credential.RefreshToken,
 			"account_id":    accountID,
 		},
-		"last_refresh": time.Now().UTC().Format(time.RFC3339Nano),
+		"last_refresh": created.Format(time.RFC3339Nano),
 	})
 	if err != nil {
 		return err
@@ -187,12 +200,24 @@ func fixtures(args []string) error {
 	if err := os.MkdirAll(*stateRoot, 0o700); err != nil {
 		return err
 	}
+	fsys := fsutil.OSFileSystem{}
 	if err := proxy.InitialiseProxyResilienceState(context.Background(), proxy.ProxyResilienceStateOptions{
-		FS: fsutil.OSFileSystem{}, Root: *stateRoot, Random: rand.Reader, Now: time.Now,
+		FS: fsys, Root: *stateRoot, Random: rand.Reader, Now: time.Now,
 	}); err != nil {
 		return err
 	}
-	return writePrivateFile(*authPath, append(auth, '\n'))
+	// The managed record supplies a durable account key for enforced routing.
+	// The same strong identity associates the system credential with that key.
+	store := &codex.ManagedStore{FS: fsys, Home: filepath.Dir(codexDir), Random: rand.Reader}
+	store.EnsureEpoch = func() error {
+		return compat.EnsureEpoch(fsys, filepath.Join(filepath.Dir(*stateRoot), "compatibility_epoch"), compat.CurrentEpoch)
+	}
+	if _, err := store.SaveNew(codex.LoginCredential{
+		Tokens: credential, Claims: auth.DecodeCodexClaims(credential.IDToken), CreatedAt: created,
+	}); err != nil {
+		return fmt.Errorf("write managed Codex fixture: %w", err)
+	}
+	return writePrivateFile(*authPath, append(systemAuth, '\n'))
 }
 
 func syntheticJWT() string {
@@ -235,7 +260,8 @@ func probe(args []string) error {
 }
 
 func probeHTTP(address, token string) error {
-	body := []byte(`{"type":"response.create","model":"gpt-5.4","input":"ping","client_metadata":{"x-codex-turn-metadata":{"session_id":"native-http","thread_id":"native-http","turn_id":"native-http-1","request_kind":"turn"}}}`)
+	laneID := "native-http-" + rand.Text()
+	body := fmt.Appendf(nil, `{"type":"response.create","model":"gpt-5.4","input":"ping","client_metadata":{"x-codex-turn-metadata":{"session_id":"%[1]s","thread_id":"%[1]s","turn_id":"%[1]s-1","request_kind":"turn"}}}`, laneID)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, address+"/responses", bytes.NewReader(body))
@@ -250,10 +276,38 @@ func probeHTTP(address, token string) error {
 	}
 	defer response.Body.Close()
 	responseBody, err := cqhttputil.ReadBody(response.Body)
-	if err != nil || response.StatusCode != http.StatusOK || !bytes.Contains(responseBody, []byte("PONG")) {
-		return fmt.Errorf("installed HTTP/SSE probe failed: status=%d", response.StatusCode)
+	if err != nil {
+		return fmt.Errorf("installed HTTP/SSE probe could not read response: status=%d: %w", response.StatusCode, err)
+	}
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("installed HTTP/SSE probe failed: status=%d outcome=%s", response.StatusCode, probeHTTPFailureOutcome(responseBody))
+	}
+	if !bytes.Contains(responseBody, []byte("PONG")) {
+		return errors.New("installed HTTP/SSE probe did not receive PONG")
 	}
 	return nil
+}
+
+func probeHTTPFailureOutcome(body []byte) string {
+	if bytes.Equal(bytes.TrimSpace(body), []byte(http.StatusText(http.StatusServiceUnavailable))) {
+		return "plain_service_unavailable"
+	}
+	var response struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &response) == nil {
+		switch response.Error.Message {
+		case "Codex native HTTP routing unavailable":
+			return "native_routing_unavailable"
+		case "invalid Codex Responses request":
+			return "invalid_codex_request"
+		case "Codex upstream request failed":
+			return "codex_upstream_failed"
+		}
+	}
+	return "unexpected_response"
 }
 
 func probeWebSocket(address, token string) error {
@@ -270,7 +324,8 @@ func probeWebSocket(address, token string) error {
 	deadline := time.Now().Add(15 * time.Second)
 	_ = connection.SetReadDeadline(deadline)
 	_ = connection.SetWriteDeadline(deadline)
-	request := []byte(`{"type":"response.create","model":"gpt-5.4","input":[],"client_metadata":{"x-codex-turn-metadata":{"session_id":"native-ws","thread_id":"native-ws","turn_id":"native-ws-1","request_kind":"turn"}}}`)
+	laneID := "native-ws-" + rand.Text()
+	request := fmt.Appendf(nil, `{"type":"response.create","model":"gpt-5.4","input":[],"client_metadata":{"x-codex-turn-metadata":{"session_id":"%[1]s","thread_id":"%[1]s","turn_id":"%[1]s-1","request_kind":"turn"}}}`, laneID)
 	if err := connection.WriteMessage(websocket.TextMessage, request); err != nil {
 		return err
 	}

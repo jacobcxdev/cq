@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
 	"os"
 	"os/exec"
@@ -19,6 +20,60 @@ import (
 
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 )
+
+func TestNativeCodexRelayKeepsRoutedRejectionOutOfCallerAuth(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		upstream   string
+		workspace  string
+		body       string
+		status     int
+		wantStatus int
+	}{
+		{name: "secondary credential", upstream: "secondary-token", status: 401, wantStatus: 502},
+		{name: "caller credential", upstream: "caller-token", status: 401, wantStatus: 401},
+		{name: "secondary workspace", upstream: "caller-token", workspace: "other-workspace", status: 401, wantStatus: 502},
+		{name: "unattributed rejection", status: 401, wantStatus: 502},
+		{name: "secondary authentication denial", upstream: "secondary-token", body: `{"error":{"type":"authentication_error","code":"upstream-rejection"}}`, status: 403, wantStatus: 502},
+		{name: "secondary permission denial", upstream: "secondary-token", status: 403, wantStatus: 403},
+		{name: "secondary quota", upstream: "secondary-token", status: 429, wantStatus: 429},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := tc.body
+			if body == "" {
+				body = `{"error":{"code":"upstream-rejection"}}`
+			}
+			response := &http.Response{
+				StatusCode: tc.status,
+				Header:     http.Header{"Www-Authenticate": {"Bearer realm=upstream"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}
+			if tc.upstream != "" {
+				response.Request = httptest.NewRequest(http.MethodPost, "https://codex.example/responses", nil)
+				response.Request.Header.Set("Authorization", "Bearer "+tc.upstream)
+				response.Request.Header.Set("ChatGPT-Account-ID", tc.workspace)
+			}
+			handler, err := NewCodexNativeHTTPHandler(&codexNativeHTTPPlannerStub{}, &codexNativeHTTPSessionStub{
+				result: CodexHTTPRequestSessionResult{Response: response},
+			}, "https://codex.example")
+			if err != nil {
+				t.Fatal(err)
+			}
+			caller := httptest.NewRequest(http.MethodPost, "/responses", strings.NewReader("{}"))
+			caller.Header.Set("Authorization", "Bearer caller-token")
+			writer := httptest.NewRecorder()
+			handler.TryServe(writer, caller, false)
+			if writer.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d, body = %s", writer.Code, tc.wantStatus, writer.Body)
+			}
+			if tc.wantStatus == http.StatusBadGateway && (writer.Header().Get("WWW-Authenticate") != "" ||
+				!strings.Contains(writer.Body.String(), "codex_routing_authentication_unavailable") ||
+				strings.Contains(writer.Body.String(), "upstream-rejection")) {
+				t.Fatalf("routed rejection leaked upstream auth information: headers=%v body=%s", writer.Header(), writer.Body)
+			}
+		})
+	}
+}
 
 func TestReadCodexNativeHTTPRequestAcceptsBodyOverLegacyLimit(t *testing.T) {
 	body := codexProtocolRequestBodyAtSize(t, maxRequestBody+1)

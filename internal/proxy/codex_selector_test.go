@@ -33,14 +33,16 @@ func TestCodexSelector_DoesNotPreferSystemActive(t *testing.T) {
 func TestCodexSelectorPreservesSystemAccount(t *testing.T) {
 	for _, inventoryBacked := range []bool{false, true} {
 		for _, test := range []struct {
-			name       string
-			remaining  int
-			unroutable bool
-			excluded   bool
-			want       codex.AccountKey
+			name         string
+			remaining    int
+			advisoryZero bool
+			unroutable   bool
+			excluded     bool
+			want         codex.AccountKey
 		}{
 			{name: "positive ordinary", remaining: 1, want: "ordinary"},
-			{name: "unknown ordinary", remaining: -1, want: "ordinary"},
+			{name: "unknown ordinary yields to positive system", remaining: -1, want: "system"},
+			{name: "advisory zero yields to positive system", advisoryZero: true, want: "system"},
 			{name: "exhausted ordinary", want: "system"},
 			{name: "unroutable ordinary", remaining: 1, unroutable: true, want: "system"},
 			{name: "excluded ordinary", remaining: 1, excluded: true, want: "system"},
@@ -49,7 +51,14 @@ func TestCodexSelectorPreservesSystemAccount(t *testing.T) {
 				now := time.Unix(1_700_000_000, 0)
 				capacity := NewCodexCapacityLedger(func() time.Time { return now }, time.Hour)
 				frozenDispatchObserveCapacity(t, capacity, "system", CapacityBucketBase, 99, now)
-				if test.remaining >= 0 {
+				if test.advisoryZero {
+					capacity.ObserveQuotaSnapshot("ordinary", QuotaSnapshot{
+						FetchedAt: now,
+						Result: quota.Result{Status: quota.StatusExhausted, Windows: map[quota.WindowName]quota.Window{
+							quota.Window7Day: {RemainingPct: 0, ResetAtUnix: now.Add(time.Hour).Unix()},
+						}},
+					})
+				} else if test.remaining >= 0 {
 					frozenDispatchObserveCapacity(t, capacity, "ordinary", CapacityBucketBase, test.remaining, now)
 				}
 				accounts := []codex.CodexAccount{
