@@ -127,7 +127,29 @@ func TestCodexForecastIgnoresScheduledRefillWithoutWeeklySpending(t *testing.T) 
 			if forecast[quota.Window5Hour] != baseline[quota.Window5Hour] {
 				t.Fatalf("unavailable credit changed the forecast: baseline %+v, forecast %+v", baseline, forecast)
 			}
+			if test.weekly && forecast[quota.Window7Day].ScheduledResetCount != 0 {
+				t.Fatalf("weekly projection ignored the short gate: %+v", forecast[quota.Window7Day])
+			}
 		})
+	}
+}
+
+func TestCodexFiveHourForecastCountsWeeklySpendBeforePin(t *testing.T) {
+	now := time.Date(2026, 11, 29, 4, 0, 0, 0, time.UTC).Unix()
+	hour := int64(time.Hour / time.Second)
+	burn := 2 / float64(hour)
+	a := codexForecastAccount("a", 100, now+134*hour)
+	b := codexForecastAccount("b", 100, now+134*hour)
+	for _, r := range []quota.Result{a, b} {
+		r.Windows[quota.Window5Hour] = quota.Window{RemainingPct: 45, ResetAtUnix: now + 3*hour}
+		weekly := r.Windows[quota.Window7Day]
+		weekly.RecentBurnRate = &burn
+		r.Windows[quota.Window7Day] = weekly
+	}
+	a.BankedResets = &quota.BankedResetForecast{ScheduledAtUnix: []int64{now + hour/2}}
+	windows, _ := Compute([]quota.Result{a, b}, now, "codex", nil)
+	if got := windows[quota.Window5Hour]; got.ScheduledResetCount != 1 || got.NextScheduledResetAtUnix != now+hour/2 {
+		t.Fatalf("eligible weekly reset missing from dual-window forecast: %+v", got)
 	}
 }
 

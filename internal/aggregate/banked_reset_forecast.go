@@ -39,14 +39,18 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 		key := strconv.Itoa(i)
 		multiplier := float64(a.multiplier)
 		windows := map[quota.WindowName]simulationWindow{name: current}
-		if name == quota.Window5Hour {
-			if weekly, exists := a.result.Windows[quota.Window7Day]; exists {
-				gate, valid := reportSimulationWindow(quota.Window7Day, weekly, now)
-				if !valid {
-					return
-				}
-				windows[quota.Window7Day] = gate
+		other := quota.Window7Day
+		if name == quota.Window7Day {
+			other = quota.Window5Hour
+		}
+		if otherWindow, exists := a.result.Windows[other]; exists {
+			gate, valid := reportSimulationWindow(other, otherWindow, now)
+			if !valid {
+				return
 			}
+			windows[other] = gate
+			start, _ := a.result.BankedResets.WindowBounds(other, otherWindow, now)
+			state.totalDemand[other] += multiplier * otherWindow.BurnRate(otherWindow.ResetAtUnix-start, now)
 		}
 		state.accounts[key] = simulationAccount{key: key, multiplier: multiplier, windows: windows}
 		start, _ := a.result.BankedResets.WindowBounds(name, w, now)
@@ -143,8 +147,9 @@ func simulateBankedResetForecast(state simulationState, name quota.WindowName, f
 			break
 		}
 		if event.kind == simulationEventConsumption {
-			if state.accounts[event.accountKey].windows[quota.Window7Day].remaining == 100 {
-				delete(state.credits, event.creditID)
+			var skipped bool
+			state, skipped = skipFullWeeklyScheduledReset(state, event)
+			if skipped {
 				continue
 			}
 			if p.scheduledResetCount == 0 {
@@ -192,7 +197,11 @@ func bankedResetPaceAdvice(state simulationState, name quota.WindowName, nextRes
 	phase := state
 	phase.horizon = cutoff
 	projectAt := func(pct int) bankedResetProjection {
-		phase.totalDemand = map[quota.WindowName]float64{name: state.totalDemand[name] * float64(pct) / 100}
+		demand := make(map[quota.WindowName]float64, len(state.totalDemand))
+		for window, rate := range state.totalDemand {
+			demand[window] = rate * float64(pct) / 100
+		}
+		phase.totalDemand = demand
 		return simulateBankedResetForecast(phase, name, nextReset)
 	}
 	// Search in whole percentages so the displayed pace itself clears the

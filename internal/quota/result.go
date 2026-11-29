@@ -28,6 +28,23 @@ type BankedResetForecast struct {
 	ScheduledAtUnix    []int64 `json:"scheduled_at_unix,omitempty"`
 }
 
+// WithWeeklyUsage retains confirmed history and includes future dates only
+// when a usable weekly observation shows spent quota or current weekly burn.
+func (f *BankedResetForecast) WithWeeklyUsage(weekly Window, now int64) *BankedResetForecast {
+	if f == nil || len(f.ScheduledAtUnix) == 0 {
+		return f
+	}
+	remaining := weekly.RemainingPercent()
+	if weekly.ResetAtUnix > now && remaining >= 0 && remaining <= 100 &&
+		(remaining < 100 || weekly.BurnRate(int64(PeriodFor(Window7Day).Seconds()), now) > 0) {
+		return f
+	}
+	if f.LastRedeemedAtUnix == 0 {
+		return nil
+	}
+	return &BankedResetForecast{LastRedeemedAtUnix: f.LastRedeemedAtUnix}
+}
+
 // WindowBounds returns the observed allowance's start and its next replacement.
 // The provider's natural reset epoch stays the anchor for recurring cycles.
 func (f *BankedResetForecast) WindowBounds(name WindowName, w Window, now int64) (start, next int64) {

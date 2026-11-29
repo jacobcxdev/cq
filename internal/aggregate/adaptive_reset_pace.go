@@ -235,6 +235,11 @@ func nextAdaptiveRefill(depleted simulationState) time.Time {
 		}
 		depleted.now = event.at
 		if event.kind == simulationEventConsumption {
+			var skipped bool
+			depleted, skipped = skipFullWeeklyScheduledReset(depleted, event)
+			if skipped {
+				continue
+			}
 			var applied bool
 			depleted, _, applied = applySimulationCredit(depleted, event.accountKey, event.creditID)
 			if !applied {

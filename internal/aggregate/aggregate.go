@@ -48,6 +48,7 @@ func Compute(results []quota.Result, nowEpoch int64, providerID string, burnRate
 			if !known {
 				return nil, nil
 			}
+			r.BankedResets = r.BankedResets.WithWeeklyUsage(r.Windows[quota.Window7Day], nowEpoch)
 		}
 		accounts = append(accounts, acctInfo{result: r, multiplier: m})
 		totalMulti += m

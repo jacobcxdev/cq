@@ -740,6 +740,14 @@ func clampPercentage(value float64) float64 {
 	return value
 }
 
+func skipFullWeeklyScheduledReset(state simulationState, event simulationEvent) (simulationState, bool) {
+	weekly, ok := state.accounts[event.accountKey].windows[quota.Window7Day]
+	if !ok || weekly.remaining != 100 {
+		return state, false
+	}
+	return processSimulationEvent(state, simulationEvent{kind: simulationEventExpiry, creditID: event.creditID}), true
+}
+
 func sortedSimulationAccountKeys(state simulationState) []string {
 	keys := make([]string, 0, len(state.accounts))
 	for key := range state.accounts {
@@ -992,8 +1000,9 @@ func expandResetSearchEvent(node resetSearchNode, event simulationEvent) []reset
 	advanced := cloneResetSearchNode(node)
 	advanced.state = advanceSimulationTo(advanced.state, event.at)
 	if event.kind == simulationEventConsumption {
-		if weekly, ok := advanced.state.accounts[event.accountKey].windows[quota.Window7Day]; ok && weekly.remaining == 100 {
-			delete(advanced.state.credits, event.creditID)
+		var skipped bool
+		advanced.state, skipped = skipFullWeeklyScheduledReset(advanced.state, event)
+		if skipped {
 			return []resetSearchNode{advanced}
 		}
 		state, restored, applied := applySimulationCredit(advanced.state, event.accountKey, event.creditID)
