@@ -28,9 +28,11 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.zx2c4.com/wireguard/tun"
 	"gvisor.dev/gvisor/pkg/buffer"
@@ -62,14 +64,20 @@ type wireGuardNetstack struct {
 }
 
 func createWireGuardNetTUN(addresses []netip.Addr, mtu int) (tun.Device, *wireGuardNetstack, error) {
+	options := stack.Options{
+		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
+		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
+		HandleLocal:        true,
+	}
+	if runtime.GOOS == "windows" {
+		// RACK needs the Windows monotonic clock's quantisation bound to
+		// distinguish coarse timestamps from packet loss (gVisor #9778).
+		options.ClockResolution = 500 * time.Microsecond
+	}
 	life, cancel := context.WithCancel(context.Background())
 	n := &wireGuardNetstack{
-		stack: stack.New(stack.Options{
-			NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
-			TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol},
-			HandleLocal:        true,
-		}),
-		link: channel.New(1024, uint32(mtu), ""), mtu: mtu,
+		stack: stack.New(options),
+		link:  channel.New(1024, uint32(mtu), ""), mtu: mtu,
 		events: make(chan tun.Event, 1), life: life, cancel: cancel,
 	}
 	fail := func(err tcpip.Error) (tun.Device, *wireGuardNetstack, error) {

@@ -5,12 +5,41 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
 
+	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 )
+
+func TestWireGuardNetstackTCPRecovery(t *testing.T) {
+	tun, network, err := createWireGuardNetTUN([]netip.Addr{netip.MustParseAddr("10.18.0.2")}, 1420)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.Close()
+
+	if got := network.stack.ClockResolution(); runtime.GOOS == "windows" && got != 500*time.Microsecond {
+		t.Errorf("Windows clock resolution = %s, want 500µs", got)
+	}
+	var recovery tcpip.TCPRecovery
+	if err := network.stack.TransportProtocolOption(tcp.ProtocolNumber, &recovery); err != nil {
+		t.Fatal(err.String())
+	}
+	if recovery&tcpip.TCPRACKLossDetection == 0 {
+		t.Error("TCP RACK loss detection is disabled")
+	}
+	var sack tcpip.TCPSACKEnabled
+	if err := network.stack.TransportProtocolOption(tcp.ProtocolNumber, &sack); err != nil {
+		t.Fatal(err.String())
+	}
+	if !sack {
+		t.Error("TCP selective acknowledgements are disabled")
+	}
+}
 
 func TestWireGuardNetstackQueuesOutputWithoutTUNReader(t *testing.T) {
 	tun, network, err := createWireGuardNetTUN([]netip.Addr{netip.MustParseAddr("10.18.0.2")}, 1420)

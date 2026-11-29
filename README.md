@@ -421,7 +421,7 @@ cq zai zcode status
 
 ## Development
 
-Source builds and the Go installer runner use the Go toolchain required by `go.mod` (currently Go 1.26.1). Official release binaries include release provenance and Gemini refresh material; development builds do not have the same provider-complete release contract.
+Source builds and the Go installer runner use the Go toolchain required by `go.mod` (currently Go 1.27.4). Official release binaries include release provenance and Gemini refresh material; development builds do not have the same provider-complete release contract.
 
 ```sh
 go build ./...

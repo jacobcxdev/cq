@@ -308,8 +308,8 @@ jobs:
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'cq-desktop-preflight'
           $cq = Join-Path $root 'cq.exe'
-          if ((go env GOVERSION) -ne 'go1.26.1' -or (go env GOARCH) -ne '${{ matrix.goarch }}') {
-            throw 'Desktop CQ launcher requires native Go 1.26.1'
+          if ((go env GOVERSION) -ne 'go1.27.4' -or (go env GOARCH) -ne '${{ matrix.goarch }}') {
+            throw 'Desktop CQ launcher requires native Go 1.27.4'
           }
           go build -trimpath -o $cq ./cmd/cq
           if ($LASTEXITCODE -ne 0) { throw 'Native CQ harness launcher build failed' }

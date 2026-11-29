@@ -4,7 +4,7 @@ Universal instruction file for all AI coding assistants working on cq.
 
 ## Project
 
-CQ is a Go CLI for quota reporting, account management and local API routing for Claude, Codex, Gemini, Z.ai and Grok. It also owns per-user services and optional native macOS integrations. Use Go **1.26.1**, as declared in `go.mod`.
+CQ is a Go CLI for quota reporting, account management and local API routing for Claude, Codex, Gemini, Z.ai and Grok. It also owns per-user services and optional native macOS integrations. Use Go **1.27.4**, as declared in `go.mod`.
 
 ## Commands
 
@@ -98,7 +98,7 @@ Read `CONTRIBUTING.md` for the full git strategy. Key rules:
 
 ## Coding Standards
 
-- Go 1.26.1 (`go.mod` is the toolchain authority)
+- Go 1.27.4 (`go.mod` is the toolchain authority)
 - `go vet` and `-race` on all test runs — no exceptions
 - Provider IDs are lowercase constants (`claude`, `codex`, `gemini`, `zai`, `grok`); display names are capitalised in output
 - Newtypes for domain concepts: `provider.ID`, `quota.WindowName`, `quota.Status`

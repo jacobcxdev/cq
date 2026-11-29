@@ -174,7 +174,7 @@ job mutation. First adoption requires the approved maintenance procedure in
 Older readers cannot interpret a stale checkpoint as current authority.
 
 Run the bounded native comparison with
-`CQ_TEST_WRITE_WORKLOAD=1 GOTOOLCHAIN=go1.26.1 go test -race ./internal/proxy -run '^TestCodexLeaseSnapshotWriteWorkload$' -v -count=1`.
+`CQ_TEST_WRITE_WORKLOAD=1 GOTOOLCHAIN=go1.27.4 go test -race ./internal/proxy -run '^TestCodexLeaseSnapshotWriteWorkload$' -v -count=1`.
 It compares full-snapshot and incremental admission persistence with short and
 near-budget chains, using 878 synthetic lanes and 2,658 records. It measures
 submitted/native disk bytes, logical reads, CPU and elapsed time, then proves

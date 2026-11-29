@@ -46,15 +46,21 @@ func TestWireGuardRuntimeRejectsWithoutActivation(t *testing.T) {
 
 func TestWireGuardProfileReadIsPrivateAndSafe(t *testing.T) {
 	fs := fsutil.NewMemFS()
-	path := filepath.Join("/private-profiles", "synthetic.conf")
+	path := filepath.Join(t.TempDir(), "synthetic.conf")
 	if err := fs.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []uint32{0o644, 0o600} {
-		if err := fs.WriteFile(path, []byte("PrivateKey = secret-must-not-escape"), 0o600); err != nil {
+	for _, test := range []struct {
+		mode    os.FileMode
+		profile string
+	}{
+		{0o644, wgTestProfile()},
+		{0o600, "PrivateKey = secret-must-not-escape"},
+	} {
+		if err := fs.WriteFile(path, []byte(test.profile), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := fs.Chmod(path, os.FileMode(mode)); err != nil {
+		if err := fs.Chmod(path, test.mode); err != nil {
 			t.Fatal(err)
 		}
 		_, err := readWireGuardProfile(fs, path)
@@ -69,10 +75,11 @@ func TestWireGuardProfileReadIsPrivateAndSafe(t *testing.T) {
 
 func TestWireGuardEgressConfigAndPrivateProfile(t *testing.T) {
 	fs := fsutil.NewMemFS()
-	if err := fs.MkdirAll("/private-profiles", 0o700); err != nil {
+	dir := t.TempDir()
+	if err := fs.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	const path = "/private-profiles/synthetic.conf"
+	path := filepath.Join(dir, "synthetic.conf")
 	if err := fs.WriteFile(path, []byte(wgTestProfile()), 0o600); err != nil {
 		t.Fatal(err)
 	}
