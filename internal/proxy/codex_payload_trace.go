@@ -149,6 +149,10 @@ func captureCodexHTTPAttemptPayload(ctx context.Context, request *http.Request, 
 }
 
 func emitCodexWSHandshakePayload(ctx context.Context, response *http.Response, body []byte, choice RouteChoice, attempt CandidateAttempt, dialErr error) {
+	emitCodexWSHandshake(ctx, response, body, choice, attempt, dialErr, "", nil)
+}
+
+func emitCodexWSHandshake(ctx context.Context, response *http.Response, body []byte, choice RouteChoice, attempt CandidateAttempt, dialErr error, stage string, dial *CodexTraceDial) {
 	status := 0
 	if response != nil {
 		status = response.StatusCode
@@ -158,8 +162,19 @@ func emitCodexWSHandshakePayload(ctx context.Context, response *http.Response, b
 		details = projectCodexHandshakeError(response, body)
 	}
 	noteCodexObservation(ctx, codexObservationFields{UpstreamHandshakeObserved: true, UpstreamStatus: status, UpstreamError: details})
-	if details != nil {
-		emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_handshake", Outcome: "rejected", UpstreamStatus: status, UpstreamError: details, AccountHint: codexTraceAccountHint(choice.AccountKey), Attempt: attempt.Ordinal})
+	if dial != nil || details != nil {
+		outcome := "success"
+		reason := ""
+		if details != nil {
+			outcome = "rejected"
+		} else if dialErr != nil {
+			outcome = "error"
+			reason = codexTraceErrorReason(codexWSDialResultError(nil, dialErr, nil))
+		}
+		emitCodexTrace(ctx, CodexTraceEvent{
+			Phase: "upstream_handshake", Stage: stage, Outcome: outcome, Reason: reason, UpstreamStatus: status,
+			UpstreamError: details, AccountHint: codexTraceAccountHint(choice.AccountKey), Attempt: attempt.Ordinal, Dial: dial,
+		})
 	}
 
 	if response != nil && response.StatusCode == http.StatusSwitchingProtocols && dialErr == nil && len(body) == 0 {

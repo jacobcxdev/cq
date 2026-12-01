@@ -104,10 +104,31 @@ type CodexTraceEvent struct {
 	Candidates     []CodexTraceCandidate `json:"candidates,omitempty"`
 	Lease          *CodexTraceLeaseState `json:"lease,omitempty"`
 
-	UpstreamError *CodexUpstreamErrorDetails `json:"upstream_error,omitempty"`
+	UpstreamError         *CodexUpstreamErrorDetails `json:"upstream_error,omitempty"`
+	UpstreamConnectionUse string                     `json:"upstream_connection_use,omitempty"`
+	UpstreamResponseID    string                     `json:"upstream_response_id,omitempty"`
+	FrameReadAt           *time.Time                 `json:"frame_read_at,omitempty"`
+	Stream                *CodexTraceStream          `json:"stream,omitempty"`
+	UpstreamConnectionID  string                     `json:"upstream_connection_id,omitempty"`
+	Dial                  *CodexTraceDial            `json:"dial,omitempty"`
 }
 
 type codexTraceContextKey struct{}
+type codexWSUpstreamIDKey struct{}
+
+func withCodexWSUpstreamID(ctx context.Context, id string) context.Context {
+	if id == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, codexWSUpstreamIDKey{}, id)
+}
+
+func codexWSNewUpstreamID(ctx context.Context) string {
+	if trace := codexTraceFromContext(ctx); trace == nil || trace.writer == nil {
+		return ""
+	}
+	return newCodexTraceID("upstream")
+}
 
 type codexTrace struct {
 	mu            sync.Mutex
@@ -218,6 +239,9 @@ func emitCodexTrace(ctx context.Context, event CodexTraceEvent) {
 	event.EventType = "codex_trace"
 	event.TraceID = trace.traceID
 	event.ConnectionID = trace.connectionID
+	if event.UpstreamConnectionID == "" {
+		event.UpstreamConnectionID, _ = ctx.Value(codexWSUpstreamIDKey{}).(string)
+	}
 	event.Sequence = trace.sequence
 	if event.SessionKey == "" {
 		event.SessionKey = trace.sessionKey

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/url"
@@ -27,5 +28,8 @@ func newSOCKSEgress(u *url.URL) (*CodexEgress, error) {
 	if !ok {
 		return nil, errors.New("configure Codex SOCKS egress: context dialer unavailable")
 	}
-	return codexEgressWithDialer(contextDialer.DialContext, nil)
+	return codexEgressWithDialer(func(ctx context.Context, network, address string) (net.Conn, error) {
+		codexWSDialTraceFromContext(ctx).setEgress("socks")
+		return contextDialer.DialContext(ctx, network, address)
+	}, nil)
 }

@@ -226,7 +226,11 @@ func newCodexEgress(value string, proxyTLSConfig *tls.Config) (*CodexEgress, err
 			config.ServerName = u.Hostname()
 			config.NextProtos = []string{"http/1.1"}
 			egress.WebSocket.NetDialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-				return (&tls.Dialer{NetDialer: &net.Dialer{}, Config: config}).DialContext(ctx, network, address)
+				trace := codexWSDialTraceFromContext(ctx)
+				trace.setEgress("https_connect")
+				conn, err := (&tls.Dialer{NetDialer: &net.Dialer{}, Config: config}).DialContext(ctx, network, address)
+				trace.proxyTLSComplete(err)
+				return conn, err
 			}
 		}
 	}

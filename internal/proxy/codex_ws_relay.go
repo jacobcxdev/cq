@@ -44,7 +44,7 @@ func NewCodexWebSocketAttemptExecutor(inventory codex.CredentialInventory, secre
 
 // Dial performs one explicit upstream handshake without selection or retry.
 func (e *CodexWebSocketAttemptExecutor) Dial(ctx context.Context, choice RouteChoice, attempt CandidateAttempt, upstreamURL string, incoming http.Header) (*websocket.Conn, *http.Response, []byte, error) {
-	conn, response, body, _, err := e.dialOnDispatch(ctx, choice, attempt, upstreamURL, incoming, nil)
+	conn, response, body, _, err := executeCodexWebSocketAttempt(e, ctx, choice, attempt, upstreamURL, incoming, nil)
 	return conn, response, body, err
 }
 
@@ -81,7 +81,7 @@ func (e *CodexWebSocketAttemptExecutor) dialOnDispatch(ctx context.Context, choi
 	if onDispatch != nil {
 		onDispatch(actual)
 	}
-	conn, response, err := dialer.DialContext(ctx, upstreamURL, headers)
+	conn, response, err := codexWSDialTraceFromContext(ctx).dial(ctx, dialer, upstreamURL, headers)
 	if err == nil {
 		return conn, response, nil, actual, nil
 	}
@@ -95,8 +95,10 @@ func (e *CodexWebSocketAttemptExecutor) dialOnDispatch(ctx context.Context, choi
 
 func executeCodexWebSocketAttempt(executor ExplicitWebSocketExecutor, ctx context.Context, choice RouteChoice, attempt CandidateAttempt, upstreamURL string, incoming http.Header, onDispatch func(CandidateAttempt)) (*websocket.Conn, *http.Response, []byte, CandidateAttempt, error) {
 	if aware, ok := executor.(explicitWebSocketDispatchExecutor); ok {
+		ctx, recorder := withCodexWSDialTrace(ctx)
 		conn, response, body, actual, err := aware.dialOnDispatch(ctx, choice, attempt, upstreamURL, incoming, onDispatch)
-		emitCodexWSHandshakePayload(ctx, response, body, choice, actual, err)
+		stage, dial := recorder.snapshot(response)
+		emitCodexWSHandshake(ctx, response, body, choice, actual, err, stage, dial)
 		return conn, response, body, actual, err
 	}
 	if onDispatch != nil {

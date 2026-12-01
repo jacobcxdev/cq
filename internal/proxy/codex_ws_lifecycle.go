@@ -33,6 +33,7 @@ func (evidence CodexWebSocketAdmissionEvidence) validate() error {
 
 type codexWSLifecycleResult struct {
 	Kind                          CodexSSEEventKind
+	ResponseID                    string
 	DefinitePreAdmissionRejection bool
 	HardUsageLimit                bool
 	AuthFailure                   bool
@@ -93,7 +94,7 @@ func (lifecycle *codexWSLifecycle) ObserveFrame(ctx context.Context, upstreamGen
 		return codexWSLifecycleResult{}, err
 	}
 	observation := classifyCodexSSEData(frame)
-	result := codexWSLifecycleResult{Kind: observation.Kind}
+	result := codexWSLifecycleResult{Kind: observation.Kind, ResponseID: observation.ResponseID}
 	switch observation.Kind {
 	case CodexSSECreated:
 		if err := lifecycle.admit(ctx, CodexWebSocketAdmissionEvidence{

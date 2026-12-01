@@ -59,6 +59,14 @@ type proxyTraceRecord struct {
 	EventName         string          `json:"event_name"`
 	Direction         string          `json:"direction"`
 	Raw               json.RawMessage `json:"-"`
+
+	UpstreamConnectionID  string                  `json:"upstream_connection_id"`
+	UpstreamConnectionUse string                  `json:"upstream_connection_use"`
+	FrameReadAt           *time.Time              `json:"frame_read_at"`
+	UpstreamResponseID    string                  `json:"upstream_response_id"`
+	LatencyMS             int64                   `json:"latency_ms"`
+	Dial                  *proxy.CodexTraceDial   `json:"dial"`
+	Stream                *proxy.CodexTraceStream `json:"stream"`
 }
 
 type proxyTraceFilter struct {
@@ -446,7 +454,103 @@ func writeProxyTraceRecord(output io.Writer, record proxyTraceRecord, jsonOutput
 	if record.Reason != "" {
 		parts = append(parts, "reason="+record.Reason)
 	}
+	if record.UpstreamConnectionID != "" {
+		parts = append(parts, "upstream_connection="+record.UpstreamConnectionID)
+	}
+	if record.UpstreamConnectionUse != "" {
+		parts = append(parts, "connection_use="+record.UpstreamConnectionUse)
+	}
+	if record.UpstreamResponseID != "" {
+		parts = append(parts, "response_id="+record.UpstreamResponseID)
+	}
+	if record.FrameReadAt != nil {
+		parts = append(parts, "frame_read_at="+record.FrameReadAt.Format(time.RFC3339Nano))
+	}
+	if record.LatencyMS != 0 {
+		parts = append(parts, fmt.Sprintf("latency_ms=%d", record.LatencyMS))
+	}
+	parts = appendProxyTraceDial(parts, record.Dial)
+	parts = appendProxyTraceStream(parts, record.Stream)
 	_, _ = fmt.Fprintln(output, strings.Join(parts, " "))
+}
+
+func appendProxyTraceDial(parts []string, dial *proxy.CodexTraceDial) []string {
+	if dial == nil {
+		return parts
+	}
+	if dial.Egress != "" {
+		parts = append(parts, "egress="+dial.Egress)
+	}
+	if dial.AddressFamily != "" {
+		parts = append(parts, "family="+dial.AddressFamily)
+	}
+	parts = append(parts, fmt.Sprintf("dial_us=%d", dial.DurationUS))
+	if dial.FirstResponseUS != nil {
+		parts = append(parts, fmt.Sprintf("first_response_us=%d", *dial.FirstResponseUS))
+	}
+	parts = appendProxyTraceDialPhases(parts, "", dial.Phases)
+	if broker := dial.Broker; broker != nil {
+		parts = append(parts, "broker_egress="+broker.Egress, "broker_stage="+broker.Stage)
+		if broker.AddressFamily != "" {
+			parts = append(parts, "broker_family="+broker.AddressFamily)
+		}
+		parts = appendProxyTraceDialPhases(parts, "broker_", broker.Phases)
+	}
+	if dial.RequestID != "" {
+		parts = append(parts, "request_id="+dial.RequestID)
+	}
+	if dial.EdgeID != "" {
+		parts = append(parts, "edge_id="+dial.EdgeID)
+	}
+	return parts
+}
+
+func appendProxyTraceDialPhases(parts []string, prefix string, phases []proxy.CodexTraceDialPhase) []string {
+	for _, phase := range phases {
+		step := fmt.Sprintf("%s%s=%dus/%s", prefix, phase.Stage, phase.DurationUS, phase.Outcome)
+		if phase.AddressFamily != "" {
+			step += "/" + phase.AddressFamily
+		}
+		parts = append(parts, step)
+	}
+	return parts
+}
+
+func appendProxyTraceStream(parts []string, stream *proxy.CodexTraceStream) []string {
+	if stream == nil {
+		return parts
+	}
+	parts = append(parts, fmt.Sprintf("frames_read=%d", stream.FramesRead), fmt.Sprintf("frame_bytes_read=%d", stream.FrameBytesRead))
+	if stream.ReadWaitMS != 0 {
+		parts = append(parts, fmt.Sprintf("read_wait_ms=%d", stream.ReadWaitMS))
+	}
+	if stream.LastFrame != "" {
+		parts = append(parts, "last_frame="+string(stream.LastFrame))
+	}
+	if stream.LastFrameAt != nil {
+		parts = append(parts, "last_frame_at="+stream.LastFrameAt.Format(time.RFC3339Nano))
+	}
+	if stream.ResponseID != "" {
+		parts = append(parts, "response_id="+stream.ResponseID)
+	}
+	if stream.RelayBytesAtDispatch != nil && stream.RelayBytesRead != nil && *stream.RelayBytesRead >= *stream.RelayBytesAtDispatch {
+		parts = append(parts, fmt.Sprintf("relay_rx_since_dispatch=%d", *stream.RelayBytesRead-*stream.RelayBytesAtDispatch))
+	}
+	socket := stream.Socket
+	if socket == nil || socket.Scope == "" {
+		return parts
+	}
+	parts = append(parts, "socket_scope="+socket.Scope, fmt.Sprintf("socket_tcp_state=%d", socket.TCPState))
+	if socket.RTTMillis != 0 {
+		parts = append(parts, fmt.Sprintf("socket_rtt_ms=%d", socket.RTTMillis))
+	}
+	baseline := stream.SocketAtDispatch
+	if baseline != nil && baseline.Scope == socket.Scope &&
+		socket.BytesReceived >= baseline.BytesReceived && socket.BytesRetransmitted >= baseline.BytesRetransmitted {
+		parts = append(parts, fmt.Sprintf("socket_rx_since_dispatch=%d", socket.BytesReceived-baseline.BytesReceived),
+			fmt.Sprintf("socket_retransmit_since_dispatch=%d", socket.BytesRetransmitted-baseline.BytesRetransmitted))
+	}
+	return parts
 }
 
 func followProxyTrace(ctx context.Context, path string, filter proxyTraceFilter, output io.Writer, jsonOutput bool, follower *proxyTraceFollower) error {
