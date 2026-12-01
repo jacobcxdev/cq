@@ -10,17 +10,17 @@ import (
 	"github.com/jacobcxdev/cq/internal/quota"
 )
 
-func loadCodexResetForecast(ctx context.Context, now time.Time) map[string]quota.BankedResetForecast {
+func loadCodexResetForecast(ctx context.Context, now, announced time.Time) map[string]quota.BankedResetForecast {
 	deps, err := localCodexResetScheduleDependencies()
 	if err != nil {
 		return nil
 	}
-	return codexResetForecastFrom(ctx, now, deps.App.Schedule, deps.ExecutorStatus)
+	return codexResetForecastFrom(ctx, now, announced, deps.App.Schedule, deps.ExecutorStatus)
 }
 
 func codexResetForecastFrom(
 	ctx context.Context,
-	now time.Time,
+	now, announced time.Time,
 	store *codex.ResetAutomationStore,
 	executorStatus func(context.Context) proxy.CodexResetSchedulerStatus,
 ) map[string]quota.BankedResetForecast {
@@ -28,6 +28,7 @@ func codexResetForecastFrom(
 	if err != nil {
 		return nil
 	}
+	state = state.WithAnnouncedReset(now, announced)
 
 	forecasts := make(map[string]quota.BankedResetForecast)
 	unresolved := make(map[codex.AccountKey]bool)

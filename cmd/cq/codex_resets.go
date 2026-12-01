@@ -34,14 +34,15 @@ type codexResetsDependencies struct {
 }
 
 type codexResetScheduleJSON struct {
-	GeneratedAt time.Time                         `json:"generated_at"`
-	Horizon     time.Time                         `json:"horizon"`
-	Exact       bool                              `json:"exact"`
-	Complete    bool                              `json:"complete"`
-	Confidence  aggregate.ResetScheduleConfidence `json:"confidence"`
-	Items       []codexResetScheduleItemJSON      `json:"items"`
-	Objective   codexResetScheduleObjectiveJSON   `json:"objective"`
-	Blockers    []codexResetScheduleBlockerJSON   `json:"blockers,omitempty"`
+	GeneratedAt    time.Time                         `json:"generated_at"`
+	Horizon        time.Time                         `json:"horizon"`
+	Exact          bool                              `json:"exact"`
+	Complete       bool                              `json:"complete"`
+	Confidence     aggregate.ResetScheduleConfidence `json:"confidence"`
+	Items          []codexResetScheduleItemJSON      `json:"items"`
+	Objective      codexResetScheduleObjectiveJSON   `json:"objective"`
+	Blockers       []codexResetScheduleBlockerJSON   `json:"blockers,omitempty"`
+	AnnouncedReset *app.CodexResetAnnouncement       `json:"announced_reset,omitempty"`
 }
 
 type codexResetScheduleItemJSON struct {
@@ -140,6 +141,7 @@ func newCodexResetService(fs fsutil.DurableFileSystem, control *codexprov.Creden
 		Credits: codexprov.ResetCreditClient{HTTP: httpClient}, Now: time.Now,
 	}
 	return &app.CodexResetApp{
+		AnnouncedReset: localCodexResetAnnouncementSource(fs, roots.Cache),
 		Reserve: func(_ context.Context, snapshot codexprov.ResetAccountSnapshot, usage []quota.Result, now time.Time) (quota.ReservePolicy, error) {
 			return readCodexResetReserve(fs, filepath.Join(roots.State, "codex-reserve.json"), snapshot, usage, now)
 		},
@@ -256,7 +258,8 @@ func publicCodexResetSchedule(schedule aggregate.ResetSchedule) codexResetSchedu
 			WeightedDiscardedPct:  schedule.Objective.WeightedDiscardedPct,
 			RestoredPct:           schedule.Objective.RestoredPct,
 		},
-		Blockers: make([]codexResetScheduleBlockerJSON, len(schedule.Blockers)),
+		Blockers:       make([]codexResetScheduleBlockerJSON, len(schedule.Blockers)),
+		AnnouncedReset: publicCodexResetAnnouncement(schedule.GlobalResetAt),
 	}
 	for index, item := range schedule.Items {
 		mapped := codexResetScheduleItemJSON{
@@ -325,6 +328,7 @@ func renderCodexResetList(w io.Writer, result app.CodexResetListResult) error {
 func renderCodexResetSchedule(w io.Writer, schedule aggregate.ResetSchedule) error {
 	var out strings.Builder
 	fmt.Fprintln(&out, "Codex reset recommendation · Advisory")
+	renderCodexResetAnnouncement(&out, schedule.GlobalResetAt)
 	if !schedule.Complete {
 		fmt.Fprintln(&out, "  Timing unavailable. CQ needs fresh quota and credit inventory for every account.")
 	} else {
@@ -365,6 +369,19 @@ func renderCodexResetSchedule(w io.Writer, schedule aggregate.ResetSchedule) err
 	}
 	_, err := io.WriteString(w, out.String())
 	return err
+}
+
+func publicCodexResetAnnouncement(at time.Time) *app.CodexResetAnnouncement {
+	if at.IsZero() {
+		return nil
+	}
+	return &app.CodexResetAnnouncement{At: at, Source: codexprov.ResetAnnouncementSourceURL}
+}
+
+func renderCodexResetAnnouncement(out *strings.Builder, at time.Time) {
+	if !at.IsZero() {
+		fmt.Fprintf(out, "  Announced global weekly reset around %s · %s\n", formatCodexResetDisplayTime(at), codexprov.ResetAnnouncementSourceURL)
+	}
 }
 
 func codexResetRecommendationStatus(status aggregate.ResetScheduleStatus) string {

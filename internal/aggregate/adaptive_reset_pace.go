@@ -39,7 +39,8 @@ func simulationSpendAccount(state simulationState) (string, float64) {
 			key, earliest, creditDeadline = account.key, deadline, credit
 		}
 		for _, credit := range state.credits {
-			if !credit.supported || credit.fixedAt != nil || credit.expiresAt == nil || credit.grantedAt.After(state.now) {
+			if !credit.supported || credit.fixedAt != nil || credit.expiresAt == nil || credit.grantedAt.After(state.now) ||
+				quota.KeepCreditForAnnouncedReset(state.now, state.globalResetAt, credit.expiresAt) {
 				continue
 			}
 			account := state.accounts[credit.accountKey]
@@ -80,6 +81,7 @@ func branchAdaptiveReserveSpend(node resetSearchNode, event simulationEvent) (re
 	for _, credit := range state.credits {
 		if credit.accountKey != account.key || !credit.supported || credit.fixedAt != nil ||
 			credit.grantedAt.After(state.now) || credit.expiresAt == nil ||
+			quota.KeepCreditForAnnouncedReset(state.now, state.globalResetAt, credit.expiresAt) ||
 			quota.ResetCreditSpendDeadline(state.now, window.resetAt, *credit.expiresAt).IsZero() {
 			continue
 		}

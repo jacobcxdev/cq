@@ -1,5 +1,7 @@
 package quota
 
+import "time"
+
 type ErrorInfo struct {
 	Code       string `json:"code"`
 	Message    string `json:"message,omitempty"`
@@ -26,6 +28,18 @@ type ExtraCredits struct {
 type BankedResetForecast struct {
 	LastRedeemedAtUnix int64   `json:"last_redeemed_at_unix,omitempty"`
 	ScheduledAtUnix    []int64 `json:"scheduled_at_unix,omitempty"`
+	GlobalResetAtUnix  int64   `json:"announced_reset_at_unix,omitempty"`
+}
+
+// UpcomingAnnouncedReset bounds announcements to the weekly planning window.
+func UpcomingAnnouncedReset(now, announced time.Time) bool {
+	return announced.After(now) && !announced.After(now.Add(PeriodFor(Window7Day)))
+}
+
+// KeepCreditForAnnouncedReset protects a credit that can survive an upcoming
+// free weekly refill. A credit expiring by the refill can still be useful.
+func KeepCreditForAnnouncedReset(now, announced time.Time, expiry *time.Time) bool {
+	return UpcomingAnnouncedReset(now, announced) && (expiry == nil || expiry.After(announced))
 }
 
 // WithWeeklyUsage retains confirmed history and includes future dates only
@@ -39,10 +53,10 @@ func (f *BankedResetForecast) WithWeeklyUsage(weekly Window, now int64) *BankedR
 		(remaining < 100 || weekly.BurnRate(int64(PeriodFor(Window7Day).Seconds()), now) > 0) {
 		return f
 	}
-	if f.LastRedeemedAtUnix == 0 {
+	if f.LastRedeemedAtUnix == 0 && f.GlobalResetAtUnix <= now {
 		return nil
 	}
-	return &BankedResetForecast{LastRedeemedAtUnix: f.LastRedeemedAtUnix}
+	return &BankedResetForecast{LastRedeemedAtUnix: f.LastRedeemedAtUnix, GlobalResetAtUnix: f.GlobalResetAtUnix}
 }
 
 // WindowBounds returns the observed allowance's start and its next replacement.
@@ -55,6 +69,9 @@ func (f *BankedResetForecast) WindowBounds(name WindowName, w Window, now int64)
 	}
 	if f.LastRedeemedAtUnix > start && f.LastRedeemedAtUnix <= now {
 		start = f.LastRedeemedAtUnix
+	}
+	if name == Window7Day && f.GlobalResetAtUnix > now && f.GlobalResetAtUnix < next {
+		next = f.GlobalResetAtUnix
 	}
 	for _, at := range f.ScheduledAtUnix {
 		if at > now && at < next {

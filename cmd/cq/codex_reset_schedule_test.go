@@ -81,7 +81,7 @@ func TestAdaptiveScheduleDisplaysJointPace(t *testing.T) {
 	pace := &quota.ResetPacePhase{From: now, Until: now.Add(time.Hour), Percent: 41}
 	state := codex.ResetAutomationState{Enabled: true, PlanValid: true, Mode: codex.ResetAutomationAdaptive, NextPace: pace}
 	var out bytes.Buffer
-	if err := renderCodexAutomation(&out, state, nil); err != nil {
+	if err := renderCodexAutomation(&out, state, nil, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "Slow down to 41% of observed burn") ||

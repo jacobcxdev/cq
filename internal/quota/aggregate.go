@@ -32,6 +32,8 @@ type AggregateResult struct {
 	WasteDeadlineS           int64      `json:"waste_deadline_s,omitempty"`
 	ScheduledResetCount      int        `json:"scheduled_reset_count,omitempty"`
 	NextScheduledResetAtUnix int64      `json:"next_scheduled_reset_at_unix,omitempty"`
+	AnnouncedResetAtUnix     int64      `json:"announced_reset_at_unix,omitempty"`
+	NextRefillAtUnix         int64      `json:"next_refill_at_unix,omitempty"`
 	PaceAdvice               PaceAdvice `json:"pace_advice,omitempty"`
 	PaceTargetPct            *int       `json:"pace_target_pct,omitempty"` // percentage of estimated current burn until the next reset
 	RemainingAtNextResetPct  *int       `json:"remaining_at_next_reset_pct,omitempty"`

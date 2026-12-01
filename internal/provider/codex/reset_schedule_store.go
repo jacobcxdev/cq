@@ -68,17 +68,18 @@ func (e ResetAutomationEntry) Claimed() bool {
 }
 
 type ResetAutomationState struct {
-	Version      int                    `json:"version"`
-	Revision     uint64                 `json:"revision"`
-	Enabled      bool                   `json:"enabled"`
-	Mode         ResetAutomationMode    `json:"mode"`
-	AutoEnrol    bool                   `json:"-"`
-	Entries      []ResetAutomationEntry `json:"entries"`
-	LastReplanAt *time.Time             `json:"last_replan_at,omitempty"`
-	PlanValid    bool                   `json:"plan_valid"`
-	PlanError    string                 `json:"plan_error,omitempty"`
-	NextReplanAt *time.Time             `json:"next_replan_at,omitempty"`
-	NextPace     *quota.ResetPacePhase  `json:"-"`
+	AnnouncedResetAt time.Time              `json:"-"` // in-memory schedule projection
+	Version          int                    `json:"version"`
+	Revision         uint64                 `json:"revision"`
+	Enabled          bool                   `json:"enabled"`
+	Mode             ResetAutomationMode    `json:"mode"`
+	AutoEnrol        bool                   `json:"-"`
+	Entries          []ResetAutomationEntry `json:"entries"`
+	LastReplanAt     *time.Time             `json:"last_replan_at,omitempty"`
+	PlanValid        bool                   `json:"plan_valid"`
+	PlanError        string                 `json:"plan_error,omitempty"`
+	NextReplanAt     *time.Time             `json:"next_replan_at,omitempty"`
+	NextPace         *quota.ResetPacePhase  `json:"-"`
 }
 
 // New metadata lives outside the v1 schedule read by retained executables.

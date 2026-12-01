@@ -12,6 +12,7 @@ type TTYSection struct {
 	Separator   string         // thick separator line (em-dash)
 	Header      string         // "  ✻  Claude max 20x · user@email.com"
 	WindowRows  []TTYWindowRow // per-window rows
+	Note        string         // provider-wide announcement
 	ThinSep     string         // thin separator before aggregate (empty if none)
 	AggHeader   string         // aggregate header (empty if none)
 	AggRows     []TTYWindowRow // aggregate rows

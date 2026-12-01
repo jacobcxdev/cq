@@ -47,6 +47,11 @@ func writeTTY(w io.Writer, model TTYModel) error {
 		for _, row := range section.WindowRows {
 			writeWindowRow(ew, row)
 		}
+		if section.Note != "" {
+			ew.write("\n")
+			ew.write(section.Note)
+			ew.write("\n")
+		}
 
 		if section.AggHeader != "" || section.ProxyHeader != "" || len(section.ProxyPools) > 0 {
 			ew.write("\n")

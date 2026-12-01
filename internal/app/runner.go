@@ -11,17 +11,19 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/history"
 	"github.com/jacobcxdev/cq/internal/provider"
+	codexprov "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/quota"
 )
 
 type Runner struct {
-	Clock              Clock
-	Cache              Cache   // nil = no caching
-	History            History // nil = cold-start, no burn-rate smoothing
-	Services           map[provider.ID]provider.Services
-	Renderer           Renderer
-	SharedBudgets      []SharedBudgetCheck
-	CodexResetForecast func(context.Context, time.Time) map[string]quota.BankedResetForecast
+	Clock               Clock
+	Cache               Cache   // nil = no caching
+	History             History // nil = cold-start, no burn-rate smoothing
+	Services            map[provider.ID]provider.Services
+	Renderer            Renderer
+	SharedBudgets       []SharedBudgetCheck
+	CodexResetForecast  func(context.Context, time.Time, time.Time) map[string]quota.BankedResetForecast
+	CodexAnnouncedReset func(context.Context, time.Time) time.Time
 }
 
 type SharedBudgetCheck struct {
@@ -103,24 +105,52 @@ func (r *Runner) BuildReport(ctx context.Context, req RunRequest) (Report, error
 	}
 
 	attachRecentBurnRates(fetched, estimates)
-	if results := fetched[provider.Codex]; r.CodexResetForecast != nil && len(results) > 0 {
-		forecasts := r.CodexResetForecast(ctx, now)
-		if len(forecasts) > 0 {
+	var announced time.Time
+	if results := fetched[provider.Codex]; len(results) > 0 {
+		if r.CodexAnnouncedReset != nil {
+			announced = r.CodexAnnouncedReset(ctx, now)
+			if !quota.UpcomingAnnouncedReset(now, announced) {
+				announced = time.Time{}
+			}
+		}
+		var forecasts map[string]quota.BankedResetForecast
+		if r.CodexResetForecast != nil {
+			forecasts = r.CodexResetForecast(ctx, now, announced)
+		}
+		if len(forecasts) > 0 || announced.After(now) {
 			results = slices.Clone(results)
 			for i := range results {
 				result := &results[i]
 				forecast, found := forecasts[result.AccountKey]
+				if !result.IsUsable() {
+					continue
+				}
 				// A cached balance from before a confirmed refill is not a
 				// valid starting point for projecting the new allowance.
-				if found && result.IsUsable() &&
-					(result.CacheAge == 0 || forecast.LastRedeemedAtUnix < now.Unix()-result.CacheAge) {
-					result.BankedResets = forecast.WithWeeklyUsage(result.Windows[quota.Window7Day], now.Unix())
+				if found && result.CacheAge > 0 && forecast.LastRedeemedAtUnix >= now.Unix()-result.CacheAge {
+					forecast, found = quota.BankedResetForecast{}, false
+				}
+				weekly, hasWeekly := result.Windows[quota.Window7Day]
+				if hasWeekly && announced.After(now) {
+					forecast.GlobalResetAtUnix = announced.Unix()
+					found = true
+				}
+				if found {
+					result.BankedResets = forecast.WithWeeklyUsage(weekly, now.Unix())
 				}
 			}
 			fetched[provider.Codex] = results
 		}
 	}
 	report := buildReport(now, req.Providers, fetched, burnRates)
+	if announced.After(now) {
+		for i := range report.Providers {
+			if report.Providers[i].ID == provider.Codex {
+				report.Providers[i].AnnouncedReset = &CodexResetAnnouncement{At: announced, Source: codexprov.ResetAnnouncementSourceURL}
+				break
+			}
+		}
+	}
 	report.SharedBudgetSubscriptions = sharedBudgets
 	report.SharedBudgetAggregates = aggregateSharedBudgets(sharedBudgets, now.Unix())
 	return report, nil

@@ -38,16 +38,17 @@ type CodexResetAttempts interface {
 }
 
 type CodexResetApp struct {
-	Reserve       func(context.Context, codexprov.ResetAccountSnapshot, []quota.Result, time.Time) (quota.ReservePolicy, error)
-	Schedule      *codexprov.ResetAutomationStore
-	ScheduleClaim func(context.Context, func() error) error
-	AfterReset    func(context.Context, codexprov.AccountKey, string) error
-	Backend       CodexResetBackend
-	Usage         CodexResetUsage
-	History       CodexResetHistory
-	Attempts      CodexResetAttempts
-	Cache         Cache
-	Clock         Clock
+	Reserve        func(context.Context, codexprov.ResetAccountSnapshot, []quota.Result, time.Time) (quota.ReservePolicy, error)
+	AnnouncedReset func(context.Context, time.Time) time.Time
+	Schedule       *codexprov.ResetAutomationStore
+	ScheduleClaim  func(context.Context, func() error) error
+	AfterReset     func(context.Context, codexprov.AccountKey, string) error
+	Backend        CodexResetBackend
+	Usage          CodexResetUsage
+	History        CodexResetHistory
+	Attempts       CodexResetAttempts
+	Cache          Cache
+	Clock          Clock
 }
 
 type CodexResetPublicError struct {
@@ -179,7 +180,7 @@ func (a *CodexResetApp) readResetRecommendation(ctx context.Context, updateHisto
 		_, estimates, _ = callResetHistory(ctx, a.History, usage, now)
 	}
 
-	input := aggregate.ResetScheduleInput{Now: now, AdaptivePace: adaptive != nil}
+	input := aggregate.ResetScheduleInput{Now: now, AdaptivePace: adaptive != nil, GlobalResetAt: a.AnnouncedResetAt(ctx, now)}
 	redeemed := make(map[codexprov.AccountKey]int64)
 	if adaptive != nil {
 		if phase := adaptive.NextPace; phase != nil {
@@ -242,6 +243,15 @@ func (a *CodexResetApp) readResetRecommendation(ctx context.Context, updateHisto
 		}
 	}
 	return codexResetRecommendationInputs{portfolio: input, reserve: policy, blockers: blockers}, nil
+}
+
+func (a *CodexResetApp) AnnouncedResetAt(ctx context.Context, now time.Time) time.Time {
+	if a.AnnouncedReset != nil {
+		if at := a.AnnouncedReset(ctx, now); quota.UpcomingAnnouncedReset(now, at) {
+			return at
+		}
+	}
+	return time.Time{}
 }
 
 func (inputs codexResetRecommendationInputs) recommend(constraints *aggregate.ResetScheduleConstraints) (aggregate.ResetSchedule, error) {

@@ -26,7 +26,14 @@ func localCodexResetScheduleDependencies() (codexResetsDependencies, error) {
 	if err != nil {
 		return codexResetsDependencies{}, err
 	}
-	return codexResetsDependencies{App: &app.CodexResetApp{Schedule: codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(roots.State, "codex-reset-schedule.json")), Clock: systemClock{}}, In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr, ExecutorStatus: codexResetExecutorStatus}, nil
+	fs := fsutil.OSFileSystem{}
+	return codexResetsDependencies{
+		App: &app.CodexResetApp{
+			Schedule: codex.NewResetAutomationStore(fs, filepath.Join(roots.State, "codex-reset-schedule.json")),
+			Clock:    systemClock{}, AnnouncedReset: localCodexResetAnnouncementSource(fs, roots.Cache),
+		},
+		In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr, ExecutorStatus: codexResetExecutorStatus,
+	}, nil
 }
 
 // Public output deliberately omits the private credential-routing AccountKey.
@@ -48,17 +55,18 @@ type codexAutomationEntryJSON struct {
 	NextAttemptAt *time.Time                      `json:"next_attempt_at,omitempty"`
 }
 type codexAutomationJSON struct {
-	Revision     uint64                     `json:"revision"`
-	Enabled      bool                       `json:"enabled"`
-	Mode         codex.ResetAutomationMode  `json:"mode"`
-	AutoEnrol    bool                       `json:"auto_enrol"`
-	PlanValid    bool                       `json:"plan_valid"`
-	PlanError    string                     `json:"plan_error,omitempty"`
-	LastReplanAt *time.Time                 `json:"last_replan_at,omitempty"`
-	NextReplanAt *time.Time                 `json:"next_replan_at,omitempty"`
-	NextPace     *quota.ResetPacePhase      `json:"next_pace,omitempty"`
-	Entries      []codexAutomationEntryJSON `json:"entries"`
-	Executor     any                        `json:"executor,omitempty"`
+	Revision       uint64                      `json:"revision"`
+	Enabled        bool                        `json:"enabled"`
+	Mode           codex.ResetAutomationMode   `json:"mode"`
+	AutoEnrol      bool                        `json:"auto_enrol"`
+	PlanValid      bool                        `json:"plan_valid"`
+	PlanError      string                      `json:"plan_error,omitempty"`
+	LastReplanAt   *time.Time                  `json:"last_replan_at,omitempty"`
+	NextReplanAt   *time.Time                  `json:"next_replan_at,omitempty"`
+	NextPace       *quota.ResetPacePhase       `json:"next_pace,omitempty"`
+	Entries        []codexAutomationEntryJSON  `json:"entries"`
+	Executor       any                         `json:"executor,omitempty"`
+	AnnouncedReset *app.CodexResetAnnouncement `json:"announced_reset,omitempty"`
 }
 
 func publicCodexAutomation(state codex.ResetAutomationState) codexAutomationJSON {
@@ -153,7 +161,7 @@ func runCodexResetScheduleChange(ctx context.Context, change app.CodexResetSched
 		if _, err := fmt.Fprintln(preview, "Schedule preview"); err != nil {
 			return err
 		}
-		if err := renderCodexAutomation(preview, plan.State, nil); err != nil {
+		if err := renderCodexAutomation(preview, plan.State, nil, time.Time{}); err != nil {
 			return err
 		}
 		authority := "The schedule will stay paused until enabled."
@@ -199,7 +207,7 @@ func runCodexResetScheduleChange(ctx context.Context, change app.CodexResetSched
 	if jsonOutput {
 		return encodeCodexResetJSON(deps.Out, publicCodexAutomation(state))
 	}
-	return renderCodexAutomation(deps.Out, state, nil)
+	return renderCodexAutomation(deps.Out, state, nil, time.Time{})
 }
 func runCodexResetScheduleStatus(ctx context.Context, jsonOutput bool, deps codexResetsDependencies) error {
 	if err := validateCodexResetsDependencies(deps); err != nil {
@@ -213,11 +221,13 @@ func runCodexResetScheduleStatus(ctx context.Context, jsonOutput bool, deps code
 	if deps.ExecutorStatus != nil {
 		executor = deps.ExecutorStatus(ctx)
 	}
+	now := time.Now()
+	if deps.App.Clock != nil {
+		now = deps.App.Clock.Now()
+	}
+	announced := deps.App.AnnouncedResetAt(ctx, now)
+	state = state.WithAnnouncedReset(now, announced)
 	if state.NextPace != nil {
-		now := time.Now()
-		if deps.App.Clock != nil {
-			now = deps.App.Clock.Now()
-		}
 		if !executor.Running || executor.LastError != "" || !state.FreshAdaptivePlan(now) || !state.NextPace.Until.After(now) {
 			state.NextPace = nil
 		}
@@ -225,12 +235,13 @@ func runCodexResetScheduleStatus(ctx context.Context, jsonOutput bool, deps code
 	if jsonOutput {
 		result := publicCodexAutomation(state)
 		result.Executor = executor
+		result.AnnouncedReset = publicCodexResetAnnouncement(announced)
 		return encodeCodexResetJSON(deps.Out, result)
 	}
-	return renderCodexAutomation(deps.Out, state, &executor)
+	return renderCodexAutomation(deps.Out, state, &executor, announced)
 }
 
-func renderCodexAutomation(w io.Writer, state codex.ResetAutomationState, executor *proxy.CodexResetSchedulerStatus) error {
+func renderCodexAutomation(w io.Writer, state codex.ResetAutomationState, executor *proxy.CodexResetSchedulerStatus, announced time.Time) error {
 	var out strings.Builder
 	mode := "Fixed"
 	if state.Mode == codex.ResetAutomationAdaptive {
@@ -243,6 +254,7 @@ func renderCodexAutomation(w io.Writer, state codex.ResetAutomationState, execut
 		status = "Off"
 	}
 	fmt.Fprintf(&out, "Codex reset schedule · %s · %s\n", mode, status)
+	renderCodexResetAnnouncement(&out, announced)
 	if executor != nil {
 		fmt.Fprintf(&out, "  Executor %s\n", strings.ReplaceAll(executor.State, "_", " "))
 		if executor.LastError != "" {
@@ -359,6 +371,9 @@ func codexResetEntryStatus(entry codex.ResetAutomationEntry) string {
 		if entry.LastError == "quota_remaining" {
 			return "Waiting for existing quota to be spent"
 		}
+		if entry.LastError == "announced_reset" {
+			return "Held for announced global reset"
+		}
 		if entry.At == nil {
 			return "Waiting for usage"
 		}
@@ -406,6 +421,8 @@ func codexResetScheduleExplanation(code string) string {
 		return "Needs a scheduled time"
 	case "weekly_quota_unavailable":
 		return "Waiting for weekly quota data"
+	case "announced_reset":
+		return "Held for announced global reset"
 	case "":
 		return "Blocked"
 	default:

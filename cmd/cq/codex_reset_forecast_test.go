@@ -47,7 +47,7 @@ func TestCodexResetForecastSelectsProspectiveRefills(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got := codexResetForecastFrom(context.Background(), now, store, func(context.Context) proxy.CodexResetSchedulerStatus {
+	got := codexResetForecastFrom(context.Background(), now, time.Time{}, store, func(context.Context) proxy.CodexResetSchedulerStatus {
 		return proxy.CodexResetSchedulerStatus{Running: true, State: "running", CheckedAt: now}
 	})
 	want := map[string]quota.BankedResetForecast{
@@ -103,7 +103,7 @@ func TestCodexResetForecastRequiresEnabledScheduleAndHealthyExecutor(t *testing.
 				}
 			}
 			probes := 0
-			got := codexResetForecastFrom(context.Background(), now, store, func(context.Context) proxy.CodexResetSchedulerStatus {
+			got := codexResetForecastFrom(context.Background(), now, time.Time{}, store, func(context.Context) proxy.CodexResetSchedulerStatus {
 				probes++
 				return test.status
 			})
@@ -147,7 +147,7 @@ func TestCodexResetForecastRequiresFreshAdaptivePlanExceptPins(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			got := codexResetForecastFrom(context.Background(), now, store, func(context.Context) proxy.CodexResetSchedulerStatus {
+			got := codexResetForecastFrom(context.Background(), now, time.Time{}, store, func(context.Context) proxy.CodexResetSchedulerStatus {
 				return proxy.CodexResetSchedulerStatus{Running: true, State: "running", CheckedAt: now}
 			})
 			want := map[string]quota.BankedResetForecast{"pinned-key": {ScheduledAtUnix: []int64{pin.Unix()}}}
@@ -178,7 +178,7 @@ func TestCodexResetForecastKeepsLastConfirmedRedemptionWhenPaused(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got := codexResetForecastFrom(context.Background(), now, store, func(context.Context) proxy.CodexResetSchedulerStatus {
+	got := codexResetForecastFrom(context.Background(), now, time.Time{}, store, func(context.Context) proxy.CodexResetSchedulerStatus {
 		t.Error("paused forecast probed executor")
 		return proxy.CodexResetSchedulerStatus{}
 	})

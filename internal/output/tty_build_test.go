@@ -63,6 +63,29 @@ func TestBuildAggRowsShowsAdviceThroughNextRefill(t *testing.T) {
 	}
 }
 
+func TestTTYAnnouncedResetHasAttributionAndPaceWithoutCredits(t *testing.T) {
+	now := time.Date(2026, 12, 1, 19, 0, 0, 0, time.UTC)
+	at := now.Add(5 * time.Hour)
+	target := 180
+	report := app.Report{Providers: []app.ProviderReport{{
+		ID:             provider.Codex,
+		AnnouncedReset: &app.CodexResetAnnouncement{At: at, Source: "https://codex-resets.com"},
+		Aggregate: &app.AggregateReport{ProviderID: provider.Codex, Windows: map[quota.WindowName]quota.AggregateResult{
+			quota.Window7Day: {AnnouncedResetAtUnix: at.Unix(), NextRefillAtUnix: at.Unix(), PaceAdvice: quota.PaceBurnHarder, PaceTargetPct: &target},
+		}},
+	}}}
+	var out bytes.Buffer
+	if err := writeTTY(&out, BuildTTYModel(report, now)); err != nil {
+		t.Fatal(err)
+	}
+	display := stripANSI(out.String())
+	if !strings.Contains(display, "Announced global weekly reset in ~5h · https://codex-resets.com") ||
+		!strings.Contains(display, "Burn harder to 180% of current burn until refill in 5h") ||
+		strings.Contains(display, "scheduled reset") {
+		t.Fatalf("unexpected forecast:\n%s", display)
+	}
+}
+
 func TestBuildTTYModelCodexBusinessPremium(t *testing.T) {
 	result := codexprov.ParseUsageObservation([]byte(`{
 		"plan_type":"self_serve_business_prolite",

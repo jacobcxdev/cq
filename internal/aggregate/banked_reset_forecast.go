@@ -12,7 +12,7 @@ import (
 // applyBankedResetForecast follows the accepted schedule with the same refill
 // and weighted demand model used by reset recommendations. It never searches
 // for alternate credit timings or changes observed quota.
-func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo, name quota.WindowName, period, now int64) {
+func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo, name quota.WindowName, period, now, announced int64) {
 	if period <= 0 || (name != quota.Window5Hour && name != quota.Window7Day) {
 		return
 	}
@@ -26,7 +26,7 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 	}
 	var firstReset int64
 	var supply float64
-	haveBankedHistory := false
+	var haveBankedHistory, haveWeekly bool
 	for i, a := range accounts {
 		w, ok := a.result.Windows[name]
 		if !ok {
@@ -53,11 +53,13 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 			state.totalDemand[other] += multiplier * otherWindow.BurnRate(otherWindow.ResetAtUnix-start, now)
 		}
 		state.accounts[key] = simulationAccount{key: key, multiplier: multiplier, windows: windows}
+		_, accountHasWeekly := windows[quota.Window7Day]
+		haveWeekly = haveWeekly || accountHasWeekly
 		start, _ := a.result.BankedResets.WindowBounds(name, w, now)
 		haveBankedHistory = haveBankedHistory || start > w.ResetAtUnix-period
 		state.totalDemand[name] += multiplier * w.BurnRate(w.ResetAtUnix-start, now)
 		supply += multiplier * current.remaining
-		if _, hasWeekly := a.result.Windows[quota.Window7Day]; a.result.BankedResets == nil || !hasWeekly {
+		if a.result.BankedResets == nil || !accountHasWeekly {
 			continue
 		}
 		for _, at := range a.result.BankedResets.ScheduledAtUnix {
@@ -66,26 +68,44 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 			}
 			when := time.Unix(at, 0)
 			id := key + ":" + strconv.FormatInt(at, 10)
-			state.credits[id] = simulationCredit{id: id, accountKey: key, supported: true, fixedAt: &when}
+			state.credits[id] = simulationCredit{id: id, accountKey: key, supported: true, fixedAt: &when, forecastOnly: true}
 			if firstReset == 0 || at < firstReset {
 				firstReset = at
 			}
 		}
 	}
-	resetCount := len(state.credits)
-	if resetCount == 0 && !haveBankedHistory {
+	if haveWeekly && announced > now && announced <= now+period {
+		state.globalResetAt = time.Unix(announced, 0)
+	} else {
+		announced = 0
+	}
+	paceRefill := func(scheduled int64) int64 {
+		if name == quota.Window7Day && announced > 0 && (scheduled == 0 || announced < scheduled) {
+			return announced
+		}
+		return scheduled
+	}
+	if len(state.credits) == 0 && !haveBankedHistory && announced == 0 {
 		return
 	}
 
-	projected := simulateBankedResetForecast(state, name, firstReset)
-	if projected.scheduledResetCount == 0 && !haveBankedHistory {
+	nextRefill := paceRefill(firstReset)
+	projected := simulateBankedResetForecast(state, name, nextRefill)
+	if projected.scheduledResetCount == 0 && !haveBankedHistory && announced == 0 {
 		return
 	}
 	if projected.firstScheduledReset != firstReset {
 		firstReset = projected.firstScheduledReset
-		projected = simulateBankedResetForecast(state, name, firstReset)
+		if next := paceRefill(firstReset); next != nextRefill {
+			nextRefill = next
+			projected = simulateBankedResetForecast(state, name, nextRefill)
+		}
 	}
 	result.ScheduledResetCount, result.NextScheduledResetAtUnix = projected.scheduledResetCount, firstReset
+	result.NextRefillAtUnix = nextRefill
+	if name == quota.Window7Day {
+		result.AnnouncedResetAtUnix = announced
+	}
 	result.GapStartS, result.GapDurationS, result.Burndown = 0, 0, 0
 	result.WastedPct, result.WasteDeadlineS = 0, 0
 	result.GaugePos, result.GaugeOverride = -1, ""
@@ -110,7 +130,12 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 	if projected.nextResetWeight > 0 {
 		remaining := int(math.Round(projected.nextResetRemaining / projected.nextResetWeight))
 		result.RemainingAtNextResetPct = &remaining
-		result.PaceAdvice, result.PaceTargetPct = bankedResetPaceAdvice(state, name, firstReset, supply, projected)
+		result.PaceAdvice, result.PaceTargetPct = bankedResetPaceAdvice(state, name, nextRefill, supply, projected)
+	}
+	if name == quota.Window5Hour && announced != 0 && projected.gapStart.Equal(state.now) && projected.gapEnd.Unix() == announced {
+		result.NextRefillAtUnix = announced
+		result.RemainingAtNextResetPct = nil
+		result.PaceAdvice, result.PaceTargetPct = quota.PaceNeedsRefill, nil
 	}
 }
 
@@ -125,7 +150,7 @@ type bankedResetProjection struct {
 	scheduledResetCount                 int
 }
 
-func simulateBankedResetForecast(state simulationState, name quota.WindowName, firstReset int64) bankedResetProjection {
+func simulateBankedResetForecast(state simulationState, name quota.WindowName, nextRefill int64) bankedResetProjection {
 	var p bankedResetProjection
 	for {
 		event, hasEvent := nextSimulationEvent(state)
@@ -157,28 +182,13 @@ func simulateBankedResetForecast(state simulationState, name quota.WindowName, f
 			}
 			p.scheduledResetCount++
 		}
-		if event.kind == simulationEventConsumption || (event.kind == simulationEventNaturalReset && event.window == name) {
-			account := state.accounts[event.accountKey]
-			left := account.windows[name].remaining
-			if until.Before(state.horizon) {
-				p.refillSupply += account.multiplier * (100 - left)
+		switch {
+		case event.kind == simulationEventGlobalReset && event.window == name:
+			for _, key := range sortedSimulationAccountKeys(state) {
+				p.recordRefill(state.accounts[key], name, event.kind, until, state.horizon, nextRefill)
 			}
-			weighted := left * account.multiplier
-			p.discarded += weighted
-			p.replacedWeight += account.multiplier
-			if until.Unix() <= firstReset {
-				p.discardedThroughNext += weighted
-			}
-			if event.kind == simulationEventNaturalReset && until.Unix() < firstReset {
-				p.naturalSupplyBeforeNext += 100 * account.multiplier
-			}
-			if event.kind == simulationEventConsumption && until.Unix() == firstReset {
-				p.nextResetRemaining += weighted
-				p.nextResetWeight += account.multiplier
-			}
-			if left > 0.01 && p.wasteAt.IsZero() {
-				p.wasteAt = until
-			}
+		case event.kind == simulationEventConsumption || (event.kind == simulationEventNaturalReset && event.window == name):
+			p.recordRefill(state.accounts[event.accountKey], name, event.kind, until, state.horizon, nextRefill)
 		}
 		if event.kind == simulationEventConsumption {
 			state, _, _ = applySimulationCredit(state, event.accountKey, event.creditID)
@@ -190,6 +200,33 @@ func simulateBankedResetForecast(state simulationState, name quota.WindowName, f
 		p.gapEnd = state.horizon
 	}
 	return p
+}
+
+func (p *bankedResetProjection) recordRefill(account simulationAccount, name quota.WindowName, kind simulationEventKind, at, horizon time.Time, nextRefill int64) {
+	window, ok := account.windows[name]
+	if !ok {
+		return
+	}
+	left := window.remaining
+	if at.Before(horizon) {
+		p.refillSupply += account.multiplier * (100 - left)
+	}
+	weighted := left * account.multiplier
+	p.discarded += weighted
+	p.replacedWeight += account.multiplier
+	if at.Unix() <= nextRefill {
+		p.discardedThroughNext += weighted
+	}
+	if kind == simulationEventNaturalReset && at.Unix() < nextRefill {
+		p.naturalSupplyBeforeNext += 100 * account.multiplier
+	}
+	if kind != simulationEventNaturalReset && at.Unix() == nextRefill {
+		p.nextResetRemaining += weighted
+		p.nextResetWeight += account.multiplier
+	}
+	if left > 0.01 && p.wasteAt.IsZero() {
+		p.wasteAt = at
+	}
 }
 
 func bankedResetPaceAdvice(state simulationState, name quota.WindowName, nextReset int64, observedSupply float64, current bankedResetProjection) (quota.PaceAdvice, *int) {

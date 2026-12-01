@@ -39,6 +39,7 @@ func Compute(results []quota.Result, nowEpoch int64, providerID string, burnRate
 
 	accounts := make([]acctInfo, 0, len(valid))
 	totalMulti := 0
+	var globalResetAt int64
 	windowSet := make(map[quota.WindowName]struct{})
 	for _, r := range valid {
 		m := quota.ExtractMultiplier(r.RateLimitTier)
@@ -49,6 +50,10 @@ func Compute(results []quota.Result, nowEpoch int64, providerID string, burnRate
 				return nil, nil
 			}
 			r.BankedResets = r.BankedResets.WithWeeklyUsage(r.Windows[quota.Window7Day], nowEpoch)
+			if f := r.BankedResets; f != nil && f.GlobalResetAtUnix > nowEpoch &&
+				(globalResetAt == 0 || f.GlobalResetAtUnix < globalResetAt) {
+				globalResetAt = f.GlobalResetAtUnix
+			}
 		}
 		accounts = append(accounts, acctInfo{result: r, multiplier: m})
 		totalMulti += m
@@ -85,7 +90,7 @@ func Compute(results []quota.Result, nowEpoch int64, providerID string, burnRate
 	agg := make(map[quota.WindowName]quota.AggregateResult)
 	for _, winName := range windowNames {
 		periodS := int64(quota.PeriodFor(winName).Seconds())
-		result, ok := computeWindow(winName, periodS, accounts, nowEpoch, providerID, burnRates)
+		result, ok := computeWindow(winName, periodS, accounts, nowEpoch, providerID, burnRates, globalResetAt)
 		if !ok {
 			continue
 		}
@@ -98,7 +103,7 @@ func Compute(results []quota.Result, nowEpoch int64, providerID string, burnRate
 	return agg, summary
 }
 
-func computeWindow(winName quota.WindowName, periodS int64, accounts []acctInfo, nowEpoch int64, providerID string, burnRates history.BurnRates) (quota.AggregateResult, bool) {
+func computeWindow(winName quota.WindowName, periodS int64, accounts []acctInfo, nowEpoch int64, providerID string, burnRates history.BurnRates, globalResetAt int64) (quota.AggregateResult, bool) {
 	var sumRemaining, sumExpected, sumWeight float64
 	// Burndown: weighted remaining capacity / weighted selected burn rate.
 	var burnNum, burnDen float64
@@ -139,8 +144,12 @@ func computeWindow(winName quota.WindowName, periodS int64, accounts []acctInfo,
 		} else {
 			expected = pct
 		}
-		if providerID == string(provider.Codex) && a.result.BankedResets != nil && !weeklyGated && w.ResetAtUnix > nowEpoch {
+		if providerID == string(provider.Codex) && !weeklyGated && w.ResetAtUnix > nowEpoch &&
+			(a.result.BankedResets != nil || (winName == quota.Window7Day && globalResetAt > nowEpoch)) {
 			start, next := a.result.BankedResets.WindowBounds(winName, w, nowEpoch)
+			if winName == quota.Window7Day && globalResetAt > nowEpoch {
+				next = min(next, globalResetAt)
+			}
 			if start <= nowEpoch && next > nowEpoch {
 				expected = 100 * float64(next-nowEpoch) / float64(next-start)
 				burnPeriod = w.ResetAtUnix - start
@@ -196,7 +205,7 @@ func computeWindow(winName quota.WindowName, periodS int64, accounts []acctInfo,
 		result.WasteDeadlineS = int64(math.Round(gi.WasteDeadline))
 	}
 	if providerID == string(provider.Codex) {
-		applyBankedResetForecast(&result, accounts, winName, periodS, nowEpoch)
+		applyBankedResetForecast(&result, accounts, winName, periodS, nowEpoch, globalResetAt)
 	}
 
 	return result, true

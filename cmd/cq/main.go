@@ -671,13 +671,14 @@ func runCheck(cli *CLI) (returnErr error) {
 	}
 
 	runner := &app.Runner{
-		Clock:              systemClock{},
-		Cache:              c,
-		History:            hist,
-		Services:           services,
-		Renderer:           renderer,
-		SharedBudgets:      sharedBudget,
-		CodexResetForecast: loadCodexResetForecast,
+		Clock:               systemClock{},
+		Cache:               c,
+		History:             hist,
+		Services:            services,
+		Renderer:            renderer,
+		SharedBudgets:       sharedBudget,
+		CodexResetForecast:  loadCodexResetForecast,
+		CodexAnnouncedReset: localCodexResetAnnouncementSource(fsutil.OSFileSystem{}, roots.Cache),
 	}
 
 	ctx := context.Background()
