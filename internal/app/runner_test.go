@@ -149,7 +149,7 @@ func TestRunnerBankedResetForecastRespectsPoolMembershipAndObservedQuota(t *test
 	runner := &Runner{
 		Clock: fixedClock(now), History: hist,
 		Services: map[provider.ID]provider.Services{provider.Codex: {Usage: &mockProvider{results: results}}},
-		CodexResetForecast: func(context.Context, time.Time) map[string]quota.BankedResetForecast {
+		CodexResetForecast: func(context.Context, time.Time, time.Time) map[string]quota.BankedResetForecast {
 			return map[string]quota.BankedResetForecast{
 				"account-a": {ScheduledAtUnix: []int64{first}},
 				"unknown":   {ScheduledAtUnix: []int64{first}},
@@ -184,7 +184,7 @@ func TestRunnerBankedResetForecastSkipsBalanceCachedBeforeRedemption(t *testing.
 			data: map[string][]quota.Result{"codex": {{AccountKey: "account-a", Status: quota.StatusExhausted}}},
 		},
 		Services: map[provider.ID]provider.Services{provider.Codex: {Usage: &mockProvider{}}},
-		CodexResetForecast: func(context.Context, time.Time) map[string]quota.BankedResetForecast {
+		CodexResetForecast: func(context.Context, time.Time, time.Time) map[string]quota.BankedResetForecast {
 			return map[string]quota.BankedResetForecast{
 				"account-a": {LastRedeemedAtUnix: now.Add(-5 * time.Minute).Unix(), ScheduledAtUnix: []int64{now.Add(time.Hour).Unix()}},
 			}
@@ -208,7 +208,7 @@ func TestRunnerSuppressesScheduledRefillsForFiveHourOnlyQuota(t *testing.T) {
 			AccountKey: "account-a", Status: quota.StatusExhausted, RateLimitTier: "codex_pro_20x",
 			Windows: map[quota.WindowName]quota.Window{quota.Window5Hour: {ResetAtUnix: now.Add(4 * time.Hour).Unix()}},
 		}}}}},
-		CodexResetForecast: func(context.Context, time.Time) map[string]quota.BankedResetForecast {
+		CodexResetForecast: func(context.Context, time.Time, time.Time) map[string]quota.BankedResetForecast {
 			return map[string]quota.BankedResetForecast{
 				"account-a": {LastRedeemedAtUnix: redeemed, ScheduledAtUnix: []int64{now.Add(time.Hour).Unix()}},
 			}
@@ -221,6 +221,40 @@ func TestRunnerSuppressesScheduledRefillsForFiveHourOnlyQuota(t *testing.T) {
 	forecast := report.Providers[0].Results[0].BankedResets
 	if forecast == nil || forecast.LastRedeemedAtUnix != redeemed || len(forecast.ScheduledAtUnix) != 0 {
 		t.Fatalf("forecast = %+v, want confirmed history only", forecast)
+	}
+}
+
+func TestRunnerAddsAnnouncedGlobalResetWithoutBankedSchedule(t *testing.T) {
+	now := time.Date(2026, 12, 1, 19, 0, 0, 0, time.UTC)
+	at := now.Add(5 * time.Hour)
+	results := []quota.Result{
+		{AccountKey: "a", Status: quota.StatusOK, RateLimitTier: "codex_pro_20x",
+			Windows: map[quota.WindowName]quota.Window{quota.Window7Day: {RemainingPct: 100, ResetAtUnix: now.Add(5 * 24 * time.Hour).Unix()}}},
+		{AccountKey: "b", Status: quota.StatusExhausted, RateLimitTier: "codex_pro_20x",
+			Windows: map[quota.WindowName]quota.Window{quota.Window7Day: {ResetAtUnix: now.Add(4 * 24 * time.Hour).Unix()}}},
+	}
+	hist := &captureHistory{}
+	runner := Runner{
+		Clock: fixedClock(now), History: hist,
+		Services:            map[provider.ID]provider.Services{provider.Codex: {Usage: &mockProvider{results: results}}},
+		CodexAnnouncedReset: func(context.Context, time.Time) time.Time { return at },
+	}
+	report, err := runner.BuildReport(context.Background(), RunRequest{Providers: []provider.ID{provider.Codex}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := report.Providers[0]
+	if got.AnnouncedReset == nil || !got.AnnouncedReset.At.Equal(at) || got.AnnouncedReset.Source != "https://codex-resets.com" {
+		t.Fatalf("missing announcement: %+v", got.AnnouncedReset)
+	}
+	for i, row := range got.Results {
+		if row.BankedResets == nil || row.BankedResets.GlobalResetAtUnix != at.Unix() || row.Windows[quota.Window7Day] != results[i].Windows[quota.Window7Day] ||
+			row.Status != results[i].Status || hist.results["codex"][i].BankedResets != nil {
+			t.Fatalf("announcement changed observed quota or was missing: %+v", row)
+		}
+	}
+	if w := got.Aggregate.Windows[quota.Window7Day]; w.AnnouncedResetAtUnix != at.Unix() || w.ScheduledResetCount != 0 {
+		t.Fatalf("global reset missing or counted as a credit: %+v", w)
 	}
 }
 

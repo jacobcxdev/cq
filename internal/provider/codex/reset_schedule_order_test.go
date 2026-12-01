@@ -89,3 +89,32 @@ func TestAdaptiveCreditExpiryExcludesQuotaRecoveryAccount(t *testing.T) {
 		t.Fatalf("expiry priority = %v, want only unrelated account", got)
 	}
 }
+
+func TestAnnouncedResetKeepsOnlyExpiringCreditsInCurrentRoutingPriority(t *testing.T) {
+	now := time.Date(2026, 12, 1, 19, 0, 0, 0, time.UTC)
+	announcement := now.Add(5 * time.Hour)
+	pin, early, late := announcement.Add(time.Hour), now.Add(30*time.Minute), announcement.Add(2*time.Hour)
+	replan := now.Add(5 * time.Minute)
+	state := ResetAutomationState{
+		Enabled: true, Mode: ResetAutomationAdaptive, PlanValid: true, LastReplanAt: &now, NextReplanAt: &replan,
+		Entries: []ResetAutomationEntry{
+			{AccountKey: "later-pin", At: &pin, ExpiresAt: &late, Pinned: true, State: ResetAutomationPending},
+			{AccountKey: "untimed", ExpiresAt: &late, State: ResetAutomationPending, LastError: "not_yet_useful"},
+			{AccountKey: "expiring", At: &early, ExpiresAt: &announcement, State: ResetAutomationPending},
+		},
+	}
+	projected := state.WithAnnouncedReset(now, announcement)
+	if key, ok := projected.NextResetAccount(now); !ok || key != "expiring" {
+		t.Fatalf("reserve authority = %q, %v, want expiring credit", key, ok)
+	}
+	if got := projected.AdaptiveCreditExpiries(now); len(got) != 1 || !got["expiring"].Equal(announcement) {
+		t.Fatalf("routing priority = %v, want only expiring credit", got)
+	}
+	if got := projected.Entries[0].At; got == nil || !got.Equal(pin) {
+		t.Fatalf("post-announcement pin disappeared: %v", got)
+	}
+	projected.Entries[2].State = ResetAutomationCompleted
+	if key, ok := projected.NextResetAccount(now); ok || key != "" {
+		t.Fatalf("post-announcement pin released the reserve before the free refill: %q", key)
+	}
+}

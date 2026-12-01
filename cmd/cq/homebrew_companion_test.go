@@ -242,6 +242,11 @@ Cask::Installer.prepend(Module.new do
     return if cask.token=="cq-network"
     super
   end
+  # Homebrew can download a missing dependency before calling fetch.
+  def download(**kwargs)
+    return if cask.token=="cq-network"
+    super
+  end
   def stage
     return super unless cask.token=="cq-network"
     CQFixtureEvents << "stage"

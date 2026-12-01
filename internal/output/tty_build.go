@@ -58,6 +58,10 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 			}
 		}
 
+		if reset := pr.AnnouncedReset; reset != nil && reset.At.After(now) {
+			section.Note = dimStyle.Render("  Announced global weekly reset in ~" +
+				fmtDuration(reset.At.Unix()-nowEpoch) + " · " + reset.Source)
+		}
 		if pr.Aggregate != nil {
 			section.AggHeader = buildAggHeader(pr.Aggregate)
 			section.AggRows = buildAggRows(pr.Aggregate.Windows, nowEpoch)
@@ -505,16 +509,20 @@ func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch i
 			row.PaceDiff = gc.Render(fmt.Sprintf("\U000F012C %7s", "\u2014"))
 			row.Burndown = gc.Render(fmt.Sprintf("\U000F0152 %7s", "\u2014"))
 		}
-		if a.ScheduledResetCount > 0 {
-			next := fmtDuration(a.NextScheduledResetAtUnix - nowEpoch)
+		if a.ScheduledResetCount > 0 || a.NextRefillAtUnix > nowEpoch {
+			nextRefill := a.NextRefillAtUnix
+			if nextRefill == 0 {
+				nextRefill = a.NextScheduledResetAtUnix
+			}
+			next := fmtDuration(nextRefill - nowEpoch)
 			if a.PaceAdvice != "" {
 				row.Note = dimStyle.Render(resetPaceNote(a, next))
-			} else {
+			} else if a.ScheduledResetCount > 0 {
 				resetLabel := "scheduled reset"
 				if a.ScheduledResetCount > 1 {
 					resetLabel += "s"
 				}
-				note := fmt.Sprintf("Forecast includes %d %s · next in %s", a.ScheduledResetCount, resetLabel, next)
+				note := fmt.Sprintf("Forecast includes %d %s · next in %s", a.ScheduledResetCount, resetLabel, fmtDuration(a.NextScheduledResetAtUnix-nowEpoch))
 				if a.GapDurationS == 0 && a.GaugePos >= 3 {
 					note += " · no gap projected"
 				}
@@ -564,6 +572,9 @@ func measuredSepWidth(model TTYModel) int {
 	maxW := 0
 	for _, sec := range model.Sections {
 		if w := visibleWidth(sec.Header); w > maxW {
+			maxW = w
+		}
+		if w := visibleWidth(sec.Note); w > maxW {
 			maxW = w
 		}
 		for _, row := range sec.WindowRows {

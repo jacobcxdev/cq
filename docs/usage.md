@@ -221,7 +221,16 @@ of the current allowance, and an observed redemption starts a new burn interval.
 Scheduled refills are conditional. The forecast can still show a gap before
 the next refill or unused quota when a later reset replaces the balance.
 
-Pace advice applies up to the next scheduled refill. **Burn harder** recommends
+CQ also uses explicit future global reset announcements from
+[Codex Resets](https://codex-resets.com) to forecast a free weekly refill
+across Codex accounts within the next seven days. The countdown is approximate. Quota and routing
+availability still come from Codex. Until the announced time, automatic
+redemption holds credits that can survive the refill. Credits that expire
+by then remain eligible. This applies to dated entries and request-triggered
+recovery. A fixed entry held past its date waits for fresh weekly depletion
+before catching up. Manual `resets use` remains available for explicit redemption.
+
+Pace advice applies up to the next projected refill. **Burn harder** recommends
 a tested increase when it uses more of today's allowance without creating a
 gap before that refill. **Slow down** gives a percentage of the estimated
 current burn that reaches the refill without going dry. **Keep pace** covers

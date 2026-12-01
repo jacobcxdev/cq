@@ -144,6 +144,48 @@ func TestResetAutomationFullAndExpiredNeverConsume(t *testing.T) {
 	}
 }
 
+func TestScheduledResetPreservesCreditsUntilAnnouncedRefill(t *testing.T) {
+	a, backend, usage, attempts := automationFixture(t)
+	ctx := context.Background()
+	now := a.now()
+	global := now.Add(5 * time.Hour)
+	a.AnnouncedReset = func(context.Context, time.Time) time.Time { return global }
+	backend.credits["account-b"] = codex.ResetCreditInventory{
+		Credits: []codex.ResetCredit{resetAppCredit("credit-account-b", now.Add(time.Hour))},
+	}
+	automationChange(t, a, CodexResetScheduleChange{Action: "add", Reference: "a@example.com", At: &now})
+	second := now.Add(time.Minute)
+	automationChange(t, a, CodexResetScheduleChange{Action: "add", Reference: "b@example.com", At: &second})
+	automationChange(t, a, CodexResetScheduleChange{Action: "enable"})
+	a.Clock = resetTestClock{second}
+	if err := a.StepSchedule(ctx); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := a.Schedule.Load()
+	if err != nil || backend.consumeCalls != 1 || attempts.ensureCalls != 1 ||
+		saved.Entries[0].State != codex.ResetAutomationPending || !saved.Entries[0].At.Equal(now) ||
+		saved.Entries[1].State != codex.ResetAutomationCompleted {
+		t.Fatalf("protected credit blocked expiring credit or was consumed: %+v, %v, consumes=%d", saved, err, backend.consumeCalls)
+	}
+	after := global.Add(time.Minute)
+	a.Clock = resetTestClock{after}
+	weekly := usage.results[0].Windows[quota.Window7Day]
+	weekly.RemainingPct, weekly.ResetAtUnix = 98, global.Add(7*24*time.Hour).Unix()
+	usage.results[0].Windows[quota.Window7Day] = weekly
+	if err := a.StepSchedule(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if backend.consumeCalls != 1 {
+		t.Fatal("overdue pin discarded new weekly allowance after announced refill")
+	}
+	a.Clock = resetTestClock{after.Add(5 * time.Minute)}
+	weekly.RemainingPct = 0
+	usage.results[0].Windows[quota.Window7Day] = weekly
+	if err := a.StepSchedule(ctx); err != nil || backend.consumeCalls != 2 {
+		t.Fatalf("depleted weekly allowance should release overdue credit: consumes=%d err=%v", backend.consumeCalls, err)
+	}
+}
+
 func TestAdaptiveResetPreflightProtectsUsableWeeklyQuota(t *testing.T) {
 	a, backend, usage, _ := automationFixture(t)
 	now := a.now()
@@ -207,9 +249,13 @@ func TestScheduledResetRedeemsEarlyOnlyForDepletedAdaptiveAccount(t *testing.T) 
 		positive  bool
 		shortOnly bool
 		other     bool
+		globalIn  time.Duration
 		want      bool
 	}{
 		{name: "queued adaptive credit", want: true},
+		{name: "queued credit can wait for global refill", globalIn: 5 * time.Hour},
+		{name: "queued credit expires before global refill", globalIn: 36 * time.Hour, want: true},
+		{name: "past announcement has no authority", globalIn: -time.Minute, want: true},
 		{name: "no advertised expiry", want: true, change: func(s *codex.ResetAutomationState, _ time.Time) { s.Entries[0].ExpiresAt = nil }},
 		{name: "usable weekly balance", positive: true},
 		{name: "only five-hour allowance", shortOnly: true},
@@ -224,6 +270,9 @@ func TestScheduledResetRedeemsEarlyOnlyForDepletedAdaptiveAccount(t *testing.T) 
 			a, backend, usage, _ := automationFixture(t)
 			ctx := context.Background()
 			now := a.now()
+			if test.globalIn != 0 {
+				a.AnnouncedReset = func(context.Context, time.Time) time.Time { return now.Add(test.globalIn) }
+			}
 			at, next := now.Add(time.Minute), now.Add(5*time.Minute)
 			state := automationChange(t, a, CodexResetScheduleChange{Action: "add", Reference: "a@example.com", At: &at})
 			state, err := a.Schedule.Update(ctx, func(s *codex.ResetAutomationState) error {

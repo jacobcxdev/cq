@@ -37,11 +37,12 @@ const (
 )
 
 type ResetScheduleInput struct {
-	Now          time.Time
-	Accounts     []ResetScheduleAccountInput
-	Constraints  *ResetScheduleConstraints
-	AdaptivePace bool
-	ContinuePace bool // Re-estimate a slowdown that has already begun.
+	Now           time.Time
+	GlobalResetAt time.Time
+	Accounts      []ResetScheduleAccountInput
+	Constraints   *ResetScheduleConstraints
+	AdaptivePace  bool
+	ContinuePace  bool // Re-estimate a slowdown that has already begun.
 }
 
 type ResetScheduleCreditRef struct{ AccountKey, CreditID string }
@@ -103,6 +104,7 @@ type ResetSchedule struct {
 	NextAccountKey string
 	GeneratedAt    time.Time
 	Horizon        time.Time
+	GlobalResetAt  time.Time
 	Exact          bool
 	Complete       bool
 	Confidence     ResetScheduleConfidence
@@ -149,12 +151,14 @@ type simulationCredit struct {
 	expiresAt         *time.Time
 	supported         bool
 	fixedAt           *time.Time
+	forecastOnly      bool // An accepted report timestamp with no inventory metadata.
 	expiryLeadChecked bool
 }
 
 type simulationState struct {
 	now            time.Time
 	horizon        time.Time
+	globalResetAt  time.Time
 	accounts       map[string]simulationAccount
 	credits        map[string]simulationCredit
 	totalDemand    map[quota.WindowName]float64
@@ -171,7 +175,8 @@ type simulationState struct {
 type simulationEventKind uint8
 
 const (
-	simulationEventNaturalReset simulationEventKind = iota + 1
+	simulationEventGlobalReset simulationEventKind = iota + 1
+	simulationEventNaturalReset
 	simulationEventExpiry
 	simulationEventExhaustion
 	simulationEventConsumption
@@ -195,6 +200,9 @@ func normaliseResetScheduleInput(input ResetScheduleInput) (simulationState, []R
 		credits: make(map[string]simulationCredit), totalDemand: make(map[quota.WindowName]float64),
 		confidence:   ResetConfidenceHigh,
 		adaptivePace: input.AdaptivePace,
+	}
+	if quota.UpcomingAnnouncedReset(state.now, input.GlobalResetAt) {
+		state.globalResetAt = input.GlobalResetAt.UTC()
 	}
 	var blockers []ResetScheduleBlocker
 	allCredits := make([]ResetScheduleCreditInput, 0)
@@ -349,6 +357,12 @@ func normaliseResetScheduleInput(input ResetScheduleInput) (simulationState, []R
 			if at.After(state.horizon) {
 				state.horizon = at.Add(7 * 24 * time.Hour)
 			}
+		}
+	}
+	if !state.globalResetAt.IsZero() {
+		through := state.globalResetAt.Add(quota.PeriodFor(quota.Window7Day))
+		if through.After(state.horizon) {
+			state.horizon = through
 		}
 	}
 	sort.Slice(blockers, func(i, j int) bool {
@@ -509,6 +523,9 @@ func nextSimulationEvent(state simulationState) (simulationEvent, bool) {
 	if !state.paceUntil.IsZero() {
 		consider(simulationEvent{at: state.paceUntil, kind: simulationEventPaceEnd})
 	}
+	if !state.globalResetAt.IsZero() {
+		consider(simulationEvent{at: state.globalResetAt, kind: simulationEventGlobalReset, window: quota.Window7Day})
+	}
 
 	accountKeys := sortedSimulationAccountKeys(state)
 	for _, key := range accountKeys {
@@ -542,7 +559,7 @@ func nextSimulationEvent(state simulationState) (simulationEvent, bool) {
 	creditIDs := sortedSimulationCreditIDs(state)
 	for _, id := range creditIDs {
 		credit := state.credits[id]
-		if credit.fixedAt != nil {
+		if credit.fixedAt != nil && (credit.forecastOnly || !quota.KeepCreditForAnnouncedReset(*credit.fixedAt, state.globalResetAt, credit.expiresAt)) {
 			consider(simulationEvent{at: *credit.fixedAt, kind: simulationEventConsumption, accountKey: credit.accountKey, creditID: id})
 		}
 		if credit.expiresAt != nil {
@@ -657,6 +674,17 @@ func advanceSimulationTo(state simulationState, target time.Time) simulationStat
 func processSimulationEvent(state simulationState, event simulationEvent) simulationState {
 	state = cloneSimulationState(state)
 	switch event.kind {
+	case simulationEventGlobalReset:
+		state.globalResetAt = time.Time{}
+		nextWeekly := event.at.Add(quota.PeriodFor(quota.Window7Day))
+		for key, account := range state.accounts {
+			if window, ok := account.windows[quota.Window7Day]; ok {
+				state.objective.WeightedDiscardedPct += window.remaining * account.multiplier
+				window.remaining, window.resetAt, window.reserveReleased = 100, nextWeekly, false
+				account.windows[quota.Window7Day] = window
+				state.accounts[key] = account
+			}
+		}
 	case simulationEventNaturalReset:
 		account, ok := state.accounts[event.accountKey]
 		if !ok {
@@ -699,7 +727,8 @@ func processSimulationEvent(state simulationState, event simulationEvent) simula
 
 func applySimulationCredit(state simulationState, accountKey, creditID string) (simulationState, map[quota.WindowName]float64, bool) {
 	credit, ok := state.credits[creditID]
-	if !ok || !credit.supported || credit.accountKey != accountKey || (state.nextAccountKey != "" && state.nextAccountKey != accountKey) {
+	if !ok || !credit.supported || credit.accountKey != accountKey || (state.nextAccountKey != "" && state.nextAccountKey != accountKey) ||
+		(!credit.forecastOnly && quota.KeepCreditForAnnouncedReset(state.now, state.globalResetAt, credit.expiresAt)) {
 		return state, nil, false
 	}
 	account, ok := state.accounts[accountKey]
@@ -795,12 +824,13 @@ type resetCreditRecord struct {
 func RecommendResetSchedule(input ResetScheduleInput) ResetSchedule {
 	state, blockers := normaliseResetScheduleInput(input)
 	result := ResetSchedule{
-		GeneratedAt: input.Now.UTC(),
-		Horizon:     state.horizon,
-		Exact:       len(blockers) == 0,
-		Complete:    len(blockers) == 0,
-		Confidence:  state.confidence,
-		Blockers:    blockers,
+		GeneratedAt:   input.Now.UTC(),
+		Horizon:       state.horizon,
+		GlobalResetAt: state.globalResetAt,
+		Exact:         len(blockers) == 0,
+		Complete:      len(blockers) == 0,
+		Confidence:    state.confidence,
+		Blockers:      blockers,
 	}
 	if input.Constraints != nil {
 		result.NextAccountKey = input.Constraints.NextAccountKey
@@ -842,6 +872,16 @@ func RecommendResetSchedule(input ResetScheduleInput) ResetSchedule {
 		consumed[consumption.creditID] = consumption
 	}
 	result.Items = projectResetScheduleItems(records, consumed, node.useful, input.Now.UTC(), state.confidence)
+	if !state.globalResetAt.IsZero() {
+		for i := range result.Items {
+			item := &result.Items[i]
+			if !item.UseAt.IsZero() && item.UseAt.Before(state.globalResetAt) &&
+				quota.KeepCreditForAnnouncedReset(state.now, state.globalResetAt, records[item.CreditID].credit.ExpiresAt) {
+				item.UseAt, item.Status = state.globalResetAt, ResetScheduled
+			}
+		}
+		sortResetScheduleItems(result.Items)
+	}
 	if input.AdaptivePace {
 		for i := range result.Items {
 			item := &result.Items[i]
@@ -999,6 +1039,10 @@ func expandResetSearchEvent(node resetSearchNode, event simulationEvent) []reset
 	}
 	advanced := cloneResetSearchNode(node)
 	advanced.state = advanceSimulationTo(advanced.state, event.at)
+	if event.kind == simulationEventGlobalReset {
+		advanced.state = processSimulationEvent(advanced.state, event)
+		return []resetSearchNode{advanced}
+	}
 	if event.kind == simulationEventConsumption {
 		var skipped bool
 		advanced.state, skipped = skipFullWeeklyScheduledReset(advanced.state, event)
@@ -1126,7 +1170,8 @@ func usefulResetCredits(state simulationState) []simulationCredit {
 }
 
 func resetCreditUseful(state simulationState, credit simulationCredit) bool {
-	if !credit.supported || credit.grantedAt.After(state.now) || (state.nextAccountKey != "" && state.nextAccountKey != credit.accountKey) {
+	if !credit.supported || credit.grantedAt.After(state.now) || (state.nextAccountKey != "" && state.nextAccountKey != credit.accountKey) ||
+		quota.KeepCreditForAnnouncedReset(state.now, state.globalResetAt, credit.expiresAt) {
 		return false
 	}
 	if credit.expiresAt != nil && credit.expiresAt.Before(state.now) {

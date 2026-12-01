@@ -1079,7 +1079,12 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 	}
 	reserveForecast := newCodexReserveForecast(reserveHistory.ReadEstimates, time.Now)
 	codexReserve.Schedule = func() (codexprov.ResetAutomationState, error) {
-		return readCodexReserveSchedule(resetService.Schedule.Load, resetService.Attempts.Pending)
+		state, err := readCodexReserveSchedule(resetService.Schedule.Load, resetService.Attempts.Pending)
+		if err != nil {
+			return state, err
+		}
+		announcement := readCodexResetAnnouncement(fsys, roots.Cache)
+		return state.WithAnnouncedReset(time.Now(), announcement.ResetAt), nil
 	}
 	resetScheduler := proxy.NewCodexResetScheduler(resetService.StepSchedule, time.Now)
 	resetScheduler.LoadSchedule = codexReserve.Schedule

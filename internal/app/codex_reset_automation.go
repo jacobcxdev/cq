@@ -390,7 +390,7 @@ func (a *CodexResetApp) replanAutomationState(ctx context.Context, state *codex.
 		entry.UpdatedAt = now
 	}
 	if state.PlanValid && recommendation.NextAccountKey != "" {
-		next, ok := state.NextResetAccount(now)
+		next, ok := state.WithAnnouncedReset(now, inputs.portfolio.GlobalResetAt).NextResetAccount(now)
 		if !ok || string(next) != recommendation.NextAccountKey {
 			state.PlanValid = false
 			state.PlanError = "reserve_order_changed"
@@ -445,7 +445,7 @@ func adaptiveResetCredits(state codex.ResetAutomationState, inputs codexResetRec
 		// Refresh the previous reserve order before preserving it in this plan.
 		state.LastReplanAt = resetTimePointer(now)
 		state.NextReplanAt = resetTimePointer(now.Add(5 * time.Minute))
-		nextAccount, _ = state.NextResetAccount(now)
+		nextAccount, _ = state.WithAnnouncedReset(now, inputs.portfolio.GlobalResetAt).NextResetAccount(now)
 	}
 	constraints := &aggregate.ResetScheduleConstraints{}
 	var added []codex.ResetAutomationEntry
@@ -462,6 +462,9 @@ func adaptiveResetCredits(state codex.ResetAutomationState, inputs codexResetRec
 			entry, known := tracked[ref]
 			if known && entry.Terminal() {
 				continue
+			}
+			if entry.Pinned && entry.LastError == "announced_reset" {
+				continue // An overdue pin waits for fresh weekly depletion.
 			}
 			if !known {
 				if !state.AutoEnrol {
@@ -531,6 +534,7 @@ func (a *CodexResetApp) StepSchedule(ctx context.Context) error {
 	}
 
 	now := a.now()
+	announced := a.AnnouncedResetAt(ctx, now)
 	needsReplan := state.NextReplanAt == nil || !state.NextReplanAt.After(now)
 	if state.PlanValid {
 		for _, entry := range state.Entries {
@@ -596,9 +600,36 @@ func (a *CodexResetApp) StepSchedule(ctx context.Context) error {
 		if !retry && state.Mode == codex.ResetAutomationAdaptive && !entry.Pinned && !state.PlanValid {
 			continue
 		}
+		if !retry {
+			if quota.KeepCreditForAnnouncedReset(now, announced, entry.ExpiresAt) {
+				if (entry.Pinned || state.Mode == codex.ResetAutomationFixed) && entry.LastError != "announced_reset" {
+					// Preserve the pin and remember why it went overdue, so
+					// it cannot replace fresh quota once the announcement ends.
+					state, err = a.holdFixedResetForAnnouncement(ctx, state.Revision, entry.ID)
+					if errors.Is(err, errResetScheduleChanged) {
+						return nil
+					}
+					if err != nil {
+						return err
+					}
+				}
+				continue
+			}
+		}
 		return a.executeAutomationEntry(ctx, state, entry, false)
 	}
 	return nil
+}
+
+func (a *CodexResetApp) holdFixedResetForAnnouncement(ctx context.Context, revision uint64, id string) (codex.ResetAutomationState, error) {
+	return a.Schedule.Update(ctx, func(current *codex.ResetAutomationState) error {
+		entry := current.Entry(id)
+		if current.Revision != revision || entry == nil {
+			return errResetScheduleChanged
+		}
+		entry.LastError = "announced_reset"
+		return nil
+	})
 }
 
 // RedeemScheduledReset advances one timed adaptive credit for an account that a
@@ -615,6 +646,13 @@ func (a *CodexResetApp) RedeemScheduledReset(ctx context.Context, accounts []cod
 			candidates = append(candidates, entry)
 		}
 	}
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	announced := a.AnnouncedResetAt(ctx, now)
+	candidates = slices.DeleteFunc(candidates, func(entry codex.ResetAutomationEntry) bool {
+		return quota.KeepCreditForAnnouncedReset(now, announced, entry.ExpiresAt)
+	})
 	if len(candidates) == 0 {
 		return "", nil
 	}
@@ -772,12 +810,26 @@ func (a *CodexResetApp) executeAutomationEntry(ctx context.Context, state codex.
 		return block(errors.New("usage_windows_invalid"))
 	}
 	if !plan.selection.Resume {
+		now := a.now()
+		if quota.KeepCreditForAnnouncedReset(now, a.AnnouncedResetAt(ctx, now), plan.Credit.ExpiresAt) {
+			if !early && (entry.Pinned || state.Mode == codex.ResetAutomationFixed) && entry.LastError != "announced_reset" {
+				_, err := a.holdFixedResetForAnnouncement(ctx, state.Revision, entry.ID)
+				if !errors.Is(err, errResetScheduleChanged) {
+					return err
+				}
+			}
+			return nil
+		}
 		weekly, hasWeekly := plan.CurrentWindows[quota.Window7Day]
 		if !hasWeekly {
 			if early {
 				return nil
 			}
-			return a.finishAutomationEntry(ctx, state.Revision, entry.ID, codex.ResetAutomationBlocked, "weekly_quota_unavailable")
+			reason := "weekly_quota_unavailable"
+			if entry.LastError == "announced_reset" {
+				reason = entry.LastError
+			}
+			return a.finishAutomationEntry(ctx, state.Revision, entry.ID, codex.ResetAutomationBlocked, reason)
 		}
 		remaining := float64(weekly.RemainingPct)
 		if weekly.RemainingPctExact != nil {
@@ -785,6 +837,9 @@ func (a *CodexResetApp) executeAutomationEntry(ctx context.Context, state codex.
 		}
 		if !time.Unix(weekly.ResetAtUnix, 0).After(a.now()) || !finiteResetRemaining(remaining) {
 			return block(errors.New("usage_windows_invalid"))
+		}
+		if entry.LastError == "announced_reset" && remaining > 0 {
+			return a.finishAutomationEntry(ctx, state.Revision, entry.ID, codex.ResetAutomationBlocked, "announced_reset")
 		}
 		if state.Mode == codex.ResetAutomationAdaptive && !entry.Pinned {
 			if remaining > 0 {
@@ -962,7 +1017,9 @@ func (a *CodexResetApp) blockAutomationEntry(ctx context.Context, revision uint6
 		if !e.Claimed() {
 			e.State = codex.ResetAutomationBlocked
 		}
-		e.LastError = resetAutomationErrorCode(cause)
+		if e.LastError != "announced_reset" {
+			e.LastError = resetAutomationErrorCode(cause)
+		}
 		e.NextAttemptAt = resetTimePointer(a.now().Add(time.Minute))
 		e.UpdatedAt = a.now()
 		return nil

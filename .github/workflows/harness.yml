@@ -115,6 +115,16 @@ jobs:
       - uses: ./.github/actions/setup-go
         with:
           go-version-file: go.mod
+      - name: Prepare NTFS storage for native harness state
+        run: |
+          $localTemp = Join-Path $env:LOCALAPPDATA 'Temp'
+          $drive = [IO.Path]::GetPathRoot($localTemp)[0]
+          if ((Get-Volume -DriveLetter $drive -ErrorAction Stop).FileSystem -ne 'NTFS') {
+            throw 'Native harness state requires NTFS in the runner user profile'
+          }
+          $stateRoot = Join-Path $localTemp ("cq-native-harness-" + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $stateRoot -ErrorAction Stop | Out-Null
+          "CQ_HARNESS_WINDOWS_STATE_ROOT=$stateRoot" >> $env:GITHUB_ENV
       - name: Test Windows harness policy and CLI
         if: matrix.architecture == 'x64'
         run: |
@@ -147,9 +157,9 @@ jobs:
       - name: Exercise native CQ commands with a fresh Codex home
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'cq-pinned-codex'
-          $profile = Join-Path $root 'profile'
+          $profile = Join-Path $env:CQ_HARNESS_WINDOWS_STATE_ROOT 'profile'
           $homePath = Join-Path $profile '.codex'
-          $project = Join-Path $root 'project'
+          $project = Join-Path $env:CQ_HARNESS_WINDOWS_STATE_ROOT 'project'
           $cq = Join-Path $root 'cq.exe'
           New-Item -ItemType Directory -Path $homePath, $project -Force | Out-Null
           $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -205,10 +215,16 @@ jobs:
         run: |
           # Go's Windows race runtime runs as x64. Both product executables run as ARM64.
           $root = Join-Path $env:RUNNER_TEMP 'cq-pinned-codex'
+          $env:TEMP = $env:CQ_HARNESS_WINDOWS_STATE_ROOT
+          $env:TMP = $env:CQ_HARNESS_WINDOWS_STATE_ROOT
           $env:CQ_HARNESS_WINDOWS_NATIVE_CQ = Join-Path $root 'cq.exe'
           $env:CQ_HARNESS_WINDOWS_CODEX = Join-Path $root 'codex.exe'
           & (Join-Path $root 'cq-harness-driver.exe') '-test.v' '-test.timeout=3m' '-test.run=^TestHarnessWindowsNativeProfileContract$/^native-cq$'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Clean up native harness state
+        if: always() && env.CQ_HARNESS_WINDOWS_STATE_ROOT != ''
+        run: |
+          Remove-Item -LiteralPath $env:CQ_HARNESS_WINDOWS_STATE_ROOT -Recurse -ErrorAction Stop
 
   windows-desktop-preflight:
     name: Official Desktop preflight (Windows ${{ matrix.arch }})
