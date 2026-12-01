@@ -1482,6 +1482,9 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 		})
 		brokerContext = context.WithValue(brokerContext, cqCompactionTokenContextKey{}, s.cqCompactionToken())
 		brokerContext = context.WithValue(brokerContext, cacheProfileBrokerContextKey{}, true)
+		if s.Config != nil && s.Config.CodexWSStallProbe {
+			brokerContext = context.WithValue(brokerContext, codexWSStallProbeKey{}, true)
+		}
 		if sharedBudgetEnabled {
 			brokerContext = context.WithValue(brokerContext, codexWSSubscriptionFallbackKey{}, s.codexSharedBudgetWebSocketFallback(clientConn, r.Header))
 		}

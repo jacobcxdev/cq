@@ -187,3 +187,83 @@ func TestProxyTraceRequiresConfiguredLog(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestProxyTraceShowsUpstreamDiagnostics(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "routes.jsonl")
+	handshake := `{"time":"2026-09-02T10:00:00Z","event_type":"codex_trace","trace_id":"trace:one","sequence":1,"transport":"websocket","phase":"upstream_handshake","stage":"http_upgrade","outcome":"success","upstream_connection_id":"upstream:one","upstream_connection_use":"fresh","dial":{"egress":"direct","address_family":"ipv6","duration_us":18000,"first_response_us":17000,"phases":[{"stage":"dns","duration_us":4000,"outcome":"success"},{"stage":"tcp_connect","duration_us":5000,"outcome":"error","address_family":"ipv4"},{"stage":"tcp_connect","duration_us":6000,"outcome":"success","address_family":"ipv6"}],"request_id":"req_abc","edge_id":"abc-LHR"}}`
+	frame := `{"time":"2026-09-02T10:00:01Z","event_type":"codex_trace","trace_id":"trace:one","sequence":2,"transport":"websocket","phase":"upstream_frame","event_name":"created","frame_read_at":"2026-09-02T10:00:00.9Z"}`
+	write := `{"time":"2026-09-02T10:00:02Z","event_type":"codex_trace","trace_id":"trace:one","sequence":3,"transport":"websocket","phase":"downstream_write","latency_ms":1200}`
+	stall := `{"time":"2026-09-02T10:00:32Z","event_type":"codex_trace","trace_id":"trace:one","sequence":4,"transport":"websocket","phase":"upstream_stall","stream":{"frames_read":2,"frame_bytes_read":1024,"last_frame":"created","last_frame_at":"2026-09-02T10:00:00.9Z","response_id":"resp_abc","read_wait_ms":30000,"socket_at_dispatch":{"scope":"local_tcp_socket","bytes_received":2048,"bytes_sent":1000,"bytes_retransmitted":17,"tcp_state":4},"socket":{"scope":"local_tcp_socket","bytes_received":2259,"bytes_sent":2000,"bytes_retransmitted":17,"tcp_state":4}}}`
+	old := proxyTraceTestRecord("old")
+	raw := strings.Join([]string{handshake, frame, write, stall, old}, "\n")
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deps := proxyTraceDependencies{
+		LoadConfig: func() (*proxy.Config, error) { return &proxy.Config{DiagnosticsLog: path}, nil },
+		Now:        time.Now,
+	}
+	var output bytes.Buffer
+	if err := runProxyTraceWith(nil, &output, deps); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	wants := [][]string{
+		{"upstream_handshake success http_upgrade", "upstream_connection=upstream:one", "connection_use=fresh", "egress=direct", "family=ipv6", "dial_us=18000", "first_response_us=17000", "dns=4000us/success", "tcp_connect=5000us/error/ipv4", "tcp_connect=6000us/success/ipv6", "request_id=req_abc", "edge_id=abc-LHR"},
+		{"upstream_frame created", "frame_read_at=2026-09-02T10:00:00.9Z"},
+		{"downstream_write", "latency_ms=1200"},
+		{"upstream_stall", "frames_read=2", "read_wait_ms=30000", "last_frame=created", "last_frame_at=2026-09-02T10:00:00.9Z", "response_id=resp_abc", "socket_scope=local_tcp_socket", "socket_rx_since_dispatch=211", "socket_retransmit_since_dispatch=0"},
+		{"2026-09-02T10:00:00Z trace:old #1 http terminal success"},
+	}
+	if len(lines) != len(wants) {
+		t.Fatalf("trace lines = %q", lines)
+	}
+	for index, fields := range wants {
+		for _, want := range fields {
+			if !strings.Contains(lines[index], want) {
+				t.Errorf("line %d = %q, missing %q", index+1, lines[index], want)
+			}
+		}
+	}
+	output.Reset()
+	if err := runProxyTraceWith([]string{"--trace", "trace:one", "--json"}, &output, deps); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := output.String(), strings.Join([]string{handshake, frame, write, stall}, "\n")+"\n"; got != want {
+		t.Fatalf("raw JSON changed: %q", got)
+	}
+}
+
+func TestProxyTraceShowsBrokerTimingAndRelayBytes(t *testing.T) {
+	raw := `{"event_type":"codex_trace","trace_id":"trace:broker","dial":{"egress":"egress_broker","broker":{"stage":"dns","egress":"direct","duration_us":9200,"phases":[{"stage":"dns","duration_us":9000,"outcome":"error"}]}},"stream":{"relay_bytes_at_dispatch":91,"relay_bytes_read":116}}`
+	record, ok := parseProxyTraceRecord([]byte(raw), proxyTraceFilter{})
+	if !ok {
+		t.Fatal("could not parse broker trace")
+	}
+	var output bytes.Buffer
+	writeProxyTraceRecord(&output, record, false)
+	for _, want := range []string{"egress=egress_broker", "broker_egress=direct", "broker_stage=dns", "broker_dns=9000us/error", "relay_rx_since_dispatch=25"} {
+		if got := output.String(); !strings.Contains(got, want) {
+			t.Errorf("trace = %q, missing %q", got, want)
+		}
+	}
+}
+
+func TestProxyTraceOmitsSocketDeltasWithoutCompatibleSnapshots(t *testing.T) {
+	for _, socket := range []string{
+		`{"scope":"local_tcp_socket","bytes_received":97,"bytes_retransmitted":17}`,
+		`{"scope":"broker_tcp_socket","bytes_received":150,"bytes_retransmitted":17}`,
+		`null`,
+	} {
+		raw := `{"event_type":"codex_trace","trace_id":"one","stream":{"socket_at_dispatch":{"scope":"local_tcp_socket","bytes_received":100,"bytes_retransmitted":17},"socket":` + socket + `}}`
+		record, ok := parseProxyTraceRecord([]byte(raw), proxyTraceFilter{})
+		if !ok {
+			t.Fatalf("could not parse %s", raw)
+		}
+		var output bytes.Buffer
+		writeProxyTraceRecord(&output, record, false)
+		if strings.Contains(output.String(), "_since_dispatch=") {
+			t.Errorf("trace emitted a misleading delta: %s", output.String())
+		}
+	}
+}

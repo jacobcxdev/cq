@@ -175,7 +175,11 @@ func (r *wireGuardRuntime) dialContext(parent context.Context, network, address 
 	defer cancel()
 	stop := context.AfterFunc(r.life, cancel)
 	defer stop()
+	trace := codexWSDialTraceFromContext(ctx)
+	trace.setEgress("wireguard")
+	trace.begin("wireguard_start", "", "")
 	stack, err := r.start(ctx)
+	trace.complete("wireguard_start", "", err)
 	if err != nil {
 		return nil, r.dialError(parent, err)
 	}
@@ -183,7 +187,9 @@ func (r *wireGuardRuntime) dialContext(parent context.Context, network, address 
 	if literalErr == nil {
 		ips = []netip.Addr{ip.Unmap()}
 	} else {
+		trace.begin("dns", "", "")
 		ips, err = r.lookupHost(ctx, stack, host)
+		trace.complete("dns", "", err)
 		if err != nil {
 			return nil, r.dialError(parent, err)
 		}
@@ -192,7 +198,10 @@ func (r *wireGuardRuntime) dialContext(parent context.Context, network, address 
 		if !r.allows(candidate) || !wireGuardNetworkFamily(network, candidate) || (publicOnly && !isNativePublicAddress(candidate)) {
 			continue
 		}
-		connection, dialErr := stack.DialContext(ctx, network, netip.AddrPortFrom(candidate.Unmap(), uint16(number)).String())
+		address := netip.AddrPortFrom(candidate.Unmap(), uint16(number)).String()
+		trace.begin("tcp", address, codexWSAddressFamily(address))
+		connection, dialErr := stack.DialContext(ctx, network, address)
+		trace.complete("tcp", address, dialErr)
 		if dialErr == nil {
 			if ctx.Err() != nil {
 				_ = connection.Close()

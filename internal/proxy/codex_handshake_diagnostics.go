@@ -35,15 +35,7 @@ func projectCodexHandshakeError(response *http.Response, body []byte) *CodexUpst
 		BodyBytes:     len(body),
 		BodyTruncated: response.ContentLength > int64(len(body)) || response.ContentLength <= 0 && len(body) >= 1024,
 	}
-	for _, name := range []string{"X-Request-Id", "Openai-Request-Id", "Request-Id"} {
-		if value := response.Header.Get(name); codexHandshakeRequestID.MatchString(value) {
-			details.RequestID = value
-			break
-		}
-	}
-	if value := response.Header.Get("Cf-Ray"); codexHandshakeCFRay.MatchString(value) {
-		details.CFRay = value
-	}
+	details.RequestID, details.CFRay = codexHandshakeCorrelation(response.Header)
 	if len(body) > codexAttemptResponseLimit || response.ContentLength > codexAttemptResponseLimit {
 		details.BodyTruncated = true
 		details.BodyKind = "oversized"
@@ -72,6 +64,19 @@ func projectCodexHandshakeError(response *http.Response, body []byte) *CodexUpst
 		details.BodyKind = "text"
 	}
 	return details
+}
+
+func codexHandshakeCorrelation(header http.Header) (requestID, cfRay string) {
+	for _, name := range []string{"X-Request-Id", "Openai-Request-Id", "Request-Id"} {
+		if value := header.Get(name); codexHandshakeRequestID.MatchString(value) {
+			requestID = value
+			break
+		}
+	}
+	if value := header.Get("Cf-Ray"); codexHandshakeCFRay.MatchString(value) {
+		cfRay = value
+	}
+	return requestID, cfRay
 }
 
 func projectCodexHandshakeErrorType(value string) string {

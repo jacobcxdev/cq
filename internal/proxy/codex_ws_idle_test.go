@@ -3,6 +3,10 @@ package proxy
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,7 +43,7 @@ func TestCodexWSResponseIdleTimeoutReleasesAttempt(t *testing.T) {
 			}
 			upstream := &codexWSBrokerConnStub{
 				roleKnown:     true,
-				reads:         []codexWSBrokerRead{{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.created","response":{"id":"response-a"}}`)}},
+				reads:         []codexWSBrokerRead{{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.created","response":{"id":"resp_fixture_a"}}`)}},
 				readGateAfter: 1, readGate: make(chan struct{}),
 			}
 			active := codexWSActiveUpstream{conn: upstream, account: "account-a", generation: 1}
@@ -65,7 +69,14 @@ func TestCodexWSResponseIdleTimeoutReleasesAttempt(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer pending.Release()
-			ctx, cancel := context.WithCancel(context.Background())
+			tracePath := filepath.Join(t.TempDir(), "trace.jsonl")
+			diagnostics, err := OpenDiagnosticsWriter(tracePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = diagnostics.Close() })
+			traceCtx := withCodexTrace(context.Background(), diagnostics, nil, CodexTraceStart{Transport: "websocket"})
+			ctx, cancel := context.WithCancel(traceCtx)
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
@@ -83,6 +94,20 @@ func TestCodexWSResponseIdleTimeoutReleasesAttempt(t *testing.T) {
 				<-done
 				t.Fatal("stalled response retained attempt after inactivity deadline")
 			}
+			events := readCodexTraceEvents(t, tracePath)
+			requireCodexTraceEvent(t, events, func(event CodexTraceEvent) bool {
+				return event.Phase == "upstream_frame" && event.FrameReadAt != nil &&
+					!event.FrameReadAt.After(event.Time) && event.UpstreamResponseID == "resp_fixture_a"
+			}, "socket read completion and provider response ID")
+			failedPhase := "upstream_read"
+			if test.blockedWrite {
+				failedPhase = "downstream_write"
+			}
+			requireCodexTraceEvent(t, events, func(event CodexTraceEvent) bool {
+				return event.Phase == failedPhase && event.Outcome == "error" && event.Stream != nil &&
+					event.Stream.LastFrame == CodexSSECreated && event.Stream.ResponseID == "resp_fixture_a"
+			}, "correct failure boundary and last completed frame")
+
 			record := lifecycle.handle.record
 			if record.State != LeaseOrphaned || codexLeaseCurrentAttemptState(record) != CodexAttemptIndeterminate ||
 				record.RoutingRefs != 0 || record.AttemptRefs != 0 || record.ResponseObserverRefs != 0 || !record.SocketLineageExtinct {
@@ -166,4 +191,102 @@ type codexWSIdleProgressConn struct {
 func (conn *codexWSIdleProgressConn) ReadMessage() (int, []byte, error) {
 	time.Sleep(conn.interval)
 	return conn.codexWSBrokerConnStub.ReadMessage()
+}
+
+func TestCodexWSActiveStallProbeLeavesApplicationDeadlineAuthoritative(t *testing.T) {
+	for _, test := range []struct {
+		outcome     string
+		idleTimeout time.Duration
+	}{
+		{outcome: "passive", idleTimeout: 300 * time.Millisecond},
+		{outcome: "pong", idleTimeout: 300 * time.Millisecond},
+		{outcome: "no_pong", idleTimeout: 3 * time.Second},
+	} {
+		t.Run(test.outcome, func(t *testing.T) {
+			t.Parallel()
+			testCodexWSActiveStallProbe(t, test.outcome, test.idleTimeout)
+		})
+	}
+}
+
+func testCodexWSActiveStallProbe(t *testing.T, outcome string, idleTimeout time.Duration) {
+	t.Helper()
+	upgrader := websocket.Upgrader{}
+	serverDone := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		defer conn.Close()
+		if outcome == "no_pong" {
+			conn.SetPingHandler(func(token string) error {
+				return conn.WriteControl(websocket.PongMessage, []byte("unmatched"), time.Now().Add(time.Second))
+			})
+		}
+		if _, _, err = conn.ReadMessage(); err == nil {
+			err = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"resp_fixture_silent"}}`))
+		}
+		serverDone <- err
+		if err == nil {
+			// Gorilla responds to control frames while ReadMessage waits.
+			_, _, _ = conn.ReadMessage()
+		}
+	}))
+	defer server.Close()
+	origin := "ws" + strings.TrimPrefix(server.URL, "http")
+	upstream, _, err := websocket.DefaultDialer.Dial(origin, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upstream.Close()
+	coordinator, _, _ := openCodexLeaseRuntimeTestCoordinator(t)
+	planner := &codexWSBrokerPlannerStub{
+		runtime: newCodexLeaseRuntimeTest(t, coordinator),
+		slots:   []CodexLeaseAttemptSlotPlan{{AccountKey: "account-a", CandidateID: "candidate-a", Kind: CodexAttemptSlotDirect}},
+	}
+	downstream := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{
+		{messageType: websocket.TextMessage, payload: codexTerminatingWSFrame("turn-a", "")},
+	}}
+	broker, err := newCodexTerminatingWSBroker(codexTerminatingWSBrokerConfig{
+		Plans: planner, Upstream: &codexWSBrokerDialerStub{connections: map[codex.AccountKey][]websocketRelayConn{"account-a": {upstream}}},
+		UpstreamURL: origin, DownstreamGeneration: 1, ResponseIdleTimeout: idleTimeout, traceStallAfter: 30 * time.Millisecond, stallProbe: outcome != "passive",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracePath := filepath.Join(t.TempDir(), "trace.jsonl")
+	writer, err := OpenDiagnosticsWriter(tracePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), idleTimeout+3*time.Second)
+	defer cancel()
+	ctx = withCodexTrace(ctx, writer, nil, CodexTraceStart{Transport: "websocket"})
+	if err := broker.Serve(ctx, downstream); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("silent upstream returned %v, want idle timeout", err)
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatal(err)
+	}
+	events := readCodexTraceEvents(t, tracePath)
+	requireCodexTraceEvent(t, events, func(event CodexTraceEvent) bool {
+		return event.Phase == "upstream_stall" && event.UpstreamConnectionID != ""
+	}, "stalled upstream read")
+	if outcome == "passive" {
+		for _, event := range events {
+			if event.Phase == "upstream_liveness" {
+				t.Fatal("passive trace sent an active probe")
+			}
+		}
+	} else {
+		requireCodexTraceEvent(t, events, func(event CodexTraceEvent) bool {
+			return event.Phase == "upstream_liveness" && event.Outcome == outcome && event.UpstreamConnectionID != ""
+		}, "upstream liveness outcome")
+	}
+	requireCodexTraceEvent(t, events, func(event CodexTraceEvent) bool {
+		return event.Phase == "upstream_read" && event.Reason == "deadline_exceeded"
+	}, "application read deadline")
 }

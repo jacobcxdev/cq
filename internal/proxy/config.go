@@ -103,6 +103,8 @@ type Config struct {
 	// a specific account identified by email or AccountUUID. Omitted when empty.
 	PinnedClaudeAccount string `json:"pinned_claude_account,omitempty"`
 	DiagnosticsLog      string `json:"diagnostics_log,omitempty"`
+	// CodexWSStallProbe permits an active Ping during an upstream read stall.
+	CodexWSStallProbe bool `json:"codex_ws_stall_probe,omitempty"`
 	// Cache profiles contain only keyed fingerprints and usage counters. They
 	// are enabled by default; this explicit opt-out leaves routing unchanged.
 	CacheProfilingDisabled bool `json:"cache_profiling_disabled,omitempty"`

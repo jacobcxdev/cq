@@ -3,11 +3,13 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -1394,8 +1396,15 @@ func TestCodexTerminatingWSBrokerKeepsInstalledPrewarmConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tracePath := filepath.Join(t.TempDir(), "trace.jsonl")
+	diagnostics, err := OpenDiagnosticsWriter(tracePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = diagnostics.Close() })
+	traceCtx := withCodexTrace(context.Background(), diagnostics, nil, CodexTraceStart{Transport: "websocket"})
 	var accepted []codexObservationFields
-	ctx := withCodexWSFrameObservationSink(context.Background(), func(diagnostics *routeDiagnostics) {
+	ctx := withCodexWSFrameObservationSink(traceCtx, func(diagnostics *routeDiagnostics) {
 		event := RouteEvent{}
 		event.applyRouteDiagnostics(diagnostics)
 		accepted = append(accepted, codexObservationFields{RequestKind: event.RequestKind, RequestLineage: event.RequestLineage})
@@ -1440,6 +1449,18 @@ func TestCodexTerminatingWSBrokerKeepsInstalledPrewarmConnection(t *testing.T) {
 	if !found || gotReceipt.State != CodexTurnReceiptCompleted || gotReceipt.ActualAccountHint != redactedAccountHint("codex", "account-a") {
 		t.Fatalf("reconnected receipt = (%+v, %v)", gotReceipt, found)
 	}
+	var connectionID string
+	events := readCodexTraceEvents(t, tracePath)
+	for _, event := range events {
+		if event.Phase == "upstream_dial" && event.UpstreamConnectionUse == "fresh" && event.RequestKind == "prewarm" {
+			connectionID = event.UpstreamConnectionID
+		}
+	}
+	requireCodexTraceEvent(t, events, func(event CodexTraceEvent) bool {
+		return event.Phase == "upstream_dial" && event.UpstreamConnectionUse == "prewarmed" &&
+			event.RequestKind == "turn" && connectionID != "" && event.UpstreamConnectionID == connectionID
+	}, "turn reused the prewarm connection without another upgrade")
+
 }
 
 func TestCodexTerminatingWSBrokerKeepsPrewarmReservationAfterHardLimit(t *testing.T) {
@@ -2708,7 +2729,14 @@ func TestCodexTerminatingWSBrokerReusesAccountBoundUpstreamForSuccessor(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := broker.Serve(context.Background(), downstream); err != nil {
+	tracePath := filepath.Join(t.TempDir(), "trace.jsonl")
+	diagnostics, err := OpenDiagnosticsWriter(tracePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = diagnostics.Close() })
+	ctx := withCodexTrace(context.Background(), diagnostics, nil, CodexTraceStart{Transport: "websocket"})
+	if err := broker.Serve(ctx, downstream); err != nil {
 		t.Fatal(err)
 	}
 	if got := dialer.accounts; !reflect.DeepEqual(got, []codex.AccountKey{"account-a"}) {
@@ -2717,6 +2745,30 @@ func TestCodexTerminatingWSBrokerReusesAccountBoundUpstreamForSuccessor(t *testi
 	if got := upstream.writtenPayloads(); !reflect.DeepEqual(got, [][]byte{first, second}) {
 		t.Fatalf("upstream writes = %#v", got)
 	}
+	raw, err := os.ReadFile(tracePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var uses, ids []string
+	for _, line := range bytes.Split(bytes.TrimSpace(raw), []byte("\n")) {
+		var event struct {
+			Phase   string `json:"phase"`
+			Outcome string `json:"outcome"`
+			ID      string `json:"upstream_connection_id"`
+			Use     string `json:"upstream_connection_use"`
+		}
+		if err := json.Unmarshal(line, &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Phase == "upstream_dial" && event.Outcome == "success" {
+			uses = append(uses, event.Use)
+			ids = append(ids, event.ID)
+		}
+	}
+	if !reflect.DeepEqual(uses, []string{"fresh", "reused"}) || len(ids) != 2 || ids[0] == "" || ids[0] != ids[1] {
+		t.Fatalf("upstream connection uses = %v, ids = %v, want fresh then reused with same ID", uses, ids)
+	}
+
 }
 
 type codexWSBrokerRevisionRotatingPlanner struct {
@@ -2846,7 +2898,7 @@ func TestCodexWSIdleUpstreamDropsLateMaintenanceFrame(t *testing.T) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if _, _, err := readCodexWSActiveMessage(ctx, active); !errors.Is(err, context.Canceled) {
+		if err := readCodexWSActiveMessage(ctx, active).err; !errors.Is(err, context.Canceled) {
 			t.Fatalf("idle maintenance frame %q remained queued: %v", payload, err)
 		}
 	}

@@ -16,6 +16,7 @@ import (
 )
 
 func directEgressDial(ctx context.Context, network, address string) (net.Conn, error) {
+	codexWSDialTraceFromContext(ctx).defaultDirectEgress()
 	return (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, address)
 }
 
@@ -60,6 +61,7 @@ func ambientEgressDialForScheme(ctx context.Context, scheme, network, address st
 		return directEgressDial(ctx, network, address)
 	}
 	if u.Scheme == "socks5" || u.Scheme == "socks5h" {
+		codexWSDialTraceFromContext(ctx).setEgress("socks")
 		v := *u
 		v.Scheme = "socks5"
 		if v.Port() == "" {
@@ -85,6 +87,8 @@ func connectEgressProxy(parent context.Context, u *url.URL, trust *tls.Config, n
 	if u == nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, errors.New("invalid Codex proxy scheme")
 	}
+	trace := codexWSDialTraceFromContext(parent)
+	trace.setEgress(u.Scheme + "_connect")
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	port := u.Port()
@@ -125,7 +129,9 @@ func connectEgressProxy(parent context.Context, u *url.URL, trust *tls.Config, n
 		config.ServerName = u.Hostname()
 		config.NextProtos = []string{"http/1.1"}
 		secure := tls.Client(connection, config)
-		if secure.HandshakeContext(ctx) != nil {
+		tlsErr := secure.HandshakeContext(ctx)
+		trace.proxyTLSComplete(tlsErr)
+		if tlsErr != nil {
 			return nil, errors.New("verify Codex proxy TLS failed")
 		}
 		connection = secure

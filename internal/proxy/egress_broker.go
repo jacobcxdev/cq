@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -64,10 +65,13 @@ func newEgressBrokerWithIdle(dialer EgressDialer, token string, allowed func(str
 			http.Error(w, "invalid egress network", http.StatusBadRequest)
 			return
 		}
-		upstream, err := dialer.DialContext(r.Context(), network, target)
+		upstream, dialTrace, err := dialEgressBrokerOrigin(r, dialer, network, target)
 		if err != nil || upstream == nil {
 			if upstream != nil {
 				_ = upstream.Close()
+			}
+			if dialTrace != "" {
+				w.Header().Set(codexWSEgressTraceHeader, dialTrace)
 			}
 			http.Error(w, "egress connection failed", http.StatusBadGateway)
 			return
@@ -87,7 +91,11 @@ func newEgressBrokerWithIdle(dialer EgressDialer, token string, allowed func(str
 		}
 		hijacked = true
 		defer downstream.Close()
-		if _, err = buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		header := "HTTP/1.1 200 Connection Established\r\n"
+		if dialTrace != "" {
+			header += codexWSEgressTraceHeader + ": " + dialTrace + "\r\n"
+		}
+		if _, err = buffered.WriteString(header + "\r\n"); err != nil {
 			return
 		}
 		if err = buffered.Flush(); err != nil {
@@ -260,12 +268,18 @@ func NewEgressBrokerClient(socketPath, token string) EgressDialer {
 	return &egressBrokerClient{socketPath: socketPath, token: token}
 }
 
-func (c *egressBrokerClient) DialContext(ctx context.Context, network, target string) (net.Conn, error) {
+func (c *egressBrokerClient) DialContext(ctx context.Context, network, target string) (_ net.Conn, returnErr error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if (network != "tcp" && network != "tcp4" && network != "tcp6") || !canonicalEgressBrokerTarget(target) || !validEgressBrokerToken(c.token) || c.socketPath == "" {
 		return nil, errors.New("invalid egress broker request")
+	}
+	trace := codexWSDialTraceFromContext(ctx)
+	if trace != nil {
+		trace.setEgress("egress_broker")
+		trace.begin("broker_connect", "", "")
+		defer func() { trace.complete("broker_connect", "", returnErr) }()
 	}
 	handshake, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -296,12 +310,18 @@ func (c *egressBrokerClient) DialContext(ctx context.Context, network, target st
 	// Request.Write requires a URL, but CONNECT's request-target is its authority.
 	request.URL = &url.URL{Host: target}
 	request.Header.Set("Authorization", "Bearer "+c.token)
+	if trace != nil {
+		request.Header.Set(codexWSEgressTraceHeader, "1")
+	}
 	if err := request.Write(conn); err != nil {
 		return nil, egressBrokerClientError(handshake)
 	}
 	limited := &egressBrokerHeaderReader{reader: conn, remaining: 32 * 1024}
 	buffered := bufio.NewReader(limited)
 	response, err := http.ReadResponse(buffered, request)
+	if err == nil {
+		trace.recordBrokerSetup(response.Header)
+	}
 	if err != nil || response.StatusCode != http.StatusOK {
 		return nil, egressBrokerClientError(handshake)
 	}
@@ -322,7 +342,7 @@ func (c *egressBrokerClient) DialContext(ctx context.Context, network, target st
 		return nil, egressBrokerClientError(handshake)
 	}
 	succeeded = true
-	return &egressBrokerBufferedConn{Conn: conn, reader: buffered}, nil
+	return &egressBrokerBufferedConn{Conn: conn, reader: buffered, traceReads: trace != nil}, nil
 }
 
 func egressBrokerClientError(ctx context.Context) error {
@@ -357,10 +377,18 @@ func (r *egressBrokerHeaderReader) Read(p []byte) (int, error) {
 
 type egressBrokerBufferedConn struct {
 	net.Conn
-	reader *bufio.Reader
+	reader     *bufio.Reader
+	traceReads bool
+	bytesRead  atomic.Uint64
 }
 
-func (c *egressBrokerBufferedConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
+func (c *egressBrokerBufferedConn) Read(p []byte) (int, error) {
+	n, err := c.reader.Read(p)
+	if c.traceReads && n > 0 {
+		c.bytesRead.Add(uint64(n))
+	}
+	return n, err
+}
 
 // A caller-provided transport must not turn cleanup into a goroutine panic.
 func closeEgressBrokerConn(conn net.Conn) {
