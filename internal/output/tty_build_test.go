@@ -86,6 +86,49 @@ func TestTTYAnnouncedResetHasAttributionAndPaceWithoutCredits(t *testing.T) {
 	}
 }
 
+func TestTTYWeeklyForecastUsesAnnouncedHorizonWithEarlierCredit(t *testing.T) {
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name   string
+		hours  int
+		advice string
+		gap    bool
+	}{
+		{"later gap", 22, "Burn harder", false},
+		{"gap before reset", 60, "Slow down", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			at := now.Add(time.Duration(tt.hours) * time.Hour)
+			credit := now.Add(6 * time.Hour).Unix()
+			results := []quota.Result{
+				{Status: quota.StatusOK, Plan: "pro", RateLimitTier: "codex_pro_20x",
+					Windows:      map[quota.WindowName]quota.Window{quota.Window7Day: {RemainingPct: 90, ResetAtUnix: now.Add(166 * time.Hour).Unix()}},
+					BankedResets: &quota.BankedResetForecast{GlobalResetAtUnix: at.Unix(), ScheduledAtUnix: []int64{credit}}},
+				{Status: quota.StatusOK, Plan: "pro", RateLimitTier: "codex_pro_20x",
+					Windows: map[quota.WindowName]quota.Window{quota.Window7Day: {RemainingPct: 100, ResetAtUnix: now.Add(166 * time.Hour).Unix()}}},
+			}
+			windows, _ := aggregate.Compute(results, now.Unix(), string(provider.Codex), nil)
+			weekly := windows[quota.Window7Day]
+			if weekly.NextRefillAtUnix != credit || weekly.GapStartS <= 0 || (weekly.GapStartS < at.Unix()-now.Unix()) != tt.gap {
+				t.Fatalf("fixture needs an earlier credit and a long-range gap: %+v", weekly)
+			}
+			row := buildAggRows(windows, now.Unix())[0]
+			note := stripANSI(row.Note)
+			if !strings.Contains(note, tt.advice) || !strings.Contains(note, "until global reset in ~"+fmtDuration(at.Unix()-now.Unix())) {
+				t.Fatalf("pace doesn't explain the announced reset: %q", note)
+			}
+			if tt.gap {
+				const gapStart = "1d 19h"
+				if !strings.Contains(stripANSI(row.Burndown), gapStart) || !strings.Contains(stripANSI(row.PaceDiff), "17h") || strings.Contains(note, "otherwise unused") {
+					t.Fatalf("pre-reset gap was hidden: %+v", row)
+				}
+			} else if !strings.Contains(stripANSI(row.Burndown), "22h") || !strings.Contains(stripANSI(row.PaceDiff), "53%") || !strings.Contains(note, "53% otherwise unused") {
+				t.Fatalf("future gap was shown in place of unused quota at the reset: %+v", row)
+			}
+		})
+	}
+}
+
 func TestBuildTTYModelCodexBusinessPremium(t *testing.T) {
 	result := codexprov.ParseUsageObservation([]byte(`{
 		"plan_type":"self_serve_business_prolite",

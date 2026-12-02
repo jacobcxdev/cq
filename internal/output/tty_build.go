@@ -451,6 +451,16 @@ func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch i
 		}
 
 		a := windows[winName]
+		globalReset := ""
+		if forecast := a.AnnouncedResetForecast; forecast != nil && a.AnnouncedResetAtUnix > nowEpoch {
+			deadline := a.AnnouncedResetAtUnix - nowEpoch
+			globalReset = "global reset in ~" + fmtDuration(deadline)
+			a.GapStartS, a.GapDurationS = forecast.GapStartS, forecast.GapDurationS
+			a.GaugePos, a.GaugeOverride = forecast.GaugePos, forecast.GaugeOverride
+			a.WastedPct, a.WasteDeadlineS = forecast.RemainingAtResetPct, deadline
+			a.PaceAdvice, a.PaceTargetPct = forecast.PaceAdvice, forecast.PaceTargetPct
+			a.RemainingAtNextResetPct = &forecast.RemainingAtResetPct
+		}
 		row := TTYWindowRow{Label: fmt.Sprintf("       %5s  ", quota.BaseWindow(winName))}
 
 		var barForce lipgloss.Style
@@ -509,14 +519,16 @@ func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch i
 			row.PaceDiff = gc.Render(fmt.Sprintf("\U000F012C %7s", "\u2014"))
 			row.Burndown = gc.Render(fmt.Sprintf("\U000F0152 %7s", "\u2014"))
 		}
-		if a.ScheduledResetCount > 0 || a.NextRefillAtUnix > nowEpoch {
+		if globalReset != "" && a.PaceAdvice != "" {
+			row.Note = dimStyle.Render(resetPaceNote(a, globalReset, globalReset))
+		} else if a.ScheduledResetCount > 0 || a.NextRefillAtUnix > nowEpoch {
 			nextRefill := a.NextRefillAtUnix
 			if nextRefill == 0 {
 				nextRefill = a.NextScheduledResetAtUnix
 			}
 			next := fmtDuration(nextRefill - nowEpoch)
 			if a.PaceAdvice != "" {
-				row.Note = dimStyle.Render(resetPaceNote(a, next))
+				row.Note = dimStyle.Render(resetPaceNote(a, "refill in "+next, "next in "+next))
 			} else if a.ScheduledResetCount > 0 {
 				resetLabel := "scheduled reset"
 				if a.ScheduledResetCount > 1 {
@@ -535,7 +547,7 @@ func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch i
 	return rows
 }
 
-func resetPaceNote(a quota.AggregateResult, next string) string {
+func resetPaceNote(a quota.AggregateResult, deadline, neededDeadline string) string {
 	var pace string
 	switch a.PaceAdvice {
 	case quota.PaceBurnHarder:
@@ -543,14 +555,14 @@ func resetPaceNote(a quota.AggregateResult, next string) string {
 	case quota.PaceSlowDown:
 		pace = "Slow down"
 	case quota.PaceNeedsRefill:
-		return "Refill needed · next in " + next
+		return "Refill needed · " + neededDeadline
 	default:
 		pace = "Keep pace"
 	}
 	if a.PaceTargetPct != nil {
 		pace += fmt.Sprintf(" to %d%% of current burn", *a.PaceTargetPct)
 	}
-	note := pace + " until refill in " + next
+	note := pace + " until " + deadline
 	if a.RemainingAtNextResetPct != nil && *a.RemainingAtNextResetPct > 0 {
 		note += fmt.Sprintf(" · %d%% otherwise unused", *a.RemainingAtNextResetPct)
 	}
