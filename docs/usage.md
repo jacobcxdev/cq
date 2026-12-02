@@ -958,6 +958,11 @@ instead of an HTTP `previous_response_id`. CQ expands WebSocket continuations
 from its local history. CQ omits Codex's standard access programme on Go
 requests and rejects other programme selections before dispatch to Go.
 
+CQ can carry its own compacted summaries across model switches on the same
+local proxy. A chat with a checkpoint encrypted by another provider needs that
+provider to continue. To switch providers in that case, start a new chat with
+a readable summary of the earlier work.
+
 Use `cq check opencode-go` to inspect each account's 5h, 7d and monthly
 allowance windows. CQ shows the remaining percentages and reset times supplied
 by OpenCode. Account rows use exhausted styling when any reported window reaches

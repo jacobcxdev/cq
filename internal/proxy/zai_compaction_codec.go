@@ -95,11 +95,11 @@ func normaliseCQCompactionInput(body []byte, localToken string) ([]byte, bool, e
 	if !bytes.Contains(body, []byte(zaiCompactionPrefix)) && !bytes.Contains(body, []byte(`\u`)) {
 		return body, false, nil
 	}
-	owned, err := hasCQCompactionInput(body)
+	field, err := findCQCompactionInput(body)
 	if err != nil {
 		return nil, false, errors.New("invalid CQ compaction request")
 	}
-	if !owned {
+	if field.value == nil {
 		return body, false, nil
 	}
 	err = validateCodexJSONAuthority(body, "CQ compaction input", func(path []string, name string) bool {
@@ -111,16 +111,8 @@ func normaliseCQCompactionInput(body []byte, localToken string) ([]byte, bool, e
 	if err != nil {
 		return nil, false, errors.New("invalid CQ compaction request")
 	}
-	var request map[string]json.RawMessage
-	if json.Unmarshal(body, &request) != nil || request == nil {
-		return nil, false, errors.New("invalid CQ compaction request")
-	}
-	raw, ok := codexJSONRawField(request, "input")
-	if !ok || !bytes.HasPrefix(bytes.TrimSpace(raw), []byte{'['}) {
-		return body, false, nil
-	}
 	var input []json.RawMessage
-	if json.Unmarshal(raw, &input) != nil {
+	if json.Unmarshal(field.value, &input) != nil {
 		return nil, false, errors.New("invalid CQ compaction input")
 	}
 	changed := false
@@ -165,17 +157,13 @@ func normaliseCQCompactionInput(body []byte, localToken string) ([]byte, bool, e
 	if err != nil {
 		return nil, false, errors.New("encode CQ compaction input")
 	}
-	// Preserve the original field spelling rather than creating conflicting input authority.
-	for key := range request {
-		if codexJSONNameEqual(key, "input") {
-			request[key] = updated
-		}
-	}
-	updated, err = json.Marshal(request)
-	if err != nil {
-		return nil, false, errors.New("encode CQ compaction request")
-	}
-	return updated, true, nil
+	// Preserve the rest of the envelope so downstream checks still see its
+	// original spelling, ordering, and any duplicate authority fields.
+	start := field.end - len(field.value)
+	restored := make([]byte, 0, len(body)-len(field.value)+len(updated))
+	restored = append(restored, body[:start]...)
+	restored = append(restored, updated...)
+	return append(restored, body[field.end:]...), true, nil
 }
 
 // Keep duplicate fields while probing ownership; otherwise a later input/type
@@ -183,6 +171,7 @@ func normaliseCQCompactionInput(body []byte, localToken string) ([]byte, bool, e
 type cqCompactionJSONField struct {
 	name  string
 	value json.RawMessage
+	end   int
 }
 
 func cqCompactionObjectFields(raw []byte) ([]cqCompactionJSONField, error) {
@@ -203,7 +192,7 @@ func cqCompactionObjectFields(raw []byte) ([]cqCompactionJSONField, error) {
 		if err := decoder.Decode(&value); err != nil {
 			return nil, err
 		}
-		fields = append(fields, cqCompactionJSONField{name.(string), value})
+		fields = append(fields, cqCompactionJSONField{name.(string), value, int(decoder.InputOffset())})
 	}
 	if _, err := decoder.Token(); err != nil {
 		return nil, err
@@ -215,10 +204,10 @@ func cqCompactionObjectFields(raw []byte) ([]cqCompactionJSONField, error) {
 	return fields, nil
 }
 
-func hasCQCompactionInput(body []byte) (bool, error) {
+func findCQCompactionInput(body []byte) (cqCompactionJSONField, error) {
 	fields, err := cqCompactionObjectFields(body)
 	if err != nil {
-		return false, err
+		return cqCompactionJSONField{}, err
 	}
 	for _, field := range fields {
 		if !codexJSONNameEqual(field.name, "input") || !bytes.HasPrefix(bytes.TrimSpace(field.value), []byte{'['}) {
@@ -226,12 +215,12 @@ func hasCQCompactionInput(body []byte) (bool, error) {
 		}
 		var input []json.RawMessage
 		if json.Unmarshal(field.value, &input) != nil {
-			return false, errors.New("invalid compaction input")
+			return cqCompactionJSONField{}, errors.New("invalid compaction input")
 		}
 		for _, item := range input {
 			fields, err := cqCompactionObjectFields(item)
 			if err != nil {
-				return false, err
+				return cqCompactionJSONField{}, err
 			}
 			hasType, badType, compaction, owned := false, false, false, false
 			for _, field := range fields {
@@ -251,9 +240,9 @@ func hasCQCompactionInput(body []byte) (bool, error) {
 				}
 			}
 			if owned && (compaction || badType || !hasType) {
-				return true, nil
+				return field, nil
 			}
 		}
 	}
-	return false, nil
+	return cqCompactionJSONField{}, nil
 }

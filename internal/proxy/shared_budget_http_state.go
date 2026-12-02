@@ -38,7 +38,7 @@ func (s *Server) serveSharedBudgetContinuation(w http.ResponseWriter, r *http.Re
 	if len(s.SharedBudgetRoutes) == 0 || (!s.hasSharedBudgetCatalog() && !s.sharedBudgetBindings.hasReferences()) {
 		return false
 	}
-	bound, found, complete := s.sharedBudgetRequestBinding(body)
+	bound, found, complete, unreadableCompaction := s.sharedBudgetRequestBinding(body)
 	if !found && (complete || s.routeCodexModel(model) != ProviderSharedBudget) {
 		return false
 	}
@@ -52,18 +52,18 @@ func (s *Server) serveSharedBudgetContinuation(w http.ResponseWriter, r *http.Re
 			return true
 		}
 	}
-	writeError(w, http.StatusConflict, "invalid_request_error", "subscription continuation unavailable; retry with full readable input")
+	writeError(w, http.StatusConflict, "invalid_request_error", sharedBudgetContinuationError(unreadableCompaction).Error())
 	return true
 }
 
-func (s *Server) sharedBudgetRequestBinding(body []byte) (bound sharedBudgetBoundState, found, complete bool) {
+func (s *Server) sharedBudgetRequestBinding(body []byte) (bound sharedBudgetBoundState, found, complete, unreadableCompaction bool) {
 	var request struct {
 		Previous     string          `json:"previous_response_id"`
 		Input        json.RawMessage `json:"input"`
 		Conversation json.RawMessage `json:"conversation"`
 	}
 	if json.Unmarshal(body, &request) != nil {
-		return bound, false, true
+		return bound, false, true, false
 	}
 	var items []json.RawMessage
 	_ = json.Unmarshal(request.Input, &items)
@@ -101,9 +101,12 @@ func (s *Server) sharedBudgetRequestBinding(body []byte) (bound sharedBudgetBoun
 		}
 		hash := sha256.Sum256([]byte(item.Encrypted))
 		anchor, recorded := b.opaque[hex.EncodeToString(hash[:])]
+		if !recorded && item.Type == "compaction" {
+			unreadableCompaction = true
+		}
 		merge(anchor, recorded)
 	}
-	return bound, found, complete
+	return bound, found, complete, unreadableCompaction
 }
 
 func (s *Server) recordSharedBudgetResponse(state sharedBudgetBoundState, raw []byte) {
@@ -117,7 +120,7 @@ func (s *Server) knownSharedBudgetState(body []byte) bool {
 	if !s.sharedBudgetBindings.hasReferences() {
 		return false
 	}
-	_, found, _ := s.sharedBudgetRequestBinding(body)
+	_, found, _, _ := s.sharedBudgetRequestBinding(body)
 	return found
 }
 
