@@ -18,6 +18,17 @@ const (
 	PaceNeedsRefill PaceAdvice = "refill_needed"
 )
 
+// AnnouncedResetForecast describes the interval up to a global weekly refill.
+type AnnouncedResetForecast struct {
+	GapStartS           int64      `json:"gap_start_s,omitempty"`
+	GapDurationS        int64      `json:"gap_duration_s,omitempty"`
+	GaugePos            int        `json:"gauge_pos"`
+	GaugeOverride       string     `json:"gauge_override,omitempty"`
+	RemainingAtResetPct int        `json:"remaining_at_reset_pct"`
+	PaceAdvice          PaceAdvice `json:"pace_advice,omitempty"`
+	PaceTargetPct       *int       `json:"pace_target_pct,omitempty"`
+}
+
 // AggregateResult holds cross-account weighted pace data for a single window.
 type AggregateResult struct {
 	RemainingPct             int        `json:"remaining_pct"`
@@ -41,4 +52,6 @@ type AggregateResult struct {
 	// in addition to the natural rho-derived GaugePos. Empty string means no
 	// override warning was applied. Current values: "", "imminent_block".
 	GaugeOverride string `json:"gauge_override,omitempty"`
+
+	AnnouncedResetForecast *AnnouncedResetForecast `json:"announced_reset_forecast,omitempty"`
 }
