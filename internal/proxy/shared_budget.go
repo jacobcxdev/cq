@@ -527,9 +527,15 @@ func (s *Server) sharedBudgetBridge(selected sharedBudgetSelection, header http.
 }
 
 func (s *Server) streamSharedBudget(ctx context.Context, downstream *websocket.Conn, header http.Header, selected *sharedBudgetSelection, binding *sharedBudgetBoundState, session string, body []byte) (string, []json.RawMessage, error) {
-	bound, found, complete := s.sharedBudgetRequestBinding(body)
+	// The bridge can replay a CQ summary from an earlier turn on this socket.
+	// Restore it before checking for provider- or account-bound state.
+	body, _, err := normaliseCQCompactionInput(body, s.cqCompactionToken())
+	if err != nil {
+		return "", nil, err
+	}
+	bound, found, complete, unreadableCompaction := s.sharedBudgetRequestBinding(body)
 	if !complete || (found && bound != *binding) {
-		return "", nil, errSharedBudgetContinuation
+		return "", nil, sharedBudgetContinuationError(unreadableCompaction)
 	}
 	canRebind := !selected.bound && !found && portableSharedBudgetInput(body)
 	var preferred sharedBudgetSelection
@@ -736,6 +742,14 @@ type sharedBudgetFallbackDisabled struct{}
 
 var errSharedBudgetFallback = errors.New("first-party subscription rejected before generation")
 var errSharedBudgetContinuation = errors.New("subscription continuation unavailable; retry with full readable input")
+var errSharedBudgetOpaqueCompaction = errors.New("subscription continuation unavailable; encrypted chat history requires the original provider or a new chat with a summary")
+
+func sharedBudgetContinuationError(unreadableCompaction bool) error {
+	if unreadableCompaction {
+		return errSharedBudgetOpaqueCompaction
+	}
+	return errSharedBudgetContinuation
+}
 
 func (s *Server) selectSharedBudgetFallback(ctx context.Context, body []byte) (sharedBudgetSelection, bool) {
 	return s.sharedBudgetFallback(ctx, body, true)

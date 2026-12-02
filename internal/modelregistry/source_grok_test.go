@@ -28,7 +28,7 @@ func (a grokSourceAuthority) Do(_ context.Context, id grok.AccountID, r *http.Re
 }
 
 func TestGrokSourceUsesSubscriptionCatalogueAndExistingProjection(t *testing.T) {
-	const body = `{"data":[{"id":"grok-4.7","name":"Grok 4.7","apiBackend":"responses","contextWindow":500000,"maxCompletionTokens":128000,"reasoningEfforts":["low","high"],"defaultReasoningEffort":"high"},{"id":"grok-chat","contextWindow":256000},{"id":"grok-messages","apiBackend":"messages","contextWindow":256000},{"id":"unknown-context","apiBackend":"responses"}]}`
+	const body = `{"data":[{"id":"grok-4.7","name":"Grok 4.7","apiBackend":"responses","contextWindow":500000,"maxCompletionTokens":128000,"reasoningEfforts":["xhigh","high","medium","low"],"defaultReasoningEffort":"high"},{"id":"grok-chat","contextWindow":256000},{"id":"grok-messages","apiBackend":"messages","contextWindow":256000},{"id":"unknown-context","apiBackend":"responses"}]}`
 	a := grokSourceAuthority{accounts: []grok.Account{{ID: "a"}}, do: func(id grok.AccountID, r *http.Request) (*http.Response, error) {
 		if id != "a" || r.URL.String() != grok.BaseURL+"/models" {
 			t.Errorf("wrong catalogue request: %s %s", id, r.URL)
@@ -58,8 +58,14 @@ func TestGrokSourceUsesSubscriptionCatalogueAndExistingProjection(t *testing.T) 
 			Effort string `json:"effort"`
 		} `json:"supported_reasoning_levels"`
 	}
-	if json.Unmarshal(projected.Models[0], &model) != nil || model.Slug != "grok-4.7" || model.Context != 500000 || model.Default != "high" || len(model.Levels) != 2 {
+	wantLevels := []string{"low", "medium", "high", "xhigh"}
+	if json.Unmarshal(projected.Models[0], &model) != nil || model.Slug != "grok-4.7" || model.Context != 500000 || model.Default != "high" || len(model.Levels) != len(wantLevels) {
 		t.Fatalf("projection=%s", projected.Models[0])
+	}
+	for i, effort := range wantLevels {
+		if model.Levels[i].Effort != effort {
+			t.Errorf("effort %d = %q, want %q", i, model.Levels[i].Effort, effort)
+		}
 	}
 	var wire map[string]json.RawMessage
 	if json.Unmarshal(projected.Models[0], &wire) != nil || string(wire["apply_patch_tool_type"]) != "null" || string(wire["default_verbosity"]) != "null" || string(wire["default_reasoning_summary"]) != `"none"` || string(wire["web_search_tool_type"]) != `"text"` || string(wire["truncation_policy"]) != `{"limit":10000,"mode":"bytes"}` {
@@ -84,6 +90,31 @@ func TestGrokSourceUsesSubscriptionCatalogueAndExistingProjection(t *testing.T) 
 	augmented, err := AugmentCodexModels([]byte(`{"models":[{"slug":"gpt-own"}],"extra":true}`), Snapshot{Entries: result.Entries})
 	if err != nil || !strings.Contains(string(augmented), `"slug":"grok-4.7"`) || !strings.Contains(string(augmented), `"extra":true`) {
 		t.Fatalf("augment=%s %v", augmented, err)
+	}
+}
+
+func TestGrokCodexProjectionOrdersCachedEfforts(t *testing.T) {
+	entry := Entry{Provider: ProviderGrok, ID: "grok-4.7", ContextWindow: 256000,
+		Raw: json.RawMessage(`{"slug":"grok-4.7","default_reasoning_level":"high","supported_reasoning_levels":[{"effort":"xhigh","description":"Extra high"},{"effort":"low","description":"Low"}],"extra":true}`),
+	}
+	models := CodexModelsResponse(Snapshot{Entries: []Entry{entry}}).Models
+	if len(models) != 1 {
+		t.Fatalf("expected one cached Grok model, got %d", len(models))
+	}
+	projected := models[0]
+	type effortLevel struct {
+		Effort      string `json:"effort"`
+		Description string `json:"description"`
+	}
+	var model struct {
+		Default string        `json:"default_reasoning_level"`
+		Levels  []effortLevel `json:"supported_reasoning_levels"`
+		Extra   bool          `json:"extra"`
+	}
+	if err := json.Unmarshal(projected, &model); err != nil || !model.Extra || model.Default != "high" || len(model.Levels) != 2 ||
+		model.Levels[0] != (effortLevel{Effort: "low", Description: "Low"}) ||
+		model.Levels[1] != (effortLevel{Effort: "xhigh", Description: "Extra high"}) {
+		t.Fatalf("cached projection = %s, error = %v", projected, err)
 	}
 }
 

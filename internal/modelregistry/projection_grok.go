@@ -1,10 +1,38 @@
 package modelregistry
 
 import (
+	"cmp"
 	"encoding/json"
+	"slices"
 
 	"github.com/jacobcxdev/cq/internal/provider/grok"
 )
+
+// Codex expects reasoning levels in ascending order. Apply the same order to
+// fresh subscription metadata and Grok entries recovered from the Codex cache.
+func orderGrokCodexEfforts(raw json.RawMessage) json.RawMessage {
+	var record map[string]json.RawMessage
+	if json.Unmarshal(raw, &record) != nil {
+		return raw
+	}
+	var levels []map[string]json.RawMessage
+	if json.Unmarshal(record["supported_reasoning_levels"], &levels) != nil || len(levels) < 2 {
+		return raw
+	}
+	order := []string{`"none"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`, `"ultra"`}
+	rank := func(level map[string]json.RawMessage) int {
+		if index := slices.Index(order, string(level["effort"])); index >= 0 {
+			return index
+		}
+		return len(order)
+	}
+	slices.SortStableFunc(levels, func(a, b map[string]json.RawMessage) int {
+		return cmp.Compare(rank(a), rank(b))
+	})
+	record["supported_reasoning_levels"], _ = json.Marshal(levels)
+	ordered, _ := json.Marshal(record)
+	return ordered
+}
 
 // grokCodexEntryRaw reuses the existing Codex projection baseline while mapping
 // Grok's native metadata. It does not inherit a GPT context or effort default.
@@ -18,7 +46,7 @@ func grokCodexEntryRaw(e Entry) json.RawMessage {
 		Slug string `json:"slug"`
 	}
 	if json.Unmarshal(e.Raw, &existing) == nil && existing.Slug == e.ID {
-		return e.Raw
+		return orderGrokCodexEfforts(e.Raw)
 	}
 	models, err := grok.ParseModels(append(append([]byte(`{"data":[`), e.Raw...), []byte(`]}`)...))
 	if err != nil || len(models) != 1 || models[0].Backend != "responses" {
@@ -52,5 +80,5 @@ func grokCodexEntryRaw(e Entry) json.RawMessage {
 	if err != nil {
 		return nil
 	}
-	return encoded
+	return orderGrokCodexEfforts(encoded)
 }

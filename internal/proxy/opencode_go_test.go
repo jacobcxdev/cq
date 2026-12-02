@@ -132,6 +132,48 @@ func TestOpenCodeGoWebSocketFailureSendsCloseFrame(t *testing.T) {
 	}
 }
 
+func TestOpenCodeGoWebSocketContinuesAfterCQCompaction(t *testing.T) {
+	var calls atomic.Int32
+	s := &Server{Config: &Config{LocalToken: "test-proxy-token"}, Catalog: openCodeGoTestCatalog(),
+		SharedBudgetRoutes: openCodeGoTestRoutes(func(r *http.Request) (*http.Response, error) {
+			assertOpenCodeGoUpstream(t, r)
+			var request struct {
+				Input json.RawMessage
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+			}
+			w := httptest.NewRecorder()
+			if calls.Add(1) == 1 {
+				writeZAICompactionTestSSE(w, "go-summary", []json.RawMessage{json.RawMessage(zaiTestSummaryMessage)})
+			} else {
+				if !bytes.Contains(request.Input, []byte("fixture-marker")) || !bytes.Contains(request.Input, []byte("Continue now.")) ||
+					bytes.Contains(request.Input, []byte("encrypted_content")) {
+					t.Errorf("upstream did not receive the summary and latest turn: %s", request.Input)
+				}
+				writeZAITestSSE(w, "go-answer", nil)
+			}
+			return w.Result(), nil
+		}),
+	}
+	c := openZAITestWebSocket(t, s, nil)
+	const compact = `{"type":"response.create","model":"kimi-k3","input":[{"role":"user","content":"Remember the marker."},{"type":"compaction_trigger"}]}`
+	if err := c.WriteMessage(websocket.TextMessage, []byte(compact)); err != nil {
+		t.Fatal(err)
+	}
+	previous := readZAITestCompletion(t, c).Response.ID
+	if !strings.HasPrefix(previous, "cq_zai_compaction_") {
+		t.Fatalf("compaction returned %q", previous)
+	}
+	const follow = `{"type":"response.create","model":"kimi-k3","previous_response_id":%q,"input":[{"role":"user","content":"Continue now."}]}`
+	if err := c.WriteMessage(websocket.TextMessage, fmt.Appendf(nil, follow, previous)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readZAITestCompletion(t, c).Response.ID; got != "go-answer" || calls.Load() != 2 {
+		t.Fatalf("continuation returned %q after %d upstream calls", got, calls.Load())
+	}
+}
+
 func TestOpenCodeGoCompactionSkipsKnownExhaustedZAI(t *testing.T) {
 	var zaiCalls, goCalls atomic.Int32
 	s := &Server{Config: &Config{LocalToken: "proxy-token"}, Catalog: openCodeGoTestCatalog(), ZAIAccounts: zaiTestAccounts,
@@ -1204,6 +1246,70 @@ func TestSharedBudgetRegistrationAndFallbackPermission(t *testing.T) {
 	}
 	if status := send(); status != http.StatusOK || calls != 1 {
 		t.Fatalf("registered fallback returned %d with %d calls", status, calls)
+	}
+}
+
+func TestOpenCodeGoHTTPSwitchWithCompactedHistory(t *testing.T) {
+	const token = "test-local-token"
+	const summary = "Earlier chat summary."
+	portable, err := sealZAICompaction(token, summary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const opaque = `{"type":"compaction","encrypted_content":"openai-opaque-state"}`
+	for _, tt := range []struct {
+		name, input, extra, wantMessage string
+		status                          int
+	}{
+		{"CQ compaction", string(portable), "", "", http.StatusOK},
+		{"foreign compaction", opaque, "", "encrypted chat history requires the original provider", http.StatusConflict},
+		{"mixed histories", string(portable) + "," + opaque, "", "encrypted chat history requires the original provider", http.StatusConflict},
+		{"unknown response ID", string(portable), `,"previous_response_id":"unknown"`, "retry with full readable input", http.StatusConflict},
+		{"invalid CQ compaction", `{"type":"compaction","encrypted_content":"` + zaiCompactionPrefix + `invalid"}`, "", "", http.StatusBadRequest},
+		{"ambiguous access programme", string(portable), `,"access_programs":true,"access_programs":{}`, "access programme", http.StatusBadRequest},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			planner := &codexNativeHTTPPlannerStub{err: errors.New("OpenCode Go switch must not enter the Codex planner")}
+			handler, err := NewCodexNativeHTTPHandler(planner, &CodexHTTPRequestSession{}, "https://codex.example")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &Server{
+				Config: &Config{LocalToken: token}, Catalog: openCodeGoTestCatalog(), CodexNativeHTTP: handler,
+				SharedBudgetRoutes: openCodeGoTestRoutes(func(r *http.Request) (*http.Response, error) {
+					calls++
+					assertOpenCodeGoUpstream(t, r)
+					var request struct {
+						Input json.RawMessage
+					}
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !bytes.Contains(request.Input, []byte(summary)) ||
+						!bytes.Contains(request.Input, []byte("Latest user turn.")) || bytes.Contains(request.Input, []byte("encrypted_content")) {
+						t.Errorf("upstream did not receive readable history: %s (%v)", request.Input, err)
+					}
+					res := httptest.NewRecorder()
+					res.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(res, `{"id":"go-switch"}`)
+					return res.Result(), nil
+				}),
+			}
+			body := `{"model":"kimi-k3","input":[` + tt.input + `,{"role":"user","content":"Latest user turn."}]` + tt.extra + `}`
+			w := httptest.NewRecorder()
+			s.handleLegacyCodexResponsesRoute(w, httptest.NewRequest(http.MethodPost, "/responses", strings.NewReader(body)))
+			if w.Code != tt.status || !strings.Contains(w.Body.String(), tt.wantMessage) {
+				t.Errorf("switch returned %d %s, want %d and %q", w.Code, w.Body.String(), tt.status, tt.wantMessage)
+			}
+			wantCalls := 0
+			if tt.status == http.StatusOK {
+				wantCalls = 1
+			}
+			if calls != wantCalls {
+				t.Errorf("upstream calls = %d, want %d", calls, wantCalls)
+			}
+			if planner.calls != 0 {
+				t.Errorf("Codex planner calls = %d", planner.calls)
+			}
+		})
 	}
 }
 

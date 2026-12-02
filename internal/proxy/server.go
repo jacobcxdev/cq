@@ -1417,9 +1417,9 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if firstKind == websocket.TextMessage && sharedBudgetEnabled {
-			_, found, complete := s.sharedBudgetRequestBinding(firstFrame)
+			_, found, complete, unreadableCompaction := s.sharedBudgetRequestBinding(firstFrame)
 			if found || (!complete && s.routeCodexModel(extractCodexWebSocketFrameModel(firstFrame)) == ProviderSharedBudget) {
-				_ = clientConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, errSharedBudgetContinuation.Error()), time.Now().Add(time.Second))
+				_ = clientConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, sharedBudgetContinuationError(unreadableCompaction).Error()), time.Now().Add(time.Second))
 				return
 			}
 			if selected, bound := s.sharedBudgetTurnRoute(r.Context(), r.Header, firstFrame, extractCodexWebSocketFrameModel(firstFrame)); bound {
