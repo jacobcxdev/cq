@@ -2,9 +2,65 @@ package messages
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestProjectBoundsLargeToolCatalogue(t *testing.T) {
+	const limit = 1000
+	tools := make([]map[string]any, 0, limit+2)
+	for index := range limit {
+		tools = append(tools, map[string]any{"type": "function", "name": "fixture_" + strconv.Itoa(index)})
+	}
+	tools = append(tools, map[string]any{
+		"type": "namespace",
+		"name": "connector",
+		"tools": []map[string]string{
+			{"type": "function", "name": "previous"},
+			{"type": "function", "name": "forced"},
+		},
+	})
+	request := map[string]any{
+		"model": "glm-5.4",
+		"input": []map[string]string{
+			{"role": "user", "content": "Use the connector."},
+			{"type": "function_call", "namespace": "connector", "name": "previous", "call_id": "call-1", "arguments": "{}"},
+			{"type": "function_call_output", "call_id": "call-1", "output": "Previous result."},
+		},
+		"tool_choice": map[string]string{"type": "function", "namespace": "connector", "name": "forced"},
+		"tools":       tools,
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, codec, err := Project(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projected struct {
+		Tools  []struct{ Name string } `json:"tools"`
+		Choice struct{ Name string }   `json:"tool_choice"`
+	}
+	if err := json.Unmarshal(out, &projected); err != nil {
+		t.Fatal(err)
+	}
+	if len(projected.Tools) != limit {
+		t.Fatalf("projected %d tools, want %d", len(projected.Tools), limit)
+	}
+	if first := codec.tools[projected.Tools[0].Name]; first.Name != "fixture_0" {
+		t.Fatalf("first projected tool = %q, want fixture_0", first.Name)
+	}
+	previous := projected.Tools[limit-2].Name
+	forced := projected.Tools[limit-1].Name
+	if codec.tools[previous].Name != "previous" || codec.tools[forced].Name != "forced" || projected.Choice.Name != forced {
+		t.Fatal("the projected catalogue lost a previously used tool or the forced choice")
+	}
+	if len(codec.tools) != limit {
+		t.Fatal("discarded definitions still resolve as callable tools")
+	}
+}
 
 func TestProjectToolHistoryAndNamespaces(t *testing.T) {
 	body := []byte(`{"model":"glm-5.3","instructions":"Keep facts.","stream":true,"reasoning":{"effort":"max"},"input":[{"role":"user","content":[{"type":"input_text","text":"Read fixture."}]},{"type":"function_call","namespace":"functions","name":"exec","call_id":"call-1","arguments":"{\"cmd\":\"pwd\"}"},{"type":"function_call_output","call_id":"call-1","output":"/tmp"},{"type":"custom_tool_call","name":"apply_patch","call_id":"call-2","input":"*** patch"},{"type":"custom_tool_call_output","call_id":"call-2","output":"done"}],"tools":[{"type":"namespace","name":"functions","tools":[{"type":"function","name":"exec","parameters":{"type":"object","properties":{"cmd":{"type":"string"}}}}]},{"type":"custom","name":"apply_patch","description":"Edit files."}]}`)
