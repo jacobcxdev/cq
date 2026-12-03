@@ -29,9 +29,17 @@ type CodexProtocolRequest struct {
 	HasEncryptedState             bool
 }
 
-// CyberEnabled excludes the explicit standard programme used when Cyber is off.
+// CyberEnabled identifies a request that needs Cyber access.
 func (request CodexProtocolRequest) CyberEnabled() bool {
-	return request.CyberAccessProgram != "" && request.CyberAccessProgram != "standard"
+	programme := request.routingCyberProgram()
+	return programme != "" && programme != "standard"
+}
+
+func (request CodexProtocolRequest) routingCyberProgram() string {
+	if request.CyberAccessProgram == "" && request.Model == "gpt-daybreak-blue-latest" {
+		return "daybreak_blue"
+	}
+	return request.CyberAccessProgram
 }
 
 func isExplicitDaybreakProgramme(programme string) bool {

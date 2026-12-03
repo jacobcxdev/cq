@@ -672,7 +672,7 @@ accountsLoop:
 				result.quotaRejected = append(result.quotaRejected, choice.AccountKey)
 			}
 			if cyberRejected && session.CyberEligibility != nil && protocol.CyberEnabled() {
-				session.CyberEligibility.MarkIneligible(choice.AccountKey, protocol.Model, protocol.CyberAccessProgram)
+				session.CyberEligibility.MarkIneligible(choice.AccountKey, protocol.Model, protocol.routingCyberProgram())
 			}
 			rejectReason := "upstream_rejected"
 			if authRejected {
