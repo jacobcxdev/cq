@@ -12,6 +12,8 @@ import (
 	"strings"
 )
 
+const maxZCodeToolDefinitions = 1000
+
 type object map[string]json.RawMessage
 
 type tool struct {
@@ -25,6 +27,12 @@ type tool struct {
 type Codec struct {
 	tools      map[string]tool
 	identities map[string]string
+}
+
+type toolDefinition struct {
+	Description string          `json:"description"`
+	InputSchema json.RawMessage `json:"input_schema"`
+	Name        string          `json:"name"`
 }
 
 type message struct {
@@ -69,7 +77,7 @@ func Project(body []byte) ([]byte, *Codec, error) {
 		}
 	}
 	codec := &Codec{tools: make(map[string]tool), identities: make(map[string]string)}
-	var tools []any
+	var tools []toolDefinition
 	var simpleChoice string
 	omitHostedSearch := absent(in.ToolChoice) || json.Unmarshal(in.ToolChoice, &simpleChoice) == nil && (simpleChoice == "auto" || simpleChoice == "none")
 	omittedHostedSearch := false
@@ -100,8 +108,12 @@ func Project(body []byte) ([]byte, *Codec, error) {
 			system = append(system, map[string]any{"type": "text", "text": text})
 		}
 	}
+	var requiredTools map[string]bool
+	if len(tools) > maxZCodeToolDefinitions {
+		requiredTools = make(map[string]bool)
+	}
 	var history []message
-	if err := codec.projectInput(in.Input, &history, &system); err != nil {
+	if err := codec.projectInput(in.Input, &history, &system, requiredTools); err != nil {
 		return nil, nil, err
 	}
 	if len(history) == 0 {
@@ -117,9 +129,6 @@ func Project(body []byte) ([]byte, *Codec, error) {
 	out := map[string]any{"model": in.Model, "messages": history, "max_tokens": maxTokens, "stream": in.Stream}
 	if len(system) > 0 {
 		out["system"] = system
-	}
-	if len(tools) > 0 {
-		out["tools"] = tools
 	}
 	for k, v := range map[string]json.RawMessage{"temperature": in.Temperature, "top_p": in.TopP} {
 		if !absent(v) {
@@ -140,8 +149,11 @@ func Project(body []byte) ([]byte, *Codec, error) {
 			return nil, nil, err
 		}
 		if choice["type"] == "none" {
-			delete(out, "tools")
+			tools = nil
 		} else if len(tools) > 0 {
+			if name, ok := choice["name"].(string); ok && requiredTools != nil {
+				requiredTools[name] = true
+			}
 			if in.Parallel != nil {
 				choice["disable_parallel_tool_use"] = !*in.Parallel
 			}
@@ -150,11 +162,48 @@ func Project(body []byte) ([]byte, *Codec, error) {
 	} else if in.Parallel != nil && len(tools) > 0 {
 		out["tool_choice"] = map[string]any{"type": "auto", "disable_parallel_tool_use": !*in.Parallel}
 	}
+	if len(tools) > maxZCodeToolDefinitions {
+		var err error
+		tools, err = codec.limitTools(tools, requiredTools)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if len(tools) > 0 {
+		out["tools"] = tools
+	}
 	result, err := json.Marshal(out)
 	return result, codec, err
 }
 
-func (c *Codec) projectTool(raw json.RawMessage, namespace string, out *[]any) error {
+// ZCode rejects requests with more than 1,000 projected definitions.
+// Reserve space for the forced choice and tools used in history, keeping the
+// client's order so successive turns can reuse the surviving tool prefix.
+func (c *Codec) limitTools(tools []toolDefinition, required map[string]bool) ([]toolDefinition, error) {
+	optional := maxZCodeToolDefinitions
+	for _, definition := range tools {
+		if required[definition.Name] {
+			optional--
+		}
+	}
+	if optional < 0 {
+		return nil, errors.New("ZCode tool limit cannot accommodate the tools required by this request")
+	}
+	selected := make([]toolDefinition, 0, maxZCodeToolDefinitions)
+	for _, definition := range tools {
+		if !required[definition.Name] {
+			if optional == 0 {
+				delete(c.tools, definition.Name)
+				continue
+			}
+			optional--
+		}
+		selected = append(selected, definition)
+	}
+	return selected, nil
+}
+
+func (c *Codec) projectTool(raw json.RawMessage, namespace string, out *[]toolDefinition) error {
 	var t struct {
 		Type        string            `json:"type"`
 		Name        string            `json:"name"`
@@ -209,7 +258,7 @@ func (c *Codec) projectTool(raw json.RawMessage, namespace string, out *[]any) e
 	if t.Description != "" {
 		description += " " + t.Description
 	}
-	*out = append(*out, map[string]any{"name": key, "description": description, "input_schema": schema})
+	*out = append(*out, toolDefinition{Description: description, InputSchema: schema, Name: key})
 	return nil
 }
 
@@ -265,7 +314,7 @@ func (c *Codec) projectChoice(raw json.RawMessage) (map[string]any, error) {
 	return map[string]any{"type": "tool", "name": name}, nil
 }
 
-func (c *Codec) projectInput(raw json.RawMessage, history *[]message, system *[]any) error {
+func (c *Codec) projectInput(raw json.RawMessage, history *[]message, system *[]any, requiredTools map[string]bool) error {
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
 		appendMessage(history, "user", []any{map[string]any{"type": "text", "text": text}})
@@ -374,6 +423,9 @@ func (c *Codec) projectInput(raw json.RawMessage, history *[]message, system *[]
 			encoded, err := c.register(t, false)
 			if err != nil {
 				return err
+			}
+			if requiredTools != nil {
+				requiredTools[encoded] = true
 			}
 			appendMessage(history, "assistant", []any{map[string]any{"type": "tool_use", "id": call, "name": encoded, "input": value}})
 		case "function_call_output", "custom_tool_call_output":
