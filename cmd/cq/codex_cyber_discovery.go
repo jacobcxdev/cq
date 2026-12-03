@@ -164,6 +164,9 @@ func refreshCyberPool(ctx context.Context, authority codexRegistryCredentialAuth
 			known[account] = false
 		}
 	}
+	if routing == nil {
+		return nil
+	}
 	changed, err := routing.ReconcileCyberPool(known, all)
 	if err != nil {
 		return err

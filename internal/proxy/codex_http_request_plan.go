@@ -1131,15 +1131,17 @@ func filterCodexHTTPRequestInventory(inventory codex.Inventory, allowed []codex.
 func filterCodexCyberInventory(eligibility *CyberEligibilityStore, inventory codex.Inventory, protocol CodexProtocolRequest) (codex.Inventory, []codex.AccountKey) {
 	eligible := make([]codex.AccountKey, 0, len(inventory.Accounts))
 	unknown := make([]codex.AccountKey, 0, len(inventory.Accounts))
+	programme := protocol.routingCyberProgram()
 	for _, account := range inventory.Accounts {
-		switch eligibility.Status(account.Key, protocol.Model, protocol.CyberAccessProgram) {
+		switch eligibility.Status(account.Key, protocol.Model, programme) {
 		case CyberAccessEligible:
 			eligible = append(eligible, account.Key)
 		case CyberAccessUnknown:
 			unknown = append(unknown, account.Key)
 		}
 	}
-	if len(eligible) == 0 {
+	// Without a Cyber pool, require positive model evidence before dispatch.
+	if len(eligible) == 0 && eligibility.routing != nil {
 		eligible = unknown
 	}
 	return filterCodexHTTPRequestInventory(inventory, eligible), eligible
@@ -1421,8 +1423,8 @@ func (factory *CodexHTTPRequestPlanFactory) adoptWebSocketPrewarm(ctx context.Co
 }
 
 func (factory *CodexHTTPRequestPlanFactory) enforceRequestSessionPolicy(ctx context.Context, caller RuntimeCallerAuthorityV1, protocol CodexProtocolRequest, accounts []codex.AccountKey, continuity codex.AccountKey, now time.Time) (SessionPolicyDecision, error) {
-	if factory.CyberEligibility != nil && protocol.CyberEnabled() {
-		return enforceSessionCyberPolicy(factory.SessionPolicy, caller, []byte(protocol.Metadata.Metadata.SessionID), protocol.CyberAccessProgram, accounts, continuity, now)
+	if factory.CyberEligibility != nil && factory.SessionPolicy != nil && protocol.CyberEnabled() {
+		return enforceSessionCyberPolicy(factory.SessionPolicy, caller, []byte(protocol.Metadata.Metadata.SessionID), protocol.routingCyberProgram(), accounts, continuity, now)
 	}
 	if protocol.CyberAccessProgram == "" && factory.DaybreakState != nil && factory.SessionPolicy != nil {
 		decision, _ := factory.SessionPolicy.resolveCodexSession(protocol, nil)
@@ -1438,7 +1440,7 @@ func (factory *CodexHTTPRequestPlanFactory) enforceRequestSessionPolicy(ctx cont
 
 func (factory *CodexHTTPRequestPlanFactory) restoreDaybreakForGoal(ctx context.Context, inspection *CodexFrozenRequestInspection, protocol CodexProtocolRequest) (CodexProtocolRequest, error) {
 	if factory.DaybreakState == nil || factory.SessionPolicy == nil || !protocol.Metadata.Strong ||
-		protocol.Metadata.Metadata.RequestKind != CodexRequestTurn || protocol.CyberAccessProgram != "" {
+		protocol.Metadata.Metadata.RequestKind != CodexRequestTurn || protocol.routingCyberProgram() != "" {
 		return protocol, nil
 	}
 	decision, _ := factory.SessionPolicy.resolveCodexSession(protocol, nil)
@@ -1456,7 +1458,8 @@ func (factory *CodexHTTPRequestPlanFactory) restoreDaybreakForGoal(ctx context.C
 }
 
 func (factory *CodexHTTPRequestPlanFactory) updateDaybreakSessionBinding(protocol CodexProtocolRequest, decision SessionPolicyDecision) {
-	if factory.CyberEligibility == nil || !protocol.Metadata.Strong || protocol.Metadata.Metadata.RequestKind != CodexRequestTurn {
+	if factory.SessionPolicy == nil || factory.CyberEligibility == nil || factory.CyberEligibility.routing == nil ||
+		!protocol.Metadata.Strong || protocol.Metadata.Metadata.RequestKind != CodexRequestTurn {
 		return
 	}
 	var poolID PoolID

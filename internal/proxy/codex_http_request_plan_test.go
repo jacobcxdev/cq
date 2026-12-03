@@ -3326,6 +3326,57 @@ func TestCodexHTTPRequestPlanFactoryRecordsDaybreakSessionBinding(t *testing.T) 
 	route("session", "after-disable", "", "ordinary")
 }
 
+func TestCodexHTTPRequestPlanFactoryUsesDaybreakEvidenceWithoutRoutingPolicy(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	inventory := codex.Inventory{Accounts: []codex.LogicalAccount{
+		frozenDispatchTestLogicalAccount("ordinary", frozenDispatchCandidate("ordinary", "ordinary-candidate", "ordinary-revision", codex.SourceSystem, false, now.Add(time.Hour))),
+		frozenDispatchTestLogicalAccount("second", frozenDispatchCandidate("second", "second-candidate", "second-revision", codex.SourceSystem, false, now.Add(time.Hour))),
+	}}
+	for _, test := range []struct {
+		name, model, programme string
+		want                   codex.AccountKey
+	}{
+		{name: "explicit Blue", model: "gpt-6-sol", programme: "daybreak_blue", want: "second"},
+		{name: "Blue alias", model: "gpt-daybreak-blue-latest", want: "second"},
+		{name: "no positive evidence", model: "gpt-6-sol", programme: "daybreak_blue"},
+		{name: "explicit Standard", model: "gpt-6-sol", programme: "standard", want: "ordinary"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			eligibility := NewCyberEligibilityStore(nil)
+			if test.want != "" {
+				eligibility.ReplaceAccount("second", map[string]map[string]CyberAccessState{test.model: {"daybreak_blue": CyberAccessEligible}})
+			}
+			eligibility.ReplaceAccount("ordinary", map[string]map[string]CyberAccessState{test.model: {"daybreak_blue": CyberAccessIneligible}})
+			runtime := &codexHTTPRequestPlanTestRuntime{handle: &CodexLeaseRequestHandle{account: test.want}}
+			factory := codexHTTPRequestPlanTestFactory(runtime)
+			factory.Inventory = &codexHTTPRequestPlanTestInventory{inventory: inventory}
+			factory.DefaultAccountKey = "ordinary"
+			factory.CyberEligibility = eligibility
+			factory.Now = func() time.Time { return now }
+
+			body := frozenRequestBody(test.model, CodexRequestTurn, "full history")
+			if test.programme != "" {
+				body = []byte(strings.TrimSuffix(string(body), "}") + `,"access_programs":{"cyber":"` + test.programme + `"}}`)
+			}
+			prepared, err := factory.Build(t.Context(), CodexHTTPRequestPlanInput{Encoded: body})
+			if test.want == "" {
+				var planErr *CodexHTTPRequestPlanError
+				if !errors.As(err, &planErr) || planErr.Reason != CodexRequestFailureCapabilityRouteUnavailable {
+					t.Fatalf("error = %v, want capability route unavailable", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer prepared.Frozen.Release()
+			if got := prepared.Dispatch.Accounts()[0].Choice().AccountKey; got != test.want {
+				t.Fatalf("selected account = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestCodexHTTPRequestPlanFactorySwitchesCyberOnAndOff(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	key := []byte("01234567890123456789012345678901")

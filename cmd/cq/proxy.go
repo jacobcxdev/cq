@@ -1339,7 +1339,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 	var codexLeaseInvalidator proxy.CodexLeaseInvalidator
 	var codexLeaseRedistributor proxy.CodexLeaseRedistributor
 	var sessionPolicy *proxy.SessionPolicyResolver
-	var cyberEligibility *proxy.CyberEligibilityStore
+	var cyberRouting *proxy.RoutingPolicyStore
 	var daybreakState proxy.CodexDaybreakState
 	var dispatchPermits proxy.CallerDispatchPermitAuthority
 	if codexContinuity != nil {
@@ -1353,9 +1353,13 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		if err != nil {
 			return fmt.Errorf("Codex Daybreak state: %w", err)
 		}
-		sessionPolicy = resilienceState.Routing.Resolver()
-		cyberEligibility = proxy.NewCyberEligibilityStore(resilienceState.Routing)
+		cyberRouting = resilienceState.Routing
+		sessionPolicy = cyberRouting.Resolver()
 		dispatchPermits = resilienceState.DispatchPermits
+	}
+	var cyberEligibility *proxy.CyberEligibilityStore
+	if codexContinuity != nil || cyberRouting != nil {
+		cyberEligibility = proxy.NewCyberEligibilityStore(cyberRouting)
 		cyberDiscoveryDone := make(chan struct{})
 		go func() {
 			defer close(cyberDiscoveryDone)
@@ -1364,7 +1368,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 					fmt.Fprintln(os.Stderr, "cq: Cyber pool discovery stopped after panic")
 				}
 			}()
-			runCyberPoolDiscovery(proxyCtx, newCodexRegistryControlAdapter(credentialControl), codexHTTPClient, cfg.CodexUpstream, codexClientBuild, resilienceState.Routing, cyberEligibility, sessionPolicy)
+			runCyberPoolDiscovery(proxyCtx, newCodexRegistryControlAdapter(credentialControl), codexHTTPClient, cfg.CodexUpstream, codexClientBuild, cyberRouting, cyberEligibility, sessionPolicy)
 		}()
 		defer func() { proxyCancel(); <-cyberDiscoveryDone }()
 	}

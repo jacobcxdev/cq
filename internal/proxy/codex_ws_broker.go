@@ -2152,7 +2152,7 @@ func (broker *codexTerminatingWSBroker) shouldResetCyberPlanFailure(err error, p
 			planErr.Reason != CodexRequestFailureReason(CodexRoutePlanBoundUnresolved)) {
 		return false
 	}
-	if broker.config.CyberEligibility.Status(active.account, pending.request.Model, pending.request.CyberAccessProgram) == CyberAccessIneligible {
+	if broker.config.CyberEligibility.Status(active.account, pending.request.Model, pending.request.routingCyberProgram()) == CyberAccessIneligible {
 		return true
 	}
 	members := broker.config.CyberEligibility.Members()
@@ -2163,7 +2163,7 @@ func (broker *codexTerminatingWSBroker) markCyberIneligible(account codex.Accoun
 	if broker == nil || broker.config.CyberEligibility == nil || request.Model == "" || !request.CyberEnabled() {
 		return
 	}
-	broker.config.CyberEligibility.MarkIneligible(account, request.Model, request.CyberAccessProgram)
+	broker.config.CyberEligibility.MarkIneligible(account, request.Model, request.routingCyberProgram())
 }
 
 func codexWSPreparedPendingFrame(frozen *CodexFrozenRequest, original *codexWSPendingFrame) (*codexWSPendingFrame, error) {

@@ -92,6 +92,14 @@ func TestDiscoverCyberAccountsUsesExactAccountAndPreservesFailedProbe(t *testing
 	if requests != 2 || len(all) != 2 || len(observed) != 1 || observed["account-a"].poolState != proxy.CyberAccessEligible || observed["account-b"].models != nil {
 		t.Fatalf("observed = %#v; all = %v; requests = %d", observed, all, requests)
 	}
+
+	eligibility := proxy.NewCyberEligibilityStore(nil)
+	if err := refreshCyberPool(t.Context(), authority, client, "https://codex.example", "0.155.0", nil, eligibility, nil); err != nil {
+		t.Fatal(err)
+	}
+	if good, failed := eligibility.Status("account-a", "gpt-6-sol", daybreakBlue), eligibility.Status("account-b", "gpt-6-sol", daybreakBlue); good != proxy.CyberAccessEligible || failed != proxy.CyberAccessUnknown {
+		t.Fatalf("standalone eligibility = %v, %v; want eligible and unknown", good, failed)
+	}
 }
 
 func TestDiscoverCyberAccountsRejectsDegradedInventory(t *testing.T) {
