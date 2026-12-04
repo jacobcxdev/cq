@@ -39,6 +39,7 @@ type codexWSLifecycleResult struct {
 	DefinitePreAdmissionRejection bool
 	HardUsageLimit                bool
 	AuthFailure                   bool
+	ResynchroniseOverload         bool
 	Terminal                      bool
 }
 
@@ -46,12 +47,13 @@ type codexWSLifecycleResult struct {
 // Broker owns serial access and replaces lifecycle only after old generation
 // reader has stopped.
 type codexWSLifecycle struct {
-	handle               *CodexLeaseRequestHandle
-	receipt              *codexTurnReceiptHandle
-	downstreamGeneration uint64
-	upstreamGeneration   uint64
-	turnAdmitted         bool
-	attemptAdmitted      bool
+	handle                   *CodexLeaseRequestHandle
+	receipt                  *codexTurnReceiptHandle
+	downstreamGeneration     uint64
+	upstreamGeneration       uint64
+	turnAdmitted             bool
+	attemptAdmitted          bool
+	canResynchroniseOverload func() bool
 }
 
 func newCodexWSLifecycle(handle *CodexLeaseRequestHandle, downstreamGeneration, upstreamGeneration uint64, receipts ...*codexTurnReceiptHandle) (*codexWSLifecycle, error) {
@@ -145,6 +147,11 @@ func (lifecycle *codexWSLifecycle) ObserveFrame(ctx context.Context, upstreamGen
 				return result, nil
 			}
 			if result.HardUsageLimit || result.AuthFailure {
+				return result, nil
+			}
+			if observation.Error.Code == "server_is_overloaded" && !observation.HasEncryptedState &&
+				lifecycle.canResynchroniseOverload != nil && lifecycle.canResynchroniseOverload() {
+				result.ResynchroniseOverload = true
 				return result, nil
 			}
 		}

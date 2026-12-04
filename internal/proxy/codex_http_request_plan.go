@@ -770,6 +770,11 @@ func (factory *CodexHTTPRequestPlanFactory) buildOnce(ctx context.Context, input
 		protocol.Metadata.Strong && metadata.RequestKind == CodexRequestTurn && codexHTTPRequestAccountUnavailablePortable(protocol) {
 		dispatchInput.avoidOverloadedRoutes = true
 	}
+	if factory.TransportKind == "websocket" && authenticatedCodexCaller && boundAccountKey == "" && expectedBound == nil &&
+		boundSnapshot.BoundPortableReset && containsCodexHTTPRequestAccountKey(boundSnapshot.UnavailableAccountKeys, boundSnapshot.BoundAccountKey) &&
+		factory.Capacity != nil && factory.Capacity.routeIsOverloaded(boundSnapshot.BoundAccountKey, boundSnapshot.BoundChoice.EffectiveModel) {
+		dispatchInput.recoverOverloadedModel = boundSnapshot.BoundChoice.EffectiveModel
+	}
 	// A continuation cannot move its response or turn state to another account.
 	// Keep its exhausted binding available for one quota probe instead of
 	// removing it from the candidate set and reporting a routing failure.
