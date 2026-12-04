@@ -735,6 +735,10 @@ an automatic parent/child session-family or conversation-bundling command.
 After a Codex WebSocket server overload, CQ remembers the affected account and
 model across chats and prefers another eligible account with confirmed quota
 when planning a new portable turn for that model.
+If the ordinary alternatives lack confirmed quota, CQ can probe one compatible
+account that previously reached its limit and now has confirmed included quota
+for the model's required buckets. CQ also checks overload advice when every
+eligible account has a prior quota-exhausted mark.
 Account pins and bound continuations still apply. CQ does not replay an
 admitted request after an overload.
 Account pools are separate from harness profiles, which select tools, plugins,
