@@ -101,22 +101,21 @@ func TestBuildCodexFrozenDispatchPlanUsesProvisionalCounts(t *testing.T) {
 func TestBuildCodexFrozenDispatchPlanRoutesAroundTemporaryOverload(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1_700_000_000, 0)
-	lane := LaneKey{Session: "session", Thread: "thread", Namespace: CodexResponsesNamespace}
 	for _, test := range []struct {
 		name        string
 		bound       codex.AccountKey
 		remaining   int
 		elapsed     time.Duration
-		otherLane   bool
+		keepRoute   bool
 		otherModel  bool
 		bothCooling bool
 		want        codex.AccountKey
 	}{
-		{name: "portable turn with an alternative", remaining: 50, want: "second"},
+		{name: "portable turn uses account-wide overload advice", remaining: 50, want: "second"},
 		{name: "account-owned continuation", bound: "first", remaining: 50, want: "first"},
 		{name: "unconfirmed alternative quota", remaining: -1, want: "first"},
 		{name: "alternative has no quota", remaining: 0, want: "first"},
-		{name: "same model in another lane", otherLane: true, remaining: 50, want: "first"},
+		{name: "continuation without a portable request", keepRoute: true, remaining: 50, want: "first"},
 		{name: "other model in the same lane", otherModel: true, remaining: 50, want: "first"},
 		{name: "overload deadline elapsed", elapsed: 5 * time.Minute, remaining: 50, want: "first"},
 		{name: "both accounts advised a delay", bothCooling: true, remaining: 50, want: "first"},
@@ -128,13 +127,9 @@ func TestBuildCodexFrozenDispatchPlanRoutesAroundTemporaryOverload(t *testing.T)
 				frozenDispatchObserveCapacity(t, capacity, "second", CapacityBucketBase, test.remaining, now)
 			}
 			deadline := now.Add(5 * time.Minute)
-			capacity.observeRouteOverload(lane, RouteChoice{AccountKey: "first", EffectiveModel: "gpt-6.2-sol"}, deadline)
+			capacity.observeRouteOverload(RouteChoice{AccountKey: "first", EffectiveModel: "gpt-6.2-sol"}, deadline)
 			if test.bothCooling {
-				capacity.observeRouteOverload(lane, RouteChoice{AccountKey: "second", EffectiveModel: "gpt-6.2-sol"}, deadline)
-			}
-			requestedLane := lane
-			if test.otherLane {
-				requestedLane.Thread = "another-thread"
+				capacity.observeRouteOverload(RouteChoice{AccountKey: "second", EffectiveModel: "gpt-6.2-sol"}, deadline)
 			}
 			model := "gpt-6.2-sol"
 			if test.otherModel {
@@ -147,7 +142,7 @@ func TestBuildCodexFrozenDispatchPlanRoutesAroundTemporaryOverload(t *testing.T)
 			plan, err := BuildCodexFrozenDispatchPlan(t.Context(), CodexFrozenDispatchInput{
 				Inventory: inventory, Capacity: capacity, Requirements: CodexRouteRequirements{RequestedModel: model},
 				AffinityAccountKey: "first", AffinityEffectiveModel: model, DefaultAccountKey: "first",
-				BoundAccountKey: test.bound, overloadLane: requestedLane, Now: now.Add(test.elapsed),
+				BoundAccountKey: test.bound, avoidOverloadedRoutes: !test.keepRoute, Now: now.Add(test.elapsed),
 			})
 			if err != nil || len(plan.Accounts()) == 0 || plan.Accounts()[0].Choice().AccountKey != test.want {
 				t.Fatalf("planned accounts = %+v, error = %v, want %s first", plan.Accounts(), err, test.want)
