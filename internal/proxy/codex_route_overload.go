@@ -82,6 +82,7 @@ func (l *CodexCapacityLedger) preferRouteWithoutOverload(plan *CodexRoutePlan, c
 		if !slices.Contains(probeAccounts, account) ||
 			!codexFrozenDispatchPolicyCandidateEligible(candidate) ||
 			!codexFrozenDispatchHasConfirmedQuota(candidate) ||
+			slices.ContainsFunc(candidate.RequiredCapacity, func(view CapacityView) bool { return !view.Exact }) ||
 			!codexRoutePolicyCompatibleWithFrozen(candidate.Choice, first) ||
 			l.overloadedRoutes[codexOverloadedRoute{account: account, model: model}].After(now) {
 			continue

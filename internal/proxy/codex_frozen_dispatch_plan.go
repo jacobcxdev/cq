@@ -122,7 +122,7 @@ func BuildCodexFrozenDispatchPlan(ctx context.Context, input CodexFrozenDispatch
 		DefaultAccountKey:      input.DefaultAccountKey,
 		BoundAccountKey:        policyBoundAccountKey,
 	})
-	if err == nil && policyBoundAccountKey == "" && input.avoidOverloadedRoutes {
+	if err == nil && input.BoundAccountKey == "" && input.avoidOverloadedRoutes {
 		var probeAccounts []codex.AccountKey
 		if input.ProbeUnavailableWhenAll {
 			probeAccounts = input.ProbeUnavailableAccountKeys
