@@ -173,6 +173,63 @@ func TestCodexTerminatingWSBrokerSurfacesStatuslessOverload(t *testing.T) {
 	}, "original overload error metadata")
 }
 
+func TestCodexWSResponseWriterSurfacesLongOverloadWithoutRetry(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		code   string
+		header json.RawMessage
+		stop   bool
+	}{
+		{name: "observed overload", code: "server_is_overloaded", header: json.RawMessage(`"305"`), stop: true},
+		{name: "numeric overload", code: "server_is_overloaded", header: json.RawMessage(`305`), stop: true},
+		{name: "overload with deadline", code: "server_is_overloaded", header: json.RawMessage(`"Thu, 01 Jan 2099 00:05:05 GMT"`), stop: true},
+		{name: "retry budget boundary", code: "server_is_overloaded", header: json.RawMessage(`"30"`)},
+		{name: "invalid retry advice", code: "server_is_overloaded", header: json.RawMessage(`"invalid"`)},
+		{name: "other provider error", code: "server_error", header: json.RawMessage(`"305"`)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			const message = "provider capacity details"
+			detail := `{"code":"` + test.code + `","message":"` + message + `","headers":{"retry-after":` + string(test.header) + `,"other":"preserved"}}`
+			frame := []byte(`{"type":"error","error":` + detail + `}`)
+			downstream := &codexWSBrokerConnStub{}
+			broker := &codexTerminatingWSBroker{config: codexTerminatingWSBrokerConfig{ResponseIdleTimeout: time.Second}}
+			if err := broker.writeResponseMessage(t.Context(), downstream, websocket.TextMessage, frame, CodexSSEError); err != nil {
+				t.Fatal(err)
+			}
+			writes := downstream.writtenPayloads()
+			if len(writes) != 1 {
+				t.Fatalf("client frames = %q", writes)
+			}
+			var got struct {
+				Type     string          `json:"type"`
+				Original json.RawMessage `json:"error"`
+				Response struct {
+					Error struct {
+						Code    string                     `json:"code"`
+						Message string                     `json:"message"`
+						Headers map[string]json.RawMessage `json:"headers"`
+					} `json:"error"`
+				} `json:"response"`
+			}
+			if err := json.Unmarshal(writes[0], &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Type != "response.failed" || got.Response.Error.Code != test.code || got.Response.Error.Message != message || string(got.Response.Error.Headers["other"]) != `"preserved"` {
+				t.Fatalf("provider failure changed: %s", writes[0])
+			}
+			if test.stop {
+				if string(got.Original) != detail || got.Response.Error.Headers["retry-after"] != nil {
+					t.Fatalf("expected original retry advice outside the interactive failure: %s", writes[0])
+				}
+			} else if got.Original != nil || !reflect.DeepEqual(got.Response.Error.Headers["retry-after"], test.header) {
+				t.Fatalf("expected unchanged retry authority: %s", writes[0])
+			}
+		})
+	}
+}
+
 func TestCodexWSResponseWriterMarksCollaborationCallsPlaintext(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

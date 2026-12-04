@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1908,7 +1910,15 @@ func (broker *codexTerminatingWSBroker) writeResponseMessage(ctx context.Context
 			_, hasStatus := envelope["status"]
 			_, hasStatusCode := envelope["status_code"]
 			if !hasStatus && !hasStatusCode {
-				response := map[string]json.RawMessage{"status": json.RawMessage(`"failed"`), "error": envelope["error"]}
+				providerError := envelope["error"]
+				interactiveError := providerError
+				if wrapped.Code == "server_is_overloaded" {
+					interactiveError, err = codexWSInteractiveOverload(providerError, time.Now())
+					if err != nil {
+						return err
+					}
+				}
+				response := map[string]json.RawMessage{"status": json.RawMessage(`"failed"`), "error": interactiveError}
 				if id, ok := envelope["response_id"]; ok {
 					response["id"] = id
 				}
@@ -1917,7 +1927,9 @@ func (broker *codexTerminatingWSBroker) writeResponseMessage(ctx context.Context
 					return err
 				}
 				envelope["type"] = json.RawMessage(`"response.failed"`)
-				delete(envelope, "error")
+				if bytes.Equal(interactiveError, providerError) {
+					delete(envelope, "error")
+				}
 				delete(envelope, "response_id")
 				frame, err = json.Marshal(envelope)
 				if err != nil {
@@ -1936,6 +1948,44 @@ func (broker *codexTerminatingWSBroker) writeResponseMessage(ctx context.Context
 	writeCtx, cancelWrite := context.WithTimeout(ctx, broker.config.ResponseIdleTimeout)
 	defer cancelWrite()
 	return writeCodexWSMessage(writeCtx, downstream, messageType, frame)
+}
+
+// Long overload deadlines are unsuitable for an interactive retry. Preserve the
+// original error on the failed event while omitting its nested retry hint so
+// Codex reports capacity immediately. CQ does not retry the upstream request.
+func codexWSInteractiveOverload(providerError json.RawMessage, now time.Time) (json.RawMessage, error) {
+	const maxInteractiveRetrySeconds = 30
+	var detail, headers map[string]json.RawMessage
+	if json.Unmarshal(providerError, &detail) != nil || json.Unmarshal(detail["headers"], &headers) != nil {
+		return providerError, nil
+	}
+	for name, raw := range headers {
+		if !strings.EqualFold(name, "Retry-After") {
+			continue
+		}
+		var value string
+		if json.Unmarshal(raw, &value) != nil {
+			value = string(raw)
+		}
+		value = strings.TrimSpace(value)
+		seconds, _ := strconv.ParseUint(value, 10, 64)
+		deadline, _ := http.ParseTime(value)
+		if seconds <= maxInteractiveRetrySeconds && !deadline.After(now.Add(maxInteractiveRetrySeconds*time.Second)) {
+			continue
+		}
+		for header := range headers {
+			if strings.EqualFold(header, "Retry-After") {
+				delete(headers, header)
+			}
+		}
+		updated, err := json.Marshal(headers)
+		if err != nil {
+			return nil, err
+		}
+		detail["headers"] = updated
+		return json.Marshal(detail)
+	}
+	return providerError, nil
 }
 
 func codexWSNeedsFailedResponse(code string) bool {
