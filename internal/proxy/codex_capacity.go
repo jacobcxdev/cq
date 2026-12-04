@@ -115,6 +115,8 @@ type CodexCapacityLedger struct {
 	facts  map[capacityFactKey]CapacityFact
 	seq    uint64
 	leases map[codex.AccountKey]int
+	// Temporary server overloads guide portable routing independently of quota.
+	overloadedRoutes map[codexOverloadedRoute]time.Time
 
 	livePositiveHighWater map[capacityBucketKey]CapacityFact
 	suppressedHardFences  map[capacityFactKey]bool

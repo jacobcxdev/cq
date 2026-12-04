@@ -731,6 +731,11 @@ When expiry priority ties or no account qualifies, ordinary routing preserves th
 Bindings select one exact session at a time. To keep several related chats
 within the same account group, bind each to the same pool. CQ does not provide
 an automatic parent/child session-family or conversation-bundling command.
+
+After a Codex WebSocket server overload, CQ prefers another eligible account
+with confirmed quota for the same model on the chat's next portable turn.
+Account pins and bound continuations still apply. CQ does not replay an
+admitted request after an overload.
 Account pools are separate from harness profiles, which select tools, plugins,
 MCP servers and skills rather than provider credentials.
 

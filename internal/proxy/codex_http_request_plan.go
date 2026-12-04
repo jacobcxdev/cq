@@ -766,6 +766,10 @@ func (factory *CodexHTTPRequestPlanFactory) buildOnce(ctx context.Context, input
 		AcceptedRevision:            input.AcceptedRevision,
 		Now:                         now,
 	}
+	if boundAccountKey == "" && expectedBound == nil && snapshot.Classification == CodexRestoredLaneUnseen &&
+		protocol.Metadata.Strong && metadata.RequestKind == CodexRequestTurn && codexHTTPRequestAccountUnavailablePortable(protocol) {
+		dispatchInput.overloadLane = key.Lane
+	}
 	// A continuation cannot move its response or turn state to another account.
 	// Keep its exhausted binding available for one quota probe instead of
 	// removing it from the candidate set and reporting a routing failure.
@@ -1241,6 +1245,7 @@ func (factory *CodexHTTPRequestPlanFactory) planWebSocketPrewarm(ctx context.Con
 		AccountValues:     decision.AccountValues,
 		DefaultAccountKey: defaultAccountKey,
 		BoundAccountKey:   factory.PinnedAccountKey,
+		overloadLane:      NewCodexLeaseKey(protocol.Metadata.Metadata).Lane,
 		AcceptedRevision:  input.AcceptedRevision,
 		Now:               now,
 	})

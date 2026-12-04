@@ -20,6 +20,7 @@ type CodexFrozenDispatchInput struct {
 	AffinityEffectiveModel      string
 	DefaultAccountKey           codex.AccountKey
 	BoundAccountKey             codex.AccountKey
+	overloadLane                LaneKey
 	UnavailableAccountKeys      []codex.AccountKey
 	ProbeUnavailableAccountKeys []codex.AccountKey
 	ProbeUnavailableWhenAll     bool
@@ -120,6 +121,9 @@ func BuildCodexFrozenDispatchPlan(ctx context.Context, input CodexFrozenDispatch
 		DefaultAccountKey:      input.DefaultAccountKey,
 		BoundAccountKey:        policyBoundAccountKey,
 	})
+	if err == nil && policyBoundAccountKey == "" {
+		input.Capacity.preferRouteWithoutOverload(input.overloadLane, &policy, candidates, input.Now)
+	}
 	plan := CodexFrozenDispatchPlan{status: policy.Status(), policyCandidates: candidates, quotaProbe: unavailableProbe != ""}
 	if policy.Status() != CodexRoutePlanReady && (len(policy.Choices()) == 0 || input.BoundAccountKey != "") && input.Capacity != nil {
 		var reservedAccount codex.AccountKey
