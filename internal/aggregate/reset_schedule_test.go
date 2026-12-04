@@ -21,7 +21,7 @@ func resetTestWindow(remaining float64, resetAt time.Time, period time.Duration,
 	}
 }
 
-func TestApplyBankedResetPreservesNaturalEpochs(t *testing.T) {
+func TestApplyBankedResetReanchorsWeeklyEpoch(t *testing.T) {
 	now := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
 	fiveHourReset := now.Add(2 * time.Hour)
 	sevenDayReset := now.Add(3 * 24 * time.Hour)
@@ -30,15 +30,48 @@ func TestApplyBankedResetPreservesNaturalEpochs(t *testing.T) {
 		quota.Window7Day:  {remaining: 44, resetAt: sevenDayReset, period: 7 * 24 * time.Hour},
 	}}
 
-	got, restored := applyBankedReset(state)
-	if got.windows[quota.Window5Hour].resetAt != fiveHourReset || got.windows[quota.Window7Day].resetAt != sevenDayReset {
-		t.Fatalf("banked reset changed natural epochs: %+v", got.windows)
+	got, restored := applyBankedReset(state, now)
+	if got.windows[quota.Window5Hour].resetAt != fiveHourReset || got.windows[quota.Window7Day].resetAt != now.Add(7*24*time.Hour) {
+		t.Fatalf("banked reset epochs = %+v", got.windows)
 	}
 	if got.windows[quota.Window5Hour].remaining != 100 || got.windows[quota.Window7Day].remaining != 100 {
 		t.Fatalf("remaining = %+v", got.windows)
 	}
 	if restored[quota.Window5Hour] != 88 || restored[quota.Window7Day] != 56 {
 		t.Fatalf("restored = %+v", restored)
+	}
+
+	secondAt := now.Add(2 * time.Hour)
+	second, _ := applyBankedReset(got, secondAt)
+	if second.windows[quota.Window5Hour].resetAt != fiveHourReset || second.windows[quota.Window7Day].resetAt != secondAt.Add(7*24*time.Hour) {
+		t.Fatalf("successive banked reset epochs = %+v", second.windows)
+	}
+}
+
+func TestDisplacedWeeklyRefillDoesNotRestoreTwice(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	oldReset := now.Add(24 * time.Hour)
+	account := ResetScheduleAccountInput{Key: "a", Multiplier: 1,
+		Windows: map[quota.WindowName]ResetScheduleWindowInput{
+			quota.Window7Day: resetTestWindow(0, oldReset, 7*24*time.Hour, 20/(24*time.Hour).Seconds()),
+		},
+		Credits: []ResetScheduleCreditInput{{ID: "c", Supported: true}},
+	}
+	state, blockers := normaliseResetScheduleInput(ResetScheduleInput{Now: now, Accounts: []ResetScheduleAccountInput{account}})
+	if len(blockers) > 0 {
+		t.Fatal(blockers)
+	}
+	state, _, ok := applySimulationCredit(state, "a", "c")
+	if !ok {
+		t.Fatal("credit was not applied")
+	}
+	state.horizon = oldReset
+	if event, ok := nextSimulationEvent(state); ok {
+		t.Fatalf("unexpected event before displaced weekly refill: %+v", event)
+	}
+	state = advanceSimulationTo(state, oldReset)
+	if balance := state.accounts["a"].windows[quota.Window7Day].remaining; math.Abs(balance-80) > 1e-9 {
+		t.Fatalf("remaining = %v, want 100 granted minus 20 served", balance)
 	}
 }
 
@@ -322,6 +355,11 @@ func TestSimulationCreditExpiryAndTieOrdering(t *testing.T) {
 	}}}
 	state, _ := normaliseResetScheduleInput(input)
 	event, ok := nextSimulationEvent(state)
+	if !ok || event.kind != simulationEventExpiryLead || !event.at.Equal(expiresAt.Add(-5*time.Minute)) {
+		t.Fatalf("expiry lead event = %+v, %v", event, ok)
+	}
+	state = processSimulationEvent(advanceSimulationTo(state, event.at), event)
+	event, ok = nextSimulationEvent(state)
 	if !ok || event.kind != simulationEventExpiry || event.creditID != "credit-a" || !event.at.Equal(expiresAt) {
 		t.Fatalf("expiry event = %+v, %v", event, ok)
 	}
@@ -395,7 +433,7 @@ func TestResetSearchBranchesAtExhaustion(t *testing.T) {
 	if !ok || event.kind != simulationEventExhaustion {
 		t.Fatalf("first event = %+v, %v", event, ok)
 	}
-	branches := expandResetSearchEvent(resetSearchNode{state: state, useful: map[string]bool{}}, event)
+	branches := expandResetSearchEvent(resetSearchNode{state: state, useful: map[ResetScheduleCreditRef]bool{}}, event)
 	if len(branches) != 1 {
 		t.Fatalf("branches = %+v", branches)
 	}
@@ -469,12 +507,13 @@ func TestRecommendResetScheduleRequiresOnePointInOneWindow(t *testing.T) {
 
 func TestRecommendResetScheduleSeparatesSameDayExpiries(t *testing.T) {
 	now := time.Date(2026, 8, 30, 0, 0, 0, 0, time.UTC)
-	expiresAt := now.Add(20 * time.Hour)
-	input := ResetScheduleInput{Now: now, Accounts: []ResetScheduleAccountInput{
-		scheduleTestAccount(now, "account-a", 1, 5, 0.01, ResetScheduleCreditInput{ID: "credit-a", ExpiresAt: &expiresAt, Supported: true}),
-		scheduleTestAccount(now, "account-b", 1, 10, 0.01, ResetScheduleCreditInput{ID: "credit-b", ExpiresAt: &expiresAt, Supported: true}),
-		scheduleTestAccount(now, "account-c", 1, 15, 0.01, ResetScheduleCreditInput{ID: "credit-c", ExpiresAt: &expiresAt, Supported: true}),
-	}}
+	deadlines := []time.Time{now.Add(time.Hour), now.Add(2 * time.Hour), now.Add(3 * time.Hour)}
+	input := ResetScheduleInput{Now: now}
+	for i, expiry := range deadlines {
+		key := fmt.Sprintf("account-%d", i)
+		input.Accounts = append(input.Accounts, scheduleTestAccount(now, key, 1, 90, 0.001,
+			ResetScheduleCreditInput{ID: key, ExpiresAt: &expiry, Supported: true}))
+	}
 	got := RecommendResetSchedule(input)
 	actionable := make([]ResetScheduleItem, 0, 3)
 	for _, item := range got.Items {
@@ -514,9 +553,9 @@ func TestResetScheduleDominanceRequiresNoLowerCapacity(t *testing.T) {
 				quota.Window7Day:  {remaining: 70},
 			},
 		}},
-		credits: map[string]simulationCredit{"credit-a": {id: "credit-a"}},
+		credits: map[ResetScheduleCreditRef]simulationCredit{{CreditID: "credit-a"}: {id: "credit-a"}},
 	}
-	better := resetSearchNode{state: state, useful: map[string]bool{}}
+	better := resetSearchNode{state: state, useful: map[ResetScheduleCreditRef]bool{}}
 	worse := cloneResetSearchNode(better)
 	worse.state.accounts["account-a"] = simulationAccount{
 		key: "account-a", multiplier: 1,
@@ -541,14 +580,69 @@ func TestResetScheduleDominanceRequiresNoLowerCapacity(t *testing.T) {
 	}
 }
 
+func TestResetScheduleDominanceRequiresSameRefill(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	initial := simulationState{now: now, accounts: map[string]simulationAccount{
+		"a": {key: "a", multiplier: 1, windows: map[quota.WindowName]simulationWindow{
+			quota.Window7Day: {remaining: 50, resetAt: now.Add(time.Hour), period: 7 * 24 * time.Hour},
+		}},
+	}}
+	early := resetSearchNode{state: initial}
+	late := cloneResetSearchNode(early)
+	late.state.accounts["a"].windows[quota.Window7Day] = simulationWindow{remaining: 50, resetAt: now.Add(2 * time.Hour), period: 7 * 24 * time.Hour}
+	if dominatesResetSearchNode(early, late) || dominatesResetSearchNode(late, early) {
+		t.Fatal("equal balances with different future refills were merged")
+	}
+	// Enumerate the two possible clocks. At 10 points/hour, the early
+	// refill discards 40 points, the late refill only 30. At 100/hour
+	// both branches deplete after half an hour; the early refill restores
+	// service an hour sooner.
+	for _, tc := range []struct {
+		rate    float64
+		discard [2]float64
+		gap     [2]int64
+	}{{10, [2]float64{40, 30}, [2]int64{}}, {100, [2]float64{}, [2]int64{1800, 5400}}} {
+		for i, node := range []resetSearchNode{early, late} {
+			node.state.totalDemand = map[quota.WindowName]float64{quota.Window7Day: tc.rate / time.Hour.Seconds()}
+			node.state.horizon = node.state.accounts["a"].windows[quota.Window7Day].resetAt
+			best, exact, feasible := searchResetSchedule(node.state)
+			obj := best.state.objective
+			if !feasible || !exact || math.Abs(obj.WeightedDiscardedPct-tc.discard[i]) > 1e-9 || obj.GapDurationSeconds != tc.gap[i] {
+				t.Fatalf("rate=%v reset=%v: objective=%+v want discard=%v gap=%v", tc.rate, node.state.horizon, obj, tc.discard[i], tc.gap[i])
+			}
+		}
+	}
+}
+
+func TestSimulationCreditValidityIsHalfOpen(t *testing.T) {
+	grant := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	expiry := grant.Add(time.Hour)
+	credit := simulationCredit{id: "c", accountKey: "a", supported: true, grantedAt: grant, expiresAt: &expiry}
+	for _, tc := range []struct {
+		now    time.Time
+		usable bool
+	}{{grant.Add(-time.Nanosecond), false}, {grant, true}, {expiry.Add(-time.Nanosecond), true}, {expiry, false}, {expiry.Add(time.Nanosecond), false}} {
+		state := simulationState{now: tc.now, adaptivePace: true,
+			credits: map[ResetScheduleCreditRef]simulationCredit{{"a", "c"}: credit}, accounts: map[string]simulationAccount{
+				"a": {windows: map[quota.WindowName]simulationWindow{
+					quota.Window7Day: {remaining: 0, resetAt: expiry.Add(time.Hour), period: 7 * 24 * time.Hour},
+				}},
+			}}
+		_, _, applied := applySimulationCredit(state, "a", "c")
+		if useful := resetCreditUseful(state, credit); useful != tc.usable || applied != tc.usable {
+			t.Errorf("at %v: useful=%v applied=%v, want %v", tc.now, useful, applied, tc.usable)
+		}
+	}
+}
+
 func TestResetScheduleBeamDeterministic(t *testing.T) {
 	now := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
 	nodes := make([]resetSearchNode, 600)
 	for index := range nodes {
 		id := fmt.Sprintf("credit-%03d", 599-index)
 		nodes[index] = resetSearchNode{
-			state:  simulationState{now: now, accounts: map[string]simulationAccount{}, credits: map[string]simulationCredit{id: {id: id}}},
-			useful: map[string]bool{},
+			state:  simulationState{now: now, accounts: map[string]simulationAccount{}, credits: map[ResetScheduleCreditRef]simulationCredit{{CreditID: id}: {id: id}}},
+			useful: map[ResetScheduleCreditRef]bool{},
 		}
 	}
 	first, firstTruncated := pruneResetSearchNodes(append([]resetSearchNode(nil), nodes...), resetScheduleBeamWidth)

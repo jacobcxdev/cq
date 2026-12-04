@@ -2,6 +2,7 @@ package aggregate
 
 import (
 	"math"
+	"slices"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/quota"
@@ -17,52 +18,56 @@ func resetSimulationDemand(state simulationState, name quota.WindowName) float64
 
 // Apply the same expiry preference as routing while a credit needs the
 // current allowance spent. With no such deadline, keep the pooled forecast.
-func simulationSpendAccount(state simulationState) (string, float64) {
-	key := ""
-	var earliest time.Time
-	creditDeadline := false
-	if state.adaptivePace {
-		choose := func(account simulationAccount, deadline time.Time, credit bool) {
-			if deadline.IsZero() {
-				return
-			}
-			if deadline.Equal(earliest) {
-				if credit == creditDeadline && !quota.CreditSpendTieBefore(account.key, key, account.systemAccount, state.accounts[key].systemAccount) {
-					return
-				}
-				if credit && !creditDeadline {
-					return
-				}
-			} else if !quota.SpendDeadlineBefore(deadline, earliest) {
-				return
-			}
-			key, earliest, creditDeadline = account.key, deadline, credit
+func simulationSpendPriorities(state simulationState) []quota.WeeklyRouteTarget {
+	if !state.adaptivePace {
+		return nil
+	}
+	byAccount := make(map[string]quota.WeeklyRouteTarget)
+	record := func(a simulationAccount, until time.Time, natural bool) {
+		previous, found := byAccount[a.key]
+		if until.IsZero() || found && (previous.Until.Before(until) || previous.Until.Equal(until) && !natural) {
+			return
 		}
-		for _, credit := range state.credits {
-			if !credit.supported || credit.fixedAt != nil || credit.expiresAt == nil || credit.grantedAt.After(state.now) ||
-				quota.KeepCreditForAnnouncedReset(state.now, state.globalResetAt, credit.expiresAt) {
-				continue
-			}
-			account := state.accounts[credit.accountKey]
-			if !simulationAccountAvailable(account) {
-				continue
-			}
-			window, weekly := account.windows[quota.Window7Day]
-			if weekly {
-				choose(account, quota.ResetCreditSpendDeadline(state.now, window.resetAt, *credit.expiresAt), true)
-			}
-		}
-		if key != "" {
-			for _, account := range state.accounts {
-				reset := account.windows[quota.Window7Day].resetAt
-				if simulationAccountAvailable(account) && reset.After(state.now) && reset.Sub(state.now) <= quota.WeeklyQuotaSpendPriorityWindow {
-					choose(account, reset, false)
-				}
-			}
-			return key, state.accounts[key].multiplier
+		byAccount[a.key] = quota.WeeklyRouteTarget{Account: a.key, Until: until, ResetAt: a.windows[quota.Window7Day].resetAt, Natural: natural}
+	}
+	for _, credit := range state.credits {
+		a := state.accounts[credit.accountKey]
+		if simulationAccountAvailable(a) {
+			record(a, weeklyCreditDeadline(state, a, credit), false)
 		}
 	}
-	return "", simulationActiveMultiplier(state)
+	for _, a := range state.accounts {
+		reset := a.windows[quota.Window7Day].resetAt
+		if simulationAccountAvailable(a) && reset.After(state.now) && reset.Sub(state.now) <= quota.WeeklyQuotaSpendPriorityWindow {
+			record(a, reset, true)
+		}
+	}
+	if len(byAccount) == 0 {
+		return nil
+	}
+	targets := make([]quota.WeeklyRouteTarget, 0, len(byAccount))
+	for _, t := range byAccount {
+		targets = append(targets, t)
+	}
+	slices.SortFunc(targets, func(a, b quota.WeeklyRouteTarget) int {
+		if by := a.Until.Compare(b.Until); by != 0 {
+			return by
+		}
+		if a.Natural != b.Natural {
+			if a.Natural {
+				return -1
+			}
+			return 1
+		}
+		if a.Account == b.Account {
+			return 0
+		}
+		if smallerWeeklyDrain(state, state.accounts[a.Account], state.accounts[b.Account], a.Until) {
+			return -1
+		}
+		return 1
+	})
+	return targets
 }
 
 // Forecast a later schedule-authorised reserve release only on a branch
@@ -110,14 +115,14 @@ func branchAdaptiveReserveSpend(node resetSearchNode, event simulationEvent) (re
 // can leave a fractional remainder, hiding a gap until another event at
 // the same instant, when there is no time left to model a slowdown.
 func finishAdaptiveExhaustions(previous, state simulationState) simulationState {
-	spendAccount, active := simulationSpendAccount(previous)
+	allocation := allocateResetDemand(previous)
 	cloned := false
 	for key, account := range previous.accounts {
-		if (spendAccount != "" && key != spendAccount) || !simulationAccountAvailable(account) {
+		if !simulationAccountAvailable(account) {
 			continue
 		}
 		for name, before := range account.windows {
-			if at, ok := simulationExhaustionAt(previous, name, before, active); ok && at.Equal(state.now) {
+			if at, ok := simulationExhaustionAt(previous, before, allocation.burnRate(previous, account, name)); ok && at.Equal(state.now) {
 				if !cloned {
 					state = cloneSimulationState(state)
 					cloned = true
@@ -172,8 +177,19 @@ func smoothAdaptiveResetPace(initial simulationState, baseline resetSearchNode, 
 		return baseline, baselineExact
 	}
 	if !continuing && (len(candidate.consumptions) == 0 ||
-		candidate.consumptions[0].creditID != baseline.consumptions[0].creditID) {
+		candidate.consumptions[0].creditRef() != baseline.consumptions[0].creditRef()) {
 		return baseline, baselineExact
+	}
+
+	// Spreading the load can delay a redemption. If that redemption would
+	// move the weekly refill that the original slowdown promised, its end
+	// time no longer applies to the new route through the credits.
+	for key, account := range initial.accounts {
+		if weekly, ok := account.windows[quota.Window7Day]; ok &&
+			weeklyRefillDue(initial, key, weekly, baseline.consumptions, phase.Until) &&
+			!weeklyRefillDue(initial, key, weekly, candidate.consumptions, phase.Until) {
+			return baseline, baselineExact
+		}
 	}
 
 	// Both quantities are weighted quota percentages. Allow at most one
@@ -189,10 +205,33 @@ func smoothAdaptiveResetPace(initial simulationState, baseline resetSearchNode, 
 	return candidate, exact
 }
 
+func weeklyRefillDue(initial simulationState, accountKey string, window simulationWindow, uses []resetSearchConsumption, at time.Time) bool {
+	if window.period <= 0 || window.resetAt.IsZero() {
+		return false
+	}
+	next := window.resetAt
+	var replacedAt time.Time
+	if !initial.globalResetAt.IsZero() && !initial.globalResetAt.After(at) {
+		if initial.globalResetAt.Equal(at) {
+			return true
+		}
+		replacedAt = initial.globalResetAt
+	}
+	for _, use := range uses {
+		if use.accountKey == accountKey && use.useBy.Before(at) && use.useBy.After(replacedAt) {
+			replacedAt = use.useBy
+		}
+	}
+	if !replacedAt.IsZero() {
+		next = replacedAt.Add(window.period)
+	}
+	return !next.After(at) && at.Sub(next)%window.period == 0
+}
+
 func expiringResetUses(initial simulationState, node resetSearchNode) int {
 	count := 0
 	for _, use := range node.consumptions {
-		if initial.credits[use.creditID].expiresAt != nil {
+		if initial.credits[use.creditRef()].expiresAt != nil {
 			count++
 		}
 	}
@@ -213,7 +252,21 @@ func bridgeAdaptiveReset(node resetSearchNode, depleted simulationState) (resetS
 	// The depletion event was the next event from start. Slowing its
 	// proportional burn preserves that tranche until the refill. Any
 	// intervening recovery can only add capacity to this estimate.
-	percent := min(99, int(math.Floor(100*float64(depleted.now.Sub(start))/float64(until.Sub(start))+1e-9)))
+	fraction := float64(depleted.now.Sub(start)) / float64(until.Sub(start))
+	// A known weekly load change can make elapsed time a poor proxy for
+	// work. If a short window also binds, keep its constant-rate bound.
+	if len(node.state.demandPhases) > 0 {
+		through := weeklyDemandBetween(node.state, start, until)
+		if through > 0 {
+			weeklyFraction := weeklyDemandBetween(node.state, start, depleted.now) / through
+			if node.state.totalDemand[quota.Window5Hour] > 0 {
+				fraction = min(fraction, weeklyFraction)
+			} else {
+				fraction = weeklyFraction
+			}
+		}
+	}
+	percent := min(99, int(math.Floor(100*fraction+1e-9)))
 	node.state.paceUntil = until
 	node.state.pacePercent = percent
 	if node.nextPace == nil {
@@ -223,7 +276,9 @@ func bridgeAdaptiveReset(node resetSearchNode, depleted simulationState) (resetS
 }
 
 func nextAdaptiveRefill(depleted simulationState) time.Time {
+	blocked := blockedResetDemandShare(depleted)
 	depleted.totalDemand = nil
+	depleted.demandPhases = nil
 	depleted.paceUntil = time.Time{}
 	depleted.paceAfterFirst = nil
 	through := depleted.now.Add(quota.PeriodFor(quota.Window7Day) + quota.PeriodFor(quota.Window5Hour))
@@ -250,7 +305,7 @@ func nextAdaptiveRefill(depleted simulationState) time.Time {
 		} else {
 			depleted = processSimulationEvent(depleted, event)
 		}
-		if simulationActiveMultiplier(depleted) > 0 {
+		if blockedResetDemandShare(depleted) < blocked {
 			return depleted.now
 		}
 	}

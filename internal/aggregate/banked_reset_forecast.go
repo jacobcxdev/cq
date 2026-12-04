@@ -21,7 +21,7 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 	}
 	state := simulationState{
 		now: time.Unix(now, 0), horizon: time.Unix(now+period, 0),
-		accounts: make(map[string]simulationAccount), credits: make(map[string]simulationCredit),
+		accounts: make(map[string]simulationAccount), credits: make(map[ResetScheduleCreditRef]simulationCredit),
 		totalDemand: make(map[quota.WindowName]float64),
 	}
 	var firstReset int64
@@ -68,7 +68,7 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 			}
 			when := time.Unix(at, 0)
 			id := key + ":" + strconv.FormatInt(at, 10)
-			state.credits[id] = simulationCredit{id: id, accountKey: key, supported: true, fixedAt: &when, forecastOnly: true}
+			state.credits[ResetScheduleCreditRef{key, id}] = simulationCredit{id: id, accountKey: key, supported: true, fixedAt: &when, forecastOnly: true}
 			if firstReset == 0 || at < firstReset {
 				firstReset = at
 			}

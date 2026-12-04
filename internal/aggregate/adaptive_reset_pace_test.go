@@ -38,7 +38,13 @@ func TestAdaptiveResetWaitsOutSessionGateWithoutWastingWeeklyAllowance(t *testin
 		ResetScheduleCreditInput{ID: "credit", Supported: true})
 	account.Windows[quota.Window5Hour] = resetTestWindow(25, now.Add(2*time.Hour), 5*time.Hour, 50/time.Hour.Seconds())
 	account.Windows[quota.Window7Day] = resetTestWindow(80, now.Add(48*time.Hour), 7*24*time.Hour, 20/time.Hour.Seconds())
-	plan := RecommendResetSchedule(ResetScheduleInput{Now: now, Accounts: []ResetScheduleAccountInput{account}, AdaptivePace: true})
+	input := ResetScheduleInput{Now: now, Accounts: []ResetScheduleAccountInput{account}, AdaptivePace: true}
+	state, _ := normaliseResetScheduleInput(input)
+	end := advanceSimulationTo(state, now.Add(30*time.Minute)).accounts[account.Key]
+	if end.windows[quota.Window5Hour].remaining != 0 || end.windows[quota.Window7Day].remaining != 70 {
+		t.Fatalf("same half-hour of work must spend 25 session points and 10 weekly points: %+v", end.windows)
+	}
+	plan := RecommendResetSchedule(input)
 	if !plan.Complete || plan.NextPace == nil || !plan.NextPace.From.Equal(now) ||
 		!plan.NextPace.Until.Equal(now.Add(2*time.Hour)) || plan.NextPace.Percent != 25 {
 		t.Fatalf("expected existing session quota to stretch to the natural refill: %+v", plan)
@@ -59,7 +65,7 @@ func TestAdaptiveRefillLookaheadSkipsPinWithFullWeeklyQuota(t *testing.T) {
 				quota.Window5Hour: {remaining: 0, resetAt: natural, period: 5 * time.Hour},
 			}},
 		},
-		credits: map[string]simulationCredit{"pinned": {id: "pinned", accountKey: "account", supported: true, fixedAt: &pin}},
+		credits: map[ResetScheduleCreditRef]simulationCredit{{"account", "pinned"}: {id: "pinned", accountKey: "account", supported: true, fixedAt: &pin}},
 	}
 	if got := nextAdaptiveRefill(state); !got.Equal(natural) {
 		t.Fatalf("next refill = %s, want natural five-hour refill at %s", got, natural)
@@ -117,7 +123,7 @@ func TestAdaptiveResetDoesNotRedeemAtExpiryDuringAnotherAccountsRefill(t *testin
 	}
 }
 
-func TestAdaptiveResetSpreadsRequiredSlowdownAfterFirstRedemption(t *testing.T) {
+func TestAdaptiveSlowdownEndsAtActualPostCreditRefill(t *testing.T) {
 	now := time.Date(2026, 11, 28, 4, 0, 0, 0, time.UTC)
 	account := scheduleTestAccount(now, "account", 20, 40, 40/time.Hour.Seconds(),
 		ResetScheduleCreditInput{ID: "first", Supported: true})
@@ -125,11 +131,18 @@ func TestAdaptiveResetSpreadsRequiredSlowdownAfterFirstRedemption(t *testing.T) 
 	delete(account.Windows, quota.Window5Hour)
 	account.Windows[quota.Window7Day] = resetTestWindow(40, now.Add(7*time.Hour), 7*24*time.Hour, 40/time.Hour.Seconds())
 	plan := RecommendResetSchedule(ResetScheduleInput{Now: now, Accounts: []ResetScheduleAccountInput{account}, AdaptivePace: true})
-	if !plan.Complete || !plan.Items[1].UseAt.After(now.Add(4*time.Hour)) || plan.Objective.GapDurationSeconds != 0 {
-		t.Fatalf("expected the slowdown to move the second reset and avoid gaps: %+v", plan)
+	// With two flexible credits, a later use of the second displaces the
+	// free refill that would have followed its earlier use. A slower pace
+	// may only promise a refill on the clock of the selected schedule.
+	if !plan.Complete || len(plan.Items) != 2 || plan.Objective.GapDurationSeconds != 0 {
+		t.Fatalf("expected two credits and uninterrupted coverage: %+v", plan)
 	}
-	if p := plan.NextPace; p == nil || p.Percent != 83 || p.From.Round(time.Second) != now.Add(time.Hour) || p.Until != now.Add(7*time.Hour) {
-		t.Fatalf("expected the slower pace to begin at the first redemption, got %+v", p)
+	first, second := plan.Items[0].UseAt, plan.Items[1].UseAt
+	if !first.Equal(now.Add(time.Hour)) || !second.After(first) {
+		t.Fatalf("unexpected credit sequence: %+v", plan.Items)
+	}
+	if p := plan.NextPace; p == nil || !p.Until.Equal(second.Add(7*24*time.Hour)) {
+		t.Fatalf("pace %+v must reach the free refill following second credit %v", p, second)
 	}
 }
 
@@ -193,7 +206,7 @@ func TestAdaptiveResetCreditDeadlineTiePreservesSystemAccount(t *testing.T) {
 		account.Windows[quota.Window7Day] = window
 	}
 	state, blockers := normaliseResetScheduleInput(ResetScheduleInput{Now: now, Accounts: []ResetScheduleAccountInput{system, other}, AdaptivePace: true})
-	if key, _ := simulationSpendAccount(state); len(blockers) != 0 || key != other.Key {
+	if key := allocateResetDemand(state).preferred; len(blockers) != 0 || key != other.Key {
 		t.Fatalf("forecast targeted %q, wanted %q, blockers %+v", key, other.Key, blockers)
 	}
 }

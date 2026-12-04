@@ -38,6 +38,7 @@ type BankedResetForecast struct {
 	DemandHint *DemandHint `json:"-"`
 	// WeeklyPlan is a shared portfolio projection rendered once at its matching scope.
 	WeeklyPlan         *WeeklyPlan `json:"-"`
+	PreviousWeeklyPlan *WeeklyPlan `json:"-"` // Retained for drift after a newer observation invalidates the forecast.
 	LastRedeemedAtUnix int64       `json:"last_redeemed_at_unix,omitempty"`
 	ScheduledAtUnix    []int64     `json:"scheduled_at_unix,omitempty"`
 	GlobalResetAtUnix  int64       `json:"announced_reset_at_unix,omitempty"`

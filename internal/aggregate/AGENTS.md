@@ -8,7 +8,7 @@ Multi-account weighted pace, sustainability, gauge, and burndown computation.
 
 | File | Description |
 |------|-------------|
-| `aggregate.go` | `Compute`: weighted average across accounts, requires 2+ usable results |
+| `aggregate.go` | `Compute`: weighted average across eligible accounts and Codex weekly planning for one or more accounts |
 | `sustain.go` | `computeSustainability`: binary search over coverage intervals (JSON field); `computeGaugeInfo`: demand/supply severity with gap/waste metrics for TTY display |
 | `label.go` | `BuildLabel`: aggregate display label from plan names and multipliers |
 | `types.go` | Type aliases bridging to `quota.AggregateResult` |
@@ -18,7 +18,7 @@ Multi-account weighted pace, sustainability, gauge, and burndown computation.
 
 ### Working In This Directory
 
-- `Compute` requires `len(valid) >= 2` accounts; returns nil for single-account providers
+- `Compute` requires two usable accounts except for Codex with a weekly window. A single Codex account receives the same weekly decision as the corresponding portfolio.
 - `computeSustainability` (raw multiplier `s`) is retained for JSON backward compat; the TTY gauge uses `computeGaugeInfo`
 - **Gauge semantics:** left (0-2) = overburn severity (dry spot deadline), center (3) = on pace, right (4-6) = underburn severity (projected waste)
 - Gauge position comes from demand/supply ratio `rho`, with a ±5% on-pace band. Overburn severity uses deficit thresholds of 20% and 40%; underburn uses surplus thresholds of 30% and 60%. Gap/waste timing does not set severity. An imminent-gap override preserves the natural position.

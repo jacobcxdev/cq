@@ -125,6 +125,13 @@ func TestCodexPoolForecastUsesAnnouncedResetWithoutBankedCredits(t *testing.T) {
 	a.BankedResets = &quota.BankedResetForecast{GlobalResetAtUnix: now + 2*hour}
 	forecast, _ := Compute([]quota.Result{a, b}, now, "codex", nil)
 	baseline, w := before[quota.Window7Day], forecast[quota.Window7Day]
+	// The 20 points left across both accounts last 28/9 hours at current
+	// burn. They last two hours at 155%; rounding up to 156% creates a gap.
+	// At current burn the two-hour global refill buys another 200 points.
+	if p := w.WeeklyPlan; p == nil || p.TargetPct == nil || *p.TargetPct != 155 ||
+		p.FreeGapAt.Unix() != now+2*hour+112000 || p.FreeGapAt.Unix()-now != w.GapStartS {
+		t.Fatalf("weekly advice and later runway should describe the same free refill: plan=%+v gap=%d", p, w.GapStartS)
+	}
 	if w.RemainingPct != baseline.RemainingPct || w.ExpectedPct >= baseline.ExpectedPct ||
 		w.AnnouncedResetAtUnix != now+2*hour || w.NextRefillAtUnix != now+2*hour ||
 		w.NextScheduledResetAtUnix != 0 || w.ScheduledResetCount != 0 ||

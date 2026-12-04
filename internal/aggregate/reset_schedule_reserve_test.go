@@ -151,7 +151,7 @@ func TestReserveFirstAccountRejectsIncompatiblePinnedConsumption(t *testing.T) {
 	if len(blockers) != 0 {
 		t.Fatalf("unexpected blockers: %+v", blockers)
 	}
-	branches := expandResetSearchEvent(resetSearchNode{state: state, useful: make(map[string]bool)}, simulationEvent{kind: simulationEventConsumption, accountKey: "other", creditID: "other-credit", at: input.Now})
+	branches := expandResetSearchEvent(resetSearchNode{state: state, useful: make(map[ResetScheduleCreditRef]bool)}, simulationEvent{kind: simulationEventConsumption, accountKey: "other", creditID: "other-credit", at: input.Now})
 	if len(branches) != 0 {
 		t.Fatal("incompatible pinned consumption retained a repeating branch")
 	}
