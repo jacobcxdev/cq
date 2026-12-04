@@ -67,10 +67,10 @@ func recommendResetReserve(input aggregate.ResetScheduleInput, policy quota.Rese
 	if input.Constraints != nil && input.Constraints.NextAccountKey != "" {
 		return apply(input.Constraints.NextAccountKey)
 	}
-	allowed := make(map[string]bool)
+	allowed := make(map[aggregate.ResetScheduleCreditRef]bool)
 	if input.Constraints != nil {
 		for _, ref := range input.Constraints.AllowedCredits {
-			allowed[ref.CreditID] = true
+			allowed[ref] = true
 		}
 	}
 	var best aggregate.ResetSchedule
@@ -78,7 +78,7 @@ func recommendResetReserve(input aggregate.ResetScheduleInput, policy quota.Rese
 	for _, account := range input.Accounts {
 		eligible := false
 		for _, credit := range account.Credits {
-			if (input.Constraints == nil || allowed[credit.ID]) && credit.Supported && !credit.GrantedAt.After(input.Now) &&
+			if (input.Constraints == nil || allowed[aggregate.ResetScheduleCreditRef{AccountKey: account.Key, CreditID: credit.ID}]) && credit.Supported && !credit.GrantedAt.After(input.Now) &&
 				(credit.ExpiresAt == nil || credit.ExpiresAt.After(input.Now)) &&
 				!quota.KeepCreditForAnnouncedReset(input.Now, input.GlobalResetAt, credit.ExpiresAt) {
 				eligible = true
@@ -92,7 +92,7 @@ func recommendResetReserve(input aggregate.ResetScheduleInput, policy quota.Rese
 		scheduled := false
 		for _, item := range candidate.Items {
 			if !item.UseAt.IsZero() && (!quota.UpcomingAnnouncedReset(input.Now, input.GlobalResetAt) || item.UseAt.Before(input.GlobalResetAt)) &&
-				((account.AccountID != "" && item.AccountID == account.AccountID) || (account.AccountID == "" && item.AccountEmail == account.Email)) {
+				item.AccountKey == account.Key {
 				scheduled = true
 			}
 		}

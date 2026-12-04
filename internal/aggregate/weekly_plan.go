@@ -271,15 +271,15 @@ func decideWeekly(input ResetScheduleInput, state simulationState, schedule Rese
 	if plan.Advice != quota.PaceNeedsRefill && (!plan.HintUntil.IsZero() || !state.workloadForecastUntil.IsZero() || len(input.DemandPhases) > 0 || (requiredIncrease && !hasMeasuredWeeklyRate(input))) {
 		reportWeeklyRateTargets(plan, input, state, percent, creditHorizon && required > 0)
 	}
-	if requiredIncrease {
-		// A faster projection alone cannot demonstrate attainable throughput.
-		// For phased demand, compare the required absolute rates with the
-		// measured baseline, since a hint may already have scaled demand down.
-		plan.RequiredCreditPaceUnverified = len(plan.PaceTargets) == 0
-		for _, target := range plan.PaceTargets {
-			if target.Rate > 0 && (!plan.RateKnown || target.Rate > plan.ObservedRate*(1+1e-10)) {
-				plan.RequiredCreditPaceUnverified = true
-				break
+	if creditHorizon {
+		plan.CreditPaceFeasibility = weeklyCreditPaceFeasibility(plan, state, required)
+		if plan.CreditPaceFeasibility == quota.CreditPaceWindowLimited {
+			plan.PaceTargets, plan.TargetPct = nil, nil
+			if plan.Advice != quota.PaceNeedsRefill {
+				plan.Advice = ""
+			}
+			if !hasMeasuredWeeklyRate(input) {
+				plan.RateKnown, plan.ObservedRate = false, 0
 			}
 		}
 	}
@@ -296,6 +296,48 @@ func decideWeekly(input ResetScheduleInput, state simulationState, schedule Rese
 		}
 	}
 	return plan
+}
+
+// The simulator scales forecast demand. A hint or a workload phase can put
+// that forecast above or below the throughput actually observed.
+func weeklyCreditPaceFeasibility(plan *quota.WeeklyPlan, state simulationState, required int) quota.CreditPaceFeasibility {
+	if required > 0 && len(plan.PaceTargets) == 0 {
+		if required > 100 {
+			return quota.CreditPaceUnverified
+		}
+		return ""
+	}
+	drains := weeklyDrains(state)
+	for len(drains) > 0 && drains[len(drains)-1].by.After(plan.Until) {
+		drains = drains[:len(drains)-1]
+	}
+	if required == 0 {
+		if plan.Shortfall > 0 && !shortWindowsCanCoverDrains(state, drains) {
+			return quota.CreditPaceWindowLimited
+		}
+		return ""
+	}
+	for _, target := range plan.PaceTargets {
+		if target.Rate <= 0 || (plan.RateKnown && target.Rate <= plan.ObservedRate*(1+1e-10)) {
+			continue
+		}
+		if required > 100 {
+			return quota.CreditPaceUnverified
+		}
+		if len(drains) > 0 && plan.RateKnown {
+			// A larger workload hint alone does not make acceleration
+			// necessary. Test the same commitments at measured demand.
+			measured := cloneSimulationState(state)
+			measured.demandPhases = nil
+			measured.totalDemand[quota.Window7Day] = state.observedWeeklyDemand
+			measured.resetWorkloadMix = state.observedWeeklyMix
+			if gatedWeeklyShortfall(measured, drains, 100, true) > 0 {
+				return quota.CreditPaceUnverified
+			}
+		}
+		break
+	}
+	return ""
 }
 
 // weeklyPlanForResults provides free-refill advice without granting recovery

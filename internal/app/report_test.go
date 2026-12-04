@@ -25,6 +25,53 @@ func TestBuildReportSingleProvider(t *testing.T) {
 	}
 }
 
+func TestBuildReportDropsChangedPortfolioDatesAcrossAccountAndPoolViews(t *testing.T) {
+	start := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	reset := start.Add(48 * time.Hour)
+	credit := start.Add(36 * time.Hour)
+	p := &quota.WeeklyPlan{
+		AsOf: start, Revision: 8, Accounts: []string{"a", "b"}, ResetAt: map[string]time.Time{"a": reset, "b": reset}, Until: reset,
+		Event: "natural_weekly", CreditAccount: "b", CreditID: "old", CreditAt: credit,
+		Expected: map[string][]quota.WeeklyBalancePoint{"a": {{At: start, Remaining: 30}}, "b": {{At: start, Remaining: 30}}},
+	}
+	var results []quota.Result
+	for _, key := range p.Accounts {
+		balance := 30
+		if key == "a" {
+			balance = 0
+		}
+		r := quota.Result{AccountKey: key, Plan: "pro", Status: quota.StatusOK, Windows: map[quota.WindowName]quota.Window{quota.Window7Day: {RemainingPct: balance, ResetAtUnix: reset.Unix()}},
+			BankedResets: &quota.BankedResetForecast{WeeklyPlan: p, LastRedeemedAtUnix: start.Add(-24 * time.Hour).Unix()}}
+		if key == "b" {
+			r.BankedResets.ScheduledAtUnix = []int64{credit.Unix()}
+		}
+		results = append(results, r)
+	}
+	report := buildReport(start.Add(time.Minute), []provider.ID{provider.Codex}, map[provider.ID][]quota.Result{provider.Codex: results}, nil)
+	AddProxyEligibility(&report, provider.Codex, func(r quota.Result) bool { return r.AccountKey == "b" })
+	pr := report.Providers[0]
+	if got := pr.Results[1].BankedResets; len(got.ScheduledAtUnix) != 0 || got.LastRedeemedAtUnix == 0 {
+		t.Errorf("account kept the obsolete date or dropped confirmed history: %+v", got)
+	}
+	if p := pr.ProxyEligibility.Aggregate.Windows[quota.Window7Day].WeeklyPlan; p == nil || !p.LimitedScope || p.CreditID != "" {
+		t.Errorf("pool projected a grant against a contradicted portfolio: %+v", p)
+	}
+	if len(results[1].BankedResets.ScheduledAtUnix) != 1 {
+		t.Fatal("report changed the input forecast")
+	}
+	// A fixed pending purchase is still scheduled when the balance changes.
+	p.PinnedCreditAccount, p.PinnedCreditID, p.PinnedCreditAt = "b", "manual", credit
+	report = buildReport(start.Add(time.Minute), []provider.ID{provider.Codex}, map[provider.ID][]quota.Result{provider.Codex: results}, nil)
+	AddProxyEligibility(&report, provider.Codex, func(r quota.Result) bool { return r.AccountKey == "b" })
+	pr = report.Providers[0]
+	for _, view := range []*AggregateReport{pr.Aggregate, pr.ProxyEligibility.Aggregate} {
+		plan := view.Windows[quota.Window7Day].WeeklyPlan
+		if plan == nil || !plan.PinnedCreditAt.Equal(credit) || plan.PinnedCreditID != "manual" || plan.CreditID != "" {
+			t.Errorf("fresh balance must preserve confirmed pin and discard conditional credit: %+v", plan)
+		}
+	}
+}
+
 func TestBuildReportClaudeAggregate(t *testing.T) {
 	now := time.Unix(1000, 0)
 	fetched := map[provider.ID][]quota.Result{

@@ -176,11 +176,26 @@ func (a *CodexResetApp) readResetRecommendation(ctx context.Context, updateHisto
 	usage, usageErr, creditReads := a.readRecommendationInputs(ctx, snapshot.Accounts, now)
 
 	var estimates history.RateEstimates
-	if updateHistory && usageErr == nil && a.History != nil {
-		_, estimates, _ = callResetHistory(ctx, a.History, usage, now)
+	if usageErr == nil && a.History != nil {
+		_, estimates, _ = callResetHistory(ctx, a.History, usage, now, updateHistory)
 	}
 
 	input := aggregate.ResetScheduleInput{Now: now, AdaptivePace: adaptive != nil, GlobalResetAt: a.AnnouncedResetAt(ctx, now)}
+	hintState := adaptive
+	if hintState == nil && a.Schedule != nil {
+		stored, err := a.Schedule.Load()
+		if err != nil {
+			return codexResetRecommendationInputs{}, err
+		}
+		hintState = &stored
+	}
+	if hintState != nil && hintState.DemandHint.Active(now) {
+		keys := make([]string, 0, len(snapshot.Accounts))
+		for _, account := range snapshot.Accounts {
+			keys = append(keys, string(account.AccountKey))
+		}
+		input.DemandHint = hintState.DemandHint.ForAccounts(keys)
+	}
 	redeemed := make(map[codexprov.AccountKey]int64)
 	if adaptive != nil {
 		if phase := adaptive.NextPace; phase != nil {
@@ -225,15 +240,19 @@ func (a *CodexResetApp) readResetRecommendation(ctx context.Context, updateHisto
 					window.RecentBurnRate = estimate.RecentRatePctPerS
 				}
 				start, _ := forecast.WindowBounds(name, window, now.Unix())
-				if rate := window.BurnRate(window.ResetAtUnix-start, now.Unix()); rate > 0 {
+				if rate, known := window.PlanningBurnRate(window.ResetAtUnix-start, now.Unix()); known {
 					mapped.BurnPctPerS = rate
-					mapped.RateSource = aggregate.ResetRateObserved
+					mapped.RateSource = aggregate.ResetRateCycleAverage
+					if window.RecentBurnRate != nil {
+						mapped.RateSource = aggregate.ResetRateObserved
+					}
 					accountInput.Windows[name] = mapped
 				}
 			}
 		}
 		input.Accounts = append(input.Accounts, accountInput)
 	}
+	input.Workloads = aggregate.ObservedResetWorkloads(input.Accounts)
 
 	var policy quota.ReservePolicy
 	if a.Reserve != nil {
@@ -453,6 +472,7 @@ func callResetHistory(
 	historyStore CodexResetHistory,
 	usage []quota.Result,
 	now time.Time,
+	update bool,
 ) (rates history.BurnRates, estimates history.RateEstimates, err error) {
 	defer func() {
 		if recover() != nil {
@@ -461,7 +481,16 @@ func callResetHistory(
 			err = errors.New("reset history panic")
 		}
 	}()
-	return historyStore.UpdateAndGetEstimates(ctx, map[string][]quota.Result{string(provider.Codex): usage}, now.Unix())
+	results := map[string][]quota.Result{string(provider.Codex): usage}
+	if update {
+		return historyStore.UpdateAndGetEstimates(ctx, results, now.Unix())
+	}
+	if source, ok := historyStore.(interface {
+		ReadUsageEstimates(map[string][]quota.Result, int64) (history.RateEstimates, error)
+	}); ok {
+		estimates, err = source.ReadUsageEstimates(results, now.Unix())
+	}
+	return nil, estimates, err
 }
 
 func (a *CodexResetApp) snapshot(ctx context.Context) (codexprov.ResetAccountSnapshot, error) {
@@ -588,6 +617,12 @@ func resetScheduleAccountInput(account codexprov.ResetAccount, result quota.Resu
 			mapped.BurnPctPerS = estimate.RatePctPerS
 			mapped.RateSource = aggregate.ResetRateEWMA
 			mapped.Samples = estimate.Samples
+			if (len(estimate.EligibleAccounts) > 0 || estimate.WorkloadForecast != nil) && estimate.RecentRatePctPerS != nil {
+				mapped.EligibleAccounts = estimate.EligibleAccounts
+				mapped.WorkloadForecast = estimate.WorkloadForecast
+				mapped.BurnPctPerS = *estimate.RecentRatePctPerS
+				mapped.RateSource = aggregate.ResetRateObserved
+			}
 		}
 		input.Windows[name] = mapped
 	}
@@ -711,7 +746,7 @@ func (a *CodexResetApp) refreshAfterReset(ctx context.Context, result *CodexRese
 		}
 	}
 	if a.History != nil {
-		if _, _, err := callResetHistory(ctx, a.History, usage, now); err != nil {
+		if _, _, err := callResetHistory(ctx, a.History, usage, now, true); err != nil {
 			result.Warnings = append(result.Warnings, CodexResetWarning{Code: "history_update_failed"})
 		}
 	}

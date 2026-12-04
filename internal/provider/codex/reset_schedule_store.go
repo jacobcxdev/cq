@@ -80,6 +80,9 @@ type ResetAutomationState struct {
 	PlanError        string                 `json:"plan_error,omitempty"`
 	NextReplanAt     *time.Time             `json:"next_replan_at,omitempty"`
 	NextPace         *quota.ResetPacePhase  `json:"-"`
+	WeeklyPlan       *quota.WeeklyPlan      `json:"-"`
+	DemandHint       *quota.DemandHint      `json:"-"`
+	HintOnly         bool                   `json:"-"` // A hint exists or existed before the first explicit schedule edit.
 }
 
 // New metadata lives outside the v1 schedule read by retained executables.
@@ -144,6 +147,8 @@ func (s *ResetAutomationStore) load() (ResetAutomationState, string, error) {
 	if (!metadata.AutoEnrol || state.Mode == ResetAutomationAdaptive) && validResetPacePhase(metadata.NextPace) {
 		state.AutoEnrol, state.NextPace = metadata.AutoEnrol, metadata.NextPace
 	}
+	weekly := s.loadWeeklyPublication(state.Revision, hash)
+	state.WeeklyPlan, state.DemandHint, state.HintOnly = weekly.Plan, weekly.Hint, weekly.HintOnly
 	return state, hash, nil
 }
 
@@ -208,6 +213,11 @@ func (s *ResetAutomationStore) Update(ctx context.Context, change func(*ResetAut
 	if err != nil {
 		return state, err
 	}
+	// Snapshot the old publication before the caller can mutate its pointer fields.
+	previousWeekly, err := json.Marshal(weeklyRecord(state, hash))
+	if err != nil {
+		return state, err
+	}
 	previous := resetAutomationMetadata{Revision: state.Revision, DocumentHash: hash, AutoEnrol: state.AutoEnrol}
 	if state.NextPace != nil {
 		phase := *state.NextPace
@@ -220,6 +230,14 @@ func (s *ResetAutomationStore) Update(ctx context.Context, change func(*ResetAut
 		return state, err
 	}
 	state.Revision++
+	// Only a decision produced for this write can be published with its new
+	// revision. Claims, edits, cancellations, and legacy writers invalidate it.
+	if state.WeeklyPlan != nil && state.WeeklyPlan.Revision != state.Revision {
+		state.WeeklyPlan = nil
+	}
+	if state.DemandHint != nil && !state.DemandHint.Valid() {
+		return state, errors.New("invalid workload hint")
+	}
 	if err := validateResetAutomation(state); err != nil {
 		return state, err
 	}
@@ -228,7 +246,8 @@ func (s *ResetAutomationStore) Update(ctx context.Context, change func(*ResetAut
 		return state, err
 	}
 	hasMetadata := state.AutoEnrol || state.NextPace != nil
-	if hasMetadata {
+	hasWeekly := state.WeeklyPlan != nil || state.DemandHint != nil || state.HintOnly
+	if hasMetadata || hasWeekly {
 		// Legacy writers emit compact JSON. Give a prepared document a
 		// unique identity using valid trailing JSON whitespace, so a legacy
 		// write cannot commit abandoned metadata for the same revision.
@@ -261,6 +280,12 @@ func (s *ResetAutomationStore) Update(ctx context.Context, change func(*ResetAut
 		// Both possible committed identities remain readable. The core
 		// rename decides which metadata record applies.
 		if err := fsutil.SecureAtomicWrite(s.FS, s.metadataPath(), metadata); err != nil {
+			return state, err
+		}
+	}
+	if hasWeekly {
+		publication := weeklyRecord(state, fmt.Sprintf("%x", sha256.Sum256(data)))
+		if err := s.saveWeeklyPublication(previousWeekly, publication); err != nil {
 			return state, err
 		}
 	}

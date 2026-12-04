@@ -49,6 +49,7 @@ type RunRequest struct {
 }
 
 type Report struct {
+	LocalWorkload             *history.WorkloadSummary               `json:"local_workload,omitempty"`
 	GeneratedAt               time.Time                              `json:"generated_at"`
 	Providers                 []ProviderReport                       `json:"providers"`
 	SharedBudgetSubscriptions []quota.SharedBudgetReport             `json:"shared_budget_subscriptions,omitempty"`
@@ -241,7 +242,6 @@ func providerFetched(fetched map[provider.ID][]quota.Result) map[string][]quota.
 }
 
 // buildReport is a pure function that assembles a Report from fetched results.
-// Any provider with 2+ usable results gets aggregate computation.
 func buildReport(now time.Time, ordered []provider.ID, fetched map[provider.ID][]quota.Result, burnRates history.BurnRates) Report {
 	ordered = slices.Clone(ordered)
 	slices.Sort(ordered)
@@ -251,6 +251,9 @@ func buildReport(now time.Time, ordered []provider.ID, fetched map[provider.ID][
 	}
 	for _, id := range ordered {
 		results := fetched[id]
+		if id == provider.Codex {
+			results = aggregate.ReconcileWeeklyObservations(results, now)
+		}
 		pr := ProviderReport{
 			ID:           id,
 			Name:         capitalise(string(id)),

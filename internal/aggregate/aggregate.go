@@ -172,8 +172,18 @@ func weeklyReportDecision(results []quota.Result, now time.Time) (*quota.WeeklyP
 	if current != nil && published != nil && len(keys) < len(published.Accounts) {
 		// The changed observation invalidates the portfolio's committed dates.
 		// The pool still shares demand that its own rows cannot attribute.
-		return &quota.WeeklyPlan{AsOf: current.AsOf, Accounts: current.Accounts, ResetAt: current.ResetAt,
-			Event: current.Event, Until: current.Until, GlobalResetAt: current.GlobalResetAt, LimitedScope: true}, false
+		current = &quota.WeeklyPlan{AsOf: current.AsOf, Accounts: current.Accounts, ResetAt: current.ResetAt,
+			Event: current.Event, Until: current.Until, GlobalResetAt: current.GlobalResetAt, LimitedScope: true}
+	}
+	if current != nil && published != nil {
+		for _, r := range results {
+			if f := r.BankedResets; f != nil && f.PreviousWeeklyPlan != nil && len(f.ScheduledAtUnix) > 0 {
+				at := time.Unix(f.ScheduledAtUnix[0], 0).UTC()
+				if current.PinnedCreditAt.IsZero() || at.Before(current.PinnedCreditAt) {
+					current.PinnedCreditAt, current.PinnedCreditAccount, current.PinnedCreditID = at, r.AccountKey, weeklyPinID(published, r.AccountKey, at)
+				}
+			}
+		}
 	}
 	return current, false
 }
@@ -219,10 +229,33 @@ func ReconcileWeeklyObservations(results []quota.Result, now time.Time) []quota.
 			next := *f
 			next.PreviousWeeklyPlan, next.WeeklyPlan = f.WeeklyPlan, nil
 			next.ScheduledAtUnix = nil
+			// Keep fixed actions that the executor still lists as pending for
+			// this allowance. Only projected flexible uses depend on its burn.
+			if f.WeeklyPlan.ResetAt[rows[i].AccountKey].Unix() == rows[i].Windows[quota.Window7Day].ResetAtUnix {
+				for _, unix := range f.ScheduledAtUnix {
+					if unix >= now.Unix() && weeklyPinID(f.WeeklyPlan, rows[i].AccountKey, time.Unix(unix, 0)) != "" {
+						next.ScheduledAtUnix = append(next.ScheduledAtUnix, unix)
+					}
+				}
+			}
 			rows[i].BankedResets = &next
 		}
 	}
 	return rows
+}
+
+func weeklyPinID(p *quota.WeeklyPlan, key string, at time.Time) string {
+	if p.PinnedCreditAccount == key && p.PinnedCreditAt.Unix() == at.Unix() {
+		return p.PinnedCreditID
+	}
+	if p.ScopeInputs != nil {
+		for _, action := range p.ScopeInputs.Actions {
+			if action.Fixed && action.AccountKey == key && action.At.Unix() == at.Unix() {
+				return action.CreditID
+			}
+		}
+	}
+	return ""
 }
 
 func applyWeeklyDecision(result *quota.AggregateResult, plan *quota.WeeklyPlan, now int64) {

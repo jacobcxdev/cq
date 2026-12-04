@@ -39,9 +39,13 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 	for _, pr := range report.Providers {
 		section := TTYSection{}
 		isFirst := true
+		var singleWeekly *quota.WeeklyPlan
+		if pr.ID == provider.Codex && len(pr.Results) == 1 && pr.Aggregate != nil {
+			singleWeekly = pr.Aggregate.Windows[quota.Window7Day].WeeklyPlan
+		}
 
 		for _, result := range accountDisplayOrder(pr, nowEpoch) {
-			header, rows := buildResultBlock(result, pr.ID, nowEpoch)
+			header, rows := buildResultBlock(result, pr.ID, nowEpoch, singleWeekly)
 			if section.Header == "" {
 				section.Header = header
 				section.WindowRows = rows
@@ -62,7 +66,7 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 			section.Note = dimStyle.Render("  Announced global weekly reset in ~" +
 				fmtDuration(reset.At.Unix()-nowEpoch) + " · " + reset.Source)
 		}
-		if pr.Aggregate != nil {
+		if pr.Aggregate != nil && singleWeekly == nil {
 			section.AggHeader = buildAggHeader(pr.Aggregate)
 			section.AggRows = buildAggRows(pr.Aggregate.Windows, nowEpoch)
 		}
@@ -145,7 +149,7 @@ func ttyAccountHeader(icon, status, name, plan, email string) string {
 }
 
 // buildResultBlock builds the header and window rows for a single quota.Result.
-func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64) (string, []TTYWindowRow) {
+func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeekly *quota.WeeklyPlan) (string, []TTYWindowRow) {
 	displayName := providerDisplayName(id)
 	icon := providerIcon(id)
 	status := ""
@@ -233,8 +237,14 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64) (string, [
 				pacePeriod, paceReset = next-start, next
 				burnPeriod = w.ResetAtUnix - start
 			}
-			if scheduled := forecast.ScheduledAtUnix; !showedSchedule && len(scheduled) > 0 {
-				note := "Scheduled reset in " + fmtDuration(scheduled[0]-nowEpoch)
+			if scheduled := forecast.ScheduledAtUnix; !showedSchedule && len(scheduled) > 0 && singleWeekly == nil {
+				prefix := "Scheduled reset in "
+				if forecast.PreviousWeeklyPlan != nil {
+					prefix = "Pinned credit in "
+				} else if forecast.WeeklyPlan != nil {
+					prefix = "Projected credit use in "
+				}
+				note := prefix + fmtDuration(scheduled[0]-nowEpoch)
 				if len(scheduled) > 1 {
 					note += ", then " + fmtDuration(scheduled[1]-scheduled[0]) + " later"
 				}
@@ -245,11 +255,18 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64) (string, [
 				showedSchedule = true
 			}
 		}
+		if singleWeekly != nil && winName == quota.Window7Day {
+			row.Note = dimStyle.Render(WeeklyPlanSummary(singleWeekly, nowEpoch))
+		}
 
 		var pace int
 		hasPace := false
 		if periodS > 0 && w.ResetAtUnix > 0 {
 			pace = calcPace(pacePeriod, paceReset, nowEpoch)
+			hasPace = true
+		}
+		if singleWeekly != nil && winName == quota.Window7Day && singleWeekly.DriftPct != nil {
+			pace = w.RemainingPct - *singleWeekly.DriftPct
 			hasPace = true
 		}
 		pacePtr := -1
@@ -452,7 +469,7 @@ func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch i
 
 		a := windows[winName]
 		globalReset := ""
-		if forecast := a.AnnouncedResetForecast; forecast != nil && a.AnnouncedResetAtUnix > nowEpoch {
+		if forecast := a.AnnouncedResetForecast; a.WeeklyPlan == nil && forecast != nil && a.AnnouncedResetAtUnix > nowEpoch {
 			deadline := a.AnnouncedResetAtUnix - nowEpoch
 			globalReset = "global reset in ~" + fmtDuration(deadline)
 			a.GapStartS, a.GapDurationS = forecast.GapStartS, forecast.GapDurationS
@@ -519,7 +536,9 @@ func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch i
 			row.PaceDiff = gc.Render(fmt.Sprintf("\U000F012C %7s", "\u2014"))
 			row.Burndown = gc.Render(fmt.Sprintf("\U000F0152 %7s", "\u2014"))
 		}
-		if globalReset != "" && a.PaceAdvice != "" {
+		if a.WeeklyPlan != nil {
+			row.Note = dimStyle.Render(WeeklyPlanSummary(a.WeeklyPlan, nowEpoch))
+		} else if globalReset != "" && a.PaceAdvice != "" {
 			row.Note = dimStyle.Render(resetPaceNote(a, globalReset, globalReset))
 		} else if a.ScheduledResetCount > 0 || a.NextRefillAtUnix > nowEpoch {
 			nextRefill := a.NextRefillAtUnix
@@ -541,10 +560,145 @@ func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch i
 				row.Note = dimStyle.Render(note)
 			}
 		}
+		if a.LegacyResetForecast && row.Note != "" {
+			row.Note = dimStyle.Render("Earlier schedule estimate · ") + row.Note
+		}
 
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// WeeklyPlanSummary renders the published pace and its consequences at the report time.
+func WeeklyPlanSummary(plan *quota.WeeklyPlan, now int64) string {
+	duration := func(at time.Time) string { return fmtDuration(max(0, at.Unix()-now)) }
+	event := "free weekly refill in " + duration(plan.Until)
+	switch plan.Event {
+	case "global_weekly":
+		event = "announced global weekly reset in ~" + duration(plan.Until)
+	case "credit_expiry":
+		event = "credit expiry in " + duration(plan.Until)
+	}
+	if plan.LimitedScope {
+		note := "Pool demand unknown · " + event
+		if !plan.PinnedCreditAt.IsZero() {
+			note += "\nPinned credit in " + duration(plan.PinnedCreditAt)
+		}
+		if !plan.CreditAt.IsZero() {
+			note += "\nPortfolio projects a conditional credit for this pool in " + duration(plan.CreditAt)
+		}
+		return note
+	}
+	var action string
+	switch plan.Advice {
+	case quota.PaceSlowDown:
+		action = "Slow down"
+	case quota.PaceBurnHarder:
+		action = "Burn harder"
+	case quota.PaceKeep:
+		action = "Keep pace"
+	case quota.PaceNeedsRefill:
+		action = "Refill needed"
+	default:
+		if plan.CreditPaceFeasibility == quota.CreditPaceWindowLimited {
+			break
+		}
+		if len(plan.PaceTargets) == 0 {
+			action = "Insufficient burn history · " + event
+			if !plan.PinnedCreditAt.IsZero() {
+				return action + "\nPinned credit in " + duration(plan.PinnedCreditAt)
+			}
+			return action
+		}
+		action = "Target"
+	}
+	if plan.TargetPct == nil && len(plan.PaceTargets) > 0 {
+		rate := fmt.Sprintf("%.3g weighted points/hour", plan.PaceTargets[0].Rate*time.Hour.Seconds())
+		if action == "Target" {
+			action += " " + rate
+		} else {
+			action += " at " + rate
+		}
+	}
+	if plan.TargetPct != nil && *plan.TargetPct != 100 {
+		action += fmt.Sprintf(" to %d%% of current burn", *plan.TargetPct)
+	}
+	lines := []string{action + " until " + event}
+	if plan.CreditPaceFeasibility == quota.CreditPaceWindowLimited {
+		lines[0] = "No feasible pace for this credit deadline · short quota window · " + event
+	}
+	demand := "At current burn"
+	if plan.CreditPaceFeasibility == quota.CreditPaceWindowLimited && !plan.RateKnown {
+		demand = "With current evidence"
+	}
+	if len(plan.PaceTargets) > 0 {
+		demand = "At forecast demand"
+	}
+	if len(plan.PaceTargets) > 1 {
+		lines[0] = action + " for " + duration(plan.PaceTargets[0].Until)
+		for i, target := range plan.PaceTargets[1:] {
+			rate := fmt.Sprintf("%.3g weighted points/hour", target.Rate*time.Hour.Seconds())
+			if target.Percent != nil {
+				rate = fmt.Sprintf("%d%% of current burn", *target.Percent)
+			}
+			end := " for " + fmtDuration(int64(target.Until.Sub(target.From)/time.Second))
+			if i+2 == len(plan.PaceTargets) {
+				end = " until " + event
+			}
+			lines = append(lines, "Then run at "+rate+end)
+		}
+	}
+	if !plan.PinnedCreditAt.IsZero() {
+		lines[0] += " on free quota"
+		lines = append(lines, "Pinned credit in "+duration(plan.PinnedCreditAt))
+	}
+	if !plan.HintUntil.IsZero() && plan.HintUntil.Unix() > now {
+		demand = "At forecast demand"
+		boundary := "refill"
+		if plan.Event == "credit_expiry" {
+			boundary = "expiry"
+		}
+		lines = append(lines, fmt.Sprintf("Expected workload for %s · about %.0f%% left at %s",
+			duration(plan.HintUntil), plan.RemainingAtRefill, boundary))
+		if !plan.SustainedGapAt.IsZero() && !plan.SustainedGapAt.Equal(plan.FreeGapAt) {
+			lines = append(lines, "If current burn continues, a gap starts in "+duration(plan.SustainedGapAt))
+		}
+	}
+	if plan.WorkloadUntil.Unix() > now {
+		lines = append(lines, "Local workload forecast for "+duration(plan.WorkloadUntil))
+		demand = "At forecast demand"
+	}
+	if plan.CreditPaceFeasibility == quota.CreditPaceUnverified {
+		lines = append(lines, "Pace required to meet credit deadline · feasibility unverified")
+	}
+	if !plan.CreditAt.IsZero() {
+		lines = append(lines, demand+", a credit would be needed in "+duration(plan.CreditAt))
+	} else if !plan.FreeGapAt.IsZero() && plan.FreeGapDuration > 0 {
+		if !plan.PinnedCreditAt.IsZero() {
+			demand += " on free quota"
+		}
+		lines = append(lines, demand+", a gap of "+fmtDuration(int64(plan.FreeGapDuration/time.Second))+
+			" starts in "+duration(plan.FreeGapAt))
+	}
+	if plan.Shortfall > 0 {
+		deadline := "by expiry"
+		if !plan.ShortfallBy.IsZero() && !plan.ShortfallBy.Equal(plan.Until) {
+			deadline = "across credit deadlines through " + duration(plan.ShortfallBy)
+		}
+		lines = append(lines, fmt.Sprintf("%s, %.1f weighted quota points short %s", demand, plan.Shortfall, deadline))
+	}
+	for _, target := range plan.CreditPaceTargets {
+		rate := fmt.Sprintf("%.3g weighted points/hour", target.Rate*time.Hour.Seconds())
+		if target.Percent != nil {
+			rate = fmt.Sprintf("%d%% of current burn", *target.Percent)
+		}
+		lines = append(lines, fmt.Sprintf("If the credit is used, run at %s from %s for %s", rate, duration(target.From), fmtDuration(int64(target.Until.Sub(target.From)/time.Second))))
+	}
+	if phase := plan.NextPace; phase != nil && phase.From.Unix() > now && phase.Until.After(phase.From) {
+		lines = append(lines, fmt.Sprintf("In %s, run at %d%% of current burn for %s",
+			duration(phase.From), phase.Percent, fmtDuration(int64(phase.Until.Sub(phase.From)/time.Second))))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func resetPaceNote(a quota.AggregateResult, deadline, neededDeadline string) string {
@@ -637,7 +791,9 @@ func rowVisibleWidth(row TTYWindowRow) int {
 		width += 2 + visibleWidth(row.PaceDiff) + 2 + visibleWidth(row.Burndown)
 	}
 	if row.Note != "" {
-		width = max(width, visibleWidth(windowNoteIndent+row.Note))
+		for line := range strings.SplitSeq(row.Note, "\n") {
+			width = max(width, visibleWidth(windowNoteIndent+line))
+		}
 	}
 	return width
 }
