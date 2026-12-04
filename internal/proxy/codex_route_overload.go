@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"slices"
 	"time"
 
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
@@ -47,16 +48,16 @@ func (l *CodexCapacityLedger) observeRouteOverload(choice RouteChoice, deadline 
 	l.overloadedRoutes[key] = deadline
 }
 
-func (l *CodexCapacityLedger) preferRouteWithoutOverload(plan *CodexRoutePlan, candidates []CodexRoutePolicyCandidate, now time.Time) {
-	if l == nil || len(plan.choices) < 2 {
-		return
+func (l *CodexCapacityLedger) preferRouteWithoutOverload(plan *CodexRoutePlan, candidates, allCandidates []CodexRoutePolicyCandidate, probeAccounts []codex.AccountKey, now time.Time) CodexRoutePolicyCandidate {
+	if l == nil || len(plan.choices) == 0 {
+		return CodexRoutePolicyCandidate{}
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	first := plan.choices[0]
 	model := ParseModel(first.EffectiveModel)
 	if !l.overloadedRoutes[codexOverloadedRoute{account: first.AccountKey, model: model}].After(now) {
-		return
+		return CodexRoutePolicyCandidate{}
 	}
 	for index, choice := range plan.choices[1:] {
 		if l.overloadedRoutes[codexOverloadedRoute{account: choice.AccountKey, model: model}].After(now) {
@@ -70,7 +71,24 @@ func (l *CodexCapacityLedger) preferRouteWithoutOverload(plan *CodexRoutePlan, c
 			// All choices already share the frozen model and request requirements.
 			copy(plan.choices[1:index+2], plan.choices[:index+1])
 			plan.choices[0] = choice
-			return
+			return CodexRoutePolicyCandidate{}
 		}
 	}
+	// A past hard limit can outlive the reset when another account looks available.
+	// Allow a fresh probe only with confirmed included quota for this exact route.
+	var recovered CodexRoutePolicyCandidate
+	for _, candidate := range allCandidates {
+		account := candidate.Choice.AccountKey
+		if !slices.Contains(probeAccounts, account) ||
+			!codexFrozenDispatchPolicyCandidateEligible(candidate) ||
+			!codexFrozenDispatchHasConfirmedQuota(candidate) ||
+			!codexRoutePolicyCompatibleWithFrozen(candidate.Choice, first) ||
+			l.overloadedRoutes[codexOverloadedRoute{account: account, model: model}].After(now) {
+			continue
+		}
+		if recovered.Choice.AccountKey == "" || codexRoutePolicyCandidateLess(candidate, recovered, "", "") {
+			recovered = candidate
+		}
+	}
+	return recovered
 }

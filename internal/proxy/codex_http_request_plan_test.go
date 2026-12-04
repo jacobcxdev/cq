@@ -1513,7 +1513,7 @@ func TestCodexHTTPRequestPlanFactoryFreezesDetachedFullCreateResetCandidates(t *
 	}
 }
 
-func TestCodexHTTPRequestPlanFactoryProbesOneQuotaExhaustedAccountOnlyAfterPoolExhaustion(t *testing.T) {
+func TestCodexHTTPRequestPlanFactoryProbesOneQuotaExhaustedAccount(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	inventory := codex.Inventory{Accounts: []codex.LogicalAccount{
 		frozenDispatchTestLogicalAccount("account-a", frozenDispatchCandidate("account-a", "candidate-a", "revision-a", codex.SourceSystem, false, now.Add(time.Hour))),
@@ -1522,19 +1522,30 @@ func TestCodexHTTPRequestPlanFactoryProbesOneQuotaExhaustedAccountOnlyAfterPoolE
 	for _, test := range []struct {
 		name           string
 		quotaExhausted []codex.AccountKey
+		overload       bool
 		wantProbe      bool
+		wantAccount    codex.AccountKey
 	}{
-		{name: "unexhausted alternate", quotaExhausted: []codex.AccountKey{"account-a"}},
-		{name: "all exhausted", quotaExhausted: []codex.AccountKey{"account-a", "account-b"}, wantProbe: true},
+		{name: "unexhausted alternate", quotaExhausted: []codex.AccountKey{"account-a"}, wantAccount: "account-b"},
+		{name: "all exhausted", quotaExhausted: []codex.AccountKey{"account-a", "account-b"}, wantProbe: true, wantAccount: "account-b"},
+		{name: "unexhausted alternate overloaded", quotaExhausted: []codex.AccountKey{"account-a"}, overload: true, wantProbe: true, wantAccount: "account-a"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			runtime := &codexHTTPRequestPlanTestRuntime{handle: &CodexLeaseRequestHandle{account: "account-b"}}
+			runtime := &codexHTTPRequestPlanTestRuntime{handle: &CodexLeaseRequestHandle{account: test.wantAccount}}
+			capacity := NewCodexCapacityLedger(func() time.Time { return now }, time.Hour)
+			if test.overload {
+				frozenDispatchObserveCapacity(t, capacity, "account-a", CapacityBucketBase, 61, now)
+				frozenDispatchObserveCapacity(t, capacity, "account-b", CapacityBucketBase, 57, now)
+				capacity.observeRouteOverload(RouteChoice{AccountKey: "account-b", EffectiveModel: "gpt-5"}, now.Add(time.Minute))
+			}
 			factory := &CodexHTTPRequestPlanFactory{
 				Inventory: &codexHTTPRequestPlanTestInventory{inventory: inventory},
 				Routes: &codexHTTPRequestPlanTestSnapshotter{snapshot: CodexLeaseRouteSnapshot{
-					JournalGeneration: 1, QuotaExhaustedAccountKeys: test.quotaExhausted,
+					Classification: CodexRestoredLaneUnseen, JournalGeneration: 1, QuotaExhaustedAccountKeys: test.quotaExhausted,
 				}},
 				Runtime:           runtime,
+				Capacity:          capacity,
+				TransportKind:     "websocket",
 				DefaultAccountKey: "account-b",
 				Authority:         CodexLeaseAuthorityPolicy{ModeEpoch: 1, Authoritative: true},
 				Now:               func() time.Time { return now },
@@ -1548,14 +1559,14 @@ func TestCodexHTTPRequestPlanFactoryProbesOneQuotaExhaustedAccountOnlyAfterPoolE
 			}
 			defer prepared.Frozen.Release()
 			accounts := prepared.Dispatch.Accounts()
-			if len(accounts) != 1 || accounts[0].Choice().AccountKey != "account-b" {
-				t.Fatalf("dispatch accounts = %#v, want only account-b", accounts)
+			if len(accounts) != 1 || accounts[0].Choice().AccountKey != test.wantAccount {
+				t.Fatalf("dispatch accounts = %#v, want only %s", accounts, test.wantAccount)
 			}
 			if runtime.plan.QuotaExhaustionProbe != test.wantProbe {
 				t.Fatalf("quota exhaustion probe = %t, want %t", runtime.plan.QuotaExhaustionProbe, test.wantProbe)
 			}
-			if slots := runtime.plan.Slots; len(slots) != 1 || slots[0].AccountKey != "account-b" {
-				t.Fatalf("lease slots = %#v, want only account-b", slots)
+			if slots := runtime.plan.Slots; len(slots) != 1 || slots[0].AccountKey != test.wantAccount {
+				t.Fatalf("lease slots = %#v, want only %s", slots, test.wantAccount)
 			}
 		})
 	}

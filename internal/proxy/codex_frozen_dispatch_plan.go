@@ -103,6 +103,7 @@ func BuildCodexFrozenDispatchPlan(ctx context.Context, input CodexFrozenDispatch
 	for index := range candidates {
 		candidates[index].Value = input.AccountValues[candidates[index].Choice.AccountKey]
 	}
+	allCandidates := candidates
 	candidates, unavailableProbe := filterCodexFrozenDispatchUnavailableCandidates(
 		candidates,
 		input.UnavailableAccountKeys,
@@ -122,7 +123,19 @@ func BuildCodexFrozenDispatchPlan(ctx context.Context, input CodexFrozenDispatch
 		BoundAccountKey:        policyBoundAccountKey,
 	})
 	if err == nil && policyBoundAccountKey == "" && input.avoidOverloadedRoutes {
-		input.Capacity.preferRouteWithoutOverload(&policy, candidates, input.Now)
+		var probeAccounts []codex.AccountKey
+		if input.ProbeUnavailableWhenAll {
+			probeAccounts = input.ProbeUnavailableAccountKeys
+		}
+		recovered := input.Capacity.preferRouteWithoutOverload(&policy, candidates, allCandidates, probeAccounts, input.Now)
+		if recovered.Choice.AccountKey != "" {
+			// The lease journal permits an exhausted account only in a single-account quota probe.
+			unavailableProbe = recovered.Choice.AccountKey
+			candidates = []CodexRoutePolicyCandidate{recovered}
+			policy, err = BuildCodexRoutePlan(ctx, candidates, CodexRoutePolicyHints{
+				BoundAccountKey: unavailableProbe, DefaultAccountKey: input.DefaultAccountKey,
+			})
+		}
 	}
 	plan := CodexFrozenDispatchPlan{status: policy.Status(), policyCandidates: candidates, quotaProbe: unavailableProbe != ""}
 	if policy.Status() != CodexRoutePlanReady && (len(policy.Choices()) == 0 || input.BoundAccountKey != "") && input.Capacity != nil {

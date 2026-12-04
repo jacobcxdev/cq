@@ -151,6 +151,64 @@ func TestBuildCodexFrozenDispatchPlanRoutesAroundTemporaryOverload(t *testing.T)
 	}
 }
 
+func TestBuildCodexFrozenDispatchPlanProbesRecoveredQuotaDuringOverload(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_700_000_000, 0)
+	const model = "gpt-6.2-sol"
+	for _, test := range []struct {
+		name                                                                               string
+		currentOverload, recoveredOverload, normalAlternative, confirmedRecovery, portable bool
+		want                                                                               codex.AccountKey
+	}{
+		{name: "probes recovered quota despite an unknown ordinary alternative", currentOverload: true, confirmedRecovery: true, portable: true, want: "recovered"},
+		{name: "keeps an ordinary alternative with confirmed quota", currentOverload: true, normalAlternative: true, confirmedRecovery: true, portable: true, want: "alternate"},
+		{name: "keeps route for unconfirmed recovery", currentOverload: true, portable: true, want: "current"},
+		{name: "keeps route when the recovery account is overloaded", currentOverload: true, recoveredOverload: true, confirmedRecovery: true, portable: true, want: "current"},
+		{name: "keeps route without overload", confirmedRecovery: true, portable: true, want: "current"},
+		{name: "keeps the account that owns a continuation", currentOverload: true, confirmedRecovery: true, want: "current"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			capacity := NewCodexCapacityLedger(func() time.Time { return now }, time.Hour)
+			frozenDispatchObserveCapacity(t, capacity, "current", CapacityBucketBase, 57, now)
+			if test.confirmedRecovery {
+				frozenDispatchObserveCapacity(t, capacity, "recovered", CapacityBucketBase, 61, now)
+			}
+			if test.normalAlternative {
+				frozenDispatchObserveCapacity(t, capacity, "alternate", CapacityBucketBase, 35, now)
+			}
+			if test.currentOverload {
+				capacity.observeRouteOverload(RouteChoice{AccountKey: "current", EffectiveModel: model}, now.Add(time.Minute))
+			}
+			if test.recoveredOverload {
+				capacity.observeRouteOverload(RouteChoice{AccountKey: "recovered", EffectiveModel: model}, now.Add(time.Minute))
+			}
+			inventory := codex.Inventory{}
+			for _, key := range []codex.AccountKey{"current", "alternate", "recovered"} {
+				candidate := frozenDispatchCandidate(key, "credential", "revision", codex.SourceManaged, true, now.Add(time.Hour))
+				inventory.Accounts = append(inventory.Accounts, frozenDispatchTestLogicalAccount(key, candidate))
+			}
+			input := CodexFrozenDispatchInput{
+				Inventory: inventory, Capacity: capacity, Requirements: CodexRouteRequirements{RequestedModel: model},
+				AffinityAccountKey: "current", AffinityEffectiveModel: model, DefaultAccountKey: "current",
+				UnavailableAccountKeys: []codex.AccountKey{"recovered"}, ProbeUnavailableAccountKeys: []codex.AccountKey{"recovered"},
+				ProbeUnavailableWhenAll: true, avoidOverloadedRoutes: test.portable, Now: now,
+			}
+			if !test.portable {
+				input.BoundAccountKey = "current"
+			}
+			plan, err := BuildCodexFrozenDispatchPlan(t.Context(), input)
+			accounts := plan.Accounts()
+			if err != nil || len(accounts) == 0 || accounts[0].Choice().AccountKey != test.want {
+				t.Fatalf("accounts = %+v, error = %v, want %s first", accounts, err, test.want)
+			}
+			wantProbe := test.want == "recovered"
+			if plan.quotaProbe != wantProbe || (wantProbe && len(accounts) != 1) {
+				t.Fatalf("quota probe = %t, accounts = %+v, want probe = %t", plan.quotaProbe, accounts, wantProbe)
+			}
+		})
+	}
+}
+
 func TestBuildCodexFrozenDispatchPlanPreservesSystemAccount(t *testing.T) {
 	t.Parallel()
 
