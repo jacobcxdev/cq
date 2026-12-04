@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -30,6 +31,9 @@ func TestQualifiedAppPinAcceptsBuildChangesAndRejectsUnknownContracts(t *testing
 }
 
 func TestSplitRendererArchiveDrivesDiscoveryAndVerification(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("split renderer uses the macOS app bundle layout")
+	}
 	options, mainPin := installationFixture(t)
 	archive := filepath.Join(options.App, "Contents", "Resources", "webview.asar")
 	writeNativeArchiveFixture(t, archive, nativeDiscoveryFixture(t))
