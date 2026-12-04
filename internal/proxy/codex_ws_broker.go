@@ -1731,7 +1731,7 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 		}
 		if pending.request.Metadata.Strong && pending.request.Metadata.Metadata.RequestKind == CodexRequestTurn &&
 			result.Error.Code == "server_is_overloaded" && (result.Terminal || result.DefinitePreAdmissionRejection) && broker.config.Capacity != nil {
-			broker.config.Capacity.observeRouteOverload(pending.key.Lane, accounts[*accountIndex].Choice(), codexWSOverloadDeadline(frame, broker.config.Capacity.now()))
+			broker.config.Capacity.observeRouteOverload(accounts[*accountIndex].Choice(), codexWSOverloadDeadline(frame, broker.config.Capacity.now()))
 		}
 		var upstreamError *CodexUpstreamErrorDetails
 		if result.Error.Found {

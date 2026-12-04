@@ -7,13 +7,12 @@ import (
 )
 
 type codexOverloadedRoute struct {
-	lane    LaneKey
 	account codex.AccountKey
 	model   string
 }
 
-func (l *CodexCapacityLedger) observeRouteOverload(lane LaneKey, choice RouteChoice, deadline time.Time) {
-	if l == nil || lane.validate() != nil || choice.AccountKey == "" || choice.EffectiveModel == "" {
+func (l *CodexCapacityLedger) observeRouteOverload(choice RouteChoice, deadline time.Time) {
+	if l == nil || choice.AccountKey == "" || choice.EffectiveModel == "" {
 		return
 	}
 	now := l.now()
@@ -26,7 +25,7 @@ func (l *CodexCapacityLedger) observeRouteOverload(lane LaneKey, choice RouteCho
 	if !deadline.After(now) {
 		return
 	}
-	key := codexOverloadedRoute{lane, choice.AccountKey, ParseModel(choice.EffectiveModel)}
+	key := codexOverloadedRoute{account: choice.AccountKey, model: ParseModel(choice.EffectiveModel)}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for route, until := range l.overloadedRoutes {
@@ -48,19 +47,19 @@ func (l *CodexCapacityLedger) observeRouteOverload(lane LaneKey, choice RouteCho
 	l.overloadedRoutes[key] = deadline
 }
 
-func (l *CodexCapacityLedger) preferRouteWithoutOverload(lane LaneKey, plan *CodexRoutePlan, candidates []CodexRoutePolicyCandidate, now time.Time) {
-	if l == nil || lane == (LaneKey{}) || len(plan.choices) < 2 {
+func (l *CodexCapacityLedger) preferRouteWithoutOverload(plan *CodexRoutePlan, candidates []CodexRoutePolicyCandidate, now time.Time) {
+	if l == nil || len(plan.choices) < 2 {
 		return
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	first := plan.choices[0]
 	model := ParseModel(first.EffectiveModel)
-	if !l.overloadedRoutes[codexOverloadedRoute{lane, first.AccountKey, model}].After(now) {
+	if !l.overloadedRoutes[codexOverloadedRoute{account: first.AccountKey, model: model}].After(now) {
 		return
 	}
 	for index, choice := range plan.choices[1:] {
-		if l.overloadedRoutes[codexOverloadedRoute{lane, choice.AccountKey, model}].After(now) {
+		if l.overloadedRoutes[codexOverloadedRoute{account: choice.AccountKey, model: model}].After(now) {
 			continue
 		}
 		for _, candidate := range candidates {

@@ -164,8 +164,7 @@ func TestCodexTerminatingWSBrokerSurfacesStatuslessOverload(t *testing.T) {
 		t.Fatalf("recorded overload routes = %d, want one", len(capacity.overloadedRoutes))
 	}
 	for route, deadline := range capacity.overloadedRoutes {
-		if route.lane != (LaneKey{Session: "session-a", Thread: "thread-a", Namespace: CodexResponsesNamespace}) ||
-			route.account != "account-a" || route.model == "" || !deadline.Equal(now.Add(30*time.Second)) {
+		if route.account != "account-a" || route.model != "gpt-5.6-sol" || !deadline.Equal(now.Add(30*time.Second)) {
 			t.Errorf("recorded overload = %+v until %v", route, deadline)
 		}
 	}
