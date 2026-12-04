@@ -1727,15 +1727,20 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_frame", Outcome: "invalid", FrameReadAt: frameReadAt, FrameType: codexTraceWebSocketFrameType(messageType), FrameBytes: len(frame), Reason: codexTraceErrorReason(observeErr), AccountHint: codexTraceAccountHint(active.account)})
 			return false, observeErr
 		}
+		var upstreamError *CodexUpstreamErrorDetails
+		if result.Error.Found {
+			upstreamError = &CodexUpstreamErrorDetails{
+				BodyKind: "json", BodyBytes: len(frame),
+				ErrorType: projectCodexUpstreamErrorType(result.Error.ErrorType),
+				ErrorCode: projectCodexUpstreamErrorCode(result.Error.Code),
+			}
+		}
 		emitCodexTrace(ctx, CodexTraceEvent{
 			Phase: "upstream_frame", Outcome: "accepted", FrameType: codexTraceWebSocketFrameType(messageType), FrameBytes: len(frame),
 			EventName: string(result.Kind), FrameReadAt: frameReadAt, UpstreamResponseID: responseID, AccountHint: codexTraceAccountHint(active.account),
+			UpstreamError: upstreamError, UpstreamStatus: result.Error.Status,
 		})
-		cyberRejected := false
-		if result.DefinitePreAdmissionRejection {
-			wrapped, _ := ParseCodexWrappedError(frame)
-			cyberRejected = codexWSCyberAccessUnavailable(wrapped)
-		}
+		cyberRejected := result.DefinitePreAdmissionRejection && codexWSCyberAccessUnavailable(result.Error)
 		accountUnavailable := result.HardUsageLimit || result.AuthFailure || cyberRejected
 		if accountUnavailable {
 			if cyberRejected {
@@ -1890,11 +1895,11 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 }
 
 func (broker *codexTerminatingWSBroker) writeResponseMessage(ctx context.Context, downstream websocketRelayConn, messageType int, frame []byte, kind CodexSSEEventKind) error {
-	// Codex ignores status-less top-level cyber_policy errors. Surface the same
-	// rejection as a failed response so it terminates instead of timing out.
+	// Some Codex clients ignore these top-level errors without a status.
+	// A failed response delivers the same provider error to the client promptly.
 	if kind == CodexSSEError && messageType == websocket.TextMessage {
 		wrapped, err := ParseCodexWrappedError(frame)
-		if err == nil && wrapped.Found && wrapped.Code == "cyber_policy" && wrapped.Status == 0 {
+		if err == nil && wrapped.Found && wrapped.Status == 0 && codexWSNeedsFailedResponse(wrapped.Code) {
 			var envelope map[string]json.RawMessage
 			if err := json.Unmarshal(frame, &envelope); err != nil {
 				return err
@@ -1931,6 +1936,15 @@ func (broker *codexTerminatingWSBroker) writeResponseMessage(ctx context.Context
 	writeCtx, cancelWrite := context.WithTimeout(ctx, broker.config.ResponseIdleTimeout)
 	defer cancelWrite()
 	return writeCodexWSMessage(writeCtx, downstream, messageType, frame)
+}
+
+func codexWSNeedsFailedResponse(code string) bool {
+	switch code {
+	case "cyber_policy", "server_error", "server_is_overloaded":
+		return true
+	default:
+		return false
+	}
 }
 
 func (broker *codexTerminatingWSBroker) applicationAuthRetryAccount(ctx context.Context, account CodexFrozenDispatchAccount, current CandidateAttempt) (CodexFrozenDispatchAccount, bool) {

@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -89,6 +92,8 @@ func TestCodexWSResponseWriterPreservesOtherFrames(t *testing.T) {
 		`{"type":"error","status":null,"error":{"code":"cyber_policy"}}`,
 		`{"type":"error","status":400,"status_code":403,"error":{"code":"cyber_policy"}}`,
 		`{"type":"error","error":{"code":"usage_limit_reached","message":"exhausted"}}`,
+		`{"type":"error","error":{"code":"previous_response_not_found"}}`,
+		`{"type":"error","status":500,"error":{"code":"server_error","message":"retry"}}`,
 		`{"type":"response.failed","response":{"error":{"code":"cyber_policy"}}}`,
 		`{"type":"error","error":{"code":42}}`,
 		`{"type":"error","error":{"code":"cyber_policy","code":"other"}}`,
@@ -106,6 +111,66 @@ func TestCodexWSResponseWriterPreservesOtherFrames(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCodexTerminatingWSBrokerSurfacesStatuslessOverload(t *testing.T) {
+	t.Parallel()
+	coordinator, _, _ := openCodexLeaseRuntimeTestCoordinator(t)
+	planner := &codexWSBrokerPlannerStub{
+		runtime: newCodexLeaseRuntimeTest(t, coordinator),
+		slots: []CodexLeaseAttemptSlotPlan{
+			{AccountKey: "account-a", CandidateID: "candidate-a", Kind: CodexAttemptSlotDirect},
+			{AccountKey: "account-b", CandidateID: "candidate-b", Kind: CodexAttemptSlotDirect},
+		},
+	}
+	const message = "upstream diagnostic text that must remain private"
+	providerError := []byte(`{"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"` + message + `"},"response_id":"response-a","sequence_number":9}`)
+	upstream := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{
+		{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.created","response":{"id":"response-a"}}`)},
+		{messageType: websocket.TextMessage, payload: providerError},
+	}}
+	downstream := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{
+		{messageType: websocket.TextMessage, payload: codexTerminatingWSFrame("turn-a", "")},
+		{err: io.EOF},
+	}}
+	dialer := &codexWSBrokerDialerStub{connections: map[codex.AccountKey][]websocketRelayConn{"account-a": {upstream}}}
+	tracePath := filepath.Join(t.TempDir(), "routes.jsonl")
+	diag, err := OpenDiagnosticsWriter(tracePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = diag.Close() })
+	broker, err := newCodexTerminatingWSBroker(codexTerminatingWSBrokerConfig{
+		Plans: planner, Upstream: dialer, UpstreamURL: "wss://example.invalid/responses", DownstreamGeneration: 41,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := withCodexTrace(t.Context(), diag, nil, CodexTraceStart{Transport: "websocket"})
+	if err := broker.Serve(ctx, downstream); err != nil {
+		t.Fatal(err)
+	}
+	writes := downstream.writtenPayloads()
+	want := `{"response":{"error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"` + message + `"},"id":"response-a","status":"failed"},"sequence_number":9,"type":"response.failed"}`
+	if len(writes) != 2 || string(writes[1]) != want {
+		t.Errorf("downstream frames = %q, want response.created and %s", writes, want)
+	}
+	if !reflect.DeepEqual(dialer.accounts, []codex.AccountKey{"account-a"}) {
+		t.Errorf("an admitted provider failure triggered account failover: %v", dialer.accounts)
+	}
+	if err := diag.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(tracePath)
+	if err != nil || strings.Contains(string(raw), message) {
+		t.Fatalf("trace read error = %v, or trace contained the provider message", err)
+	}
+	requireCodexTraceEvent(t, readCodexTraceEvents(t, tracePath), func(event CodexTraceEvent) bool {
+		return event.Phase == "upstream_frame" && event.EventName == "error" &&
+			event.UpstreamStatus == 0 && reflect.DeepEqual(event.UpstreamError, &CodexUpstreamErrorDetails{
+			BodyKind: "json", BodyBytes: len(providerError), ErrorCode: "server_is_overloaded", ErrorType: "service_unavailable_error",
+		})
+	}, "original overload error metadata")
 }
 
 func TestCodexWSResponseWriterMarksCollaborationCallsPlaintext(t *testing.T) {
