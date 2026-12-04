@@ -66,3 +66,30 @@ func TestBurndownWithoutHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanningBurnRatePrefersObservedCurrentWorkload(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		remaining int
+		reset     int64
+		recent    *float64
+		want      float64
+		ok        bool
+	}{
+		{"slow recent", 50, 10_000, ratePointer(.001), .001, true},
+		{"observed idle", 50, 10_000, ratePointer(0), 0, true},
+		{"cold full window", 100, 10_000, nil, 0, false},
+		{"partial window fallback", 50, 10_000, nil, 50.0 / 9000, true},
+		{"invalid recent falls back", 50, 10_000, ratePointer(math.NaN()), 50.0 / 9000, true},
+		{"expired epoch", 50, 1000, ratePointer(.001), 0, false},
+		{"invalid balance", 101, 10_000, ratePointer(.001), 0, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := Window{RemainingPct: tt.remaining, ResetAtUnix: tt.reset, RecentBurnRate: tt.recent}
+			got, ok := w.PlanningBurnRate(18000, 1000)
+			if ok != tt.ok || math.Abs(got-tt.want) > 1e-12 {
+				t.Fatalf("planning rate = %g, %t; want %g, %t", got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}

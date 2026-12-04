@@ -4,10 +4,9 @@
 // internal/aggregate — see computeGaugeInfo for the consumer. A separate,
 // shorter recent rate drives exhaustion forecasts; see recent.go.
 //
-// The store uses a delta-based EWMA: each call computes the wall-clock
-// difference between the previous remaining percentage (with reset-unwrap)
-// and the current remaining percentage, divides by the elapsed time between
-// observations, and blends it with the prior rate using a window-specific
+// The store uses a delta-based EWMA: each call computes the change in
+// remaining percentage within a single window, divides it by elapsed time,
+// and blends it with the prior rate using a window-specific
 // half-life. First observations seed state without producing a rate;
 // subsequent observations update it. Exhausted-zero samples are censored
 // (the EWMA is frozen, not driven toward zero by artificial quiescence).
@@ -28,6 +27,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/quota"
@@ -65,12 +65,17 @@ func (b BurnRates) Get(k BurnRateKey) (float64, bool) {
 }
 
 // RateEstimate includes reset recommendation metadata and a recent ETA rate.
-// RecentRatePctPerS is only set for a matching, fresh observation after warmup.
+// RecentRatePctPerS and its measured interval are populated for a matching,
+// fresh observation after warmup. LastSeenUnix dates the latest quota reading.
 type RateEstimate struct {
 	RatePctPerS       float64
 	Samples           int
 	LastSeenUnix      int64
 	RecentRatePctPerS *float64
+	RecentFromUnix    int64
+	RecentThroughUnix int64
+	WorkloadForecast  *quota.WorkloadForecast
+	EligibleAccounts  []string // Observed eligible routes for a homogeneous weekly workload.
 }
 
 // RateEstimates is the rich read-side snapshot for burn-rate consumers.
@@ -100,13 +105,14 @@ type AccountState struct {
 // WindowState captures the EWMA plus the minimum metadata needed to compute
 // the next delta sample.
 type WindowState struct {
-	EWMARatePctPerS       float64          `json:"ewma_rate_pct_per_s"`
-	LastSeenUnix          int64            `json:"last_seen_unix"`
-	LastRemainingPct      int              `json:"last_remaining_pct"`
-	LastRemainingPctExact *float64         `json:"last_remaining_pct_exact,omitempty"`
-	LastResetAtUnix       int64            `json:"last_reset_at_unix"`
-	Samples               int              `json:"samples"`
-	Recent                *recentBurnState `json:"recent,omitempty"`
+	Workload              *workloadSampleHistory `json:"workload,omitempty"`
+	EWMARatePctPerS       float64                `json:"ewma_rate_pct_per_s"`
+	LastSeenUnix          int64                  `json:"last_seen_unix"`
+	LastRemainingPct      int                    `json:"last_remaining_pct"`
+	LastRemainingPctExact *float64               `json:"last_remaining_pct_exact,omitempty"`
+	LastResetAtUnix       int64                  `json:"last_reset_at_unix"`
+	Samples               int                    `json:"samples"`
+	Recent                *recentBurnState       `json:"recent,omitempty"`
 }
 
 // Store persists EWMA burn state using fsutil.FileSystem for dependency
@@ -212,6 +218,9 @@ func (s *Store) UpdateAndGetEstimates(
 		state = emptyState()
 	}
 
+	observedAt := time.Unix(nowEpoch, 0).UTC()
+	workload := s.workloadForResults(providerResults, observedAt)
+
 	for providerID, results := range providerResults {
 		if providerID == "" {
 			continue
@@ -266,6 +275,9 @@ func (s *Store) UpdateAndGetEstimates(
 					continue
 				}
 				updateRecentBurn(prev, w, nowEpoch)
+				if providerID == "codex" && winName == quota.Window7Day {
+					prev.observeWorkloadWindow(r.AccountKey, workload, w, observedAt)
+				}
 				period := int64(quota.PeriodFor(winName).Seconds())
 				if period > 0 && dt > period {
 					// A gap longer than the window cannot distinguish suspended or
@@ -280,24 +292,16 @@ func (s *Store) UpdateAndGetEstimates(
 					}
 					continue
 				}
-				if w.ResetAtUnix == prev.LastResetAtUnix && remainingIncreased(prev, w) {
+				if w.ResetAtUnix != prev.LastResetAtUnix || remainingIncreased(prev, w) {
+					// A replacement can discard any residual quota. Start a new
+					// interval here and preserve the last measured historical rate.
 					prev.LastSeenUnix = nowEpoch
 					prev.LastRemainingPct = w.RemainingPct
 					prev.LastRemainingPctExact = cloneExact(w.RemainingPctExact)
 					prev.LastResetAtUnix = w.ResetAtUnix
 					continue
 				}
-
-				deltaPct, resetOK := computeDelta(prev, w, winName)
-				if !resetOK {
-					// Ambiguous reset (e.g. synthetic epoch fallback or reset
-					// time went backwards) — reseed snapshot, no EWMA update.
-					prev.LastSeenUnix = nowEpoch
-					prev.LastRemainingPct = w.RemainingPct
-					prev.LastRemainingPctExact = cloneExact(w.RemainingPctExact)
-					prev.LastResetAtUnix = w.ResetAtUnix
-					continue
-				}
+				deltaPct := prev.LastRemainingPct - w.RemainingPct
 
 				// Censor negative deltas (the API occasionally reports a small
 				// upward adjustment on refresh).
@@ -335,6 +339,31 @@ func (s *Store) UpdateAndGetEstimates(
 		saveErr = err
 	}
 
+	rates, estimates := usageEstimates(state, providerResults, workload, nowEpoch, false)
+	return rates, estimates, saveErr
+}
+
+// ReadUsageEstimates matches existing burn observations to a fresh usage snapshot.
+// Capturing forecast inputs must never advance persisted burn history.
+func (s *Store) ReadUsageEstimates(providerResults map[string][]quota.Result, nowEpoch int64) (RateEstimates, error) {
+	state, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	workload := s.workloadForResults(providerResults, time.Unix(nowEpoch, 0).UTC())
+	_, estimates := usageEstimates(state, providerResults, workload, nowEpoch, true)
+	return estimates, nil
+}
+
+func (s *Store) workloadForResults(results map[string][]quota.Result, now time.Time) WorkloadSnapshot {
+	if len(results["codex"]) == 0 {
+		return WorkloadSnapshot{}
+	}
+	snap, _ := s.ReadWorkload(now) // Missing workload evidence preserves the measured baseline.
+	return snap
+}
+
+func usageEstimates(state *BurnState, providerResults map[string][]quota.Result, workload WorkloadSnapshot, nowEpoch int64, preview bool) (BurnRates, RateEstimates) {
 	rates := make(BurnRates)
 	estimates := make(RateEstimates)
 	for _, acct := range state.Accounts {
@@ -380,12 +409,33 @@ func (s *Store) UpdateAndGetEstimates(
 				if !ok {
 					continue
 				}
-				estimate.RecentRatePctPerS = recentBurnRate(account.Windows[string(name)], window, nowEpoch)
+				state := account.Windows[string(name)]
+				// ReadUsageEstimates owns a private in-memory snapshot. Incorporate a
+				// newer provider reading there, even when burn moved since the last poll.
+				if preview && result.CacheAge == 0 && nowEpoch > state.LastSeenUnix {
+					updateRecentBurn(state, window, nowEpoch)
+					state.LastSeenUnix = nowEpoch
+					state.LastResetAtUnix = window.ResetAtUnix
+					state.LastRemainingPct = window.RemainingPct
+					state.LastRemainingPctExact = cloneExact(window.RemainingPctExact)
+				}
+				estimate.RecentRatePctPerS = recentBurnRate(state, window, nowEpoch)
+				if estimate.RecentRatePctPerS != nil {
+					estimate.RecentFromUnix = state.Recent.StartedAtUnix
+					estimate.RecentThroughUnix = state.Recent.SampleAtUnix
+					if providerID == "codex" && name == quota.Window7Day && result.CacheAge == 0 {
+						at := time.Unix(nowEpoch, 0).UTC()
+						estimate.EligibleAccounts = workload.CodexEligibleAccounts(result.AccountKey, at)
+						if h := state.Workload; h != nil && h.Route == result.AccountKey && h.Epoch == window.ResetAtUnix {
+							estimate.WorkloadForecast = h.forecast(workload, at, *estimate.RecentRatePctPerS)
+						}
+					}
+				}
 				estimates[key] = estimate
 			}
 		}
 	}
-	return rates, estimates, saveErr
+	return rates, estimates
 }
 
 func remainingIncreased(prev *WindowState, current quota.Window) bool {
@@ -401,39 +451,6 @@ func cloneExact(value *float64) *float64 {
 	}
 	cloned := *value
 	return &cloned
-}
-
-// computeDelta returns the amount consumed since the previous observation in
-// percentage points, unwrapping window resets. If the reset metadata is
-// ambiguous (non-clean multiple of the window period, backwards, or synthetic)
-// it returns ok=false and the caller reseeds without an EWMA update.
-func computeDelta(prev *WindowState, w quota.Window, winName quota.WindowName) (int, bool) {
-	if w.ResetAtUnix == prev.LastResetAtUnix {
-		return prev.LastRemainingPct - w.RemainingPct, true
-	}
-	if w.ResetAtUnix < prev.LastResetAtUnix {
-		// Reset time moved backwards — can happen if the API stops reporting
-		// the reset and we fall back to a synthetic epoch. Ambiguous.
-		return 0, false
-	}
-
-	period := int64(quota.PeriodFor(winName).Seconds())
-	if period <= 0 {
-		return 0, false
-	}
-	diff := w.ResetAtUnix - prev.LastResetAtUnix
-	// Accept clean non-negative multiples of period within ±60s tolerance.
-	const tolerance = int64(60)
-	nResets := (diff + period/2) / period
-	if nResets <= 0 {
-		return 0, false
-	}
-	residual := diff - nResets*period
-	if residual < -tolerance || residual > tolerance {
-		return 0, false
-	}
-	// Unwrap: each reset restores 100 percentage points.
-	return prev.LastRemainingPct + int(100*nResets) - w.RemainingPct, true
 }
 
 // halfLifeFor returns the EWMA half-life in seconds for the given window.

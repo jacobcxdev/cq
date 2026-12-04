@@ -15,6 +15,15 @@ type Window struct {
 	// RecentBurnRate is report-only, in percentage points per second. Nil means
 	// insufficient recent history; a non-nil zero means observed idle usage.
 	RecentBurnRate *float64 `json:"-"`
+	// WorkloadForecast is a validated short-term alternative to measured burn.
+	WorkloadForecast *WorkloadForecast `json:"-"`
+}
+
+// WorkloadForecast replaces an account's ordinary demand until the end of a
+// calibrated observation interval. Rate is own weekly points per second.
+type WorkloadForecast struct {
+	Rate  float64
+	Until time.Time
 }
 
 // ExtraCredits separates local permission from provider-reported availability.
@@ -26,9 +35,12 @@ type ExtraCredits struct {
 // BankedResetForecast describes confirmed and planned Codex refills separately
 // from upstream quota. Scheduled timestamps are ordered and conditional.
 type BankedResetForecast struct {
-	LastRedeemedAtUnix int64   `json:"last_redeemed_at_unix,omitempty"`
-	ScheduledAtUnix    []int64 `json:"scheduled_at_unix,omitempty"`
-	GlobalResetAtUnix  int64   `json:"announced_reset_at_unix,omitempty"`
+	DemandHint *DemandHint `json:"-"`
+	// WeeklyPlan is a shared portfolio projection rendered once at its matching scope.
+	WeeklyPlan         *WeeklyPlan `json:"-"`
+	LastRedeemedAtUnix int64       `json:"last_redeemed_at_unix,omitempty"`
+	ScheduledAtUnix    []int64     `json:"scheduled_at_unix,omitempty"`
+	GlobalResetAtUnix  int64       `json:"announced_reset_at_unix,omitempty"`
 }
 
 // UpcomingAnnouncedReset bounds announcements to the weekly planning window.
@@ -53,10 +65,12 @@ func (f *BankedResetForecast) WithWeeklyUsage(weekly Window, now int64) *BankedR
 		(remaining < 100 || weekly.BurnRate(int64(PeriodFor(Window7Day).Seconds()), now) > 0) {
 		return f
 	}
-	if f.LastRedeemedAtUnix == 0 && f.GlobalResetAtUnix <= now {
+	if f.LastRedeemedAtUnix == 0 && f.GlobalResetAtUnix <= now && f.WeeklyPlan == nil && f.DemandHint == nil {
 		return nil
 	}
-	return &BankedResetForecast{LastRedeemedAtUnix: f.LastRedeemedAtUnix, GlobalResetAtUnix: f.GlobalResetAtUnix}
+	clone := *f
+	clone.ScheduledAtUnix = nil
+	return &clone
 }
 
 // WindowBounds returns the observed allowance's start and its next replacement.
@@ -82,19 +96,21 @@ func (f *BankedResetForecast) WindowBounds(name WindowName, w Window, now int64)
 }
 
 type Result struct {
-	AccountKey    string                `json:"account_key,omitempty"`
-	ExtraCredits  *ExtraCredits         `json:"extra_credits,omitempty"`
-	AccountID     string                `json:"account_id,omitempty"`
-	Email         string                `json:"email,omitempty"`
-	Active        bool                  `json:"active"`
-	Status        Status                `json:"status"`
-	Error         *ErrorInfo            `json:"error,omitempty"`
-	Plan          string                `json:"plan,omitempty"`
-	Tier          string                `json:"tier,omitempty"`
-	RateLimitTier string                `json:"rate_limit_tier,omitempty"`
-	Windows       map[WindowName]Window `json:"windows,omitempty"`
-	CacheAge      int64                 `json:"cache_age_s,omitempty"` // seconds; >0 means result is from cache
-	BankedResets  *BankedResetForecast  `json:"banked_resets,omitempty"`
+	WeeklyWorkloadSources  []string              `json:"-"` // Positive measured workloads eligible for this account.
+	WeeklyEligibleAccounts []string              `json:"-"` // Routes observed for the measured weekly rate.
+	AccountKey             string                `json:"account_key,omitempty"`
+	ExtraCredits           *ExtraCredits         `json:"extra_credits,omitempty"`
+	AccountID              string                `json:"account_id,omitempty"`
+	Email                  string                `json:"email,omitempty"`
+	Active                 bool                  `json:"active"`
+	Status                 Status                `json:"status"`
+	Error                  *ErrorInfo            `json:"error,omitempty"`
+	Plan                   string                `json:"plan,omitempty"`
+	Tier                   string                `json:"tier,omitempty"`
+	RateLimitTier          string                `json:"rate_limit_tier,omitempty"`
+	Windows                map[WindowName]Window `json:"windows,omitempty"`
+	CacheAge               int64                 `json:"cache_age_s,omitempty"` // seconds; >0 means result is from cache
+	BankedResets           *BankedResetForecast  `json:"banked_resets,omitempty"`
 }
 
 func (r Result) IsUsable() bool {
