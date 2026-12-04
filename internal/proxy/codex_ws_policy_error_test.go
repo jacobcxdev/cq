@@ -115,6 +115,8 @@ func TestCodexWSResponseWriterPreservesOtherFrames(t *testing.T) {
 
 func TestCodexTerminatingWSBrokerSurfacesStatuslessOverload(t *testing.T) {
 	t.Parallel()
+	now := time.Now()
+	capacity := NewCodexCapacityLedger(func() time.Time { return now }, time.Hour)
 	coordinator, _, _ := openCodexLeaseRuntimeTestCoordinator(t)
 	planner := &codexWSBrokerPlannerStub{
 		runtime: newCodexLeaseRuntimeTest(t, coordinator),
@@ -141,7 +143,7 @@ func TestCodexTerminatingWSBrokerSurfacesStatuslessOverload(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = diag.Close() })
 	broker, err := newCodexTerminatingWSBroker(codexTerminatingWSBrokerConfig{
-		Plans: planner, Upstream: dialer, UpstreamURL: "wss://example.invalid/responses", DownstreamGeneration: 41,
+		Plans: planner, Upstream: dialer, UpstreamURL: "wss://example.invalid/responses", DownstreamGeneration: 41, Capacity: capacity,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -157,6 +159,15 @@ func TestCodexTerminatingWSBrokerSurfacesStatuslessOverload(t *testing.T) {
 	}
 	if !reflect.DeepEqual(dialer.accounts, []codex.AccountKey{"account-a"}) {
 		t.Errorf("an admitted provider failure triggered account failover: %v", dialer.accounts)
+	}
+	if len(capacity.overloadedRoutes) != 1 {
+		t.Fatalf("recorded overload routes = %d, want one", len(capacity.overloadedRoutes))
+	}
+	for route, deadline := range capacity.overloadedRoutes {
+		if route.lane != (LaneKey{Session: "session-a", Thread: "thread-a", Namespace: CodexResponsesNamespace}) ||
+			route.account != "account-a" || route.model == "" || !deadline.Equal(now.Add(30*time.Second)) {
+			t.Errorf("recorded overload = %+v until %v", route, deadline)
+		}
 	}
 	if err := diag.Close(); err != nil {
 		t.Fatal(err)

@@ -1729,6 +1729,10 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_frame", Outcome: "invalid", FrameReadAt: frameReadAt, FrameType: codexTraceWebSocketFrameType(messageType), FrameBytes: len(frame), Reason: codexTraceErrorReason(observeErr), AccountHint: codexTraceAccountHint(active.account)})
 			return false, observeErr
 		}
+		if pending.request.Metadata.Strong && pending.request.Metadata.Metadata.RequestKind == CodexRequestTurn &&
+			result.Error.Code == "server_is_overloaded" && (result.Terminal || result.DefinitePreAdmissionRejection) && broker.config.Capacity != nil {
+			broker.config.Capacity.observeRouteOverload(pending.key.Lane, accounts[*accountIndex].Choice(), codexWSOverloadDeadline(frame, broker.config.Capacity.now()))
+		}
 		var upstreamError *CodexUpstreamErrorDetails
 		if result.Error.Found {
 			upstreamError = &CodexUpstreamErrorDetails{
@@ -1963,14 +1967,7 @@ func codexWSInteractiveOverload(providerError json.RawMessage, now time.Time) (j
 		if !strings.EqualFold(name, "Retry-After") {
 			continue
 		}
-		var value string
-		if json.Unmarshal(raw, &value) != nil {
-			value = string(raw)
-		}
-		value = strings.TrimSpace(value)
-		seconds, _ := strconv.ParseUint(value, 10, 64)
-		deadline, _ := http.ParseTime(value)
-		if seconds <= maxInteractiveRetrySeconds && !deadline.After(now.Add(maxInteractiveRetrySeconds*time.Second)) {
+		if !codexWSRetryAfterDeadline(raw, now).After(now.Add(maxInteractiveRetrySeconds * time.Second)) {
 			continue
 		}
 		for header := range headers {
@@ -1986,6 +1983,38 @@ func codexWSInteractiveOverload(providerError json.RawMessage, now time.Time) (j
 		return json.Marshal(detail)
 	}
 	return providerError, nil
+}
+
+func codexWSOverloadDeadline(frame []byte, now time.Time) time.Time {
+	var envelope struct {
+		Error struct {
+			Headers map[string]json.RawMessage `json:"headers"`
+		} `json:"error"`
+	}
+	var deadline time.Time
+	if json.Unmarshal(frame, &envelope) == nil {
+		for name, raw := range envelope.Error.Headers {
+			if strings.EqualFold(name, "Retry-After") {
+				if next := codexWSRetryAfterDeadline(raw, now); next.After(deadline) {
+					deadline = next
+				}
+			}
+		}
+	}
+	return deadline
+}
+
+func codexWSRetryAfterDeadline(raw json.RawMessage, now time.Time) time.Time {
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		value = string(raw)
+	}
+	value = strings.TrimSpace(value)
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
+		return now.Add(time.Duration(min(seconds, 24*60*60)) * time.Second)
+	}
+	deadline, _ := http.ParseTime(value)
+	return deadline
 }
 
 func codexWSNeedsFailedResponse(code string) bool {
