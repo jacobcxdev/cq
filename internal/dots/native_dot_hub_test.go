@@ -19,6 +19,7 @@ func TestNativeDotHubPinsAndTeamModes(t *testing.T) {
 	const windowsHash = "7b5175d7932e26f8fca91fb0b25bc85e424304ce368c8ce21a68b1be2c174b28"
 	const windows6357Hash = "c524092e7df40f372081771fe2afe1b2fdf4920c6df014c5432b4517a5330ba0"
 	const mac30866Hash = "c6488597167abbbeff5a2422cdbe63f7466143b9770a224c9bc6ac2168631f13"
+	const mac33106Hash = "5609ffc31be92c3fea3193bec625386595bdb74b84c48916c096d6ebe191c578"
 	base := Settings{
 		IntegrationMode: "native",
 		Dots: map[string]Dot{
@@ -52,6 +53,8 @@ func TestNativeDotHubPinsAndTeamModes(t *testing.T) {
 		{"Team Hub Mac", func(s *Settings) { s.AppBuild, s.ASARSHA256 = "30607", dotHubArchive30607 }, true, true},
 		{"Team Hub Mac build 30866", func(s *Settings) { s.AppBuild, s.ASARSHA256 = "30866", mac30866Hash }, true, true},
 		{"unqualified Mac build 30866", func(s *Settings) { s.AppBuild, s.ASARSHA256 = "30866", dotHubArchive30607 }, false, false},
+		{"Team Hub Mac build 33106", func(s *Settings) { s.AppBuild, s.ASARSHA256 = "33106", mac33106Hash }, true, true},
+		{"Mac build 33106 with old renderer", func(s *Settings) { s.AppBuild, s.ASARSHA256 = "33106", mac30866Hash }, false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := base
