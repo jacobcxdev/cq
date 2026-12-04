@@ -156,7 +156,7 @@ func (state *responsesHTTPBridgeState) serveFrame(ctx context.Context, downstrea
 		if len(body) > maxRequestBody {
 			return errors.New(bridge.Name + " request body exceeds 10 MiB")
 		}
-		id, output, err := bridge.Stream(ctx, downstream, header, body)
+		id, output, err := bridge.Stream(withAnonymousWorkloadTurn(ctx), downstream, header, body)
 		if err != nil {
 			if errors.Is(err, errEncryptedSubscriptionAgentMessage) {
 				_ = downstream.WriteJSON(map[string]any{

@@ -399,6 +399,7 @@ type CodexHTTPRequestSessionResult struct {
 	Attempt   CandidateAttempt
 	Lifecycle CodexHTTPRequestLifecycle
 
+	workload          *workloadAttempt
 	quotaExhausted    bool
 	reserveProtected  bool
 	hardQuotaRejected bool
@@ -560,6 +561,12 @@ accountsLoop:
 				return session.abandonPrepared(ctx, result, err)
 			}
 			probeAttempt := codexInstalledHTTPTraceFromContext(ctx).prepareAttempt(replay, uint32(accountIndex+1))
+			kind := workloadRequestKind(template.URL != nil && strings.HasSuffix(template.URL.Path, "/compact"))
+			work := workloadFromProtocol(protocol, kind, choice)
+			if workloadRecorder(ctx) != nil {
+				work.EligibleAccounts = workloadEligibleAccounts(accounts[accountIndex:], choice, plan.accountUnavailablePortable)
+			}
+			var workload *workloadAttempt
 			marked := false
 			response, actual, dispatched, err := session.Executor.DispatchFrozen(ctx, choice, attempt, request, func(CandidateAttempt) error {
 				if marked {
@@ -571,6 +578,7 @@ accountsLoop:
 				}
 				result.Lifecycle = next
 				marked = true
+				workload = startWorkload(ctx, time.Now(), work)
 				emitCodexTrace(ctx, CodexTraceEvent{
 					Phase: "attempt", Stage: "dispatch", Outcome: "dispatched", AccountHint: codexTraceAccountHint(choice.AccountKey),
 					Attempt: attempt.Ordinal, Retry: attemptIndex > 0 || accountIndex > 0, Failover: accountIndex > 0,
@@ -585,6 +593,7 @@ accountsLoop:
 			replay.Release()
 			result.Attempt = actual
 			if err != nil {
+				workload.finish(time.Now(), "failed")
 				emitCodexTrace(ctx, CodexTraceEvent{
 					Phase: "attempt", Stage: "round_trip", Outcome: "error", AccountHint: codexTraceAccountHint(choice.AccountKey),
 					Attempt: actual.Ordinal, Reason: codexTraceErrorReason(err), Retry: attemptIndex > 0 || accountIndex > 0, Failover: accountIndex > 0,
@@ -595,6 +604,8 @@ accountsLoop:
 				}
 				var reserveLimit *codexReserveLimitError
 				if errors.As(err, &reserveLimit) {
+					at := time.Now()
+					startWorkload(ctx, at, work).finish(at, "blocked")
 					nextAccountIndex, hasReplacement := codexHTTPRequestNextUnavailableAccount(accountIndex, ordinaryAccountCount, len(accounts), result.Lifecycle.EverAdmitted())
 					if hasReplacement || codexHTTPRequestCanRecordAccountUnavailable(plan, result.Lifecycle) || plan.quotaRecoveryRetry {
 						replacementSlot := uint32(0)
@@ -625,6 +636,7 @@ accountsLoop:
 				return session.abandonPrepared(ctx, result, err)
 			}
 			if !dispatched || !marked || response == nil || response.Body == nil {
+				workload.finish(time.Now(), "failed")
 				discardCodexHTTPRequestResponse(ctx, response)
 				if dispatched || marked {
 					return session.finishIndeterminate(ctx, result, errors.New("Codex HTTP attempt returned an invalid response"))
@@ -647,15 +659,18 @@ accountsLoop:
 					result.Lifecycle = next
 				}
 				if evidenceErr != nil || admitErr != nil {
+					workload.finish(time.Now(), "failed")
 					discardCodexHTTPRequestResponse(ctx, response)
 					result.Response = nil
 					return session.finishIndeterminate(ctx, result, errors.Join(evidenceErr, admitErr))
 				}
+				result.workload = workload
 				probeAttempt.admitted()
 				return result, nil
 			}
 			failure, classifyErr := (&CodexRequestRouter{Capacity: session.Capacity}).classifyAttemptResponse(choice, response)
 			if classifyErr != nil {
+				workload.finish(time.Now(), "failed")
 				discardCodexHTTPRequestResponse(ctx, response)
 				result.Response = nil
 				next, finishErr := result.Lifecycle.FinishRejected()
@@ -667,6 +682,11 @@ accountsLoop:
 			authRejected := failure == CodexPinnedAuthFailure
 			hardRejected := failure == CodexPinnedHardLimit
 			cyberRejected := failure == CodexPinnedCyberUnavailable
+			if hardRejected {
+				workload.finish(time.Now(), "blocked")
+			} else {
+				workload.finish(time.Now(), "failed")
+			}
 			result.hardQuotaRejected = hardRejected
 			if hardRejected && CapacityBucketForModel(choice.EffectiveModel) == CapacityBucketBase {
 				result.quotaRejected = append(result.quotaRejected, choice.AccountKey)

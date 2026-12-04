@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -109,7 +110,7 @@ type normalTransportGateBackend struct {
 	httpAuthActive        bool
 	httpAuthStatus        int
 	httpTurnState         bool
-	httpHardLimitAccounts map[string]bool
+	quotaRejectedAccounts map[string]bool
 	wsConnections         int
 	failures              chan error
 	firstWSClosed         chan struct{}
@@ -199,7 +200,7 @@ func (backend *normalTransportGateBackend) serveHTTP(writer http.ResponseWriter,
 	status := http.StatusOK
 	backend.mu.Lock()
 	authRecovered := backend.httpAuthRecovered
-	hardLimited := backend.httpHardLimitAccounts[accountID]
+	hardLimited := backend.quotaRejectedAccounts[accountID]
 	backend.mu.Unlock()
 	switch backend.scenario {
 	case normalTransportGateHTTPAuthRetry:
@@ -628,6 +629,12 @@ func (backend *normalTransportGateBackend) webSocketHandshakeFailureStatus(accou
 }
 
 func (backend *normalTransportGateBackend) rejectWebSocketApplication(accountID string) bool {
+	backend.mu.Lock()
+	blocked := backend.quotaRejectedAccounts[accountID]
+	backend.mu.Unlock()
+	if blocked {
+		return true
+	}
 	if backend.scenario == normalTransportGateWSAllApplicationHardLimit || backend.scenario == normalTransportGateWSNonPortableAllApplicationHardLimit || backend.scenario == normalTransportGateWSNonPortableTwoApplicationHardLimit {
 		return accountID == "validation-upstream-a" || accountID == "validation-upstream-b"
 	}
@@ -1151,7 +1158,7 @@ func newNormalTransportGateCodexCallerHarness(t *testing.T, scenario normalTrans
 	return newNormalTransportGateHarnessWithCaller(t, scenario, true)
 }
 
-func newNormalTransportGateHarnessWithCaller(t *testing.T, scenario normalTransportGateScenario, authenticatedCodexCaller bool) *normalTransportGateHarness {
+func newNormalTransportGateHarnessWithCaller(t *testing.T, scenario normalTransportGateScenario, authenticatedCodexCaller bool, configure ...func(*Server)) *normalTransportGateHarness {
 	t.Helper()
 	core, err := newCodexInstalledHTTPValidationRuntimeCore(context.Background())
 	if err != nil {
@@ -1328,6 +1335,9 @@ func newNormalTransportGateHarnessWithCaller(t *testing.T, scenario normalTransp
 		CodexNativeHTTP:      httpHandler,
 		CodexWebSocketBroker: webSocketBroker,
 		Catalog:              modelregistry.NewCatalog(modelregistry.Snapshot{}),
+	}
+	for _, apply := range configure {
+		apply(server)
 	}
 	if scenario == normalTransportGateWSOversizePrefetch {
 		server.HarnessObserver = func(string, string) {}
@@ -3685,4 +3695,24 @@ func TestNormalProxyTransportHTTPReserveRecoversPreviouslyExhaustedAccount(t *te
 		t.Fatalf("reserve recovery receipts = %#v, want full request on B without A turn state", receipts)
 	}
 	harness.backend.assertNoFailure(t)
+}
+
+func TestWorkloadObservationHTTPFallbackWithoutDiagnostics(t *testing.T) {
+	sink := new(testWorkloadSink)
+	h := newNormalTransportGateHarnessWithCaller(t, normalTransportGateHTTPHardLimit, true, func(s *Server) {
+		s.Workload = sink
+	})
+	meta := CodexTurnMetadata{SessionID: "busy", ThreadID: "chat", TurnID: "task", RequestKind: CodexRequestTurn}
+	if code, b := normalTransportGateHTTPCall(t, h, normalTransportGateHTTPBody(t, meta)); code != http.StatusOK {
+		t.Fatalf("status %d: %s", code, b)
+	}
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if len(sink.turns) != 2 || sink.outcomes[1] != "blocked" || sink.outcomes[2] != "served" {
+		t.Fatalf("attempts %v; outcomes %v", sink.turns, sink.outcomes)
+	}
+	a, b := sink.turns[0], sink.turns[1]
+	if a.Account == b.Account || a.Account == "" || b.Account == "" || a.Provider != "codex" || b.Provider != "codex" || b.Model == "" || a.Turn == "" || a.Turn != b.Turn || a.Session == "" || a.Session != b.Session || !slices.Contains(a.EligibleAccounts, b.Account) || slices.Contains(b.EligibleAccounts, a.Account) || !slices.Contains(b.EligibleAccounts, b.Account) {
+		t.Fatalf("unexpected failover observations: %+v %+v", a, b)
+	}
 }

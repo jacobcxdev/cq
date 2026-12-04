@@ -416,7 +416,7 @@ func TestCacheProfilerZCodeGatewayKeepsNativeChatCorrelation(t *testing.T) {
 	headers.Set("X-Codex-Window-Id", "private-window")
 	for range 2 {
 		ctx, _ := withRouteDiagnostics(context.Background())
-		response, err := server.doZAIRequest(ctx, "https://example.invalid/responses", headers, native, accounts)
+		response, err := server.doZAIRequest(ctx, "https://example.invalid/responses", headers, native, native, false, accounts)
 		if err != nil {
 			t.Fatal(err)
 		}

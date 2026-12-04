@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jacobcxdev/cq/internal/httputil"
 	"github.com/jacobcxdev/cq/internal/modelregistry"
@@ -129,6 +130,7 @@ func (s *Server) relaySharedBudgetHTTP(w http.ResponseWriter, response *http.Res
 	record := func(raw []byte) { s.recordSharedBudgetResponse(state, raw) }
 	mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if mediaType == "application/json" {
+		attempt := observeSubscriptionJSON(response.Body)
 		data, err := httputil.ReadBody(response.Body)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, "api_error", "subscription response unavailable")
@@ -141,6 +143,7 @@ func (s *Server) relaySharedBudgetHTTP(w http.ResponseWriter, response *http.Res
 				return
 			}
 		}
+		attempt.finishJSON(data)
 		record(data)
 		w.WriteHeader(response.StatusCode)
 		_, _ = w.Write(data)
@@ -149,7 +152,7 @@ func (s *Server) relaySharedBudgetHTTP(w http.ResponseWriter, response *http.Res
 	w.WriteHeader(response.StatusCode)
 	body := io.Reader(response.Body)
 	if mediaType == "text/event-stream" {
-		body = io.TeeReader(body, &sharedBudgetSSEObserver{parser: NewCodexSSEParser(1 << 20), record: record})
+		body = io.TeeReader(body, &subscriptionCompletionObserver{parser: NewCodexSSEParser(1 << 20), record: record, workload: subscriptionWorkload(response.Body)})
 		writer := zaiFlushWriter{w}
 		normalise := sharedBudgetStreamNormaliser(selected, request, func(kind string, data []byte) error {
 			_, err := fmt.Fprintf(writer, "event: %s\ndata: %s\n\n", kind, data)
@@ -164,12 +167,13 @@ func (s *Server) relaySharedBudgetHTTP(w http.ResponseWriter, response *http.Res
 }
 
 // Inspect completion before forwarding bytes, without changing the stream.
-type sharedBudgetSSEObserver struct {
-	parser *CodexSSEParser
-	record func([]byte)
+type subscriptionCompletionObserver struct {
+	parser   *CodexSSEParser
+	record   func([]byte)
+	workload *workloadAttempt
 }
 
-func (o *sharedBudgetSSEObserver) Write(data []byte) (int, error) {
+func (o *subscriptionCompletionObserver) Write(data []byte) (int, error) {
 	if o.parser == nil {
 		return len(data), nil
 	}
@@ -179,12 +183,23 @@ func (o *sharedBudgetSSEObserver) Write(data []byte) (int, error) {
 		return len(data), nil
 	}
 	for _, event := range events {
+		if event.ServiceTier != "" {
+			o.workload.confirmSpeed(time.Now(), event.ServiceTier)
+		}
+		if event.Kind == CodexSSEError {
+			o.workload.finish(time.Now(), subscriptionFailureOutcome(event))
+		}
 		if event.Kind != CodexSSECompleted {
 			continue
 		}
 		var envelope struct{ Response json.RawMessage }
 		if json.Unmarshal(event.Data, &envelope) == nil {
-			o.record(envelope.Response)
+			if event.ResponseID != "" {
+				o.workload.finish(time.Now(), "served")
+			}
+			if o.record != nil {
+				o.record(envelope.Response)
+			}
 		}
 		o.parser = nil
 		break

@@ -145,6 +145,7 @@ func (s *Server) handleNativeCodexCompact(w http.ResponseWriter, r *http.Request
 	decodedBody := decodedRequest.Decoded()
 	noteCodexRequestTier(ctx, decodedBody)
 	telemetryRequest, telemetryErr := parseCodexObservationRequest(decodedBody, r.Header)
+	ctx = withLegacyWorkload(ctx, telemetryRequest, true)
 	telemetryShape := classifyCodexRequestShape(telemetryRequest, telemetryErr)
 	noteCodexObservation(ctx, codexObservationFieldsForRequestShape(telemetryShape))
 	if telemetryErr != nil {
@@ -200,6 +201,7 @@ func (s *Server) handleNativeCodexCompact(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadGateway, "api_error", fmt.Sprintf("codex upstream error: %v", err))
 		return
 	}
+	workload := observeSubscriptionJSON(resp.Body)
 	captureCodexHTTPResponsePayloadWithEvent(ctx, resp, PayloadEvent{
 		Method: r.Method, Path: r.URL.Path, Provider: "codex", RouteKind: "codex_compact", Direction: "upstream_response",
 		Model: model, ClientKind: clientKindFromUserAgent(r.Header.Get("User-Agent")), AccountHint: codexTraceAccountHint(choice.AccountKey),
@@ -218,7 +220,7 @@ func (s *Server) handleNativeCodexCompact(w http.ResponseWriter, r *http.Request
 	defer closeCodexHTTPResponseBody(resp.Body)
 	trace := codexRequestTraceFromContext(ctx)
 	var tracedBody *codexCompactTraceBody
-	if trace != nil && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
+	if (trace != nil || workload != nil) && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
 		tracedBody = &codexCompactTraceBody{ReadCloser: resp.Body}
 		resp.Body = tracedBody
 		defer func() { clearBytes(tracedBody.content) }()
@@ -230,7 +232,11 @@ func (s *Server) handleNativeCodexCompact(w http.ResponseWriter, r *http.Request
 		fmt.Fprintf(os.Stderr, "cq: codex compact response copy: %v\n", err)
 	} else if tracedBody != nil && !tracedBody.completedAt.IsZero() {
 		if compact, err := ParseCodexCompactResponse(tracedBody.content); err == nil {
-			trace.observe(CodexSSEObservation{Kind: CodexSSECompleted, Type: "response.completed", ServiceTier: compact.ServiceTier}, tracedBody.completedAt)
+			workload.confirmSpeed(tracedBody.completedAt, compact.ServiceTier)
+			workload.finish(tracedBody.completedAt, "served")
+			if trace != nil {
+				trace.observe(CodexSSEObservation{Kind: CodexSSECompleted, Type: "response.completed", ServiceTier: compact.ServiceTier}, tracedBody.completedAt)
+			}
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/quota"
 )
 
 const RuntimeCodexResetScheduleStatusPath = "/_cq/control/codex/resets/status"
@@ -39,6 +40,7 @@ type CodexResetScheduler struct {
 	status          CodexResetSchedulerStatus
 	creditExpiries  map[codex.AccountKey]time.Time
 	creditPlanUntil time.Time
+	weeklyPriority  *CodexWeeklyRoutePriority
 }
 
 func NewCodexResetScheduler(step func(context.Context) error, now func() time.Time) *CodexResetScheduler {
@@ -131,15 +133,20 @@ func (s *CodexResetScheduler) run(ctx context.Context) {
 				now := s.now().UTC()
 				var expiries map[codex.AccountKey]time.Time
 				var validUntil time.Time
+				var priority *CodexWeeklyRoutePriority
 				if stepErr == nil && s.LoadSchedule != nil {
 					if state, err := s.LoadSchedule(); err == nil && state.FreshAdaptivePlan(now) {
-						expiries, validUntil = state.AdaptiveCreditExpiries(now), *state.NextReplanAt
+						expiries = state.AdaptiveCreditExpiries(now)
+						validUntil = *state.NextReplanAt
+						if state.WeeklyPlan != nil {
+							priority = scheduledWeeklyRoutePriority(state, expiries, now)
+						}
 					}
 				}
 				s.mu.Lock()
 				defer s.mu.Unlock()
 				s.status.CheckedAt = now
-				s.creditExpiries, s.creditPlanUntil = expiries, validUntil
+				s.creditExpiries, s.creditPlanUntil, s.weeklyPriority = expiries, validUntil, priority
 				if stepErr != nil {
 					s.status.LastError = "execution_failed"
 					if errors.Is(stepErr, fsutil.ErrExclusiveLockHeld) {
@@ -169,6 +176,66 @@ func (s *CodexResetScheduler) CreditExpiry(account codex.AccountKey, now time.Ti
 		return time.Time{}
 	}
 	return expiry
+}
+
+func scheduledWeeklyRoutePriority(state codex.ResetAutomationState, expiries map[codex.AccountKey]time.Time, now time.Time) *CodexWeeklyRoutePriority {
+	priority := &CodexWeeklyRoutePriority{}
+	plan := state.FreshWeeklyPlan(now, state.AnnouncedResetAt)
+	if plan == nil {
+		return priority
+	}
+	targets := plan.RoutePriorities
+	if len(targets) == 0 && plan.PriorityAccount != "" {
+		// A single-target decision predates ordered pool projections. Preserve
+		// its expiry-based fallback for other eligible accounts in this revision.
+		priority.expiries = expiries
+		targets = []quota.WeeklyRouteTarget{{
+			Account: plan.PriorityAccount, Until: plan.PriorityUntil,
+			ResetAt: plan.PriorityResetAt, Natural: plan.PriorityNatural,
+		}}
+	}
+	priority.targets = make(map[codex.AccountKey]weeklyRouteRank, len(targets))
+	for i, target := range targets {
+		account := codex.AccountKey(target.Account)
+		if _, ranked := priority.targets[account]; ranked || account == "" || !target.Until.After(now) || !target.ResetAt.After(now) {
+			continue
+		}
+		if target.Natural {
+			if !target.Until.Equal(target.ResetAt) || target.Until.Sub(now) > quota.WeeklyQuotaSpendPriorityWindow {
+				continue
+			}
+		} else {
+			expiry := expiries[account]
+			if !expiry.After(now) {
+				continue
+			}
+			if expiry.Before(target.Until) {
+				target.Until = expiry
+			}
+		}
+		if plan.Until.Before(target.Until) {
+			target.Until = plan.Until
+		}
+		// Larger weights win, including when the leading account is outside
+		// the request's eligible set. Zero is ordinary, unranked routing.
+		priority.targets[account] = weeklyRouteRank{target: target, weight: len(targets) - i}
+	}
+	return priority
+}
+
+// WeeklyRoutePriority snapshots the decision once per route selection. A valid
+// plan with no target suppresses legacy credit deadlines for that selection.
+func (s *CodexResetScheduler) WeeklyRoutePriority(now time.Time) (CodexWeeklyRoutePriority, bool) {
+	status := s.Status()
+	if !status.Running || status.LastError != "" {
+		return CodexWeeklyRoutePriority{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.weeklyPriority == nil || !s.creditPlanUntil.After(now) {
+		return CodexWeeklyRoutePriority{}, false
+	}
+	return *s.weeklyPriority, true
 }
 func (s *CodexResetScheduler) Stop() {
 	if s == nil {

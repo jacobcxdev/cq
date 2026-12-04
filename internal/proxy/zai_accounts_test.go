@@ -494,7 +494,7 @@ func TestZAIRequestSkipsAccountsUntilKnownQuotaReset(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			response, err := s.doZAIRequest(t.Context(), "https://example.invalid/responses", nil, body, accounts)
+			response, err := s.doZAIRequest(t.Context(), "https://example.invalid/responses", nil, body, body, false, accounts)
 			if err != nil {
 				t.Fatal(err)
 			}

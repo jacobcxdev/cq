@@ -125,7 +125,7 @@ func (s *Server) zaiAccounts() ([]zaiprov.Account, error) {
 // forwarded. Network errors and accepted streams are never replayed: the
 // upstream may already have consumed them. Opaque response IDs stay on the
 // preferred account; WebSocket requests instead replay their complete history.
-func (s *Server) doZAIRequest(ctx context.Context, target string, header http.Header, body []byte, accounts []zaiprov.Account) (*http.Response, error) {
+func (s *Server) doZAIRequest(ctx context.Context, target string, header http.Header, originalBody, body []byte, compact bool, accounts []zaiprov.Account) (*http.Response, error) {
 	ctx = withCacheProfileRequestSession(ctx, header, body)
 	var request struct {
 		PreviousResponseID string `json:"previous_response_id"`
@@ -137,9 +137,16 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 	if accounts[0].Transport == "zcode-start" || request.PreviousResponseID != "" {
 		accounts = accounts[:1]
 	}
+	startAttempt := func(account string) *workloadAttempt {
+		if workloadRecorder(ctx) == nil {
+			return nil
+		}
+		return providerWorkload(ctx, header, originalBody, "zai", extractModel(body), redactedAccountHint("zai", account), compact)
+	}
 	if s.ZAIQuota != nil && accounts[0].Transport != "zcode-start" {
 		accounts = eligibleZAIAccounts(accounts, s.ZAIQuota(), time.Now())
 		if len(accounts) == 0 {
+			startAttempt("").finish(time.Now(), "blocked")
 			return &http.Response{
 				StatusCode: http.StatusTooManyRequests,
 				Header:     http.Header{"Content-Type": {"application/json"}},
@@ -183,6 +190,7 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 			jwt = account.OAuth.ZCodeJWT
 		}
 		var response *http.Response
+		var attempt *workloadAttempt
 		var err error
 		if account.Transport == "zcode" || account.Transport == "zcode-start" {
 			if s.ZAIGateway == nil {
@@ -192,12 +200,15 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 			if account.OAuth != nil {
 				auth.DeviceMid = account.OAuth.DeviceMid
 			}
+			attempt = startAttempt(account.ID)
 			response, err = s.ZAIGateway.Do(ctx, body, auth, sessionID)
 			if errors.Is(err, zcode.ErrContextLengthExceeded) && ctx.Err() == nil {
 				// An explicit overflow rejects the prompt before generation.
 				// Keep the account and latest turn while leaving more token headroom.
 				if shorter, trimmed := boundZAIReplay(body, 4<<20); trimmed {
+					attempt.finish(time.Now(), "failed")
 					body = shorter
+					attempt = startAttempt(account.ID)
 					response, err = s.ZAIGateway.Do(ctx, body, auth, sessionID)
 				}
 			}
@@ -208,8 +219,10 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 				return nil, err
 			}
 			setZAIHeaders(request.Header, header, credential)
+			attempt = startAttempt(account.ID)
 			response, err = client.Do(request)
 		}
+		attempt.observeResponse(response, err)
 		if err != nil {
 			return nil, err
 		}
@@ -257,7 +270,11 @@ func zaiInitialSSERejection(response *http.Response) bool {
 			return false
 		}
 		if len(events) != 0 {
-			return zaiRejectedInitialEvent(events[0])
+			rejected := zaiRejectedInitialEvent(events[0])
+			if rejected {
+				subscriptionWorkload(body).finish(time.Now(), subscriptionFailureOutcome(events[0]))
+			}
+			return rejected
 		}
 		// A complete heartbeat line must reach the client now, rather than waiting
 		// indefinitely for a later model event. An event in this same read was
@@ -390,6 +407,10 @@ func (body *zaiSSEPreludeBody) Read(buffer []byte) (int, error) {
 		return 0, err
 	}
 	return body.body.Read(buffer)
+}
+
+func (body *zaiSSEPreludeBody) subscriptionWorkload() *workloadAttempt {
+	return subscriptionWorkload(body.body)
 }
 
 func (body *zaiSSEPreludeBody) Close() error { return body.body.Close() }

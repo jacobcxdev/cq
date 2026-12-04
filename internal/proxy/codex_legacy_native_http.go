@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"time"
 )
 
 // codexLegacyNativeHTTPFallback owns the pre-enforcement native Responses path.
@@ -52,6 +53,7 @@ func (handler *legacyCodexNativeHTTPHandler) Handle(w http.ResponseWriter, r *ht
 	decodedBody := decodedRequest.Decoded()
 	noteCodexRequestTier(ctx, decodedBody)
 	telemetryRequest, telemetryErr := parseCodexObservationRequest(decodedBody, r.Header)
+	ctx = withLegacyWorkload(ctx, telemetryRequest, false)
 	telemetryShape := classifyCodexRequestShape(telemetryRequest, telemetryErr)
 	noteCodexObservation(ctx, codexObservationFieldsForRequestShape(telemetryShape))
 	if telemetryErr != nil {
@@ -135,16 +137,18 @@ func (handler *legacyCodexNativeHTTPHandler) Handle(w http.ResponseWriter, r *ht
 			observation.Finish(err)
 		}
 		if writeCodexCapacityError(w, err) {
+			startLegacyWorkload(ctx, RouteChoice{}).finish(time.Now(), "blocked")
 			return model
 		}
 		writeError(w, http.StatusBadGateway, "api_error", fmt.Sprintf("codex upstream error: %v", err))
 		return model
 	}
+	workload := subscriptionWorkload(resp.Body)
 	captureCodexHTTPResponsePayloadWithEvent(ctx, resp, PayloadEvent{
 		Method: r.Method, Path: r.URL.Path, Provider: "codex", RouteKind: "codex_native", Direction: "upstream_response",
 		Model: model, ClientKind: clientKindFromUserAgent(r.Header.Get("User-Agent")), AccountHint: codexTraceAccountHint(choice.AccountKey),
 	})
-	metrics := captureCodexHTTPResponseMetrics(ctx, resp)
+	metrics := captureCodexHTTPResponseMetrics(ctx, resp, workload)
 	if observation != nil {
 		routeDiag, _ := ctx.Value(routeDiagnosticsContextKey{}).(*routeDiagnostics)
 		_, failover := routeDiag.fields()

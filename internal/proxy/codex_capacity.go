@@ -106,9 +106,10 @@ type CodexCapacityLedger struct {
 	Reserve      *CodexReserve
 	ExtraCredits *CodexExtraCreditsGuard
 	// ResetCreditExpiry is bound to the active reset scheduler before serving.
-	ResetCreditExpiry func(codex.AccountKey, time.Time) time.Time
-	windows           map[codex.AccountKey]map[quota.WindowName]codexWindowFact
-	mu                sync.RWMutex
+	ResetCreditExpiry   func(codex.AccountKey, time.Time) time.Time
+	WeeklyRoutePriority func(time.Time) (CodexWeeklyRoutePriority, bool)
+	windows             map[codex.AccountKey]map[quota.WindowName]codexWindowFact
+	mu                  sync.RWMutex
 
 	now    func() time.Time
 	maxAge time.Duration
@@ -426,9 +427,40 @@ func (l *CodexCapacityLedger) IncludedCapacity(account codex.AccountKey, bucket 
 	return view
 }
 
+type weeklyRouteRank struct {
+	target quota.WeeklyRouteTarget
+	weight int
+}
+
+// CodexWeeklyRoutePriority preserves portfolio ordering within the eligible
+// accounts of a request. Each target refers to one observed weekly epoch.
+type CodexWeeklyRoutePriority struct {
+	targets map[codex.AccountKey]weeklyRouteRank
+	// Captured with the preferred account so all candidates in one route
+	// projection see fallback deadlines from the same schedule revision.
+	expiries map[codex.AccountKey]time.Time
+}
+
+func (l *CodexCapacityLedger) weeklyRoutePriority(now time.Time) *CodexWeeklyRoutePriority {
+	if l != nil && l.WeeklyRoutePriority != nil {
+		if priority, ok := l.WeeklyRoutePriority(now); ok {
+			return &priority
+		}
+	}
+	return nil
+}
+
 // expiringWeeklyReset uses the weekly window for the model's exact bucket.
 // The aggregate capacity reset can refer to a shorter window.
 func (l *CodexCapacityLedger) expiringWeeklyReset(account codex.AccountKey, bucket CapacityBucket, now time.Time) time.Time {
+	reset := l.observedWeeklyReset(account, bucket, now)
+	if reset.Sub(now) > quota.WeeklyQuotaSpendPriorityWindow {
+		return time.Time{}
+	}
+	return reset
+}
+
+func (l *CodexCapacityLedger) observedWeeklyReset(account codex.AccountKey, bucket CapacityBucket, now time.Time) time.Time {
 	if l == nil {
 		return time.Time{}
 	}
@@ -446,33 +478,45 @@ func (l *CodexCapacityLedger) expiringWeeklyReset(account codex.AccountKey, buck
 		return time.Time{}
 	}
 	reset := time.Unix(window.ResetAtUnix, 0)
-	if !reset.After(now) || reset.Sub(now) > quota.WeeklyQuotaSpendPriorityWindow {
+	if !reset.After(now) {
 		return time.Time{}
 	}
 	return reset
 }
 
 func (l *CodexCapacityLedger) quotaSpendDeadline(account codex.AccountKey, bucket CapacityBucket, now time.Time) (time.Time, bool) {
-	natural := l.expiringWeeklyReset(account, bucket, now)
 	if l == nil || bucket != CapacityBucketBase || l.ResetCreditExpiry == nil {
-		return natural, false
+		return l.expiringWeeklyReset(account, bucket, now), false
 	}
-	expiry := l.ResetCreditExpiry(account, now)
+	return l.spendDeadlineForExpiry(account, bucket, now, l.ResetCreditExpiry(account, now))
+}
+
+func (l *CodexCapacityLedger) spendDeadlineForExpiry(account codex.AccountKey, bucket CapacityBucket, now, expiry time.Time) (time.Time, bool) {
+	natural := l.expiringWeeklyReset(account, bucket, now)
 	if !expiry.After(now) || !quota.SpendDeadlineBefore(expiry, natural) {
 		return natural, false
 	}
-	l.mu.RLock()
-	entry, ok := l.windows[account][quota.Window7Day]
-	l.mu.RUnlock()
-	observed := entry.fact.ObservedAt
-	if !ok || entry.fact.backfilledUsage || observed.IsZero() || observed.After(now) || now.Sub(observed) >= l.maxAge ||
-		entry.window.ResetAtUnix <= 0 || windowRemaining(entry.window) <= 0 {
-		return natural, false
-	}
-	if deadline := quota.ResetCreditSpendDeadline(now, time.Unix(entry.window.ResetAtUnix, 0), expiry); !deadline.IsZero() {
+	if deadline := quota.ResetCreditSpendDeadline(now, l.observedWeeklyReset(account, bucket, now), expiry); !deadline.IsZero() {
 		return deadline, true
 	}
 	return natural, false
+}
+
+func (l *CodexCapacityLedger) routeSpendPriority(account codex.AccountKey, bucket CapacityBucket, now time.Time, plan *CodexWeeklyRoutePriority) (deadline time.Time, credit bool, weight int) {
+	if plan == nil || bucket != CapacityBucketBase {
+		deadline, credit = l.quotaSpendDeadline(account, bucket, now)
+		return deadline, credit, 0
+	}
+	if rank, ok := plan.targets[account]; ok {
+		if rank.target.Until.After(now) && rank.target.ResetAt.After(now) &&
+			l.observedWeeklyReset(account, bucket, now).Equal(rank.target.ResetAt) {
+			return rank.target.Until, !rank.target.Natural, rank.weight
+		}
+	} else if plan.expiries != nil {
+		deadline, credit = l.spendDeadlineForExpiry(account, bucket, now, plan.expiries[account])
+		return deadline, credit, 0
+	}
+	return l.expiringWeeklyReset(account, bucket, now), false, 0
 }
 
 func (l *CodexCapacityLedger) capacityLocked(account codex.AccountKey, bucket CapacityBucket) (CapacityView, bool) {

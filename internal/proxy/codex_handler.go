@@ -37,7 +37,15 @@ func (s *Server) handleCodex(w http.ResponseWriter, r *http.Request, body []byte
 	}
 
 	// Determine if streaming.
-	noteCodexRequestTier(r.Context(), translated)
+	ctx := r.Context()
+	if workloadRecorder(ctx) != nil {
+		protocol, _ := parseCodexObservationRequest(translated, r.Header)
+		if protocol.Metadata.Metadata.SessionID == "" {
+			protocol.Metadata.Metadata.SessionID = workloadSessionFromHeader(r.Header)
+		}
+		ctx = withLegacyWorkload(ctx, protocol, false)
+	}
+	noteCodexRequestTier(ctx, translated)
 	streaming := extractStream(body)
 	// Normalise [1m] suffix for response translation (effort suffixes are not stripped).
 	model := ParseModel(rawModel)
@@ -60,7 +68,7 @@ func (s *Server) handleCodex(w http.ResponseWriter, r *http.Request, body []byte
 		return io.NopCloser(bytes.NewReader(translated)), nil
 	}
 
-	resp, _, _, err := s.doCodexRequest(r.Context(), rawModel, upReq)
+	resp, _, _, err := s.doCodexRequest(ctx, rawModel, upReq)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "api_error", fmt.Sprintf("codex upstream error: %v", err))
 		return
@@ -76,7 +84,7 @@ func (s *Server) handleCodex(w http.ResponseWriter, r *http.Request, body []byte
 		return
 	}
 
-	metrics := captureCodexHTTPResponseMetrics(r.Context(), resp)
+	metrics := captureCodexHTTPResponseMetrics(ctx, resp, subscriptionWorkload(resp.Body))
 	if streaming {
 		// Client wants SSE — pipe translated events directly.
 		w.Header().Set("Content-Type", "text/event-stream")

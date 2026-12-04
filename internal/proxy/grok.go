@@ -206,6 +206,7 @@ func (s *Server) serveGrokHTTP(w http.ResponseWriter, r *http.Request, body, dec
 			_, _ = io.WriteString(zaiFlushWriter{w}, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Grok subscription stream failed\"}}\n\n")
 		}
 	} else {
+		attempt := observeSubscriptionJSON(result.Response.Body)
 		data, err := httputil.ReadBody(result.Response.Body)
 		if err != nil {
 			writeError(w, 502, "api_error", "invalid Grok response")
@@ -224,6 +225,7 @@ func (s *Server) serveGrokHTTP(w http.ResponseWriter, r *http.Request, body, dec
 			writeError(w, 502, "api_error", "invalid Grok response")
 			return true, model
 		}
+		attempt.finishJSON(data)
 		s.grokBindings.record(result.State, completed.ID, completed.Output)
 		w.WriteHeader(result.Response.StatusCode)
 		_, _ = w.Write(data)
@@ -341,6 +343,7 @@ type grokResponseResult struct {
 
 func (s *Server) grokResponse(ctx context.Context, header http.Header, body []byte, standaloneCompact bool) (grokResponseResult, error) {
 	var empty grokResponseResult
+	originalBody := body
 	if err := validateCodexJSONAuthority(body, "Grok request", func(_ []string, name string) bool {
 		return name == "model" || name == "input" || name == "tools" || name == "previous_response_id" || name == "type" || name == "name" || name == "namespace" || name == "call_id" || name == "encrypted_content"
 	}); err != nil {
@@ -360,6 +363,10 @@ func (s *Server) grokResponse(ctx context.Context, header http.Header, body []by
 	model := extractModel(body)
 	state, err := s.selectGrokAccount(ctx, body, model)
 	if err != nil {
+		var route grokRouteError
+		if errors.As(err, &route) && route.status == http.StatusTooManyRequests {
+			providerWorkload(ctx, header, originalBody, "grok", model, "", compact || standaloneCompact).finish(time.Now(), "blocked")
+		}
 		return empty, err
 	}
 	body, err = s.grokBindings.restoreReasoning(body, state)
@@ -410,7 +417,9 @@ func (s *Server) grokResponse(ctx context.Context, header http.Header, body []by
 	if stream && path == "/responses" {
 		req.Header.Set("Accept", "text/event-stream")
 	}
+	attempt := providerWorkload(ctx, header, originalBody, "grok", model, redactedAccountHint("grok", string(state.Account)), compact || standaloneCompact)
 	response, err := s.GrokAuthority.Do(ctx, state.Account, req)
+	attempt.observeResponse(response, err)
 	if err != nil {
 		return empty, err
 	}

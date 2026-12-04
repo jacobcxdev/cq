@@ -18,7 +18,7 @@ func TestNormalProxyTransportHTTPRecoversWithScheduledCredit(t *testing.T) {
 	account := codexInstalledHTTPValidationAccountA
 	metadata := CodexTurnMetadata{SessionID: "credit-session", ThreadID: "credit-thread", TurnID: "credit-turn", RequestKind: CodexRequestTurn}
 	harness.backend.mu.Lock()
-	harness.backend.httpHardLimitAccounts = map[string]bool{"validation-upstream-a": true, "validation-upstream-b": true}
+	harness.backend.quotaRejectedAccounts = map[string]bool{"validation-upstream-a": true, "validation-upstream-b": true}
 	harness.backend.mu.Unlock()
 	harness.httpPlanner.RecoverScheduledQuota = func(ctx context.Context, accounts []codex.AccountKey) bool {
 		if len(accounts) != 2 || accounts[0] != account || accounts[1] != codexInstalledHTTPValidationAccountB {
@@ -26,7 +26,7 @@ func TestNormalProxyTransportHTTPRecoversWithScheduledCredit(t *testing.T) {
 			return false
 		}
 		harness.backend.mu.Lock()
-		delete(harness.backend.httpHardLimitAccounts, "validation-upstream-a")
+		delete(harness.backend.quotaRejectedAccounts, "validation-upstream-a")
 		harness.backend.mu.Unlock()
 		restoreTestCodexQuota(harness.httpPlanner.Capacity, account, time.Now())
 		if _, err := harness.continuity.RedistributeTaskAffinitiesForReset(ctx, account, "refill-a"); err != nil {
@@ -54,7 +54,7 @@ func TestNormalProxyTransportHTTPKeepsAnchorWhenScheduledCreditRefills(t *testin
 		t.Fatalf("seed = %d %q", status, body)
 	}
 	harness.backend.mu.Lock()
-	harness.backend.httpHardLimitAccounts = map[string]bool{"validation-upstream-a": true}
+	harness.backend.quotaRejectedAccounts = map[string]bool{"validation-upstream-a": true}
 	harness.backend.mu.Unlock()
 	harness.httpPlanner.RecoverScheduledQuota = func(ctx context.Context, accounts []codex.AccountKey) bool {
 		if len(accounts) != 1 || accounts[0] != codexInstalledHTTPValidationAccountA {
@@ -62,7 +62,7 @@ func TestNormalProxyTransportHTTPKeepsAnchorWhenScheduledCreditRefills(t *testin
 			return false
 		}
 		harness.backend.mu.Lock()
-		delete(harness.backend.httpHardLimitAccounts, "validation-upstream-a")
+		delete(harness.backend.quotaRejectedAccounts, "validation-upstream-a")
 		harness.backend.mu.Unlock()
 		restoreTestCodexQuota(harness.httpPlanner.Capacity, accounts[0], time.Now())
 		if _, err := harness.continuity.RedistributeTaskAffinitiesForReset(ctx, accounts[0], "refill-anchor"); err != nil {
@@ -207,7 +207,7 @@ func TestNormalProxyTransportHTTPAdmittedQuotaRecoveryAfterOrdinaryAlternate(t *
 	if status, body := normalTransportGateHTTPCall(t, harness, encoded); status != http.StatusOK {
 		t.Fatalf("seed A = %d %q", status, body)
 	}
-	harness.backend.httpHardLimitAccounts = map[string]bool{"validation-upstream-a": true, "validation-upstream-b": true}
+	harness.backend.quotaRejectedAccounts = map[string]bool{"validation-upstream-a": true, "validation-upstream-b": true}
 	status, body := normalTransportGateHTTPCall(t, harness, encoded)
 	if status != http.StatusOK {
 		t.Fatalf("ordinary then historical recovery = %d %q, want C/200", status, body)

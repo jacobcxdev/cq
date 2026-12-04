@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/jacobcxdev/cq/internal/httputil"
 	"github.com/jacobcxdev/cq/internal/provider/zai/zcode"
@@ -131,7 +132,7 @@ func (s *Server) compactZAI(ctx context.Context, header http.Header, body []byte
 		header = make(http.Header)
 	}
 	header.Set("Accept", "text/event-stream")
-	response, err := s.doZAIRequest(ctx, target, header, encoded, accounts)
+	response, err := s.doZAIRequest(ctx, target, header, body, encoded, true, accounts)
 	if err != nil {
 		if errors.Is(err, zcode.ErrContextLengthExceeded) {
 			return empty, err
@@ -155,6 +156,7 @@ func (s *Server) compactZAI(ctx context.Context, header http.Header, body []byte
 
 func readZAICompactionSummary(reader io.Reader) (zaiCompactResponse, error) {
 	var empty zaiCompactResponse
+	workload := subscriptionWorkload(reader)
 	parser := NewCodexSSEParser(httputil.MaxResponseBody)
 	buffer := make([]byte, 32<<10)
 	for {
@@ -165,6 +167,9 @@ func readZAICompactionSummary(reader io.Reader) (zaiCompactResponse, error) {
 				return empty, errors.New("invalid Z.ai compaction stream")
 			}
 			for _, event := range events {
+				if event.ServiceTier != "" {
+					workload.confirmSpeed(time.Now(), event.ServiceTier)
+				}
 				switch event.Type {
 				case "response.completed":
 					var envelope struct {
@@ -180,8 +185,10 @@ func readZAICompactionSummary(reader io.Reader) (zaiCompactResponse, error) {
 						(len(envelope.Response.Incomplete) != 0 && !bytes.Equal(bytes.TrimSpace(envelope.Response.Incomplete), []byte("null"))) {
 						return empty, errors.New("invalid Z.ai compaction completion")
 					}
+					workload.finish(time.Now(), "served")
 					return envelope.Response.zaiCompactResponse, nil
 				case "response.failed", "response.incomplete", "error":
+					workload.finish(time.Now(), subscriptionFailureOutcome(event))
 					return empty, errors.New("Z.ai compaction did not complete")
 				}
 			}

@@ -20,6 +20,7 @@ type CodexProtocolRequest struct {
 	CyberAccessProgram            string
 	PreviousResponseID            string
 	HasPreviousResponseID         bool
+	RequestedServiceTier          string
 	RequestedReasoningEffort      string
 	HasRequestedReasoningEffort   bool
 	RequestedReasoningEffortValid bool
@@ -68,6 +69,7 @@ func parseCodexProtocolRequest(body []byte, directMetadata string, handshake *Co
 		AccessPrograms     json.RawMessage `json:"access_programs"`
 		PreviousResponseID json.RawMessage `json:"previous_response_id"`
 		Reasoning          json.RawMessage `json:"reasoning"`
+		ServiceTier        json.RawMessage `json:"service_tier"`
 		Params             json.RawMessage `json:"params"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
@@ -83,6 +85,7 @@ func parseCodexProtocolRequest(body []byte, directMetadata string, handshake *Co
 			AccessPrograms     json.RawMessage `json:"access_programs"`
 			PreviousResponseID json.RawMessage `json:"previous_response_id"`
 			Reasoning          json.RawMessage `json:"reasoning"`
+			ServiceTier        json.RawMessage `json:"service_tier"`
 		}
 		if err := json.Unmarshal(envelope.Params, &params); err != nil {
 			return CodexProtocolRequest{}, fmt.Errorf("decode Codex protocol params: %w", err)
@@ -100,6 +103,9 @@ func parseCodexProtocolRequest(body []byte, directMetadata string, handshake *Co
 		hasPreviousResponseID = hasPreviousResponseID || hasParamsPreviousResponseID
 		if previousResponseID == "" {
 			previousResponseID = paramsPreviousResponseID
+		}
+		if len(envelope.ServiceTier) == 0 {
+			envelope.ServiceTier = params.ServiceTier
 		}
 		if len(envelope.Reasoning) == 0 || bytes.Equal(envelope.Reasoning, []byte("null")) {
 			envelope.Reasoning = params.Reasoning
@@ -120,6 +126,7 @@ func parseCodexProtocolRequest(body []byte, directMetadata string, handshake *Co
 		CyberAccessProgram:            accessPrograms.Cyber,
 		PreviousResponseID:            previousResponseID,
 		HasPreviousResponseID:         hasPreviousResponseID,
+		RequestedServiceTier:          decodeCodexServiceTier(envelope.ServiceTier),
 		RequestedReasoningEffort:      reasoningEffort,
 		HasRequestedReasoningEffort:   hasReasoningEffort,
 		RequestedReasoningEffortValid: reasoningEffortValid,

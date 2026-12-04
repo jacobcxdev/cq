@@ -219,6 +219,7 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 	// Freeze the retry budget from the first plan so a changing inventory cannot
 	// keep one downstream request retrying indefinitely.
 	remainingQuotaRetries := -1
+	observedCachedLimit := false
 	var scheduledRetry *codexScheduledQuotaRetry
 	if claim == nil {
 		scheduledRetry = newCodexScheduledQuotaRetry(handler.planner)
@@ -240,8 +241,14 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 		}()
 		if err != nil {
 			var limit *CachedUsageLimitError
-			if errors.As(err, &limit) && scheduledRetry.try(request.Context()) {
-				continue
+			if errors.As(err, &limit) {
+				if remainingQuotaRetries < 0 && !observedCachedLimit {
+					observeCachedWorkload(request, encoded, compact)
+					observedCachedLimit = true
+				}
+				if scheduledRetry.try(request.Context()) {
+					continue
+				}
 			}
 			if claim == nil && fallback != nil && errors.As(err, &limit) {
 				if handled, model := fallback(writer, request, encoded); handled {
@@ -383,7 +390,7 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 			mode = codexHTTPResponseModeCompact
 		}
 		relayErr := relayCodexAcceptedHTTPResponse(request.Context(), writer, result.Response, mode, result.Lifecycle,
-			codexSameCallerCredential(request, result.Response.Request))
+			codexSameCallerCredential(request, result.Response.Request), result.workload)
 		emitCodexTrace(request.Context(), CodexTraceEvent{Phase: "relay", Outcome: codexTraceRelayOutcome(relayErr), UpstreamStatus: result.Response.StatusCode, Reason: codexTraceErrorReason(relayErr)})
 		trace.relayedResponse(true, false, relayErr)
 		return true, model

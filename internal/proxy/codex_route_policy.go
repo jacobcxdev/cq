@@ -19,6 +19,7 @@ type CodexRoutePolicyCandidate struct {
 	IncludedQuotaExhausted bool
 	QuotaSpendDeadline     time.Time
 	UsesCreditDeadline     bool
+	WeeklyPlanWeight       int
 	// RequiredCapacity aligns one-to-one with Choice.RequiredBuckets.
 	RequiredCapacity  []CapacityView
 	Compatible        bool
@@ -373,6 +374,9 @@ func codexRoutePolicyChoiceForAccount(frozen RouteChoice, accountKey codex.Accou
 func codexRoutePolicyCandidateLess(left, right CodexRoutePolicyCandidate, affinity codex.AccountKey, affinityModel string) bool {
 	if left.IncludedQuotaExhausted != right.IncludedQuotaExhausted {
 		return !left.IncludedQuotaExhausted
+	}
+	if left.WeeklyPlanWeight != right.WeeklyPlanWeight {
+		return left.WeeklyPlanWeight > right.WeeklyPlanWeight
 	}
 	if !left.QuotaSpendDeadline.Equal(right.QuotaSpendDeadline) {
 		return quota.SpendDeadlineBefore(left.QuotaSpendDeadline, right.QuotaSpendDeadline)

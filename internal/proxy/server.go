@@ -87,6 +87,7 @@ type CodexHealth struct {
 
 // Server is the reverse proxy HTTP server.
 type Server struct {
+	Workload workloadSink
 	// HarnessObserver queues per-chat profile work outside the request path.
 	// It receives only the native session ID and model, never prompt contents.
 	HarnessObserver func(string, string)
@@ -457,10 +458,16 @@ func (s *Server) handler() (http.Handler, error) {
 		mux.HandleFunc(pattern, s.handleUnsupportedOpenAICompatibleRoute)
 	}
 	mux.HandleFunc("/", s.proxyHandler(upstream))
-	if s.codexInstalledHTTPRouteAudit != nil {
-		return s.codexInstalledHTTPRouteAudit.guard(mux), nil
+	var handler http.Handler = mux
+	if s.Workload != nil {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mux.ServeHTTP(w, withHTTPRequestWorkload(r, s.Workload))
+		})
 	}
-	return mux, nil
+	if s.codexInstalledHTTPRouteAudit != nil {
+		handler = s.codexInstalledHTTPRouteAudit.guard(handler)
+	}
+	return handler, nil
 }
 
 // RuntimeHandler returns this process's complete normal proxy semantics for
@@ -1553,6 +1560,18 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 		receivedAt = time.Now()
 	}
 	var requestTraces codexWSRequestTraces
+	var workloadChoice *RouteChoice
+	var firstPending *codexWSRequestTrace
+	var firstRequest CodexProtocolRequest
+	startRelayWork := func(request CodexProtocolRequest, choice RouteChoice, at time.Time) *workloadAttempt {
+		// The legacy relay forwards each frame's model without rewriting it.
+		choice.EffectiveModel = request.Model
+		turn := workloadFromProtocol(request, "", choice)
+		if turn.Session == "" {
+			turn.Session = workloadSessionFromHeader(r.Header)
+		}
+		return startWorkload(ctx, at, turn)
+	}
 	emitResponse := func(diagnostics *routeDiagnostics, metrics *CodexResponseMetrics) {
 		accountHint, failover := routeDiag.fields()
 		diagnostics.mu.Lock()
@@ -1565,8 +1584,8 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 			emitResponse(diagnostics, nil)
 		}
 	}()
-	register := func(diagnostics *routeDiagnostics, frame []byte, at time.Time) *codexRequestTrace {
-		if s.Diag == nil {
+	register := func(diagnostics *routeDiagnostics, request CodexProtocolRequest, generating bool, frame []byte, at time.Time) *codexRequestTrace {
+		if s.Diag == nil && s.Workload == nil {
 			s.emitCodexWebSocketFrameObservation(r.Header, diagnostics)
 			return nil
 		}
@@ -1576,7 +1595,14 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 		tier, stream := codexRequestTierAndStream(frame)
 		diagnostics.trace.setRequestedTier(tier)
 		s.emitCodexWebSocketFrameObservation(r.Header, diagnostics)
-		requestTraces.add(diagnostics, stream)
+		var work *workloadAttempt
+		if generating && s.Workload != nil && workloadChoice != nil {
+			work = startRelayWork(request, *workloadChoice, at)
+		}
+		entry := requestTraces.add(diagnostics, stream, work)
+		if generating && s.Workload != nil && workloadChoice == nil {
+			firstRequest, firstPending = request, entry
+		}
 		return diagnostics.trace
 	}
 	requestedModel := ""
@@ -1590,7 +1616,7 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 	s.emitCodexWebSocketPayloadDiagnostics(r, legacyCodexResponsesPath, requestedModel, "downstream_request", messageType, message, 1)
 	var responsePending atomic.Bool
 	observeRequest := func(messageType int, message []byte, at time.Time) *codexRequestTrace {
-		diagnostics, generatesResponse := inspectCodexLegacyWSClientFrame(messageType, message)
+		diagnostics, request, generatesResponse := inspectCodexLegacyWSClientFrame(messageType, message)
 		if diagnostics == nil {
 			return nil
 		}
@@ -1599,7 +1625,7 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 		}
 		fields := diagnostics.codex
 		updateCodexTraceIdentity(ctx, fields.SessionKey, fields.SessionSource, fields.ThreadKey, fields.RequestKind)
-		return register(diagnostics, message, at)
+		return register(diagnostics, request, generatesResponse, message, at)
 	}
 	firstTrace := observeRequest(messageType, message, receivedAt)
 	wsObserver := s.codexWebSocketObserver()
@@ -1611,10 +1637,32 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 		dialCtx = context.WithValue(dialCtx, codexWSRequestDialTraceKey{}, firstTrace)
 	}
 	upstreamConn, choice, _, capacity, err := s.dialCodexWebSocketWithCapacity(dialCtx, upstreamURL, r.Header, requestedModel)
+	workloadChoice = &choice
+	if firstPending != nil {
+		// Only the first frame can inherit the handshake turn. Later frames
+		// on this socket may belong to a different turn or session.
+		if !firstRequest.Metadata.Found {
+			header, _, headerErr := singleCodexFrozenHeader(r.Header, codexTurnMetadataKey)
+			if headerErr == nil {
+				firstRequest.Metadata, _ = ParseCodexTurnMetadata(nil, header, nil)
+			}
+		}
+		if err != nil {
+			firstRequest.Model = "" // No response.create reached an upstream.
+		}
+		if firstRequest.Metadata.Metadata.RequestKind != CodexRequestPrewarm {
+			firstPending.work = startRelayWork(firstRequest, choice, receivedAt)
+		}
+		firstRequest = CodexProtocolRequest{}
+	}
 	if err != nil {
 		emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_upgrade", Outcome: "error", Reason: codexTraceErrorReason(err)})
 		var limit *CachedUsageLimitError
-		if errors.As(err, &limit) {
+		cachedLimit := errors.As(err, &limit)
+		if firstPending != nil && (cachedLimit || errors.Is(err, errCodexWSQuotaUpgrade)) {
+			firstPending.work.finish(time.Now(), "blocked")
+		}
+		if cachedLimit {
 			_ = clientConn.WriteMessage(websocket.TextMessage, codexReserveWSLimitFrame)
 			return
 		}
@@ -1635,6 +1683,9 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	guard := codexExtraCreditsFrameGuard(r.Context(), capacityLedger, choice)
 	if err := guard(messageType, message); err != nil {
+		if firstPending != nil {
+			firstPending.work.finish(time.Now(), "blocked")
+		}
 		_ = clientConn.WriteMessage(websocket.TextMessage, codexReserveWSLimitFrame)
 		return
 	}
@@ -1691,6 +1742,17 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	downstreamRelay = boundRelay
+	guardNext := func(messageType int, message []byte) error {
+		err := guard(messageType, message)
+		if err != nil && s.Workload != nil {
+			_, request, generating := inspectCodexLegacyWSClientFrame(messageType, message)
+			if generating {
+				at := time.Now()
+				startRelayWork(request, choice, at).finish(at, "blocked")
+			}
+		}
+		return err
+	}
 	relayErr := relayWebSocketPairGuarded(r.Context(), downstreamRelay, upstreamConn, func(fromClient bool, messageType int, message []byte) func() {
 		at := time.Now()
 		var trace *codexRequestTrace
@@ -1710,7 +1772,7 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 				responsePending.Store(false)
 			}
 		}
-		if !fromClient && s.Diag != nil && messageType == websocket.TextMessage {
+		if !fromClient && (s.Diag != nil || s.Workload != nil) && messageType == websocket.TextMessage {
 			if diagnostics, metrics := requestTraces.observe(classifyCodexSSEData(message), at); diagnostics != nil {
 				afterWrite = func() { emitResponse(diagnostics, metrics) }
 			}
@@ -1727,15 +1789,15 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 			observation.ObserveUpstream(message)
 		}
 		return afterWrite
-	}, guard, onRelayEnd)
+	}, guardNext, onRelayEnd)
 	if observation != nil {
 		observation.Close(relayErr)
 	}
 }
 
-func inspectCodexLegacyWSClientFrame(messageType int, frame []byte) (*routeDiagnostics, bool) {
+func inspectCodexLegacyWSClientFrame(messageType int, frame []byte) (*routeDiagnostics, CodexProtocolRequest, bool) {
 	if messageType != websocket.TextMessage {
-		return nil, false
+		return nil, CodexProtocolRequest{}, false
 	}
 	var envelope struct {
 		Type     string `json:"type"`
@@ -1747,18 +1809,18 @@ func inspectCodexLegacyWSClientFrame(messageType int, frame []byte) (*routeDiagn
 	}
 	if err := json.Unmarshal(frame, &envelope); err != nil ||
 		(envelope.Type != "response.create" && envelope.Method != "response/create") {
-		return nil, false
+		return nil, CodexProtocolRequest{}, false
 	}
 	request, err := parseCodexObservationRequest(frame, nil)
 	if err != nil {
-		return nil, false
+		return nil, CodexProtocolRequest{}, false
 	}
 	diagnostics := &routeDiagnostics{}
 	diagnostics.codex = codexObservationFieldsForProtocol(request, nil)
 	prewarm := request.Metadata.Found && request.Metadata.Metadata.RequestKind == CodexRequestPrewarm
 	generatesResponse := !prewarm && (envelope.Generate == nil || *envelope.Generate) &&
 		(envelope.Params.Generate == nil || *envelope.Params.Generate)
-	return diagnostics, generatesResponse
+	return diagnostics, request, generatesResponse
 }
 
 func (s *Server) emitCodexWebSocketFrameObservation(headers http.Header, diagnostics *routeDiagnostics) {
@@ -1825,6 +1887,10 @@ func (s *Server) dialCodexWebSocket(ctx context.Context, upstreamURL string, inc
 	return connection, choice, attempt, err
 }
 
+// The legacy relay preserves its client close protocol after a rejected upgrade.
+// Retain a typed cause so workload observations can distinguish quota from transport failure.
+var errCodexWSQuotaUpgrade = errors.New("codex websocket upgrade failed")
+
 // dialCodexWebSocketWithCapacity runs after the downstream WebSocket upgrade.
 // At that point the selected logical account and credential candidate are
 // immutable for this connection. Exact resolution may update only that same
@@ -1861,6 +1927,7 @@ func (s *Server) dialCodexWebSocketWithCapacity(ctx context.Context, upstreamURL
 		wrapped, parseErr := parseCodexHTTPError(body, resp.StatusCode)
 		if parseErr == nil && wrapped.HardUsageLimit {
 			router.observeHardLimit(plan.Choice, resp, capacity)
+			return nil, plan.Choice, actual, nil, fmt.Errorf("%w: %s", errCodexWSQuotaUpgrade, resp.Status)
 		}
 	}
 	return nil, plan.Choice, actual, nil, fmt.Errorf("codex websocket upgrade failed: %s", resp.Status)
