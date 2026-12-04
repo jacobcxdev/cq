@@ -426,6 +426,7 @@ func parseCodexErrorStatus(raw json.RawMessage) (codexErrorStatus, error) {
 type CodexCompactObservation struct {
 	ResponseID        string
 	HasEncryptedState bool
+	ServiceTier       string
 }
 
 func ParseCodexCompactResponse(body []byte) (CodexCompactObservation, error) {
@@ -464,7 +465,7 @@ func ParseCodexCompactResponse(body []byte) (CodexCompactObservation, error) {
 			return CodexCompactObservation{}, errors.New("Codex compact response id must be a string")
 		}
 	}
-	return CodexCompactObservation{ResponseID: responseID, HasEncryptedState: jsonContainsKey(body, "encrypted_content")}, nil
+	return CodexCompactObservation{ResponseID: responseID, HasEncryptedState: jsonContainsKey(body, "encrypted_content"), ServiceTier: decodeCodexServiceTier(value["service_tier"])}, nil
 }
 
 func validateCodexCompactResponseItem(raw json.RawMessage) error {

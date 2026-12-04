@@ -81,7 +81,11 @@ func (e *CodexWebSocketAttemptExecutor) dialOnDispatch(ctx context.Context, choi
 	if onDispatch != nil {
 		onDispatch(actual)
 	}
+	started := time.Now()
 	conn, response, err := codexWSDialTraceFromContext(ctx).dial(ctx, dialer, upstreamURL, headers)
+	if trace, _ := ctx.Value(codexWSRequestDialTraceKey{}).(*codexRequestTrace); trace != nil {
+		trace.addWSDialDuration(time.Since(started))
+	}
 	if err == nil {
 		return conn, response, nil, actual, nil
 	}
@@ -127,7 +131,7 @@ func relayWebSocketPair(ctx context.Context, left, right websocketRelayConn) err
 	return relayWebSocketPairObserved(ctx, left, right, nil)
 }
 
-func relayWebSocketPairObserved(ctx context.Context, left, right websocketRelayConn, observe func(fromClient bool, messageType int, message []byte)) error {
+func relayWebSocketPairObserved(ctx context.Context, left, right websocketRelayConn, observe func(fromClient bool, messageType int, message []byte) func()) error {
 	return relayWebSocketPairGuarded(ctx, left, right, observe, nil, nil)
 }
 
@@ -146,7 +150,7 @@ func (end codexWSRelayEnd) upstreamDisconnected() bool {
 		errors.Is(end.err, net.ErrClosed) || errors.As(end.err, &networkError)
 }
 
-func relayWebSocketPairGuarded(ctx context.Context, left, right websocketRelayConn, observe func(bool, int, []byte), guard func(int, []byte) error, firstEnd func(codexWSRelayEnd)) error {
+func relayWebSocketPairGuarded(ctx context.Context, left, right websocketRelayConn, observe func(bool, int, []byte) func(), guard func(int, []byte) error, firstEnd func(codexWSRelayEnd)) error {
 	var downstreamWrite sync.Mutex
 	if ctx == nil {
 		ctx = context.Background()
@@ -184,10 +188,11 @@ func relayWebSocketPairGuarded(ctx context.Context, left, right websocketRelayCo
 					return
 				}
 			}
+			var afterWrite func()
 			if observe != nil {
 				func() {
 					defer func() { _ = recover() }()
-					observe(fromClient, messageType, message)
+					afterWrite = observe(fromClient, messageType, message)
 				}()
 			}
 
@@ -198,8 +203,14 @@ func relayWebSocketPairGuarded(ctx context.Context, left, right websocketRelayCo
 			if !fromClient {
 				downstreamWrite.Unlock()
 			}
-			if err := writeErr; err != nil {
-				ends <- codexWSRelayEnd{writeStage, err}
+			if afterWrite != nil {
+				func() {
+					defer func() { _ = recover() }()
+					afterWrite()
+				}()
+			}
+			if writeErr != nil {
+				ends <- codexWSRelayEnd{writeStage, writeErr}
 				return
 			}
 		}

@@ -243,7 +243,7 @@ func (executor *CodexAttemptExecutor) DispatchFrozen(
 	}
 	transportTrace := &codexHTTPTransportTrace{}
 	out = out.WithContext(httptrace.WithClientTrace(out.Context(), transportTrace.clientTrace()))
-	response, err := executor.Transport.inner().RoundTrip(out)
+	response, err := roundTripCodexWithTrace(executor.Transport.inner(), out)
 	if err != nil {
 		err = newCodexHTTPRoundTripError(err, transportTrace.snapshot())
 	}

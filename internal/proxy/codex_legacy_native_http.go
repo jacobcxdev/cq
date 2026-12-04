@@ -50,6 +50,7 @@ func (handler *legacyCodexNativeHTTPHandler) Handle(w http.ResponseWriter, r *ht
 		return model
 	}
 	decodedBody := decodedRequest.Decoded()
+	noteCodexRequestTier(ctx, decodedBody)
 	telemetryRequest, telemetryErr := parseCodexObservationRequest(decodedBody, r.Header)
 	telemetryShape := classifyCodexRequestShape(telemetryRequest, telemetryErr)
 	noteCodexObservation(ctx, codexObservationFieldsForRequestShape(telemetryShape))
@@ -143,6 +144,7 @@ func (handler *legacyCodexNativeHTTPHandler) Handle(w http.ResponseWriter, r *ht
 		Method: r.Method, Path: r.URL.Path, Provider: "codex", RouteKind: "codex_native", Direction: "upstream_response",
 		Model: model, ClientKind: clientKindFromUserAgent(r.Header.Get("User-Agent")), AccountHint: codexTraceAccountHint(choice.AccountKey),
 	})
+	metrics := captureCodexHTTPResponseMetrics(ctx, resp)
 	if observation != nil {
 		routeDiag, _ := ctx.Value(routeDiagnosticsContextKey{}).(*routeDiagnostics)
 		_, failover := routeDiag.fields()
@@ -159,7 +161,9 @@ func (handler *legacyCodexNativeHTTPHandler) Handle(w http.ResponseWriter, r *ht
 
 	fmt.Fprintf(os.Stderr, "cq: proxy POST %s → %d (codex native)\n", upstreamURL, resp.StatusCode)
 
-	if _, err := relayCodexHTTPResponse(w, r, resp, true); err != nil {
+	_, err = relayCodexHTTPResponse(w, r, resp, true)
+	metrics.record(err)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "cq: codex native response copy: %v\n", err)
 	}
 	return model

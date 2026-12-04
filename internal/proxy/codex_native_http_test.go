@@ -109,7 +109,8 @@ func TestServerNativeCodexDurablyAdmitsBeforeStreaming(t *testing.T) {
 		Frozen:    frozen,
 		Lifecycle: lifecycle,
 	}}
-	const responseBody = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"response-a\"}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"response-a\"}}\n\n"
+	const created = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"response-a\"}}\n\n"
+	const completed = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"response-a\",\"usage\":{\"output_tokens\":64}}}\n\n"
 	response := &http.Response{
 		StatusCode: http.StatusOK,
 		Header: http.Header{
@@ -117,7 +118,7 @@ func TestServerNativeCodexDurablyAdmitsBeforeStreaming(t *testing.T) {
 			"X-Codex-Turn-State": {"private-turn-state"},
 			"X-Multi":            {"first", "second"},
 		},
-		Body: &codexNativeHTTPEventBody{Reader: strings.NewReader(responseBody), events: &events},
+		Body: &codexNativeHTTPEventBody{Reader: io.MultiReader(strings.NewReader(created), strings.NewReader(completed)), events: &events},
 	}
 	dispatcher := &codexNativeHTTPDispatcher{
 		response: response,
@@ -133,7 +134,13 @@ func TestServerNativeCodexDurablyAdmitsBeforeStreaming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &Server{CodexNativeHTTP: handler}
+	path := filepath.Join(t.TempDir(), "routes.jsonl")
+	diag, err := OpenDiagnosticsWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = diag.Close() })
+	server := &Server{CodexNativeHTTP: handler, Diag: diag}
 	request, err := http.NewRequest(http.MethodPost, "http://localhost/v1/responses?include=usage", bytes.NewReader(encoded))
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +161,7 @@ func TestServerNativeCodexDurablyAdmitsBeforeStreaming(t *testing.T) {
 	if planner.headers.Get("Authorization") != "Bearer private-downstream-token" {
 		t.Fatalf("planner headers changed: %#v", planner.headers)
 	}
-	if writer.status != http.StatusOK || writer.body.String() != responseBody {
+	if writer.status != http.StatusOK || writer.body.String() != created+completed {
 		t.Fatalf("response status/body = %d/%q", writer.status, writer.body.String())
 	}
 	if got := writer.header.Values("X-Multi"); len(got) != 2 || got[0] != "first" || got[1] != "second" {
@@ -163,6 +170,10 @@ func TestServerNativeCodexDurablyAdmitsBeforeStreaming(t *testing.T) {
 	wantEvents := []string{"mark", "send", "admit", "write-header", "close", "complete", "drain"}
 	if strings.Join(events, ",") != strings.Join(wantEvents, ",") {
 		t.Fatalf("events = %v, want %v", events, wantEvents)
+	}
+	traces := readDiagnosticsEvents(t, path)
+	if len(traces) != 1 || traces[0].ResponseMetrics == nil || traces[0].ResponseMetrics.OutputTokens != 64 || traces[0].ResponseMetrics.OutputTokensPerSecond <= 0 {
+		t.Fatalf("response trace = %+v, want metrics for the admitted stream", traces)
 	}
 }
 

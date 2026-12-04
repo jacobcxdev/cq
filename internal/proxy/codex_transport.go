@@ -159,7 +159,7 @@ func (t *CodexTokenTransport) doOnDispatch(req *http.Request, choice RouteChoice
 	if onDispatch != nil {
 		onDispatch()
 	}
-	return inner.RoundTrip(out)
+	return roundTripCodexWithTrace(inner, out)
 }
 
 func (t *CodexTokenTransport) doFrozenOnDispatch(req *http.Request, material codex.CredentialMaterial, onDispatch func()) (*http.Response, error) {
@@ -175,7 +175,7 @@ func (t *CodexTokenTransport) doFrozenOnDispatch(req *http.Request, material cod
 	if onDispatch != nil {
 		onDispatch()
 	}
-	return inner.RoundTrip(out)
+	return roundTripCodexWithTrace(inner, out)
 }
 
 func applyCodexTransportCredentials(out *http.Request, material codex.CredentialMaterial) {

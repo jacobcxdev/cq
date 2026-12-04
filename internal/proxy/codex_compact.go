@@ -88,6 +88,7 @@ func (s *Server) handleNativeCodexCompact(w http.ResponseWriter, r *http.Request
 	ctx = s.withCodexRequestIngressObservation(ctx, r.Method, r.URL.Path, "codex_compact_ingress")
 	r = r.WithContext(ctx)
 	if wrapped, rec := s.wrapDiagnosticsResponseWriter(w); rec != nil {
+		routeDiag.startCodexTrace(start)
 		w = wrapped
 		defer func() {
 			event := RouteEvent{
@@ -142,6 +143,7 @@ func (s *Server) handleNativeCodexCompact(w http.ResponseWriter, r *http.Request
 		return
 	}
 	decodedBody := decodedRequest.Decoded()
+	noteCodexRequestTier(ctx, decodedBody)
 	telemetryRequest, telemetryErr := parseCodexObservationRequest(decodedBody, r.Header)
 	telemetryShape := classifyCodexRequestShape(telemetryRequest, telemetryErr)
 	noteCodexObservation(ctx, codexObservationFieldsForRequestShape(telemetryShape))
@@ -214,10 +216,43 @@ func (s *Server) handleNativeCodexCompact(w http.ResponseWriter, r *http.Request
 		}
 	}
 	defer closeCodexHTTPResponseBody(resp.Body)
+	trace := codexRequestTraceFromContext(ctx)
+	var tracedBody *codexCompactTraceBody
+	if trace != nil && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
+		tracedBody = &codexCompactTraceBody{ReadCloser: resp.Body}
+		resp.Body = tracedBody
+		defer func() { clearBytes(tracedBody.content) }()
+	}
 
 	fmt.Fprintf(os.Stderr, "cq: proxy POST %s → %d (codex native compact)\n", upstreamURL, resp.StatusCode)
 
 	if _, err := relayCodexHTTPResponse(w, r, resp, true); err != nil {
 		fmt.Fprintf(os.Stderr, "cq: codex compact response copy: %v\n", err)
+	} else if tracedBody != nil && !tracedBody.completedAt.IsZero() {
+		if compact, err := ParseCodexCompactResponse(tracedBody.content); err == nil {
+			trace.observe(CodexSSEObservation{Kind: CodexSSECompleted, Type: "response.completed", ServiceTier: compact.ServiceTier}, tracedBody.completedAt)
+		}
 	}
+}
+
+type codexCompactTraceBody struct {
+	io.ReadCloser
+	content     []byte
+	completedAt time.Time
+	overflow    bool
+}
+
+func (body *codexCompactTraceBody) Read(buffer []byte) (int, error) {
+	n, err := body.ReadCloser.Read(buffer)
+	if !body.overflow && n > 0 {
+		content, ok := appendCodexObservationBody(body.content, buffer[:n], codexProtocolMaxBytes)
+		if !ok {
+			clearBytes(body.content)
+		}
+		body.content, body.overflow = content, !ok
+	}
+	if err == io.EOF && !body.overflow {
+		body.completedAt = time.Now()
+	}
+	return n, err
 }

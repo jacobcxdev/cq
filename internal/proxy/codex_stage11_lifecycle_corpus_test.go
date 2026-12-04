@@ -1645,7 +1645,7 @@ func (h *codexStage11LifecycleHarness) assertNoUpstream(t *testing.T, start int,
 
 func (h *codexStage11LifecycleHarness) assertEvidenceAndShutdown(t *testing.T, expected codexStage11ExpectedEvidence) {
 	t.Helper()
-	waitForDiagnosticsEvents(t, h.diagnosticsPath, expected.httpRequests+expected.webSocketConnections+expected.webSocketRequests)
+	waitForDiagnosticsEvents(t, h.diagnosticsPath, expected.httpRequests+expected.webSocketConnections+2*expected.webSocketRequests)
 	h.waitForDurableJournalSettlement(t, expected.journalRecords)
 	h.assertEvidence(t, expected)
 	if err := h.close(); err != nil {
@@ -1771,11 +1771,12 @@ func (h *codexStage11LifecycleHarness) assertEvidence(t *testing.T, expected cod
 		}
 		lines = append(lines, line)
 	}
-	wantEvents := expected.httpRequests + expected.webSocketConnections + expected.webSocketRequests
+	wantEvents := expected.httpRequests + expected.webSocketConnections + 2*expected.webSocketRequests
 	if len(lines) != wantEvents {
 		t.Fatalf("diagnostic route events = %d, want %d", len(lines), wantEvents)
 	}
 	var legacyWebSocketConnections, brokerWebSocketConnections, webSocketRequests int
+	requests := make(map[string]string, expected.webSocketRequests)
 	for _, line := range lines {
 		var event RouteEvent
 		if err := json.Unmarshal(line, &event); err != nil {
@@ -1788,10 +1789,26 @@ func (h *codexStage11LifecycleHarness) assertEvidence(t *testing.T, expected cod
 			brokerWebSocketConnections++
 		case "codex_websocket_frame":
 			webSocketRequests++
+			if event.CodexTrace == nil || event.CodexTrace.ID == "" {
+				t.Fatal("WebSocket request has no trace ID")
+			}
+			requests[event.CodexTrace.ID] = event.CodexTrace.RequestedServiceTier
+		case "codex_websocket_response":
+			if event.CodexTrace == nil {
+				t.Fatal("WebSocket response has no trace ID")
+			}
+			requestedTier, found := requests[event.CodexTrace.ID]
+			if !found || requestedTier != event.CodexTrace.RequestedServiceTier {
+				t.Fatalf("WebSocket response has no matching request trace: %+v", event.CodexTrace)
+			}
+			delete(requests, event.CodexTrace.ID)
 		}
 	}
 	if legacyWebSocketConnections != expected.webSocketConnections || brokerWebSocketConnections != 0 || webSocketRequests != expected.webSocketRequests {
 		t.Fatalf("WebSocket diagnostic events = legacy connections %d broker connections %d requests %d, want %d/0/%d", legacyWebSocketConnections, brokerWebSocketConnections, webSocketRequests, expected.webSocketConnections, expected.webSocketRequests)
+	}
+	if len(requests) != 0 {
+		t.Fatalf("%d WebSocket requests lack a response or disconnect trace", len(requests))
 	}
 }
 

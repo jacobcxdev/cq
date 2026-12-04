@@ -125,6 +125,24 @@ For Codex WebSockets, `upstream_dial` records connection acquisition and labels 
 
 After 30 seconds in one read, frame-processing step, or downstream write, CQ records an `upstream_stall` with the last completed read and available transport counters. Stall tracing is passive by default. Set `codex_ws_stall_probe` to `true` in the proxy configuration and restart CQ to allow one diagnostic WebSocket Ping during a stalled read. CQ records a matching Pong when the peer responds. A Pong establishes reachability to the responding WebSocket peer at that moment. The application response idle timeout still applies. Relay byte counts measure traffic delivered to the worker through CQ's egress broker. macOS TCP counters describe the local TCP socket when the worker can see it. These records use the metadata log and work with payload logging disabled.
 
+For streamed Codex Responses, `response_metrics` contains `output_tokens`, `duration_ms`, and `output_tokens_per_second`. CQ divides the provider's reported output count, including any reasoning tokens counted by the provider, by the time between receiving `response.created` and `response.completed`. HTTP request traces include the metrics directly, including for Anthropic-compatible requests routed to Codex. On WebSocket, each measured response gets its own `codex_websocket_response` entry with session correlation where available.
+
+CQ omits the metrics when valid output usage or a measurable interval is missing, including when both events arrive in the same HTTP read. This metric uses routing diagnostics and needs no payload logging.
+
+For Codex Responses requests, `codex_trace` records the same CQ trace ID as `trace_id`, the `requested_service_tier`, and the `response_service_tier` when upstream reports it. `unspecified` means the request omitted the tier or sent `null`. `unknown` means the supplied tier fell outside the recognised values. WebSocket request and response entries share the trace ID, including when named streams interleave on a connection. HTTP includes both tiers in the request trace.
+
+| Timing field in `codex_trace` | What it measures |
+|-------------------------------|------------------|
+| `proxy_before_upstream_ms` | From CQ receiving the request to first upstream dispatch. Includes local routing, credential work, and request preparation. On WebSocket it also includes setup before CQ sends the frame. |
+| `upstream_attempts`, `before_last_attempt_ms` | Number of dispatch attempts and elapsed time from request receipt to the last dispatch when CQ retries. Response milestones and HTTP timings refer to the last attempt. |
+| `upstream_websocket_dial_ms` | Time spent opening upstream WebSocket connections for this request. CQ omits this field when it reuses an existing connection. |
+| `upstream_get_connection_ms`, `upstream_headers_ms`, `headers_after_request_write_ms` | HTTP time to acquire a connection, time to receive headers from dispatch, and time to receive headers after the request write. CQ also reports `upstream_connection_reused` when Go supplies connection information and `upstream_transport_failure_ms` when the transport returns an error. |
+| `openai_processing_ms` | OpenAI's reported processing time when `openai-processing-ms` is present and valid. |
+| `upstream_response_created_ms`, `upstream_first_output_ms`, `upstream_first_text_ms`, `upstream_completion_ms` | Time from dispatch to each observed response event. First output covers non-empty text, refusal, tool-argument, and reasoning-summary deltas. First text covers visible text deltas. |
+| `proxy_after_upstream_ms`, `proxy_total_ms` | Time from upstream terminal event to the end of CQ handling, and total time in CQ. |
+
+Upstream timings include network time and provider work. Codex client activity before sending the request or between model calls requires client-side timing. A slow first text with normal TPS points to time spent before visible text. A slow stream with early first text points to work during generation or delivery. Compare requested and reported tiers before grouping traces by service tier.
+
 Metadata and payload JSONL logs each rotate at 64 MiB and retain four prior files plus the current file (320 MiB per configured path). Cache profiles use 8 MiB with two prior files (24 MiB). Retention is size-based, with no age-based expiry or shared directory budget. New entries fit within their file limit. Oversized payload entries preserve identity and original `body_bytes`, set `truncated=true`, `complete=false` and `body_encoding=json-prefix`, and retain up to 64 KiB of the encoded JSON body prefix. Oversized non-payload records become `diagnostics_record_truncated` entries containing their original event type, trace identity, encoded size and a bounded `record_prefix`; `cq proxy trace` shows their truncation explicitly. Metadata that cannot itself fit returns a write error. Pre-existing oversized files remain evidence until normal rotation ages them out.
 
 On macOS, CQ checks service stderr at `~/Library/Logs/cq/proxy.log` once per second when its inherited stderr descriptor matches that owned regular file. Above 64 MiB it saves a bounded tail and keeps four backups, then truncates the same inode so launchd, workers and exec successors remain attached. Each retained tail and new current file contains a retention marker. Current stderr can exceed 64 MiB during a burst between checks; writes concurrent with the snapshot/truncate can be omitted. This is a periodic bound, not an atomic record capture guarantee. Backup errors preserve the current file and emit a retention error. Foreground stderr and platform-managed logs keep their existing owner. Dots logs have a separate policy. None of these controls enables raw-payload capture or removes a configured diagnostic path.
@@ -138,6 +156,8 @@ cq proxy trace --session codex://threads/THREAD_ID --since 15m
 cq proxy trace --trace trace:ID --json
 cq proxy trace --follow
 ```
+
+To inspect timing and service-tier summaries, filter the trace records with `cq proxy trace --since 15m --json | jq -c 'select(.codex_trace)'`.
 
 The command reads existing logs; it does not enable capture. Default output is the newest 200 matching records; use a narrow session/time filter with `--tail 0` when a complete retained trace is needed. `--json` emits original JSONL, not sanitised output. Ctrl-C stops `--follow`, not the proxy's logging. Follow the [capture and cleanup workflow](agent-issue-reporting.md#3-capture-one-bounded-reproduction-when-necessary) before changing log settings.
 

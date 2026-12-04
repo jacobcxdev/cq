@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"time"
 )
 
 type codexHTTPResponseMode uint8
@@ -63,6 +64,10 @@ type codexHTTPResponseObserver struct {
 	evidence    codexHTTPObservedResponseEvidence
 	evidenceErr error
 	finishErr   error
+
+	metricsDiag *routeDiagnostics
+	measurement codexResponseMeasurement
+	metrics     *CodexResponseMetrics
 }
 
 func newCodexHTTPResponseObserver(ctx context.Context, mode codexHTTPResponseMode, lifecycle CodexHTTPRequestLifecycle) *codexHTTPResponseObserver {
@@ -70,10 +75,11 @@ func newCodexHTTPResponseObserver(ctx context.Context, mode codexHTTPResponseMod
 		ctx = context.Background()
 	}
 	observer := &codexHTTPResponseObserver{
-		stream:    ctx,
-		cleanup:   context.WithoutCancel(ctx),
-		mode:      mode,
-		lifecycle: lifecycle,
+		stream:      ctx,
+		cleanup:     context.WithoutCancel(ctx),
+		mode:        mode,
+		lifecycle:   lifecycle,
+		metricsDiag: codexResponseMetricsDiagnostics(ctx),
 	}
 	if mode == codexHTTPResponseModeSSE {
 		observer.parser = NewCodexSSEParser(0)
@@ -114,6 +120,10 @@ func (observer *codexHTTPResponseObserver) observeSSELocked(chunk []byte) error 
 	if observer.parser == nil || observer.evidenceErr != nil {
 		return nil
 	}
+	var receivedAt time.Time
+	if observer.metricsDiag != nil {
+		receivedAt = time.Now()
+	}
 	observations, err := observer.parser.Feed(chunk)
 	var turnState string
 	for _, observation := range observations {
@@ -126,6 +136,14 @@ func (observer *codexHTTPResponseObserver) observeSSELocked(chunk []byte) error 
 		observer.observeSSEEventLocked(observation)
 		if observer.evidenceErr != nil {
 			break
+		}
+		if observer.metricsDiag != nil {
+			if trace := observer.metricsDiag.trace; trace != nil {
+				trace.observe(observation, receivedAt)
+			}
+			if metrics := observer.measurement.observe(observation, receivedAt); metrics != nil {
+				observer.metrics = metrics
+			}
 		}
 	}
 	if turnState != "" {
@@ -223,6 +241,7 @@ func (observer *codexHTTPResponseObserver) finish(cause error) {
 	evidence := observer.evidence
 	evidenceErr := observer.evidenceErr
 	lifecycle := observer.lifecycle
+	metrics := observer.metrics
 	observer.compact = nil
 	observer.parser = nil
 	observer.evidence = codexHTTPObservedResponseEvidence{}
@@ -263,7 +282,11 @@ func (observer *codexHTTPResponseObserver) finish(cause error) {
 		}
 	}
 	_, drainErr := lifecycle.Drain()
-	observer.storeFinishError(errors.Join(resultErr, terminalErr, drainErr))
+	finishErr := errors.Join(resultErr, terminalErr, drainErr)
+	if finishErr == nil && outcome == codexHTTPResponseOutcomeCompleted {
+		observer.metricsDiag.recordResponseMetrics(metrics)
+	}
+	observer.storeFinishError(finishErr)
 }
 
 func (observer *codexHTTPResponseObserver) finaliseEvidenceLocked() {
@@ -311,6 +334,9 @@ func (observer *codexHTTPResponseObserver) finaliseEvidenceLocked() {
 		if compact.ResponseID != "" {
 			observer.evidence.responseAnchor = compact.ResponseID
 			observer.evidence.hasResponseAnchor = true
+		}
+		if observer.metricsDiag != nil && observer.metricsDiag.trace != nil {
+			observer.metricsDiag.trace.observe(CodexSSEObservation{Kind: CodexSSECompleted, Type: "response.completed", ServiceTier: compact.ServiceTier}, time.Now())
 		}
 		observer.outcome = codexHTTPResponseOutcomeCompleted
 		observer.endTurn = true

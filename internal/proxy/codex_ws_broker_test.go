@@ -286,12 +286,12 @@ func TestCodexTerminatingWSBrokerRotatesPortableFrameBeforeAdmission(t *testing.
 			{AccountKey: "account-b", CandidateID: "candidate-b", Kind: CodexAttemptSlotDirect},
 		},
 	}
-	frame := []byte(`{"type":"response.create","model":"gpt-5.6-sol","client_metadata":{"x-codex-turn-metadata":{"session_id":"session-a","thread_id":"thread-a","turn_id":"turn-a","request_kind":"turn"}},"input":[]}`)
+	frame := []byte(`{"type":"response.create","model":"gpt-5.6-sol","service_tier":"fast","client_metadata":{"x-codex-turn-metadata":{"session_id":"session-a","thread_id":"thread-a","turn_id":"turn-a","request_kind":"turn"}},"input":[]}`)
 	downstream := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{{messageType: websocket.TextMessage, payload: frame}, {err: io.EOF}}}
 	upstreamA := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{{messageType: websocket.TextMessage, payload: []byte(`{"type":"error","status":429,"error":{"type":"usage_limit_reached"}}`)}}}
 	upstreamB := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{
 		{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.created","response":{"id":"response-b"}}`)},
-		{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.completed","response":{"id":"response-b","end_turn":true}}`)},
+		{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.completed","response":{"id":"response-b","end_turn":true,"service_tier":"priority","usage":{"output_tokens":64}}}`)},
 	}}
 	dialer := &codexWSBrokerDialerStub{connections: map[codex.AccountKey][]websocketRelayConn{
 		"account-a": {upstreamA},
@@ -310,11 +310,23 @@ func TestCodexTerminatingWSBrokerRotatesPortableFrameBeforeAdmission(t *testing.
 	accepted := 0
 	ctx := withCodexTrace(context.Background(), diagnostics, nil, CodexTraceStart{Transport: "websocket"})
 	ctx = withCodexWSFrameObservationSink(ctx, func(*routeDiagnostics) { accepted++ })
+	var responseMetrics []*CodexResponseMetrics
+	var responseTrace *CodexRequestTrace
+	ctx = withCodexWSResponseMetricsSink(ctx, func(diagnostics *routeDiagnostics, metrics *CodexResponseMetrics) {
+		responseMetrics = append(responseMetrics, metrics)
+		responseTrace = diagnostics.trace.snapshot(time.Now(), true)
+	})
 	if err := broker.Serve(ctx, downstream); err != nil {
 		t.Fatal(err)
 	}
 	if accepted != 1 {
 		t.Fatalf("accepted frame observations = %d, want 1 across rotation", accepted)
+	}
+	if len(responseMetrics) != 1 || responseMetrics[0] == nil || responseMetrics[0].OutputTokens != 64 || responseMetrics[0].OutputTokensPerSecond <= 0 {
+		t.Fatalf("response metrics = %+v, want only the completed response after rotation", responseMetrics)
+	}
+	if responseTrace == nil || responseTrace.RequestedServiceTier != "fast" || responseTrace.ResponseServiceTier != "priority" || responseTrace.UpstreamAttempts != 2 {
+		t.Fatalf("response trace = %+v, want tier correlation across two attempts", responseTrace)
 	}
 	if got := dialer.accounts; !reflect.DeepEqual(got, []codex.AccountKey{"account-a", "account-b"}) {
 		t.Fatalf("dial accounts = %#v", got)
@@ -327,7 +339,7 @@ func TestCodexTerminatingWSBrokerRotatesPortableFrameBeforeAdmission(t *testing.
 	}
 	if got := downstream.writtenPayloads(); !reflect.DeepEqual(got, [][]byte{
 		[]byte(`{"type":"response.created","response":{"id":"response-b"}}`),
-		[]byte(`{"type":"response.completed","response":{"id":"response-b","end_turn":true}}`),
+		[]byte(`{"type":"response.completed","response":{"id":"response-b","end_turn":true,"service_tier":"priority","usage":{"output_tokens":64}}}`),
 	}) {
 		t.Fatalf("downstream writes = %#v", got)
 	}
@@ -1779,7 +1791,7 @@ func TestCodexTerminatingWSBrokerPayloadDiagnosticsCaptureHiddenPrewarmFailureBe
 	broker := &codexTerminatingWSBroker{}
 	account := CodexFrozenDispatchAccount{choice: RouteChoice{AccountKey: "account-a"}}
 	ctx := withCodexTrace(context.Background(), nil, payloads, CodexTraceStart{Transport: "websocket"})
-	rotate, err := broker.readPrewarmResponse(ctx, ctx, downstream, nil, account, true, active, CodexProtocolRequest{})
+	rotate, err := broker.readPrewarmResponse(ctx, ctx, downstream, nil, account, true, active, &codexWSPendingFrame{diagnostics: &routeDiagnostics{}})
 	if err != nil {
 		t.Fatal(err)
 	}

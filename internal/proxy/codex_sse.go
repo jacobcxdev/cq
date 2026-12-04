@@ -32,16 +32,21 @@ const (
 )
 
 type CodexSSEObservation struct {
-	Kind              CodexSSEEventKind
-	Type              string
-	Data              []byte
-	Admits            bool
-	EndTurn           *bool
-	TurnState         string
-	ResponseID        string
-	HasEncryptedState bool
-	Error             CodexWrappedError
-	ParseError        error
+	Kind                 CodexSSEEventKind
+	Type                 string
+	Data                 []byte
+	Admits               bool
+	EndTurn              *bool
+	TurnState            string
+	ResponseID           string
+	OutputTokens         *int64
+	StreamID             string
+	ServiceTier          string
+	HasOutputDelta       bool
+	diagnosticResponseID string
+	HasEncryptedState    bool
+	Error                CodexWrappedError
+	ParseError           error
 }
 
 type CodexSSEParser struct {
@@ -256,6 +261,7 @@ func classifyCodexSSEData(data []byte) CodexSSEObservation {
 		Type     string          `json:"type"`
 		Response json.RawMessage `json:"response"`
 		EndTurn  json.RawMessage `json:"end_turn"`
+		StreamID json.RawMessage `json:"stream_id"`
 	}
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		observation.Kind = CodexSSEMalformed
@@ -263,6 +269,7 @@ func classifyCodexSSEData(data []byte) CodexSSEObservation {
 		return observation
 	}
 	observation.Type = envelope.Type
+	observation.StreamID = decodeCodexTraceStream(envelope.StreamID)
 	switch {
 	case envelope.Type == "response.metadata" || envelope.Type == "codex.response.metadata":
 		observation.Kind = CodexSSEMetadata
@@ -282,6 +289,7 @@ func classifyCodexSSEData(data []byte) CodexSSEObservation {
 		}
 		observation.Kind = CodexSSECreated
 		observation.Admits = true
+		observation.ServiceTier = decodeCodexServiceTier(response["service_tier"])
 		if rawID, ok := codexJSONRawField(response, "id"); ok {
 			if bytes.Equal(bytes.TrimSpace(rawID), []byte("null")) || json.Unmarshal(rawID, &observation.ResponseID) != nil {
 				observation.Kind = CodexSSEMalformed
@@ -292,6 +300,13 @@ func classifyCodexSSEData(data []byte) CodexSSEObservation {
 		}
 	case strings.HasSuffix(envelope.Type, ".delta"):
 		observation.Kind = CodexSSEDelta
+		switch envelope.Type {
+		case "response.output_text.delta", "response.refusal.delta", "response.function_call_arguments.delta", "response.custom_tool_call_input.delta", "response.reasoning_summary_text.delta":
+			var delta struct {
+				Value string `json:"delta"`
+			}
+			observation.HasOutputDelta = json.Unmarshal(data, &delta) == nil && delta.Value != ""
+		}
 	case envelope.Type == "keepalive" ||
 		envelope.Type == "response.compaction.compacting" ||
 		envelope.Type == "response.content_part.added" ||
@@ -315,6 +330,7 @@ func classifyCodexSSEData(data []byte) CodexSSEObservation {
 			return observation
 		}
 		observation.Kind = CodexSSECompleted
+		observation.ServiceTier = decodeCodexServiceTier(response["service_tier"])
 		if rawID, ok := codexJSONRawField(response, "id"); ok {
 			if bytes.Equal(bytes.TrimSpace(rawID), []byte("null")) || json.Unmarshal(rawID, &observation.ResponseID) != nil {
 				observation.Kind = CodexSSEMalformed
@@ -340,6 +356,14 @@ func classifyCodexSSEData(data []byte) CodexSSEObservation {
 			}
 			observation.EndTurn = &value
 		}
+		if rawUsage, ok := codexJSONRawField(response, "usage"); ok {
+			var usage struct {
+				OutputTokens *int64 `json:"output_tokens"`
+			}
+			if json.Unmarshal(rawUsage, &usage) == nil && usage.OutputTokens != nil && *usage.OutputTokens >= 0 {
+				observation.OutputTokens = usage.OutputTokens
+			}
+		}
 	case envelope.Type == "error":
 		observation.Kind = CodexSSEError
 		wrapped, err := ParseCodexWrappedError(data)
@@ -364,6 +388,16 @@ func classifyCodexSSEData(data []byte) CodexSSEObservation {
 		observation.Kind = CodexSSERateLimits
 	default:
 		observation.Kind = CodexSSEUnknown
+	}
+	if observation.Kind == CodexSSEError && len(envelope.Response) != 0 {
+		var response struct {
+			ID   string          `json:"id"`
+			Tier json.RawMessage `json:"service_tier"`
+		}
+		if json.Unmarshal(envelope.Response, &response) == nil {
+			observation.diagnosticResponseID = response.ID
+			observation.ServiceTier = decodeCodexServiceTier(response.Tier)
+		}
 	}
 	return observation
 }

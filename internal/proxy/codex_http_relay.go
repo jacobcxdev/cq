@@ -27,7 +27,7 @@ func (s *Server) doCodexRequestExcluding(ctx context.Context, requestedModel str
 		if s.CodexTransport == nil {
 			return nil, RouteChoice{}, CandidateAttempt{}, fmt.Errorf("no Codex accounts configured")
 		}
-		response, err := s.CodexTransport.RoundTrip(req)
+		response, err := roundTripCodexWithTrace(s.CodexTransport, req)
 		return response, RouteChoice{}, CandidateAttempt{}, err
 	}
 	return s.CodexRequests.do(ctx, CodexRouteRequirements{
