@@ -316,7 +316,9 @@ func (s *Server) sharedBudgetResponse(ctx context.Context, selected *sharedBudge
 		req.Header.Set(route.SessionHeader, session)
 	}
 	client := &http.Client{Transport: s.CacheProfiler.WrapTransport(route.Transport), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	attempt := providerWorkload(ctx, header, originalBody, string(selected.id), upstreamModel, redactedAccountHint(string(selected.id), string(scope[:])), compacting)
 	response, err := client.Do(req)
+	attempt.observeResponse(response, err)
 	if err != nil {
 		return nil, nil, sharedBudgetRouteError{502, route.Name + " request failed"}
 	}

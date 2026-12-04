@@ -47,8 +47,10 @@ type codexHTTPObservedResponseEvidence struct {
 // reached a clean EOF and has been closed. This lets transport uncertainty
 // override terminal-looking bytes without changing the bytes relayed downstream.
 type codexHTTPResponseObserver struct {
-	mu         sync.Mutex
-	finishOnce sync.Once
+	workload      *workloadAttempt
+	quotaRejected bool
+	mu            sync.Mutex
+	finishOnce    sync.Once
 
 	stream    context.Context
 	cleanup   context.Context
@@ -158,6 +160,9 @@ func (observer *codexHTTPResponseObserver) observeSSELocked(chunk []byte) error 
 }
 
 func (observer *codexHTTPResponseObserver) observeSSEEventLocked(observation CodexSSEObservation) {
+	if observation.ServiceTier != "" {
+		observer.workload.confirmSpeed(time.Now(), observation.ServiceTier)
+	}
 	if observation.Kind == CodexSSEMalformed {
 		observer.evidenceErr = errCodexHTTPResponseMalformed
 		return
@@ -185,6 +190,7 @@ func (observer *codexHTTPResponseObserver) observeSSEEventLocked(observation Cod
 		}
 		observer.recordTerminalLocked(codexHTTPResponseOutcomeCompleted, endTurn)
 	case CodexSSEError:
+		observer.quotaRejected = subscriptionFailureOutcome(observation) == "blocked"
 		observer.recordTerminalLocked(codexHTTPResponseOutcomeFailed, false)
 	}
 }
@@ -255,6 +261,13 @@ func (observer *codexHTTPResponseObserver) finish(cause error) {
 	resultErr := errors.Join(cause, evidenceErr)
 	if cause != nil || evidenceErr != nil {
 		outcome = codexHTTPResponseOutcomeUnknown
+	}
+	if outcome == codexHTTPResponseOutcomeCompleted {
+		observer.workload.finish(time.Now(), "served")
+	} else if outcome == codexHTTPResponseOutcomeFailed && observer.quotaRejected {
+		observer.workload.finish(time.Now(), "blocked")
+	} else {
+		observer.workload.finish(time.Now(), "failed")
 	}
 	if lifecycle == nil {
 		observer.storeFinishError(errors.Join(resultErr, errCodexHTTPResponseUnavailable))
@@ -335,6 +348,7 @@ func (observer *codexHTTPResponseObserver) finaliseEvidenceLocked() {
 			observer.evidence.responseAnchor = compact.ResponseID
 			observer.evidence.hasResponseAnchor = true
 		}
+		observer.workload.confirmSpeed(time.Now(), compact.ServiceTier)
 		if observer.metricsDiag != nil && observer.metricsDiag.trace != nil {
 			observer.metricsDiag.trace.observe(CodexSSEObservation{Kind: CodexSSECompleted, Type: "response.completed", ServiceTier: compact.ServiceTier}, time.Now())
 		}
@@ -379,11 +393,14 @@ func closeCodexHTTPResponseBody(body io.Closer) (err error) {
 // relayCodexAcceptedHTTPResponse consumes response.Body. The body is closed
 // before terminal persistence and Drain so durable socket extinction never
 // precedes release of the live upstream response.
-func relayCodexAcceptedHTTPResponse(ctx context.Context, writer http.ResponseWriter, response *http.Response, mode codexHTTPResponseMode, lifecycle CodexHTTPRequestLifecycle, usesCallerCredential bool) error {
+func relayCodexAcceptedHTTPResponse(ctx context.Context, writer http.ResponseWriter, response *http.Response, mode codexHTTPResponseMode, lifecycle CodexHTTPRequestLifecycle, usesCallerCredential bool, workloads ...*workloadAttempt) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	observer := newCodexHTTPResponseObserver(ctx, mode, lifecycle)
+	if len(workloads) > 0 {
+		observer.workload = workloads[0]
+	}
 	if response == nil {
 		return observer.Finish(errors.New("Codex accepted response is nil"))
 	}

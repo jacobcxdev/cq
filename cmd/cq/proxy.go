@@ -1089,6 +1089,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 	resetScheduler := proxy.NewCodexResetScheduler(resetService.StepSchedule, time.Now)
 	resetScheduler.LoadSchedule = codexReserve.Schedule
 	codexCapacity.ResetCreditExpiry = resetScheduler.CreditExpiry
+	codexCapacity.WeeklyRoutePriority = resetScheduler.WeeklyRoutePriority
 	codexReserve.DrainRate = reserveForecast.DrainRate
 	resetService.Reserve = func(context.Context, codexprov.ResetAccountSnapshot, []quota.Result, time.Time) (quota.ReservePolicy, error) {
 		return codexReserve.Policy(), nil
@@ -1500,7 +1501,37 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		}()
 		defer func() { proxyCancel(); <-grokPrimerDone }()
 	}
+	workload := reserveHistory.NewWorkloadRecorder(time.Now())
+	workloadDone := make(chan struct{})
+	go func() {
+		defer close(workloadDone)
+		defer func() {
+			if recover() != nil {
+				fmt.Fprintln(os.Stderr, "cq: workload observation stopped after panic")
+			}
+		}()
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		var failed bool
+		for {
+			err := workload.Flush(time.Now())
+			if err != nil && !failed {
+				fmt.Fprintf(os.Stderr, "cq: workload observation: %v\n", err)
+			}
+			failed = err != nil
+			select {
+			case <-proxyCtx.Done():
+				if err := workload.Flush(time.Now()); err != nil && !failed {
+					fmt.Fprintf(os.Stderr, "cq: final workload observation: %v\n", err)
+				}
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+	defer func() { proxyCancel(); <-workloadDone }()
 	srv := &proxy.Server{
+		Workload:           workload,
 		HarnessObserver:    harnessObserver,
 		GrokAuthority:      grokAuthority,
 		SharedBudgetRoutes: sharedBudgetProxyRoutes(fsys, os.Getenv, roots.Config),

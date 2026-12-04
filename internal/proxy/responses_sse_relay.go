@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"time"
 )
 
 // relayResponsesSSE is shared by native subscription adapters. Completion is
 // required before a continuation is retained; a disconnected stream is never
 // replayed by this layer.
 func relayResponsesSSE(reader io.Reader, name string, normalize func([]byte) ([]byte, error), emit func(string, []byte) error) (string, []json.RawMessage, error) {
+	workload := subscriptionWorkload(reader)
 	parser := NewCodexSSEParser(1 << 20)
 	buffer := make([]byte, 32<<10)
 	for {
@@ -20,6 +22,9 @@ func relayResponsesSSE(reader io.Reader, name string, normalize func([]byte) ([]
 				return "", nil, errors.New("invalid " + name + " SSE stream")
 			}
 			for _, event := range events {
+				if event.ServiceTier != "" {
+					workload.confirmSpeed(time.Now(), event.ServiceTier)
+				}
 				if event.Kind == CodexSSEDone {
 					continue
 				}
@@ -54,10 +59,12 @@ func relayResponsesSSE(reader io.Reader, name string, normalize func([]byte) ([]
 					if json.Unmarshal(data, &completed) != nil || completed.Response.ID == "" {
 						return "", nil, errors.New("invalid " + name + " completed response")
 					}
+					workload.finish(time.Now(), "served")
 					return completed.Response.ID, completed.Response.Output, nil
 				}
 				switch event.Type {
 				case "response.failed", "response.incomplete", "error":
+					workload.finish(time.Now(), subscriptionFailureOutcome(event))
 					return "", nil, errors.New(name + " response failed")
 				}
 			}

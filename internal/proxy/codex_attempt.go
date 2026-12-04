@@ -371,6 +371,7 @@ func updateCandidateAttempt(planned *CandidateAttempt, actual CandidateAttempt) 
 }
 
 func executeCodexAttempt(executor ExplicitAccountExecutor, ctx context.Context, choice RouteChoice, attempt CandidateAttempt, req *http.Request, onDispatch func(CandidateAttempt)) (*http.Response, CandidateAttempt, bool, error) {
+	var workload *workloadAttempt
 	dispatched := false
 	actual := attempt
 	markDispatched := func(resolved CandidateAttempt) {
@@ -379,6 +380,7 @@ func executeCodexAttempt(executor ExplicitAccountExecutor, ctx context.Context, 
 		}
 		actual = resolved
 		dispatched = true
+		workload = startLegacyWorkload(ctx, choice)
 		if onDispatch != nil {
 			onDispatch(resolved)
 		}
@@ -391,6 +393,7 @@ func executeCodexAttempt(executor ExplicitAccountExecutor, ctx context.Context, 
 		if response != nil && response.Body != nil {
 			captureCodexHTTPAttemptPayload(ctx, req, response, choice, actual)
 		}
+		workload.observeResponse(response, err)
 		return response, actual, dispatched, err
 	}
 	markDispatched(attempt)
@@ -398,6 +401,7 @@ func executeCodexAttempt(executor ExplicitAccountExecutor, ctx context.Context, 
 	if response != nil && response.Body != nil {
 		captureCodexHTTPAttemptPayload(ctx, req, response, choice, actual)
 	}
+	workload.observeResponse(response, err)
 	return response, actual, dispatched, err
 }
 

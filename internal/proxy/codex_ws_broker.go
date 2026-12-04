@@ -1019,8 +1019,12 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 	}
 	if err != nil {
 		var limit *CachedUsageLimitError
-		if errors.As(err, &limit) && codexWSScheduledQuotaRetry(ctx).try(ctx) {
-			return broker.serveFrameReserveAttempt(ctx, downstream, pending, active, reserveRetries)
+		if errors.As(err, &limit) {
+			now := time.Now()
+			startWSWorkload(ctx, now, pending, nil).finish(now, "blocked")
+			if codexWSScheduledQuotaRetry(ctx).try(ctx) {
+				return broker.serveFrameReserveAttempt(ctx, downstream, pending, active, reserveRetries)
+			}
 		}
 		if broker.shouldResetCyberPlanFailure(err, pending, active) {
 			closeCodexWSActiveUpstream(active)
@@ -1152,6 +1156,8 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		})
 		var reserveLimit *codexReserveLimitError
 		if errors.As(dial.err, &reserveLimit) {
+			now := time.Now()
+			startWSWorkload(ctx, now, requestFrame, accounts[accountIndex:]).finish(now, "blocked")
 			if !pending.portable {
 				if dial.lifecycle != nil {
 					return errors.Join(dial.err, dial.lifecycle.FinishRejected(dial.lifecycle.upstreamGeneration))
@@ -1298,7 +1304,22 @@ func writeCodexWSAccountUnavailableClose(downstream websocketRelayConn) error {
 	return nil
 }
 
+func startWSWorkload(ctx context.Context, at time.Time, pending *codexWSPendingFrame, accounts []CodexFrozenDispatchAccount) *workloadAttempt {
+	if workloadRecorder(ctx) == nil {
+		return nil
+	}
+	var choice RouteChoice
+	if len(accounts) > 0 {
+		choice = accounts[0].Choice()
+	}
+	turn := workloadFromProtocol(pending.request, "", choice)
+	turn.EligibleAccounts = workloadEligibleAccounts(accounts, choice, pending.portable)
+	return startWorkload(ctx, at, turn)
+}
+
 func (broker *codexTerminatingWSBroker) serveDispatchedFrame(ctx context.Context, downstream websocketRelayConn, requestFrame *codexWSPendingFrame, lifecycle *codexWSLifecycle, accounts []CodexFrozenDispatchAccount, accountIndex *int, resetAvailable, replanQuota bool, active *codexWSActiveUpstream, dial codexWSDialResult) (rotated bool, err error) {
+	attempt := startWSWorkload(ctx, time.Now(), requestFrame, accounts[*accountIndex:])
+	defer func() { attempt.finish(time.Now(), "failed") }()
 	defer func() {
 		if rotated && err == nil {
 			return
@@ -1311,6 +1332,9 @@ func (broker *codexTerminatingWSBroker) serveDispatchedFrame(ctx context.Context
 		}
 	}()
 	if active.conn == nil {
+		if dial.wrapped.HardUsageLimit {
+			attempt.finish(time.Now(), "blocked")
+		}
 		return broker.finishHandshakeFailure(ctx, downstream, requestFrame, lifecycle, accounts, accountIndex, resetAvailable, replanQuota, active, dial)
 	}
 	ctx = withCodexWSUpstreamID(ctx, active.traceID)
@@ -1342,7 +1366,7 @@ func (broker *codexTerminatingWSBroker) serveDispatchedFrame(ctx context.Context
 		return false, newCodexWebSocketBrokerError(codexWebSocketFailureStageUpstreamRead, codexWebSocketFailureReasonUpstreamOutcomeIndeterminate)
 	}
 	emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_write", Outcome: "success", LatencyMS: time.Since(writeStarted).Milliseconds(), FrameType: codexTraceWebSocketFrameType(requestFrame.messageType), FrameBytes: len(requestFrame.encoded), AccountHint: codexTraceAccountHint(active.account)})
-	return broker.readUpstreamRequest(ctx, downstream, requestFrame, lifecycle, accounts, accountIndex, resetAvailable, replanQuota, active, stream)
+	return broker.readUpstreamRequest(ctx, downstream, requestFrame, lifecycle, accounts, accountIndex, resetAvailable, replanQuota, active, stream, attempt)
 }
 
 func codexWSMarkIndeterminate(ctx context.Context, lifecycle *codexWSLifecycle, upstreamGeneration uint64) error {
@@ -1745,7 +1769,7 @@ func (broker *codexTerminatingWSBroker) overloadRecoveryCheck(ctx context.Contex
 	}
 }
 
-func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context, downstream websocketRelayConn, pending *codexWSPendingFrame, lifecycle *codexWSLifecycle, accounts []CodexFrozenDispatchAccount, accountIndex *int, resetAvailable, replanQuota bool, active *codexWSActiveUpstream, stream *codexWSStreamTrace) (bool, error) {
+func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context, downstream websocketRelayConn, pending *codexWSPendingFrame, lifecycle *codexWSLifecycle, accounts []CodexFrozenDispatchAccount, accountIndex *int, resetAvailable, replanQuota bool, active *codexWSActiveUpstream, stream *codexWSStreamTrace, attempt *workloadAttempt) (bool, error) {
 	trace := pending.diagnostics.trace
 	var measurement codexResponseMeasurement
 	if stream != nil && broker.config.traceStallAfter < broker.config.ResponseIdleTimeout {
@@ -1803,6 +1827,17 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 		if observeErr != nil {
 			emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_frame", Outcome: "invalid", FrameReadAt: frameReadAt, FrameType: codexTraceWebSocketFrameType(messageType), FrameBytes: len(frame), Reason: codexTraceErrorReason(observeErr), AccountHint: codexTraceAccountHint(active.account)})
 			return false, observeErr
+		}
+		if result.Kind == CodexSSECreated || result.Kind == CodexSSECompleted {
+			attempt.confirmSpeed(read.readAt, result.observation.ServiceTier)
+		}
+		switch {
+		case result.HardUsageLimit:
+			attempt.finish(read.readAt, "blocked")
+		case result.Kind == CodexSSECompleted:
+			attempt.finish(read.readAt, "served")
+		case result.Kind == CodexSSEError:
+			attempt.finish(read.readAt, "failed")
 		}
 		if trace != nil {
 			trace.observe(result.observation, read.readAt)

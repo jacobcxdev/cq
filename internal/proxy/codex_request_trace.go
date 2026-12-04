@@ -219,6 +219,9 @@ func decodeCodexServiceTier(raw json.RawMessage) string {
 	if len(raw) == 0 || string(raw) == "null" {
 		return ""
 	}
+	if len(raw) > 128 {
+		return "unknown"
+	}
 	var tier string
 	if json.Unmarshal(raw, &tier) != nil || !safeCodexServiceTier(tier) || tier == "" || tier == "unspecified" {
 		return "unknown"

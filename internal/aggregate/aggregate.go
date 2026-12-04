@@ -3,6 +3,8 @@ package aggregate
 import (
 	"fmt"
 	"math"
+	"slices"
+	"time"
 
 	"github.com/jacobcxdev/cq/internal/history"
 	"github.com/jacobcxdev/cq/internal/provider"
@@ -14,8 +16,8 @@ type acctInfo struct {
 	multiplier int
 }
 
-// Compute calculates aggregate pace for multiple Claude accounts across windows.
-// Returns nil if fewer than 2 valid accounts exist.
+// Compute calculates aggregate pace across eligible accounts. Codex weekly
+// planning also supports a single usable account.
 //
 // burnRates supplies per-account EWMA burn rates for the gauge math; a nil
 // or empty map causes the gauge to cold-start (GaugePos = -1).
@@ -33,8 +35,16 @@ func Compute(results []quota.Result, nowEpoch int64, providerID string, burnRate
 			valid = append(valid, r)
 		}
 	}
-	if len(valid) < 2 {
+	if len(valid) == 0 {
 		return nil, nil
+	}
+	if len(valid) == 1 {
+		if _, weekly := valid[0].Windows[quota.Window7Day]; providerID != string(provider.Codex) || !weekly {
+			return nil, nil
+		}
+	}
+	if providerID == string(provider.Codex) {
+		valid = ReconcileWeeklyObservations(valid, time.Unix(nowEpoch, 0))
 	}
 
 	accounts := make([]acctInfo, 0, len(valid))
@@ -94,6 +104,13 @@ func Compute(results []quota.Result, nowEpoch int64, providerID string, burnRate
 		if !ok {
 			continue
 		}
+		if providerID == string(provider.Codex) && winName == quota.Window7Day {
+			plan, legacy := weeklyReportDecision(valid, time.Unix(nowEpoch, 0))
+			result.LegacyResetForecast = legacy
+			if plan != nil {
+				applyWeeklyDecision(&result, plan, nowEpoch)
+			}
+		}
 		agg[winName] = result
 	}
 
@@ -101,6 +118,182 @@ func Compute(results []quota.Result, nowEpoch int64, providerID string, burnRate
 		return nil, nil
 	}
 	return agg, summary
+}
+
+// A stored decision covers one physical account set. An overlapping pool
+// reuses its eligible demand classes and committed credits.
+func weeklyReportDecision(results []quota.Result, now time.Time) (*quota.WeeklyPlan, bool) {
+	var published *quota.WeeklyPlan
+	var keys []string
+	var haveDates, havePublished, mismatch bool
+	for _, r := range results {
+		keys = append(keys, r.AccountKey)
+		if r.BankedResets == nil {
+			mismatch = true
+			continue
+		}
+		haveDates = haveDates || len(r.BankedResets.ScheduledAtUnix) > 0
+		plan := r.BankedResets.WeeklyPlan
+		if plan == nil && r.BankedResets.PreviousWeeklyPlan != nil {
+			plan = r.BankedResets.PreviousWeeklyPlan
+			mismatch = true
+		}
+		if plan == nil {
+			mismatch = true
+			continue
+		}
+		havePublished = true
+		if published != nil && (plan.Revision != published.Revision || !plan.AsOf.Equal(published.AsOf)) {
+			mismatch = true
+		}
+		published = plan
+	}
+	if published != nil && !mismatch && published.AsOf.Unix() <= now.Unix() && published.Until.After(now) {
+		slices.Sort(keys)
+		scope := slices.Clone(published.Accounts)
+		slices.Sort(scope)
+		if keys[0] != "" && len(slices.Compact(slices.Clone(keys))) == len(keys) {
+			if slices.Equal(keys, scope) {
+				return published, false
+			}
+			if len(keys) < len(scope) && !slices.ContainsFunc(keys, func(key string) bool { return !slices.Contains(scope, key) }) {
+				if scoped := scopedWeeklyPlan(published, keys); scoped != nil && scoped.Until.After(now) {
+					return scoped, false
+				}
+			}
+		}
+	}
+	if !havePublished && haveDates {
+		// A retained schedule with dates alone cannot distinguish a pin
+		// from projected flexible depletion. Label this compatibility view.
+		return nil, true
+	}
+	current := refreshWeeklyPlanForResults(results, now, published)
+	if current != nil && published != nil && len(keys) < len(published.Accounts) {
+		// The changed observation invalidates the portfolio's committed dates.
+		// The pool still shares demand that its own rows cannot attribute.
+		current = &quota.WeeklyPlan{AsOf: current.AsOf, Accounts: current.Accounts, ResetAt: current.ResetAt,
+			Event: current.Event, Until: current.Until, GlobalResetAt: current.GlobalResetAt, LimitedScope: true}
+	}
+	if current != nil && published != nil {
+		for _, r := range results {
+			if f := r.BankedResets; f != nil && f.PreviousWeeklyPlan != nil && len(f.ScheduledAtUnix) > 0 {
+				at := time.Unix(f.ScheduledAtUnix[0], 0).UTC()
+				if current.PinnedCreditAt.IsZero() || at.Before(current.PinnedCreditAt) {
+					current.PinnedCreditAt, current.PinnedCreditAccount, current.PinnedCreditID = at, r.AccountKey, weeklyPinID(published, r.AccountKey, at)
+				}
+			}
+		}
+	}
+	return current, false
+}
+
+func weeklyObservationMatches(plan *quota.WeeklyPlan, r quota.Result, now time.Time) bool {
+	w, ok := r.Windows[quota.Window7Day]
+	if !ok || r.CacheAge > 0 || plan.AsOf.Unix() > now.Unix() || !plan.Until.After(now) || plan.ResetAt[r.AccountKey].Unix() != w.ResetAtUnix {
+		return false
+	}
+	// The first point is the measured balance before any forecast demand.
+	// The compact scope inputs retain it when a large trajectory was omitted.
+	if points := plan.Expected[r.AccountKey]; len(points) > 0 && points[0].At.Equal(plan.AsOf) {
+		return points[0].Remaining == w.RemainingPercent()
+	}
+	if plan.ScopeInputs != nil {
+		for _, a := range plan.ScopeInputs.Accounts {
+			if a.Key == r.AccountKey {
+				observed, ok := a.Windows[quota.Window7Day]
+				return ok && observed.RemainingPct == w.RemainingPercent()
+			}
+		}
+	}
+	return plan.AsOf.Unix() == now.Unix()
+}
+
+// ReconcileWeeklyObservations drops portfolio-wide conditional dates when
+// any member's fresh balance contradicts the published starting point.
+// Pool reports then retain only the projections supported by the new snapshot.
+func ReconcileWeeklyObservations(results []quota.Result, now time.Time) []quota.Result {
+	var stale bool
+	for _, r := range results {
+		if f := r.BankedResets; f != nil && f.WeeklyPlan != nil && !weeklyObservationMatches(f.WeeklyPlan, r, now) {
+			stale = true
+			break
+		}
+	}
+	if !stale {
+		return results
+	}
+	rows := slices.Clone(results)
+	for i := range rows {
+		if f := rows[i].BankedResets; f != nil && f.WeeklyPlan != nil {
+			next := *f
+			next.PreviousWeeklyPlan, next.WeeklyPlan = f.WeeklyPlan, nil
+			next.ScheduledAtUnix = nil
+			// Keep fixed actions that the executor still lists as pending for
+			// this allowance. Only projected flexible uses depend on its burn.
+			if f.WeeklyPlan.ResetAt[rows[i].AccountKey].Unix() == rows[i].Windows[quota.Window7Day].ResetAtUnix {
+				for _, unix := range f.ScheduledAtUnix {
+					if unix >= now.Unix() && weeklyPinID(f.WeeklyPlan, rows[i].AccountKey, time.Unix(unix, 0)) != "" {
+						next.ScheduledAtUnix = append(next.ScheduledAtUnix, unix)
+					}
+				}
+			}
+			rows[i].BankedResets = &next
+		}
+	}
+	return rows
+}
+
+func weeklyPinID(p *quota.WeeklyPlan, key string, at time.Time) string {
+	if p.PinnedCreditAccount == key && p.PinnedCreditAt.Unix() == at.Unix() {
+		return p.PinnedCreditID
+	}
+	if p.ScopeInputs != nil {
+		for _, action := range p.ScopeInputs.Actions {
+			if action.Fixed && action.AccountKey == key && action.At.Unix() == at.Unix() {
+				return action.CreditID
+			}
+		}
+	}
+	return ""
+}
+
+func applyWeeklyDecision(result *quota.AggregateResult, plan *quota.WeeklyPlan, now int64) {
+	result.WeeklyPlan = plan
+	result.PaceAdvice = plan.Advice
+	result.PaceTargetPct = plan.TargetPct
+	result.NextRefillAtUnix = plan.Until.Unix()
+	if plan.Event == "credit_expiry" {
+		result.NextRefillAtUnix = 0 // An expiry deadline does not replenish quota.
+	}
+	remaining := int(math.Round(plan.RemainingAtRefill))
+	result.RemainingAtNextResetPct = &remaining
+	result.GapStartS, result.GapDurationS, result.Burndown = 0, 0, 0
+	if !plan.FreeGapAt.IsZero() {
+		result.GapStartS = max(0, plan.FreeGapAt.Unix()-now)
+		result.GapDurationS = int64(plan.FreeGapDuration / time.Second)
+		result.Burndown = result.GapStartS
+	}
+	if plan.DriftPct != nil {
+		result.PaceDiff = *plan.DriftPct
+		result.ExpectedPct = result.RemainingPct - result.PaceDiff
+	}
+	if plan.LimitedScope {
+		result.GaugePos, result.GaugeOverride = -1, ""
+		result.RemainingAtNextResetPct = nil
+		result.AnnouncedResetForecast = nil
+		result.WastedPct, result.WasteDeadlineS = 0, 0
+		return
+	}
+	if plan.TargetPct != nil && *plan.TargetPct > 0 {
+		result.GaugePos = posFromRho(100 / float64(*plan.TargetPct))
+	} else if plan.Advice == quota.PaceKeep {
+		result.GaugePos = 3
+	}
+	result.GaugeOverride = ""
+	if result.GapDurationS > 0 && float64(result.GapStartS) < imminentThresholdFor(quota.Window7Day) {
+		result.GaugeOverride = "imminent_block"
+	}
 }
 
 func computeWindow(winName quota.WindowName, periodS int64, accounts []acctInfo, nowEpoch int64, providerID string, burnRates history.BurnRates, globalResetAt int64) (quota.AggregateResult, bool) {

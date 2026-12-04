@@ -176,47 +176,35 @@ func TestStoreReseedsAfterObservationGapExceedsWindowPeriod(t *testing.T) {
 	}
 }
 
-func TestStoreResetUnwrap(t *testing.T) {
+func TestRefillWithUnusedQuotaDoesNotInventBurn(t *testing.T) {
 	s, _ := newTestStore(t)
-	ctx := context.Background()
-	period := int64(quota.PeriodFor(quota.Window5Hour).Seconds())
 	now := int64(1_000_000)
-	reset := now + 3_600 // reset in 1h
-
-	// Seed at 100%.
-	_, _ = updateTestBurnRates(s, ctx, []quota.Result{
-		makeResult("acct1", map[quota.WindowName]quota.Window{
-			quota.Window5Hour: {RemainingPct: 100, ResetAtUnix: reset},
-		}),
-	}, now)
-
-	// 60s later: used 10%.
-	_, _ = updateTestBurnRates(s, ctx, []quota.Result{
-		makeResult("acct1", map[quota.WindowName]quota.Window{
-			quota.Window5Hour: {RemainingPct: 90, ResetAtUnix: reset},
-		}),
-	}, now+60)
-
-	// 3700s later (past the reset): fresh window, at 95%. Reset advanced by one period.
-	newNow := now + 60 + 3700
-	newReset := reset + period
-	rates, err := updateTestBurnRates(s, ctx, []quota.Result{
-		makeResult("acct1", map[quota.WindowName]quota.Window{
-			quota.Window5Hour: {RemainingPct: 95, ResetAtUnix: newReset},
-		}),
-	}, newNow)
-	if err != nil {
-		t.Fatalf("reset unwrap: %v", err)
+	period := int64(quota.PeriodFor(quota.Window7Day).Seconds())
+	reset := now + 120
+	key := BurnRateKey{ProviderID: "test", AccountKey: "acct1", Window: "7d"}
+	observe := func(at, epoch int64, remaining int) float64 {
+		t.Helper()
+		rates, err := updateTestBurnRates(s, context.Background(), []quota.Result{
+			makeResult("acct1", map[quota.WindowName]quota.Window{
+				quota.Window7Day: {RemainingPct: remaining, ResetAtUnix: epoch},
+			}),
+		}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rate, _ := rates.Get(key)
+		return rate
 	}
-
-	// Delta = 90 (prev) + 100 (one reset) - 95 = 95 percentage points.
-	key := BurnRateKey{ProviderID: "test", AccountKey: "acct1", Window: "5h"}
-	got, ok := rates.Get(key)
-	if !ok {
-		t.Fatal("expected rate after reset unwrap")
+	observe(now, reset, 90)
+	before := observe(now+60, reset, 80)
+	if before <= 0 {
+		t.Fatalf("expected measured consumption before refill, got %g", before)
 	}
-	if got <= 0 {
-		t.Errorf("ewma after reset = %.6f, want positive", got)
+	if after := observe(reset+1, reset+period, 100); after != before {
+		t.Fatalf("80%% to 100%% at refill changed historical burn from %g to %g", before, after)
+	}
+	if after := observe(reset+61, reset+period, 95); after <= before {
+		t.Fatalf("first comparable post-refill sample did not increase historical burn: %g", after)
 	}
 }
 

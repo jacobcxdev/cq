@@ -54,7 +54,7 @@ func TestZAICompactionLiveSummaryAndReplay(t *testing.T) {
 		t.Fatal("live summary did not retain the tool-only marker")
 	}
 	target, _ := s.zaiResponsesURL()
-	response, err := s.doZAIRequest(ctx, target, http.Header{}, replay, accounts)
+	response, err := s.doZAIRequest(ctx, target, http.Header{}, replay, replay, false, accounts)
 	if err != nil {
 		t.Fatal("live compacted continuation failed")
 	}

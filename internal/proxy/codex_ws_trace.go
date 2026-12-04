@@ -15,13 +15,15 @@ type codexWSRequestTraces struct {
 }
 
 type codexWSRequestTrace struct {
+	work        *workloadAttempt
 	diagnostics *routeDiagnostics
 	measurement codexResponseMeasurement
 }
 
-func (traces *codexWSRequestTraces) add(diagnostics *routeDiagnostics, stream string) {
+func (traces *codexWSRequestTraces) add(diagnostics *routeDiagnostics, stream string, work *workloadAttempt) *codexWSRequestTrace {
 	if stream == "\x00" {
-		return
+		work.finish(time.Now(), "failed")
+		return nil
 	}
 	traces.mu.Lock()
 	defer traces.mu.Unlock()
@@ -29,16 +31,24 @@ func (traces *codexWSRequestTraces) add(diagnostics *routeDiagnostics, stream st
 		// After a dropped request a later response could be attributed to
 		// the wrong request in that lane. Stop correlation for this socket.
 		traces.overflow = true
+		for _, lane := range traces.lanes {
+			for _, pending := range lane {
+				pending.work.finish(time.Now(), "failed")
+			}
+		}
 		traces.lanes = nil
 	}
 	if traces.overflow {
-		return
+		work.finish(time.Now(), "failed")
+		return nil
 	}
 	if traces.lanes == nil {
 		traces.lanes = make(map[string][]*codexWSRequestTrace)
 	}
-	traces.lanes[stream] = append(traces.lanes[stream], &codexWSRequestTrace{diagnostics: diagnostics})
+	entry := &codexWSRequestTrace{diagnostics: diagnostics, work: work}
+	traces.lanes[stream] = append(traces.lanes[stream], entry)
 	traces.pending++
+	return entry
 }
 
 func (traces *codexWSRequestTraces) observe(event CodexSSEObservation, receivedAt time.Time) (*routeDiagnostics, *CodexResponseMetrics) {
@@ -55,6 +65,17 @@ func (traces *codexWSRequestTraces) observe(event CodexSSEObservation, receivedA
 	if !trace.hasTerminal() {
 		return nil, nil
 	}
+	outcome := "failed"
+	if event.Kind == CodexSSECompleted {
+		outcome = "served"
+		if active.work != nil {
+			// The trace retains the upstream tier from a matching created or completed frame.
+			active.work.confirmSpeed(receivedAt, trace.snapshot(receivedAt, false).ResponseServiceTier)
+		}
+	} else if event.Error.HardUsageLimit {
+		outcome = "blocked"
+	}
+	active.work.finish(receivedAt, outcome)
 	queue[0] = nil
 	if len(queue) == 1 {
 		delete(traces.lanes, event.StreamID)
@@ -71,9 +92,12 @@ func (traces *codexWSRequestTraces) disconnect() []*routeDiagnostics {
 	var outstanding []*routeDiagnostics
 	for _, queue := range traces.lanes {
 		for _, remaining := range queue {
+			remaining.work.finish(time.Now(), "failed")
 			remaining.diagnostics.trace.endWithoutResponse("disconnected")
 			outstanding = append(outstanding, remaining.diagnostics)
 		}
 	}
+	traces.lanes = nil
+	traces.overflow = true
 	return outstanding
 }

@@ -31,6 +31,25 @@ func (w Window) BurnRate(periodS, nowEpoch int64) float64 {
 	return rate
 }
 
+// PlanningBurnRate estimates current demand in percentage points per second.
+// A fresh RecentBurnRate from history includes measured idle time. In its
+// absence, a positive whole-window average is a fallback. False means that
+// neither observation is available for the current window.
+func (w Window) PlanningBurnRate(periodS, nowEpoch int64) (float64, bool) {
+	remaining := w.RemainingPercent()
+	if periodS <= 0 || w.ResetAtUnix <= nowEpoch || remaining < 0 || remaining > 100 {
+		return 0, false
+	}
+	if recent := w.RecentBurnRate; recent != nil && *recent >= 0 && !math.IsInf(*recent, 0) {
+		return *recent, true
+	}
+	elapsed := periodS - (w.ResetAtUnix - nowEpoch)
+	if elapsed <= 0 || remaining == 100 {
+		return 0, false
+	}
+	return (100 - remaining) / float64(elapsed), true
+}
+
 // Burndown returns seconds until exhaustion at the selected rate. False means
 // no meaningful forecast, including no observed consumption.
 func (w Window) Burndown(periodS, nowEpoch int64) (int64, bool) {

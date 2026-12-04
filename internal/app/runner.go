@@ -143,6 +143,16 @@ func (r *Runner) BuildReport(ctx context.Context, req RunRequest) (Report, error
 		}
 	}
 	report := buildReport(now, req.Providers, fetched, burnRates)
+	if len(fetched[provider.Codex]) != 0 {
+		if source, ok := r.History.(interface {
+			ReadWorkloadSummary(time.Time) (*history.WorkloadSummary, error)
+		}); ok {
+			workload, err := source.ReadWorkloadSummary(now)
+			if err == nil {
+				report.LocalWorkload = workload
+			}
+		}
+	}
 	if announced.After(now) {
 		for i := range report.Providers {
 			if report.Providers[i].ID == provider.Codex {
@@ -332,10 +342,33 @@ func attachRecentBurnRates(results map[provider.ID][]quota.Result, estimates his
 			for name, window := range result.Windows {
 				estimate, _ := estimates.Get(history.BurnRateKey{ProviderID: string(id), AccountKey: account, Window: string(name)})
 				window.RecentBurnRate = estimate.RecentRatePctPerS
+				window.WorkloadForecast = estimate.WorkloadForecast
+				if name == quota.Window7Day {
+					copied[i].WeeklyEligibleAccounts = estimate.EligibleAccounts
+				}
 				windows[name] = window
 			}
 			if result.Windows != nil {
 				copied[i].Windows = windows
+			}
+		}
+		if id == provider.Codex {
+			// The same rows are later filtered into overlapping report views.
+			// Keep the origins of work that can enter each account's view.
+			sources := map[string][]string{}
+			for _, r := range copied {
+				w := r.Windows[quota.Window7Day]
+				if w.RecentBurnRate == nil || *w.RecentBurnRate <= 0 || r.AccountKey == "" {
+					continue
+				}
+				for _, eligible := range r.WeeklyEligibleAccounts {
+					if eligible != r.AccountKey {
+						sources[eligible] = append(sources[eligible], r.AccountKey)
+					}
+				}
+			}
+			for i, r := range copied {
+				copied[i].WeeklyWorkloadSources = sources[r.AccountKey]
 			}
 		}
 		results[id] = copied

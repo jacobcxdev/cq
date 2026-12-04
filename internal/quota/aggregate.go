@@ -31,23 +31,25 @@ type AnnouncedResetForecast struct {
 
 // AggregateResult holds cross-account weighted pace data for a single window.
 type AggregateResult struct {
-	RemainingPct             int        `json:"remaining_pct"`
-	ExpectedPct              int        `json:"expected_pct"`
-	PaceDiff                 int        `json:"pace_diff"`
-	Burndown                 int64      `json:"burndown_s,omitempty"`
-	Sustainability           float64    `json:"sustainability,omitempty"`
-	GaugePos                 int        `json:"gauge_pos"`
-	GapStartS                int64      `json:"gap_start_s,omitempty"`
-	GapDurationS             int64      `json:"gap_duration_s,omitempty"`
-	WastedPct                int        `json:"wasted_pct,omitempty"`
-	WasteDeadlineS           int64      `json:"waste_deadline_s,omitempty"`
-	ScheduledResetCount      int        `json:"scheduled_reset_count,omitempty"`
-	NextScheduledResetAtUnix int64      `json:"next_scheduled_reset_at_unix,omitempty"`
-	AnnouncedResetAtUnix     int64      `json:"announced_reset_at_unix,omitempty"`
-	NextRefillAtUnix         int64      `json:"next_refill_at_unix,omitempty"`
-	PaceAdvice               PaceAdvice `json:"pace_advice,omitempty"`
-	PaceTargetPct            *int       `json:"pace_target_pct,omitempty"` // percentage of estimated current burn until the next reset
-	RemainingAtNextResetPct  *int       `json:"remaining_at_next_reset_pct,omitempty"`
+	WeeklyPlan               *WeeklyPlan `json:"weekly_plan,omitempty"`
+	LegacyResetForecast      bool        `json:"legacy_reset_forecast,omitempty"`
+	RemainingPct             int         `json:"remaining_pct"`
+	ExpectedPct              int         `json:"expected_pct"`
+	PaceDiff                 int         `json:"pace_diff"`
+	Burndown                 int64       `json:"burndown_s,omitempty"`
+	Sustainability           float64     `json:"sustainability,omitempty"`
+	GaugePos                 int         `json:"gauge_pos"`
+	GapStartS                int64       `json:"gap_start_s,omitempty"`
+	GapDurationS             int64       `json:"gap_duration_s,omitempty"`
+	WastedPct                int         `json:"wasted_pct,omitempty"`
+	WasteDeadlineS           int64       `json:"waste_deadline_s,omitempty"`
+	ScheduledResetCount      int         `json:"scheduled_reset_count,omitempty"`
+	NextScheduledResetAtUnix int64       `json:"next_scheduled_reset_at_unix,omitempty"`
+	AnnouncedResetAtUnix     int64       `json:"announced_reset_at_unix,omitempty"`
+	NextRefillAtUnix         int64       `json:"next_refill_at_unix,omitempty"`
+	PaceAdvice               PaceAdvice  `json:"pace_advice,omitempty"`
+	PaceTargetPct            *int        `json:"pace_target_pct,omitempty"` // percentage of estimated current burn until the next reset
+	RemainingAtNextResetPct  *int        `json:"remaining_at_next_reset_pct,omitempty"`
 	// GaugeOverride is set when an imminent-block warning should be surfaced
 	// in addition to the natural rho-derived GaugePos. Empty string means no
 	// override warning was applied. Current values: "", "imminent_block".

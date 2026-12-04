@@ -181,12 +181,14 @@ func (s *codexSelector) Choose(ctx context.Context, requirements CodexRouteRequi
 		remaining          int
 		spendDeadline      time.Time
 		usesCreditDeadline bool
+		planWeight         int
 		native             bool
 		leases             int
 		index              int
 	}
 	for pass := 0; ; pass++ {
 		now := s.capacity.now()
+		weeklyPlan := s.capacity.weeklyRoutePriority(now)
 		var best *candidate
 		hadZero := false
 		var zeroReset time.Time
@@ -228,10 +230,11 @@ func (s *codexSelector) Choose(ctx context.Context, requirements CodexRouteRequi
 			}
 			var spendDeadline time.Time
 			var usesCreditDeadline bool
+			var weight int
 			if native && state == CapacityPositive {
-				spendDeadline, usesCreditDeadline = s.capacity.quotaSpendDeadline(key, buckets[0], now)
+				spendDeadline, usesCreditDeadline, weight = s.capacity.routeSpendPriority(key, buckets[0], now, weeklyPlan)
 				if !spendDeadline.IsZero() && s.capacity.IncludedCapacity(key, buckets[0]).State == CapacityZero {
-					spendDeadline, usesCreditDeadline = time.Time{}, false
+					spendDeadline, usesCreditDeadline, weight = time.Time{}, false, 0
 				}
 			}
 			current := candidate{
@@ -246,6 +249,7 @@ func (s *codexSelector) Choose(ctx context.Context, requirements CodexRouteRequi
 				remaining:          remaining,
 				spendDeadline:      spendDeadline,
 				usesCreditDeadline: usesCreditDeadline,
+				planWeight:         weight,
 				native:             native,
 				leases:             s.capacity.ActiveLeases(key),
 				index:              i,
@@ -306,10 +310,14 @@ func betterRoute(candidate, current struct {
 	remaining          int
 	spendDeadline      time.Time
 	usesCreditDeadline bool
+	planWeight         int
 	native             bool
 	leases             int
 	index              int
 }) bool {
+	if candidate.planWeight != current.planWeight {
+		return candidate.planWeight > current.planWeight
+	}
 	if !candidate.spendDeadline.Equal(current.spendDeadline) {
 		return quota.SpendDeadlineBefore(candidate.spendDeadline, current.spendDeadline)
 	}

@@ -662,6 +662,7 @@ type codexFrozenScanResult struct {
 	paramsModel           codexFrozenRawValue
 	rootPrevious          codexFrozenRawValue
 	paramsPrevious        codexFrozenRawValue
+	rootTier, paramsTier  codexFrozenRawValue
 	rootReasoning         codexFrozenRawValue
 	paramsReasoning       codexFrozenRawValue
 	rootAccessPrograms    codexFrozenRawValue
@@ -759,6 +760,10 @@ func extractCodexFrozenAuthorityWithRequirements(body []byte, directMetadata str
 		err = &codexFrozenAuthorityFailure{code: CodexFrozenRequestProtocolInvalid, err: err}
 		return codexFrozenAuthority{}, CodexFrozenRequestProtocolInvalid, err
 	}
+	tier := result.rootTier
+	if !tier.present {
+		tier = result.paramsTier
+	}
 	reasoning := result.paramsReasoning
 	if result.rootReasoning.present && !bytes.Equal(bytes.TrimSpace(result.rootReasoning.bytes(body)), []byte("null")) {
 		reasoning = result.rootReasoning
@@ -844,6 +849,7 @@ func extractCodexFrozenAuthorityWithRequirements(body []byte, directMetadata str
 			CyberAccessProgram:            access.Cyber,
 			PreviousResponseID:            previous,
 			HasPreviousResponseID:         result.rootPrevious.present || result.paramsPrevious.present,
+			RequestedServiceTier:          decodeCodexServiceTier(tier.bytes(body)),
 			RequestedReasoningEffort:      requestedReasoningEffort,
 			HasRequestedReasoningEffort:   hasRequestedReasoningEffort,
 			RequestedReasoningEffortValid: requestedReasoningEffortValid,
@@ -1271,6 +1277,16 @@ func (scanner *codexFrozenJSONScanner) scanObject(context codexFrozenJSONContext
 		valueStart, valueEnd, err := scanner.scanValue(childContext, childMetadata)
 		if err != nil {
 			return err
+		}
+		// Tier is an observation, so duplicate values do not change admission.
+		if name == "service_tier" {
+			v := codexFrozenRawValue{start: valueStart, end: valueEnd, present: true}
+			switch context {
+			case codexFrozenJSONRoot:
+				scanner.result.rootTier = v
+			case codexFrozenJSONParams:
+				scanner.result.paramsTier = v
+			}
 		}
 		if name == "encrypted_content" {
 			scanner.result.hasEncryptedState = true

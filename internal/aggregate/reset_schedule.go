@@ -1,6 +1,7 @@
 package aggregate
 
 import (
+	"maps"
 	"math"
 	"sort"
 	"strconv"
@@ -13,7 +14,7 @@ import (
 type ResetScheduleConfidence string
 type ResetScheduleStatus string
 type ResetScheduleReason string
-type ResetRateSource string
+type ResetRateSource = quota.ResetRateSource
 
 const (
 	ResetConfidenceHigh ResetScheduleConfidence = "high"
@@ -37,6 +38,9 @@ const (
 )
 
 type ResetScheduleInput struct {
+	DemandPhases  []ResetDemandPhase
+	DemandHint    *quota.DemandHint
+	Workloads     []ResetWorkload
 	Now           time.Time
 	GlobalResetAt time.Time
 	Accounts      []ResetScheduleAccountInput
@@ -57,34 +61,9 @@ type ResetScheduleConstraints struct {
 	NextAccountKey string
 }
 
-type ResetScheduleAccountInput struct {
-	Key           string
-	Email         string
-	AccountID     string
-	Multiplier    int
-	SystemAccount bool
-	Windows       map[quota.WindowName]ResetScheduleWindowInput
-	Credits       []ResetScheduleCreditInput
-}
-
-type ResetScheduleWindowInput struct {
-	RemainingPct float64
-	// ReservePct remains part of observed quota; release lasts until refill.
-	ReservePct      float64
-	ReserveReleased bool
-	ResetAt         time.Time
-	Period          time.Duration
-	BurnPctPerS     float64
-	RateSource      ResetRateSource
-	Samples         int
-}
-
-type ResetScheduleCreditInput struct {
-	ID        string
-	GrantedAt time.Time
-	ExpiresAt *time.Time
-	Supported bool
-}
+type ResetScheduleAccountInput = quota.ResetScheduleAccountInput
+type ResetScheduleWindowInput = quota.ResetScheduleWindowInput
+type ResetScheduleCreditInput = quota.ResetScheduleCreditInput
 
 type ResetScheduleObjective struct {
 	UnmetDemandPctSeconds float64
@@ -101,6 +80,7 @@ type ResetScheduleBlocker struct {
 }
 
 type ResetSchedule struct {
+	WeeklyPlan     *quota.WeeklyPlan `json:"weekly_plan,omitempty"`
 	NextAccountKey string
 	GeneratedAt    time.Time
 	Horizon        time.Time
@@ -115,6 +95,7 @@ type ResetSchedule struct {
 }
 
 type ResetScheduleItem struct {
+	AccountKey    string `json:"-"`
 	AccountEmail  string
 	AccountID     string
 	CreditID      string
@@ -155,12 +136,21 @@ type simulationCredit struct {
 	expiryLeadChecked bool
 }
 
+func (credit simulationCredit) availableAt(at time.Time) bool {
+	return credit.supported && !credit.grantedAt.After(at) && (credit.expiresAt == nil || at.Before(*credit.expiresAt))
+}
+
 type simulationState struct {
+	observedWeeklyMix     resetWorkloadMix
+	observedWeeklyDemand  float64
+	workloadForecastUntil time.Time
+	demandPhases          []ResetDemandPhase
+	resetWorkloadMix
 	now            time.Time
 	horizon        time.Time
 	globalResetAt  time.Time
 	accounts       map[string]simulationAccount
-	credits        map[string]simulationCredit
+	credits        map[ResetScheduleCreditRef]simulationCredit
 	totalDemand    map[quota.WindowName]float64
 	confidence     ResetScheduleConfidence
 	objective      ResetScheduleObjective
@@ -184,6 +174,7 @@ const (
 	simulationEventExpiryLead
 	simulationEventPaceEnd
 	simulationEventSpendPriority
+	simulationEventDemandChange
 )
 
 type simulationEvent struct {
@@ -197,7 +188,7 @@ type simulationEvent struct {
 func normaliseResetScheduleInput(input ResetScheduleInput) (simulationState, []ResetScheduleBlocker) {
 	state := simulationState{
 		now: input.Now.UTC(), accounts: make(map[string]simulationAccount),
-		credits: make(map[string]simulationCredit), totalDemand: make(map[quota.WindowName]float64),
+		credits: make(map[ResetScheduleCreditRef]simulationCredit), totalDemand: make(map[quota.WindowName]float64),
 		confidence:   ResetConfidenceHigh,
 		adaptivePace: input.AdaptivePace,
 	}
@@ -294,7 +285,8 @@ func normaliseResetScheduleInput(input ResetScheduleInput) (simulationState, []R
 				blocker("missing_credit_id")
 				continue
 			}
-			if _, duplicate := state.credits[inputCredit.ID]; duplicate {
+			ref := ResetScheduleCreditRef{account.key, inputCredit.ID}
+			if _, duplicate := state.credits[ref]; duplicate {
 				blocker("duplicate_credit_id")
 				continue
 			}
@@ -306,19 +298,31 @@ func normaliseResetScheduleInput(input ResetScheduleInput) (simulationState, []R
 				expiresAt := inputCredit.ExpiresAt.UTC()
 				credit.expiresAt = &expiresAt
 			}
-			state.credits[credit.id] = credit
+			state.credits[ref] = credit
 		}
+	}
+	state.observedWeeklyDemand = state.totalDemand[quota.Window7Day]
+	if !setResetWorkloads(&state, input.Workloads) {
+		blockers = append(blockers, ResetScheduleBlocker{Code: "invalid_workload"})
+	}
+	state.observedWeeklyMix = state.resetWorkloadMix
+	phases := workloadDemandPhases(input, state)
+	if len(input.DemandPhases) == 0 && len(phases) > 0 {
+		state.workloadForecastUntil = phases[len(phases)-1].From
+	}
+	if !setResetDemandPhases(&state, phases, input.DemandHint) {
+		blockers = append(blockers, ResetScheduleBlocker{Code: "invalid_demand_phase"})
 	}
 	state.horizon = resetPlanningHorizon(state.now, allCredits)
 	if input.Constraints != nil {
 		state.nextAccountKey = input.Constraints.NextAccountKey
-		allowed := make(map[string]bool)
+		allowed := make(map[ResetScheduleCreditRef]bool)
 		for _, ref := range input.Constraints.AllowedCredits {
-			credit, ok := state.credits[ref.CreditID]
-			if !ok || credit.accountKey != ref.AccountKey || allowed[ref.CreditID] {
+			credit, ok := state.credits[ref]
+			if !ok || credit.accountKey != ref.AccountKey || allowed[ref] {
 				blockers = append(blockers, ResetScheduleBlocker{Code: "invalid_allowed_credit"})
 			}
-			allowed[ref.CreditID] = true
+			allowed[ref] = true
 		}
 		for id := range state.credits {
 			if !allowed[id] {
@@ -343,7 +347,7 @@ func normaliseResetScheduleInput(input ResetScheduleInput) (simulationState, []R
 		}
 		state.horizon = resetPlanningHorizon(state.now, acceptedCredits)
 		for _, pin := range input.Constraints.FixedUses {
-			credit, ok := state.credits[pin.CreditID]
+			credit, ok := state.credits[ResetScheduleCreditRef{pin.AccountKey, pin.CreditID}]
 			at := pin.At.UTC()
 			if at.Before(state.now) {
 				at = state.now
@@ -353,7 +357,7 @@ func normaliseResetScheduleInput(input ResetScheduleInput) (simulationState, []R
 				continue
 			}
 			credit.fixedAt = &at
-			state.credits[pin.CreditID] = credit
+			state.credits[ResetScheduleCreditRef{pin.AccountKey, pin.CreditID}] = credit
 			if at.After(state.horizon) {
 				state.horizon = at.Add(7 * 24 * time.Hour)
 			}
@@ -380,6 +384,11 @@ func normaliseResetScheduleInput(input ResetScheduleInput) (simulationState, []R
 func resetWindowRate(window ResetScheduleWindowInput, now time.Time) (float64, bool) {
 	if math.IsNaN(window.BurnPctPerS) || math.IsInf(window.BurnPctPerS, 0) || window.BurnPctPerS < 0 {
 		return 0, false
+	}
+	// Callers with a recorded credit redemption know the current epoch's
+	// actual start; preserve their cycle estimate without calling it observed.
+	if window.RateSource == ResetRateCycleAverage && window.BurnPctPerS > 0 {
+		return window.BurnPctPerS, true
 	}
 	if window.RateSource == ResetRateObserved || (window.RateSource == ResetRateEWMA && window.Samples >= 2) {
 		return window.BurnPctPerS, finiteInRange(window.BurnPctPerS, 0, math.MaxFloat64)
@@ -425,7 +434,7 @@ func resetPlanningHorizon(now time.Time, credits []ResetScheduleCreditInput) tim
 	return latest.Add(quota.PeriodFor(quota.Window7Day))
 }
 
-func applyBankedReset(account simulationAccount) (simulationAccount, map[quota.WindowName]float64) {
+func applyBankedReset(account simulationAccount, redeemedAt time.Time) (simulationAccount, map[quota.WindowName]float64) {
 	account = cloneSimulationAccount(account)
 	restored := make(map[quota.WindowName]float64)
 	for _, name := range sharedResetWindows() {
@@ -436,6 +445,9 @@ func applyBankedReset(account simulationAccount) (simulationAccount, map[quota.W
 		restored[name] = 100 - window.remaining
 		window.remaining = 100
 		window.reserveReleased = false
+		if name == quota.Window7Day {
+			window.resetAt = redeemedAt.Add(window.period)
+		}
 		account.windows[name] = window
 	}
 	return account, restored
@@ -470,7 +482,7 @@ func cloneSimulationState(state simulationState) simulationState {
 	for key, account := range state.accounts {
 		cloned.accounts[key] = cloneSimulationAccount(account)
 	}
-	cloned.credits = make(map[string]simulationCredit, len(state.credits))
+	cloned.credits = make(map[ResetScheduleCreditRef]simulationCredit, len(state.credits))
 	for id, credit := range state.credits {
 		cloned.credits[id] = credit
 	}
@@ -520,6 +532,9 @@ func nextSimulationEvent(state simulationState) (simulationEvent, bool) {
 			have = true
 		}
 	}
+	if len(state.demandPhases) > 0 {
+		consider(simulationEvent{at: state.demandPhases[0].From, kind: simulationEventDemandChange})
+	}
 	if !state.paceUntil.IsZero() {
 		consider(simulationEvent{at: state.paceUntil, kind: simulationEventPaceEnd})
 	}
@@ -537,56 +552,40 @@ func nextSimulationEvent(state simulationState) (simulationEvent, bool) {
 			}
 			consider(simulationEvent{at: window.resetAt, kind: simulationEventNaturalReset, accountKey: key, window: name})
 			if window.reservePct > 0 && !window.reserveReleased {
-				released := cloneSimulationAccount(account)
-				releasedWindow := window
-				releasedWindow.reserveReleased = true
-				released.windows[name] = releasedWindow
-				rate := float64(0)
-				if simulationAccountAvailable(released) {
-					multiplier := simulationActiveMultiplier(state)
-					if !simulationAccountAvailable(account) {
-						multiplier += account.multiplier
-					}
-					if multiplier > 0 {
-						rate = resetSimulationDemand(state, name) / multiplier
-					}
-				}
+				rate := releasedReserveBurnRate(state, account, name)
 				at := quota.ReserveReleaseAt(state.now, window.resetAt, window.remaining, window.reservePct, rate)
 				consider(simulationEvent{at: at, kind: simulationEventReserveRelease, accountKey: key, window: name})
 			}
 		}
 	}
-	creditIDs := sortedSimulationCreditIDs(state)
+	creditIDs := sortedCreditRefs(state.credits)
 	for _, id := range creditIDs {
 		credit := state.credits[id]
 		if credit.fixedAt != nil && (credit.forecastOnly || !quota.KeepCreditForAnnouncedReset(*credit.fixedAt, state.globalResetAt, credit.expiresAt)) {
-			consider(simulationEvent{at: *credit.fixedAt, kind: simulationEventConsumption, accountKey: credit.accountKey, creditID: id})
+			consider(simulationEvent{at: *credit.fixedAt, kind: simulationEventConsumption, accountKey: credit.accountKey, creditID: id.CreditID})
 		}
 		if credit.expiresAt != nil {
-			consider(simulationEvent{at: *credit.expiresAt, kind: simulationEventExpiry, accountKey: credit.accountKey, creditID: id})
-			if state.adaptivePace && credit.fixedAt == nil && !credit.expiryLeadChecked && credit.expiresAt.After(state.now) {
+			consider(simulationEvent{at: *credit.expiresAt, kind: simulationEventExpiry, accountKey: credit.accountKey, creditID: id.CreditID})
+			if credit.fixedAt == nil && !credit.expiryLeadChecked && credit.expiresAt.After(state.now) {
 				at := credit.expiresAt.Add(-5 * time.Minute)
 				if at.Before(state.now) {
 					at = state.now
 				}
-				consider(simulationEvent{at: at, kind: simulationEventExpiryLead, accountKey: credit.accountKey, creditID: id})
+				consider(simulationEvent{at: at, kind: simulationEventExpiryLead, accountKey: credit.accountKey, creditID: id.CreditID})
 			}
 		}
 	}
 
-	spendAccount, activeMultiplier := simulationSpendAccount(state)
-	if activeMultiplier > 0 {
+	allocation := allocateResetDemand(state)
+	if allocation.multiplier > 0 {
 		for _, key := range accountKeys {
 			account := state.accounts[key]
 			if !simulationAccountAvailable(account) {
 				continue
 			}
-			if spendAccount != "" {
+			if state.adaptivePace && len(state.accounts) > 1 {
 				if at := account.windows[quota.Window7Day].resetAt.Add(-quota.WeeklyQuotaSpendPriorityWindow); at.After(state.now) {
 					consider(simulationEvent{at: at, kind: simulationEventSpendPriority, accountKey: key})
-				}
-				if key != spendAccount {
-					continue
 				}
 			}
 			for _, name := range sharedResetWindows() {
@@ -594,7 +593,7 @@ func nextSimulationEvent(state simulationState) (simulationEvent, bool) {
 				if !ok {
 					continue
 				}
-				if at, ok := simulationExhaustionAt(state, name, window, activeMultiplier); ok {
+				if at, ok := simulationExhaustionAt(state, window, allocation.burnRate(state, account, name)); ok {
 					consider(simulationEvent{at: at, kind: simulationEventExhaustion, accountKey: key, window: name})
 				}
 			}
@@ -603,8 +602,7 @@ func nextSimulationEvent(state simulationState) (simulationEvent, bool) {
 	return next, have
 }
 
-func simulationExhaustionAt(state simulationState, name quota.WindowName, window simulationWindow, activeMultiplier float64) (time.Time, bool) {
-	rate := resetSimulationDemand(state, name) / activeMultiplier
+func simulationExhaustionAt(state simulationState, window simulationWindow, rate float64) (time.Time, bool) {
 	if rate <= 0 {
 		return time.Time{}, false
 	}
@@ -612,7 +610,7 @@ func simulationExhaustionAt(state simulationState, name quota.WindowName, window
 	if !finiteInRange(seconds, 0, state.horizon.Sub(state.now).Seconds()) {
 		return time.Time{}, false
 	}
-	return state.now.Add(time.Duration(seconds * float64(time.Second))), true
+	return state.now.Add(time.Duration(math.Round(seconds * float64(time.Second)))), true
 }
 
 func simulationEventLess(left, right simulationEvent) bool {
@@ -635,26 +633,21 @@ func advanceSimulationTo(state simulationState, target time.Time) simulationStat
 	if !target.After(state.now) {
 		return state
 	}
+	before := state.accounts
 	state = cloneSimulationState(state)
 	seconds := target.Sub(state.now).Seconds()
-	spendAccount, activeMultiplier := simulationSpendAccount(state)
-	if activeMultiplier == 0 {
-		var totalDemand float64
-		for _, demand := range state.totalDemand {
-			totalDemand += demand
-		}
-		if totalDemand > 0 {
-			state.objective.GapDurationSeconds += int64(target.Sub(state.now) / time.Second)
-			state.objective.UnmetDemandPctSeconds += totalDemand * seconds
-		}
-		state.now = target
-		return state
+	allocation := allocateResetDemand(state)
+	if allocation.blockedFraction > 0 && simulationHasDemand(state) {
+		state.objective.GapDurationSeconds += int64(target.Sub(state.now) / time.Second)
 	}
 	for _, name := range sharedResetWindows() {
-		state.objective.UnmetDemandPctSeconds += (state.totalDemand[name] - resetSimulationDemand(state, name)) * seconds
+		served := resetSimulationDemand(state, name) * (1 - allocation.blockedFraction)
+		state.objective.UnmetDemandPctSeconds += (state.totalDemand[name] - served) * seconds
 	}
-	for key, account := range state.accounts {
-		if (spendAccount != "" && key != spendAccount) || !simulationAccountAvailable(account) {
+	// All windows are charged for the same work and availability at the
+	// beginning of the interval, even if one window depletes at its end.
+	for key, account := range before {
+		if !simulationAccountAvailable(account) {
 			continue
 		}
 		for _, name := range sharedResetWindows() {
@@ -662,12 +655,12 @@ func advanceSimulationTo(state simulationState, target time.Time) simulationStat
 			if !ok {
 				continue
 			}
-			window.remaining = max(simulationReserveFloor(window), clampPercentage(window.remaining-resetSimulationDemand(state, name)/activeMultiplier*seconds))
-			account.windows[name] = window
+			window.remaining = max(simulationReserveFloor(window), clampPercentage(window.remaining-allocation.burnRate(state, account, name)*seconds))
+			state.accounts[key].windows[name] = window
 		}
-		state.accounts[key] = account
 	}
 	state.now = target
+	activateDemandPhases(&state)
 	return state
 }
 
@@ -677,7 +670,8 @@ func processSimulationEvent(state simulationState, event simulationEvent) simula
 	case simulationEventGlobalReset:
 		state.globalResetAt = time.Time{}
 		nextWeekly := event.at.Add(quota.PeriodFor(quota.Window7Day))
-		for key, account := range state.accounts {
+		for _, key := range sortedSimulationAccountKeys(state) {
+			account := state.accounts[key]
 			if window, ok := account.windows[quota.Window7Day]; ok {
 				state.objective.WeightedDiscardedPct += window.remaining * account.multiplier
 				window.remaining, window.resetAt, window.reserveReleased = 100, nextWeekly, false
@@ -695,11 +689,11 @@ func processSimulationEvent(state simulationState, event simulationEvent) simula
 		state.objective.WeightedDiscardedPct += discarded * account.multiplier
 		state.accounts[event.accountKey] = account
 	case simulationEventExpiry:
-		delete(state.credits, event.creditID)
+		delete(state.credits, event.creditRef())
 	case simulationEventExpiryLead:
-		credit := state.credits[event.creditID]
+		credit := state.credits[event.creditRef()]
 		credit.expiryLeadChecked = true
-		state.credits[event.creditID] = credit
+		state.credits[event.creditRef()] = credit
 	case simulationEventExhaustion:
 		account, ok := state.accounts[event.accountKey]
 		if !ok {
@@ -726,8 +720,8 @@ func processSimulationEvent(state simulationState, event simulationEvent) simula
 }
 
 func applySimulationCredit(state simulationState, accountKey, creditID string) (simulationState, map[quota.WindowName]float64, bool) {
-	credit, ok := state.credits[creditID]
-	if !ok || !credit.supported || credit.accountKey != accountKey || (state.nextAccountKey != "" && state.nextAccountKey != accountKey) ||
+	credit, ok := state.credits[ResetScheduleCreditRef{accountKey, creditID}]
+	if !ok || !credit.availableAt(state.now) || credit.accountKey != accountKey || (state.nextAccountKey != "" && state.nextAccountKey != accountKey) ||
 		(!credit.forecastOnly && quota.KeepCreditForAnnouncedReset(state.now, state.globalResetAt, credit.expiresAt)) {
 		return state, nil, false
 	}
@@ -741,9 +735,9 @@ func applySimulationCredit(state simulationState, accountKey, creditID string) (
 			state.objective.WeightedDiscardedPct += window.remaining * account.multiplier
 		}
 	}
-	account, restored := applyBankedReset(account)
+	account, restored := applyBankedReset(account, state.now)
 	state.accounts[accountKey] = account
-	delete(state.credits, creditID)
+	delete(state.credits, ResetScheduleCreditRef{accountKey, creditID})
 	state.nextAccountKey = ""
 	state.reserveCredit = ""
 	if phase := state.paceAfterFirst; phase != nil {
@@ -753,8 +747,8 @@ func applySimulationCredit(state simulationState, accountKey, creditID string) (
 		}
 		state.paceAfterFirst = nil
 	}
-	for _, amount := range restored {
-		state.objective.RestoredPct += amount
+	for _, name := range sharedResetWindows() {
+		state.objective.RestoredPct += restored[name]
 	}
 	return state, restored, true
 }
@@ -774,7 +768,7 @@ func skipFullWeeklyScheduledReset(state simulationState, event simulationEvent) 
 	if !ok || weekly.remaining != 100 {
 		return state, false
 	}
-	return processSimulationEvent(state, simulationEvent{kind: simulationEventExpiry, creditID: event.creditID}), true
+	return processSimulationEvent(state, simulationEvent{kind: simulationEventExpiry, accountKey: event.accountKey, creditID: event.creditID}), true
 }
 
 func sortedSimulationAccountKeys(state simulationState) []string {
@@ -786,13 +780,30 @@ func sortedSimulationAccountKeys(state simulationState) []string {
 	return keys
 }
 
-func sortedSimulationCreditIDs(state simulationState) []string {
-	ids := make([]string, 0, len(state.credits))
-	for id := range state.credits {
-		ids = append(ids, id)
+func sortedCreditRefs[V any](values map[ResetScheduleCreditRef]V) []ResetScheduleCreditRef {
+	refs := make([]ResetScheduleCreditRef, 0, len(values))
+	for ref := range values {
+		refs = append(refs, ref)
 	}
-	sort.Strings(ids)
-	return ids
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].CreditID != refs[j].CreditID {
+			return refs[i].CreditID < refs[j].CreditID
+		}
+		return refs[i].AccountKey < refs[j].AccountKey
+	})
+	return refs
+}
+
+func (e simulationEvent) creditRef() ResetScheduleCreditRef {
+	return ResetScheduleCreditRef{e.accountKey, e.creditID}
+}
+
+func (i ResetScheduleItem) creditRef() ResetScheduleCreditRef {
+	return ResetScheduleCreditRef{i.AccountKey, i.CreditID}
+}
+
+func (c resetSearchConsumption) creditRef() ResetScheduleCreditRef {
+	return ResetScheduleCreditRef{c.accountKey, c.creditID}
 }
 
 const resetScheduleBeamWidth = 512
@@ -809,15 +820,14 @@ type resetSearchConsumption struct {
 type resetSearchNode struct {
 	state        simulationState
 	consumptions []resetSearchConsumption
-	useful       map[string]bool
+	useful       map[ResetScheduleCreditRef]bool
 	nextPace     *quota.ResetPacePhase
 }
 
 type resetCreditRecord struct {
-	credit     ResetScheduleCreditInput
-	accountKey string
-	email      string
-	accountID  string
+	credit    ResetScheduleCreditInput
+	email     string
+	accountID string
 }
 
 // RecommendResetSchedule returns a deterministic, percentage-only reset plan.
@@ -837,9 +847,9 @@ func RecommendResetSchedule(input ResetScheduleInput) ResetSchedule {
 	}
 	records := resetCreditRecords(input)
 	if input.Constraints != nil {
-		allowed := make(map[string]bool)
+		allowed := make(map[ResetScheduleCreditRef]bool)
 		for _, ref := range input.Constraints.AllowedCredits {
-			allowed[ref.CreditID] = true
+			allowed[ref] = true
 		}
 		for id := range records {
 			if !allowed[id] {
@@ -867,44 +877,45 @@ func RecommendResetSchedule(input ResetScheduleInput) ResetSchedule {
 	result.Exact = exact
 	result.Objective = node.state.objective
 	result.NextPace = node.nextPace
-	consumed := make(map[string]resetSearchConsumption, len(node.consumptions))
+	consumed := make(map[ResetScheduleCreditRef]resetSearchConsumption, len(node.consumptions))
 	for _, consumption := range node.consumptions {
-		consumed[consumption.creditID] = consumption
+		consumed[consumption.creditRef()] = consumption
 	}
 	result.Items = projectResetScheduleItems(records, consumed, node.useful, input.Now.UTC(), state.confidence)
 	if !state.globalResetAt.IsZero() {
 		for i := range result.Items {
 			item := &result.Items[i]
 			if !item.UseAt.IsZero() && item.UseAt.Before(state.globalResetAt) &&
-				quota.KeepCreditForAnnouncedReset(state.now, state.globalResetAt, records[item.CreditID].credit.ExpiresAt) {
+				quota.KeepCreditForAnnouncedReset(state.now, state.globalResetAt, records[item.creditRef()].credit.ExpiresAt) {
 				item.UseAt, item.Status = state.globalResetAt, ResetScheduled
 			}
 		}
 		sortResetScheduleItems(result.Items)
 	}
-	if input.AdaptivePace {
-		for i := range result.Items {
-			item := &result.Items[i]
-			if item.UseAt.IsZero() {
-				continue
-			}
-			item.UseAt = item.UseBy
-			if consumed[item.CreditID].eventKind == simulationEventExpiryLead {
-				item.UseBy = *records[item.CreditID].credit.ExpiresAt
-			}
-			if item.UseAt.Equal(input.Now) {
-				item.Status = ResetDueNow
-			} else {
-				item.Status = ResetScheduled
-			}
+	for i := range result.Items {
+		item := &result.Items[i]
+		if item.UseAt.IsZero() {
+			continue
 		}
-		sortResetScheduleItems(result.Items)
+		if input.AdaptivePace {
+			item.UseAt = item.UseBy
+		}
+		if consumed[item.creditRef()].eventKind == simulationEventExpiryLead {
+			item.UseAt = item.UseBy
+			item.UseBy = *records[item.creditRef()].credit.ExpiresAt
+		}
+		if item.UseAt.Equal(input.Now) {
+			item.Status = ResetDueNow
+		} else {
+			item.Status = ResetScheduled
+		}
 	}
+	sortResetScheduleItems(result.Items)
 	if input.Constraints != nil {
 		for _, pin := range input.Constraints.FixedUses {
 			for i := range result.Items {
 				item := &result.Items[i]
-				if item.CreditID == pin.CreditID && !item.UseAt.IsZero() {
+				if item.AccountKey == pin.AccountKey && item.CreditID == pin.CreditID && !item.UseAt.IsZero() {
 					item.UseAt = pin.At.UTC()
 					if item.UseAt.Before(input.Now) {
 						item.UseAt = input.Now.UTC()
@@ -921,19 +932,19 @@ func RecommendResetSchedule(input ResetScheduleInput) ResetSchedule {
 		// entry order, while preserving explicit pins and simulated deadlines.
 		var first time.Time
 		for _, item := range result.Items {
-			if record := records[item.CreditID]; record.accountKey == input.Constraints.NextAccountKey && !item.UseAt.IsZero() && (first.IsZero() || item.UseAt.Before(first)) {
+			if item.AccountKey == input.Constraints.NextAccountKey && !item.UseAt.IsZero() && (first.IsZero() || item.UseAt.Before(first)) {
 				first = item.UseAt
 			}
 		}
 		if input.Constraints.NextAccountKey != "" && !first.IsZero() {
 			for i := range result.Items {
 				item := &result.Items[i]
-				if records[item.CreditID].accountKey == input.Constraints.NextAccountKey || item.UseAt.IsZero() || item.UseAt.After(first) {
+				if item.AccountKey == input.Constraints.NextAccountKey || item.UseAt.IsZero() || item.UseAt.After(first) {
 					continue
 				}
 				pinned := false
 				for _, pin := range input.Constraints.FixedUses {
-					pinned = pinned || pin.CreditID == item.CreditID
+					pinned = pinned || (pin.AccountKey == item.AccountKey && pin.CreditID == item.CreditID)
 				}
 				at := first.Add(time.Nanosecond)
 				if pinned || at.After(item.UseBy) {
@@ -948,14 +959,20 @@ func RecommendResetSchedule(input ResetScheduleInput) ResetSchedule {
 			}
 		}
 	}
+	if input.AdaptivePace && result.Complete {
+		result.WeeklyPlan = decideWeekly(input, state, result)
+		if p := result.WeeklyPlan; p != nil && len(input.Accounts) > 1 {
+			p.ScopeInputs = weeklyScopeInputs(input, state, result)
+		}
+	}
 	return result
 }
 
 func searchResetSchedule(initial simulationState) (resetSearchNode, bool, bool) {
-	seed := resetSearchNode{useful: make(map[string]bool)}
+	seed := resetSearchNode{useful: make(map[ResetScheduleCreditRef]bool)}
 	seed.recordStateAndPace(initial)
 	nodes := []resetSearchNode{seed}
-	if simulationActiveMultiplier(initial) == 0 && simulationHasDemand(initial) {
+	if blockedResetDemandShare(initial) > 0 && simulationHasDemand(initial) {
 		nodes = branchImmediateResetConsumptions(seed)
 	}
 	finals := make([]resetSearchNode, 0)
@@ -995,6 +1012,11 @@ func searchResetSchedule(initial simulationState) (resetSearchNode, bool, bool) 
 			continue
 		}
 		if node.state.now.Before(node.state.horizon) {
+			// The event limit can leave a live branch with unprocessed
+			// refills or expiries before the horizon.
+			if _, pending := nextSimulationEvent(node.state); pending {
+				exact = false
+			}
 			node.state = advanceSimulationTo(node.state, node.state.horizon)
 		}
 		finals = append(finals, node)
@@ -1007,10 +1029,10 @@ func searchResetSchedule(initial simulationState) (resetSearchNode, bool, bool) 
 }
 
 func branchImmediateResetConsumptions(node resetSearchNode) []resetSearchNode {
-	useful := usefulResetCredits(node.state)
+	useful := creditsForBlockedDemand(node.state, usefulResetCredits(node.state))
 	avoidedGap := projectedSimulationGap(node.state)
 	for _, credit := range useful {
-		node.useful[credit.id] = true
+		node.useful[ResetScheduleCreditRef{credit.accountKey, credit.id}] = true
 	}
 	branches := make([]resetSearchNode, 0, len(useful))
 	if len(useful) == 0 {
@@ -1033,7 +1055,7 @@ func branchImmediateResetConsumptions(node resetSearchNode) []resetSearchNode {
 }
 
 func expandResetSearchEvent(node resetSearchNode, event simulationEvent) []resetSearchNode {
-	if event.kind == simulationEventExpiry && event.creditID == node.state.reserveCredit {
+	if event.kind == simulationEventExpiry && event.creditID == node.state.reserveCredit && event.accountKey == node.state.nextAccountKey {
 		// This branch depended on a second reset authorising the reserve.
 		return nil
 	}
@@ -1062,19 +1084,21 @@ func expandResetSearchEvent(node resetSearchNode, event simulationEvent) []reset
 	}
 	useful := usefulResetCredits(advanced.state)
 	for _, credit := range useful {
-		advanced.useful[credit.id] = true
+		advanced.useful[ResetScheduleCreditRef{credit.accountKey, credit.id}] = true
 	}
 
 	wait := cloneResetSearchNode(advanced)
-	if event.kind == simulationEventExpiry {
-		if credit, ok := wait.state.credits[event.creditID]; ok && credit.supported && resetCreditUseful(wait.state, credit) {
-			wait.state.objective.UsefulExpiredUnused++
-		}
+	if event.kind == simulationEventExpiry && wait.useful[event.creditRef()] {
+		wait.state.objective.UsefulExpiredUnused++
 	}
 	wait.state = processSimulationEvent(wait.state, event)
-	poolDry := simulationActiveMultiplier(wait.state) == 0
+	blocked := blockedResetDemandShare(wait.state)
+	poolDry := blocked > 0
 	gapStarts := poolDry && (event.kind == simulationEventExhaustion ||
-		(node.state.adaptivePace && simulationActiveMultiplier(node.state) > 0))
+		(node.state.adaptivePace && blocked > blockedResetDemandShare(node.state)))
+	if poolDry && event.kind != simulationEventExpiryLead {
+		useful = creditsForBlockedDemand(wait.state, useful)
+	}
 	branches := make([]resetSearchNode, 0, len(useful)+1)
 	if node.state.adaptivePace {
 		if reserve, ok := branchAdaptiveReserveSpend(advanced, event); ok {
@@ -1087,7 +1111,7 @@ func expandResetSearchEvent(node resetSearchNode, event simulationEvent) []reset
 		case event.kind == simulationEventExpiryLead:
 			var expiring []simulationCredit
 			for _, credit := range useful {
-				if credit.id == event.creditID {
+				if credit.id == event.creditID && credit.accountKey == event.accountKey {
 					expiring = append(expiring, credit)
 					break
 				}
@@ -1108,10 +1132,17 @@ func expandResetSearchEvent(node resetSearchNode, event simulationEvent) []reset
 	}
 	avoidableGap := gapStarts && len(useful) > 0 && simulationHasDemand(wait.state)
 	reserveDue := node.state.reserveCredit != "" && len(useful) > 0
-	if !avoidableGap && !reserveDue {
+	// A depleted weekly window can accept its expiring grant without
+	// discarding quota. During the final execution margin another account's
+	// capacity must not defer that purchase past its last safe opportunity.
+	expiringDue := node.state.adaptivePace && event.kind == simulationEventExpiryLead && len(useful) > 0 && simulationHasDemand(advanced.state)
+	if !avoidableGap && !reserveDue && !expiringDue {
 		branches = append(branches, wait)
 	}
 	for _, credit := range useful {
+		if event.kind == simulationEventExpiryLead && (credit.accountKey != event.accountKey || credit.id != event.creditID) {
+			continue
+		}
 		branch := cloneResetSearchNode(advanced)
 		state, restored, applied := applySimulationCredit(branch.state, credit.accountKey, credit.id)
 		if !applied {
@@ -1128,7 +1159,7 @@ func expandResetSearchEvent(node resetSearchNode, event simulationEvent) []reset
 }
 
 func projectedSimulationGap(state simulationState) int64 {
-	if simulationActiveMultiplier(state) > 0 || !simulationHasDemand(state) {
+	if blockedResetDemandShare(state) == 0 || !simulationHasDemand(state) {
 		return 0
 	}
 	end := state.horizon
@@ -1144,15 +1175,12 @@ func projectedSimulationGap(state simulationState) int64 {
 func usefulResetCredits(state simulationState) []simulationCredit {
 	credits := make([]simulationCredit, 0)
 	firstByAccount := make(map[string]int)
-	for _, id := range sortedSimulationCreditIDs(state) {
+	for _, id := range sortedCreditRefs(state.credits) {
 		credit := state.credits[id]
 		if credit.fixedAt != nil || !resetCreditUseful(state, credit) {
 			continue
 		}
 		if state.adaptivePace {
-			if credit.expiresAt != nil && !credit.expiresAt.After(state.now) {
-				continue
-			}
 			// Flexible credits on one account restore the same quota.
 			// Spending the earliest expiry first preserves later options.
 			if index, found := firstByAccount[credit.accountKey]; found {
@@ -1170,11 +1198,8 @@ func usefulResetCredits(state simulationState) []simulationCredit {
 }
 
 func resetCreditUseful(state simulationState, credit simulationCredit) bool {
-	if !credit.supported || credit.grantedAt.After(state.now) || (state.nextAccountKey != "" && state.nextAccountKey != credit.accountKey) ||
+	if !credit.availableAt(state.now) || (state.nextAccountKey != "" && state.nextAccountKey != credit.accountKey) ||
 		quota.KeepCreditForAnnouncedReset(state.now, state.globalResetAt, credit.expiresAt) {
-		return false
-	}
-	if credit.expiresAt != nil && credit.expiresAt.Before(state.now) {
 		return false
 	}
 	account, ok := state.accounts[credit.accountKey]
@@ -1198,7 +1223,7 @@ func cloneResetSearchNode(node resetSearchNode) resetSearchNode {
 	cloned := node
 	cloned.state = cloneSimulationState(node.state)
 	cloned.consumptions = append([]resetSearchConsumption(nil), node.consumptions...)
-	cloned.useful = make(map[string]bool, len(node.useful))
+	cloned.useful = make(map[ResetScheduleCreditRef]bool, len(node.useful))
 	for id, useful := range node.useful {
 		cloned.useful[id] = useful
 	}
@@ -1228,8 +1253,8 @@ func pruneResetSearchNodes(nodes []resetSearchNode, width int) ([]resetSearchNod
 }
 
 func dominatesResetSearchNode(left, right resetSearchNode) bool {
-	if !left.state.now.Equal(right.state.now) || resetCreditFingerprint(left.state) != resetCreditFingerprint(right.state) ||
-		resetUsefulFingerprint(left.useful) != resetUsefulFingerprint(right.useful) || left.state.nextAccountKey != right.state.nextAccountKey ||
+	if !left.state.now.Equal(right.state.now) || !maps.Equal(left.state.credits, right.state.credits) ||
+		!maps.Equal(left.useful, right.useful) || left.state.nextAccountKey != right.state.nextAccountKey ||
 		left.state.reserveCredit != right.state.reserveCredit ||
 		!left.state.paceUntil.Equal(right.state.paceUntil) || left.state.pacePercent != right.state.pacePercent {
 		return false
@@ -1243,10 +1268,11 @@ func dominatesResetSearchNode(left, right resetSearchNode) bool {
 			return false
 		}
 		for _, name := range sharedResetWindows() {
-			if leftAccount.windows[name].reserveReleased != rightAccount.windows[name].reserveReleased {
+			leftWindow, rightWindow := leftAccount.windows[name], rightAccount.windows[name]
+			if !leftWindow.resetAt.Equal(rightWindow.resetAt) || leftWindow.reserveReleased != rightWindow.reserveReleased {
 				return false
 			}
-			if leftAccount.windows[name].remaining < rightAccount.windows[name].remaining {
+			if leftWindow.remaining < rightWindow.remaining {
 				return false
 			}
 		}
@@ -1255,26 +1281,15 @@ func dominatesResetSearchNode(left, right resetSearchNode) bool {
 }
 
 func resetCreditFingerprint(state simulationState) string {
-	ids := sortedSimulationCreditIDs(state)
-	if state.adaptivePace {
-		for i, id := range ids {
-			if state.credits[id].expiryLeadChecked {
-				ids[i] += "\x01"
-			}
+	var b strings.Builder
+	for _, ref := range sortedCreditRefs(state.credits) {
+		b.WriteString(strconv.Quote(ref.AccountKey))
+		b.WriteString(strconv.Quote(ref.CreditID))
+		if state.credits[ref].expiryLeadChecked {
+			b.WriteByte('!')
 		}
 	}
-	return strings.Join(ids, "\x00")
-}
-
-func resetUsefulFingerprint(useful map[string]bool) string {
-	ids := make([]string, 0, len(useful))
-	for id, value := range useful {
-		if value {
-			ids = append(ids, id)
-		}
-	}
-	sort.Strings(ids)
-	return strings.Join(ids, "\x00")
+	return b.String()
 }
 
 // BetterResetObjective compares forecasts in the planner's canonical priority order.
@@ -1357,15 +1372,16 @@ func simulationHasDemand(state simulationState) bool {
 	return false
 }
 
-func resetCreditRecords(input ResetScheduleInput) map[string]resetCreditRecord {
-	records := make(map[string]resetCreditRecord)
+func resetCreditRecords(input ResetScheduleInput) map[ResetScheduleCreditRef]resetCreditRecord {
+	records := make(map[ResetScheduleCreditRef]resetCreditRecord)
 	for _, account := range input.Accounts {
 		for _, credit := range account.Credits {
-			if _, exists := records[credit.ID]; exists {
+			ref := ResetScheduleCreditRef{account.Key, credit.ID}
+			if _, exists := records[ref]; exists {
 				continue
 			}
-			records[credit.ID] = resetCreditRecord{
-				credit: credit, accountKey: account.Key, email: account.Email, accountID: account.AccountID,
+			records[ref] = resetCreditRecord{
+				credit: credit, email: account.Email, accountID: account.AccountID,
 			}
 		}
 	}
@@ -1373,14 +1389,14 @@ func resetCreditRecords(input ResetScheduleInput) map[string]resetCreditRecord {
 }
 
 func projectResetScheduleItems(
-	records map[string]resetCreditRecord,
-	consumed map[string]resetSearchConsumption,
-	useful map[string]bool,
+	records map[ResetScheduleCreditRef]resetCreditRecord,
+	consumed map[ResetScheduleCreditRef]resetSearchConsumption,
+	useful map[ResetScheduleCreditRef]bool,
 	now time.Time,
 	confidence ResetScheduleConfidence,
 ) []ResetScheduleItem {
 	items := make([]ResetScheduleItem, 0, len(records))
-	ids := sortedResetCreditRecordIDs(records)
+	ids := sortedCreditRefs(records)
 	for _, id := range ids {
 		record := records[id]
 		if consumption, ok := consumed[id]; ok {
@@ -1393,7 +1409,7 @@ func projectResetScheduleItems(
 				status = ResetDueNow
 			}
 			item := ResetScheduleItem{
-				AccountEmail: record.email, AccountID: record.accountID, CreditID: id,
+				AccountKey: id.AccountKey, AccountEmail: record.email, AccountID: record.accountID, CreditID: id.CreditID,
 				UseAt: useAt, UseBy: consumption.useBy, Status: status, Confidence: confidence,
 				RestoredPct: consumption.restored, AvoidedGapSec: consumption.avoidedGap,
 			}
@@ -1408,7 +1424,7 @@ func projectResetScheduleItems(
 			status = ResetDeferred
 		}
 		items = append(items, ResetScheduleItem{
-			AccountEmail: record.email, AccountID: record.accountID, CreditID: id,
+			AccountKey: id.AccountKey, AccountEmail: record.email, AccountID: record.accountID, CreditID: id.CreditID,
 			Status: status, Confidence: confidence,
 		})
 	}
@@ -1417,9 +1433,9 @@ func projectResetScheduleItems(
 }
 
 func unfinishedResetScheduleItems(
-	records map[string]resetCreditRecord,
-	consumed map[string]resetSearchConsumption,
-	useful map[string]bool,
+	records map[ResetScheduleCreditRef]resetCreditRecord,
+	consumed map[ResetScheduleCreditRef]resetSearchConsumption,
+	useful map[ResetScheduleCreditRef]bool,
 	now time.Time,
 	confidence ResetScheduleConfidence,
 ) []ResetScheduleItem {
@@ -1473,13 +1489,4 @@ func sortResetScheduleItems(items []ResetScheduleItem) {
 		}
 		return items[i].CreditID < items[j].CreditID
 	})
-}
-
-func sortedResetCreditRecordIDs(records map[string]resetCreditRecord) []string {
-	ids := make([]string, 0, len(records))
-	for id := range records {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	return ids
 }

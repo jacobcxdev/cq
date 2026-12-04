@@ -3,6 +3,7 @@ package output
 import (
 	"context"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/app"
@@ -121,8 +122,10 @@ func writeWindowRow(ew *errWriter, row TTYWindowRow) {
 	}
 	ew.write("\n")
 	if row.Note != "" {
-		ew.write(windowNoteIndent)
-		ew.write(row.Note)
-		ew.write("\n")
+		for line := range strings.SplitSeq(row.Note, "\n") {
+			ew.write(windowNoteIndent)
+			ew.write(line)
+			ew.write("\n")
+		}
 	}
 }

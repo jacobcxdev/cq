@@ -39,6 +39,7 @@ func ProjectCodexRoutePolicyCandidates(
 		}
 	}
 
+	weeklyPlan := capacity.weeklyRoutePriority(now)
 	seen := make(map[codex.AccountKey]bool, len(inventory.Accounts))
 	candidates := make([]CodexRoutePolicyCandidate, 0, len(inventory.Accounts))
 	for _, account := range inventory.Accounts {
@@ -64,8 +65,9 @@ func ProjectCodexRoutePolicyCandidates(
 		}
 		var spendDeadline time.Time
 		var usesCreditDeadline bool
+		var rank int
 		if effectiveModel == requirements.RequestedModel && knownPositive && !includedQuotaExhausted {
-			spendDeadline, usesCreditDeadline = capacity.quotaSpendDeadline(account.Key, buckets[0], now)
+			spendDeadline, usesCreditDeadline, rank = capacity.routeSpendPriority(account.Key, buckets[0], now, weeklyPlan)
 		}
 		candidates = append(candidates, CodexRoutePolicyCandidate{
 			Choice: RouteChoice{
@@ -78,6 +80,7 @@ func ProjectCodexRoutePolicyCandidates(
 			IncludedQuotaExhausted: includedQuotaExhausted,
 			QuotaSpendDeadline:     spendDeadline,
 			UsesCreditDeadline:     usesCreditDeadline,
+			WeeklyPlanWeight:       rank,
 			SystemAccount:          account.Active,
 			Compatible:             compatible,
 			Routable:               codexRouteProjectionAccountRoutable(account, now),

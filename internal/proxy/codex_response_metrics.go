@@ -53,6 +53,7 @@ type codexMetricsBody struct {
 	parser      *CodexSSEParser
 	measurement codexResponseMeasurement
 	diagnostics *routeDiagnostics
+	workload    *workloadAttempt
 	metrics     *CodexResponseMetrics
 }
 
@@ -64,9 +65,9 @@ func codexResponseMetricsDiagnostics(ctx context.Context) *routeDiagnostics {
 	return diag
 }
 
-func captureCodexHTTPResponseMetrics(ctx context.Context, response *http.Response) *codexMetricsBody {
+func captureCodexHTTPResponseMetrics(ctx context.Context, response *http.Response, workload *workloadAttempt) *codexMetricsBody {
 	diag := codexResponseMetricsDiagnostics(ctx)
-	if diag == nil || response == nil || response.Body == nil ||
+	if (diag == nil && workload == nil) || response == nil || response.Body == nil ||
 		response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		return nil
 	}
@@ -76,7 +77,7 @@ func captureCodexHTTPResponseMetrics(ctx context.Context, response *http.Respons
 			return nil
 		}
 	}
-	body := &codexMetricsBody{ReadCloser: response.Body, parser: NewCodexSSEParser(0), diagnostics: diag}
+	body := &codexMetricsBody{ReadCloser: response.Body, parser: NewCodexSSEParser(0), diagnostics: diag, workload: workload}
 	response.Body = body
 	return body
 }
@@ -91,6 +92,16 @@ func (body *codexMetricsBody) Read(buffer []byte) (int, error) {
 	at := time.Now()
 	events, parseErr := body.parser.Feed(buffer[:n])
 	for _, event := range events {
+		body.workload.confirmSpeed(at, event.ServiceTier)
+		switch event.Kind {
+		case CodexSSECompleted:
+			body.workload.finish(at, "served")
+		case CodexSSEError:
+			body.workload.finish(at, subscriptionFailureOutcome(event))
+		}
+		if body.diagnostics == nil {
+			continue
+		}
 		if trace := body.diagnostics.trace; trace != nil {
 			trace.observe(event, at)
 		}
@@ -107,7 +118,7 @@ func (body *codexMetricsBody) Read(buffer []byte) (int, error) {
 }
 
 func (body *codexMetricsBody) record(relayErr error) {
-	if body == nil || relayErr != nil {
+	if body == nil || body.diagnostics == nil || relayErr != nil {
 		return
 	}
 	body.diagnostics.recordResponseMetrics(body.metrics)

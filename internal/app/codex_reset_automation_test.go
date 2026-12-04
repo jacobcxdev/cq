@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"github.com/jacobcxdev/cq/internal/aggregate"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -816,8 +817,11 @@ func TestAdaptiveResetRechecksPaceAfterRedemption(t *testing.T) {
 	automationChange(t, a, CodexResetScheduleChange{Action: "mode", Mode: codex.ResetAutomationAdaptive})
 	initial := automationChange(t, a, CodexResetScheduleChange{Action: "enable"})
 	first := now.Add(time.Hour)
-	if pace := initial.NextPace; pace == nil || pace.Percent != 83 || pace.From.Round(time.Second) != first {
-		t.Fatalf("missing initial slowdown: %+v", initial)
+	// At 40 points/hour, the first and second allowances drain at
+	// +1h and +3h30m. Only the last redemption sets the next free refill.
+	second := first.Add(150 * time.Minute)
+	if pace := initial.NextPace; pace == nil || !pace.From.Equal(second) || !pace.Until.Equal(second.Add(7*24*time.Hour)) {
+		t.Fatalf("initial pace = %+v, want from %v to its next weekly refill", pace, second)
 	}
 	if entry := initial.Entries[0]; entry.CreditID != "first" || entry.At == nil || entry.At.Round(time.Second) != first {
 		t.Fatalf("expected the earlier-expiring credit at first depletion: %+v", initial.Entries)
@@ -825,7 +829,8 @@ func TestAdaptiveResetRechecksPaceAfterRedemption(t *testing.T) {
 	a.Clock = resetTestClock{first}
 	windows[quota.Window7Day] = quota.Window{RemainingPct: 0, ResetAtUnix: natural.Unix()}
 	backend.consumeHook = func() {
-		windows[quota.Window7Day] = quota.Window{RemainingPct: 100, ResetAtUnix: natural.Unix()}
+		windows[quota.Window7Day] = quota.Window{RemainingPct: 100, ResetAtUnix: first.Add(7*24*time.Hour + time.Second).Unix()}
+		rate = 20 / time.Hour.Seconds()
 	}
 	for range 2 {
 		if err := a.StepSchedule(context.Background()); err != nil {
@@ -836,8 +841,11 @@ func TestAdaptiveResetRechecksPaceAfterRedemption(t *testing.T) {
 	if err != nil || !state.PlanValid || backend.consumeCalls != 1 {
 		t.Fatalf("expected a fresh plan after one redemption: %+v, %v", state, err)
 	}
-	if pace := state.NextPace; pace == nil || pace.Percent != 83 || !pace.From.Equal(first) || !pace.Until.Equal(natural) {
-		t.Fatalf("expected the replan to continue slowing down from now: %+v", state)
+	// The new observation halves the burn, delaying second depletion to
+	// five hours after the first. Its post-credit refill moves with it.
+	second = first.Add(5 * time.Hour)
+	if pace := state.NextPace; pace == nil || !pace.From.Equal(second) || !pace.Until.Equal(second.Add(7*24*time.Hour)) {
+		t.Fatalf("refreshed pace = %+v, want from %v to its next weekly refill", pace, second)
 	}
 }
 
@@ -1096,4 +1104,20 @@ func (c *automationAdvancingClock) Now() time.Time {
 	defer c.mu.Unlock()
 	c.at = c.at.Add(time.Second)
 	return c.at
+}
+
+func TestWeeklyPlanDriftUsesPriorTrajectoryAndMatchingEpoch(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	epoch := now.Add(48 * time.Hour)
+	previous := &quota.WeeklyPlan{AsOf: now.Add(-time.Hour), Until: epoch, Accounts: []string{"a"}, ResetAt: map[string]time.Time{"a": epoch}, Expected: map[string][]quota.WeeklyBalancePoint{"a": {{At: now.Add(-time.Hour), Remaining: 20}, {At: now.Add(time.Hour), Remaining: 10}}}}
+	input := aggregate.ResetScheduleInput{Now: now, Accounts: []aggregate.ResetScheduleAccountInput{{Key: "a", Multiplier: 2, Windows: map[quota.WindowName]aggregate.ResetScheduleWindowInput{quota.Window7Day: {ResetAt: epoch, RemainingPct: 18}}}}}
+	if d := previous.DriftAt(input.Now, input.GlobalResetAt, input.Accounts); d == nil || *d != 3 {
+		t.Fatalf("want +3 using pre-replan trajectory, got %v", d)
+	}
+	w := input.Accounts[0].Windows[quota.Window7Day]
+	w.ResetAt = w.ResetAt.Add(7 * 24 * time.Hour)
+	input.Accounts[0].Windows[quota.Window7Day] = w
+	if d := previous.DriftAt(input.Now, input.GlobalResetAt, input.Accounts); d != nil {
+		t.Fatalf("stale epoch yielded drift %d", *d)
+	}
 }

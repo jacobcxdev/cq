@@ -31,6 +31,11 @@ func codexResetForecastFrom(
 	state = state.WithAnnouncedReset(now, announced)
 
 	forecasts := make(map[string]quota.BankedResetForecast)
+	if state.DemandHint.Active(now) {
+		for key := range state.DemandHint.AccountRates {
+			forecasts[key] = quota.BankedResetForecast{DemandHint: state.DemandHint}
+		}
+	}
 	unresolved := make(map[codex.AccountKey]bool)
 	for _, entry := range state.Entries {
 		if entry.Claimed() ||
@@ -68,12 +73,20 @@ func codexResetForecastFrom(
 		upcoming[key] = append(upcoming[key], entry.At.Unix())
 	}
 
-	if len(upcoming) == 0 {
+	plan := state.FreshWeeklyPlan(now, announced)
+	if len(upcoming) == 0 && plan == nil {
 		return forecasts
 	}
 	status := executorStatus(ctx)
 	if !status.Running || status.State != "running" || status.LastError != "" {
 		return forecasts
+	}
+	if plan != nil {
+		for _, key := range plan.Accounts {
+			forecast := forecasts[key]
+			forecast.WeeklyPlan = plan
+			forecasts[key] = forecast
+		}
 	}
 	for key, scheduled := range upcoming {
 		slices.Sort(scheduled)

@@ -150,4 +150,58 @@ func TestRecentBurnHistory(t *testing.T) {
 	}
 }
 
+func TestRecentEstimateIdentifiesMeasuredInterval(t *testing.T) {
+	const start = int64(1_000_000)
+	const reset = start + 100_000
+	store, _ := newTestStore(t)
+	observe := func(at int64, remaining int, age int64) RateEstimate {
+		t.Helper()
+		result := makeResult("account", map[quota.WindowName]quota.Window{
+			quota.Window7Day: {RemainingPct: remaining, ResetAtUnix: reset},
+		})
+		result.CacheAge = age
+		_, estimates, err := store.UpdateAndGetEstimates(context.Background(), map[string][]quota.Result{"codex": {result}}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return estimates[BurnRateKey{ProviderID: "codex", AccountKey: "account", Window: "7d"}]
+	}
+	observe(start, 24, 0)
+	observe(start+900, 21, 0)
+	// A later poll inside the five-minute batch cannot extend the measured interval.
+	observe(start+960, 21, 0)
+	got := observe(start+1000, 21, 40)
+	if got.RecentRatePctPerS == nil || got.RecentFromUnix != start || got.RecentThroughUnix != start+900 || got.LastSeenUnix != start+960 {
+		t.Fatalf("cached rate metadata = %+v", got)
+	}
+	stale := observe(start+3600, 21, 2640)
+	if stale.RecentRatePctPerS != nil || stale.RecentFromUnix != 0 || stale.RecentThroughUnix != 0 {
+		t.Fatalf("stale observation reports a measured interval: %+v", stale)
+	}
+}
+
 func recentPointer(value float64) *float64 { return &value }
+
+func TestReadUsageEstimatesCapturesFreshDepletionWithoutChangingHistory(t *testing.T) {
+	const start = int64(1_000_000)
+	const epoch = start + 604_800
+	store, fsys := newTestStore(t)
+	sample := func(pct int) map[string][]quota.Result {
+		return map[string][]quota.Result{"codex": {makeResult("account", map[quota.WindowName]quota.Window{quota.Window7Day: {RemainingPct: pct, ResetAtUnix: epoch}})}}
+	}
+	for i, pct := range []int{50, 48, 46, 44} {
+		if _, _, err := store.UpdateAndGetEstimates(context.Background(), sample(pct), start+int64(300*i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, _ := fsys.ReadFile(store.path)
+	est, err := store.ReadUsageEstimates(sample(42), start+1200)
+	r := est[BurnRateKey{ProviderID: "codex", AccountKey: "account", Window: "7d"}].RecentRatePctPerS
+	if err != nil || r == nil || math.Abs(*r-2.0/300) > 1e-12 {
+		t.Fatalf("need current-burn reference on next observed decline, got %v, %v", r, err)
+	}
+	after, _ := fsys.ReadFile(store.path)
+	if string(before) != string(after) {
+		t.Fatal("hint capture changed stored burn history")
+	}
+}

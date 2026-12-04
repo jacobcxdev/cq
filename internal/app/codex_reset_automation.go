@@ -69,7 +69,7 @@ func (a *CodexResetApp) PrepareSchedule(ctx context.Context, change CodexResetSc
 			}
 			var matches []codex.ResetAccount
 			for _, account := range snapshot.Accounts {
-				if (item.AccountID != "" && account.AccountID == item.AccountID) || (item.AccountID == "" && account.Email == item.AccountEmail) {
+				if item.AccountKey == string(account.AccountKey) {
 					matches = append(matches, account)
 				}
 			}
@@ -117,7 +117,7 @@ func (a *CodexResetApp) PrepareSchedule(ctx context.Context, change CodexResetSc
 		if len(entries) == 0 {
 			return CodexResetSchedulePlan{}, errors.New("recommendation has no actionable unclaimed credits")
 		}
-		existed := state.Revision != 0
+		existed := state.Revision != 0 && !state.HintOnly
 		for i := range state.Entries {
 			e := &state.Entries[i]
 			if !e.Terminal() && !e.Claimed() {
@@ -284,6 +284,7 @@ func (a *CodexResetApp) PrepareSchedule(ctx context.Context, change CodexResetSc
 	if invalidate && state.Enabled && state.Mode == codex.ResetAutomationAdaptive && change.Action != "remove" && change.Action != "cancel" {
 		a.replanAutomationState(ctx, &state)
 	}
+	state.HintOnly = false
 	return CodexResetSchedulePlan{State: state, ConfirmationRequired: confirmation, expectedRevision: revision, state: state}, nil
 }
 
@@ -355,11 +356,33 @@ func (a *CodexResetApp) replanAutomationState(ctx context.Context, state *codex.
 	}
 	state.LastReplanAt = resetTimePointer(now)
 	state.NextReplanAt = resetTimePointer(now.Add(5 * time.Minute))
+	if state.DemandHint.Active(now) && state.DemandHint.Until.Before(*state.NextReplanAt) {
+		state.NextReplanAt = resetTimePointer(state.DemandHint.Until)
+	}
+	previousPlan := state.WeeklyPlan
+	state.WeeklyPlan = nil
 	state.PlanValid = planError == ""
 	state.PlanError = planError
 	state.NextPace = nil
 	if state.PlanValid {
 		state.NextPace = recommendation.NextPace
+		if p := recommendation.WeeklyPlan; p != nil {
+			uncertain := false
+			for _, key := range p.Accounts {
+				if unresolved[codex.AccountKey(key)] {
+					uncertain = true
+					break
+				}
+			}
+			if !uncertain {
+				p.Revision = state.Revision + 1
+				p.DriftPct = previousPlan.DriftAt(inputs.portfolio.Now, inputs.portfolio.GlobalResetAt, inputs.portfolio.Accounts)
+				state.WeeklyPlan = p
+				if len(p.PaceTargets) > 1 && p.PaceTargets[0].Until.Before(*state.NextReplanAt) {
+					state.NextReplanAt = resetTimePointer(p.PaceTargets[0].Until)
+				}
+			}
+		}
 	}
 	for i := range state.Entries {
 		entry := &state.Entries[i]
@@ -376,7 +399,7 @@ func (a *CodexResetApp) replanAutomationState(ctx context.Context, state *codex.
 		entry.State = codex.ResetAutomationPending
 		entry.LastError = "credit_unavailable"
 		for _, item := range recommendation.Items {
-			if item.CreditID == entry.CreditID && ((entry.AccountID != "" && item.AccountID == entry.AccountID) || (entry.AccountID == "" && item.AccountEmail == entry.Email)) {
+			if item.CreditID == entry.CreditID && item.AccountKey == string(entry.AccountKey) {
 				entry.LastError = "not_yet_useful"
 				entry.Confidence = string(item.Confidence)
 				if item.Status == aggregate.ResetScheduled || item.Status == aggregate.ResetDueNow {
@@ -394,6 +417,7 @@ func (a *CodexResetApp) replanAutomationState(ctx context.Context, state *codex.
 		if !ok || string(next) != recommendation.NextAccountKey {
 			state.PlanValid = false
 			state.PlanError = "reserve_order_changed"
+			state.WeeklyPlan = nil
 			state.NextPace = nil
 			for i := range state.Entries {
 				entry := &state.Entries[i]
@@ -535,7 +559,8 @@ func (a *CodexResetApp) StepSchedule(ctx context.Context) error {
 
 	now := a.now()
 	announced := a.AnnouncedResetAt(ctx, now)
-	needsReplan := state.NextReplanAt == nil || !state.NextReplanAt.After(now)
+	needsReplan := state.NextReplanAt == nil || !state.NextReplanAt.After(now) ||
+		(state.WeeklyPlan != nil && !state.WeeklyPlan.GlobalResetAt.Equal(announced))
 	if state.PlanValid {
 		for _, entry := range state.Entries {
 			if !entry.Terminal() && !entry.Pinned && !entry.Claimed() && entry.At != nil && !entry.At.After(now) {

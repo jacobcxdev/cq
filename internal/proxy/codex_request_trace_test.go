@@ -53,7 +53,7 @@ func TestCodexWSRequestTracesKeepInterleavedTiersOnTheirOwnLanes(t *testing.T) {
 		tier, lane := codexRequestTierAndStream([]byte(request))
 		diagnostics.trace.setRequestedTier(tier)
 		diagnostics.trace.dispatch(start.Add(time.Millisecond))
-		traces.add(diagnostics, lane)
+		traces.add(diagnostics, lane, nil)
 		return diagnostics.trace.snapshot(start, false).ID
 	}
 	priority := add(`{"type":"response.create","stream_id":"private-lane-a","service_tier":"fast"}`)

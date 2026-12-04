@@ -148,7 +148,7 @@ func (s *Server) tryHandleZAI(w http.ResponseWriter, r *http.Request) (bool, str
 		return true, model
 	}
 	fmt.Fprintf(os.Stderr, "cq: route POST %s model=%q provider=zai (native)\n", r.URL.Path, model)
-	response, err := s.doZAIRequest(r.Context(), upstream, r.Header, decodedBody, accounts)
+	response, err := s.doZAIRequest(r.Context(), upstream, r.Header, originalBody, decodedBody, false, accounts)
 	if err != nil {
 		if errors.Is(err, zcode.ErrContextLengthExceeded) {
 			writeZAIContextLengthError(w)
@@ -169,6 +169,7 @@ func (s *Server) tryHandleZAI(w http.ResponseWriter, r *http.Request) (bool, str
 	success := response.StatusCode >= 200 && response.StatusCode < 300
 	var responseBody io.Reader = response.Body
 	if success && mediaType == "application/json" {
+		attempt := observeSubscriptionJSON(response.Body)
 		data, readErr := httputil.ReadBody(response.Body)
 		if readErr != nil {
 			writeError(w, http.StatusBadGateway, "api_error", "failed to read Z.ai response")
@@ -181,6 +182,7 @@ func (s *Server) tryHandleZAI(w http.ResponseWriter, r *http.Request) (bool, str
 				return true, model
 			}
 		}
+		attempt.finishJSON(data)
 		responseBody = bytes.NewReader(data)
 	}
 	for _, name := range []string{"Content-Type", "Cache-Control", "Retry-After", "X-Request-Id"} {
@@ -190,6 +192,9 @@ func (s *Server) tryHandleZAI(w http.ResponseWriter, r *http.Request) (bool, str
 	}
 	w.WriteHeader(response.StatusCode)
 	if success && mediaType == "text/event-stream" {
+		if attempt := subscriptionWorkload(responseBody); attempt != nil {
+			responseBody = io.TeeReader(responseBody, &subscriptionCompletionObserver{parser: NewCodexSSEParser(1 << 20), workload: attempt})
+		}
 		if err := copyZAIResponseSSE(zaiFlushWriter{w}, responseBody); err != nil {
 			fmt.Fprintln(os.Stderr, "cq: Z.ai HTTP response stream failed")
 		}
@@ -340,7 +345,7 @@ func (s *Server) streamZAIWebSocketResponse(ctx context.Context, downstream *web
 		header = make(http.Header)
 	}
 	header.Set("Accept", "text/event-stream")
-	response, err := s.doZAIRequest(ctx, target, header, body, accounts)
+	response, err := s.doZAIRequest(ctx, target, header, originalBody, body, false, accounts)
 	if err != nil {
 		if errors.Is(err, zcode.ErrContextLengthExceeded) {
 			writeZAIWebSocketContextLengthError(downstream)
