@@ -1567,6 +1567,19 @@ func (handle *CodexLeaseRequestHandle) applyAccountUnavailableRebind(desired *Co
 	return nil
 }
 
+// The attempt envelope can select a replacement before admission changes the
+// journal binding. Its predecessor's token remains scoped to the old account.
+func (handle *CodexLeaseRequestHandle) displacedWebSocketTurnState() string {
+	record := handle.record
+	if record.EverAdmitted && !record.NonMigratable && codexLeaseCurrentAttemptAccountDiffersFromBinding(record) {
+		return record.TurnStateHash
+	}
+	if record.PreviousTurnStateHash != record.TurnStateHash {
+		return record.PreviousTurnStateHash
+	}
+	return ""
+}
+
 // ProviderCompleted records the terminal provider event while keeping its
 // response observer reference live until Drain.
 func (handle *CodexLeaseRequestHandle) ProviderCompleted(evidence CodexHTTPCompletionEvidence) (*CodexLeaseRequestHandle, error) {

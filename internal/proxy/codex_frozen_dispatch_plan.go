@@ -11,6 +11,7 @@ import (
 
 // CodexFrozenDispatchInput contains one caller-owned routing snapshot.
 type CodexFrozenDispatchInput struct {
+	recoverOverloadedModel      string
 	Inventory                   codex.Inventory
 	Capacity                    *CodexCapacityLedger
 	Requirements                CodexRouteRequirements
@@ -96,6 +97,12 @@ func BuildCodexFrozenDispatchPlan(ctx context.Context, input CodexFrozenDispatch
 	if input.fallbackFor != nil {
 		candidates = slices.DeleteFunc(candidates, func(candidate CodexRoutePolicyCandidate) bool {
 			return !codexRoutePolicyCompatibleWithFrozen(candidate.Choice, *input.fallbackFor)
+		})
+	}
+	if input.recoverOverloadedModel != "" {
+		candidates = slices.DeleteFunc(candidates, func(candidate CodexRoutePolicyCandidate) bool {
+			return !codexRoutePolicySameModel(candidate.Choice.EffectiveModel, input.recoverOverloadedModel) ||
+				!input.Capacity.hasOverloadRecoveryQuota(candidate.Choice.AccountKey, candidate.Choice)
 		})
 	}
 	// Preserve bound attempts so dispatch can reject a reserve locally and run

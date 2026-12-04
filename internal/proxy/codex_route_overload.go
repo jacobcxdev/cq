@@ -12,6 +12,25 @@ type codexOverloadedRoute struct {
 	model   string
 }
 
+func (l *CodexCapacityLedger) routeIsOverloaded(account codex.AccountKey, model string) bool {
+	now := l.now()
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.overloadedRoutes[codexOverloadedRoute{account: account, model: ParseModel(model)}].After(now)
+}
+
+func (l *CodexCapacityLedger) hasOverloadRecoveryQuota(account codex.AccountKey, choice RouteChoice) bool {
+	if l == nil || len(choice.RequiredBuckets) == 0 || l.routeIsOverloaded(account, choice.EffectiveModel) {
+		return false
+	}
+	for _, bucket := range choice.RequiredBuckets {
+		if l.IncludedCapacity(account, bucket).State != CapacityPositive {
+			return false
+		}
+	}
+	return true
+}
+
 func (l *CodexCapacityLedger) observeRouteOverload(choice RouteChoice, deadline time.Time) {
 	if l == nil || choice.AccountKey == "" || choice.EffectiveModel == "" {
 		return

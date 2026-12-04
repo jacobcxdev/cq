@@ -228,6 +228,117 @@ func TestCodexTerminatingWSBrokerDoesNotReplanAuthenticatedQuotaAfterAdmission(t
 	}
 }
 
+func TestCodexTerminatingWSBrokerResynchronisesAdmittedOverload(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		anchor string
+		output bool
+		quota  bool
+		pinned bool
+		busy   bool
+	}{
+		{name: "first create", quota: true},
+		{name: "tool continuation", anchor: "response-a-seed", quota: true},
+		{name: "tool already emitted", anchor: "response-a-seed", output: true, quota: true},
+		{name: "no confirmed alternative", anchor: "response-a-seed"},
+		{name: "account pinned", quota: true, pinned: true},
+		{name: "alternative overloaded", quota: true, busy: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, _, factory, ctx := codexWSQuotaReplanFixtureWithAnchor(t, test.anchor)
+			factory.Capacity = NewCodexCapacityLedger(factory.Now, time.Hour)
+			restoreTestCodexQuota(factory.Capacity, "account-a", factory.Now())
+			if test.quota {
+				restoreTestCodexQuota(factory.Capacity, "account-b", factory.Now())
+			}
+			if test.pinned {
+				factory.PinnedAccountKey = "account-a"
+			}
+			if test.busy {
+				factory.Capacity.observeRouteOverload(RouteChoice{AccountKey: "account-b", EffectiveModel: "gpt-5.6-sol"}, factory.Now().Add(time.Minute))
+			}
+			created := []byte(`{"type":"response.created","response":{"id":"overloaded"}}`)
+			reads := []codexWSBrokerRead{
+				{messageType: websocket.TextMessage, payload: []byte(`{"type":"codex.rate_limits"}`)},
+				{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.metadata","headers":{"x-codex-turn-state":"state-a"}}`)},
+				{messageType: websocket.TextMessage, payload: created},
+				{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.in_progress"}`)},
+			}
+			if test.output {
+				reads = append(reads, codexWSBrokerRead{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.output_item.added","item":{"type":"function_call","call_id":"call-new"}}`)})
+			}
+			reads = append(reads, codexWSBrokerRead{messageType: websocket.TextMessage, payload: []byte(`{"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"Selected model is at capacity"}}`)})
+			upstream := &codexWSBrokerConnStub{reads: reads}
+			dialer := &codexWSBrokerDialerStub{connections: map[codex.AccountKey][]websocketRelayConn{"account-a": {upstream}}}
+			turn := "turn-a"
+			frame := codexTerminatingWSFrame(turn, "")
+			closeFrames := make(chan codexWSBrokerWrite, 16)
+			var downstream *codexWSBrokerConnStub
+			if test.anchor == "" {
+				turn = "turn-b"
+				frame = codexTerminatingWSFrame(turn, "")
+				downstream = codexWSQuotaReplanServeFrames(t, ctx, factory, dialer, closeFrames, frame)
+			} else {
+				frame = codexTerminatingWSFrame("turn-a", `,"previous_response_id":"`+test.anchor+`"`)
+				candidate := factory.Inventory.(*codexHTTPRequestPlanTestInventory).inventory.Accounts[0].Candidates[0]
+				active := codexWSActiveUpstream{conn: upstream, account: "account-a", generation: 1,
+					attempt: CandidateAttempt{Candidate: candidate.Ref, Source: candidate.Source}}
+				defer closeCodexWSActiveUpstream(&active)
+				pending, err := newCodexWSPendingFrame(websocket.TextMessage, frame)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer pending.Release()
+				broker, err := newCodexTerminatingWSBroker(codexTerminatingWSBrokerConfig{
+					Plans: factory, Capacity: factory.Capacity, Upstream: dialer, UpstreamURL: "wss://example.invalid/responses", DownstreamGeneration: 1,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				downstream = &codexWSBrokerConnStub{controlWrites: closeFrames}
+				if err := broker.serveFrame(ctx, downstream, pending, &active); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writes := downstream.writtenPayloads()
+			if test.output || !test.quota || test.pinned || test.busy {
+				if len(downstream.controlWrites) != 0 || len(writes) == 0 || !bytes.Contains(writes[len(writes)-1], []byte(`"response.failed"`)) {
+					t.Fatalf("want terminal overload, got %q and %d close frames", writes, len(downstream.controlWrites))
+				}
+				return
+			}
+			if len(downstream.controlWrites) != 1 || len(writes) != 4 {
+				t.Fatalf("want resynchronisation close and only bootstrap events, got %q and %d close frames", writes, len(downstream.controlWrites))
+			}
+			closeFrame := <-closeFrames
+			if closeFrame.messageType != websocket.CloseMessage || !bytes.Equal(closeFrame.payload, websocket.FormatCloseMessage(websocket.CloseServiceRestart, "account unavailable")) {
+				t.Fatalf("unexpected resynchronisation close: %#v", closeFrame)
+			}
+			completed := []byte(`{"type":"response.completed","response":{"id":"recovered-final","end_turn":true}}`)
+			recovered := &codexWSBrokerConnStub{readGateAfter: 3, readGateReleaseAtWrite: 2, readGate: make(chan struct{}), reads: []codexWSBrokerRead{
+				{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.metadata","headers":{"x-codex-turn-state":"state-b"}}`)},
+				{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.created","response":{"id":"recovered-tool"}}`)},
+				{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.completed","response":{"id":"recovered-tool","end_turn":false}}`)},
+				{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.created","response":{"id":"recovered-final"}}`)},
+				{messageType: websocket.TextMessage, payload: completed},
+			}}
+			dialer.connections["account-b"] = []websocketRelayConn{recovered}
+			full := bytes.Replace(codexTerminatingWSFrame(turn, ""), []byte(`"input":[]`), []byte(`"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"test prompt"}]},{"type":"custom_tool_call","call_id":"call-done","name":"functions.exec","input":"test script"},{"type":"custom_tool_call_output","call_id":"call-done","output":"already completed"}]`), 1)
+			full = bytes.Replace(full, []byte(`"client_metadata":{`), []byte(`"client_metadata":{"x-codex-turn-state":"state-a",`), 1)
+			delta := codexTerminatingWSFrame(turn, `,"previous_response_id":"recovered-tool"`)
+			delta = bytes.Replace(delta, []byte(`"client_metadata":{`), []byte(`"client_metadata":{"X-Codex-Turn-State":"state-a",`), 1)
+			reconnected := codexWSQuotaReplanServeFrames(t, ctx, factory, dialer, make(chan codexWSBrokerWrite, 16), full, delta)
+			if got := reconnected.writtenPayloads(); len(got) != 5 || !bytes.Equal(got[4], completed) {
+				t.Fatalf("reconnected response = %q", got)
+			}
+			if got := recovered.writtenPayloads(); len(got) != 2 || bytes.Contains(got[0], []byte("state-a")) || !bytes.Contains(got[0], []byte(`"output":"already completed"`)) ||
+				bytes.Contains(got[1], []byte("state-a")) || !bytes.Contains(got[1], []byte(`"previous_response_id":"recovered-tool"`)) {
+				t.Fatalf("replacement did not receive full history without displaced state: %q", got)
+			}
+		})
+	}
+}
+
 func codexWSQuotaReplanFixture(t *testing.T, previouslyExhausted ...codex.AccountKey) (*CodexContinuityCoordinator, CodexLeaseRequestPlan, *CodexHTTPRequestPlanFactory, context.Context) {
 	t.Helper()
 	return codexWSQuotaReplanFixtureWithAnchor(t, "", previouslyExhausted...)
@@ -294,8 +405,18 @@ func codexWSQuotaReplanFixtureWithAnchor(t *testing.T, responseAnchor string, pr
 
 func codexWSQuotaReplanServe(t *testing.T, ctx context.Context, factory *CodexHTTPRequestPlanFactory, dialer *codexWSBrokerDialerStub, frame []byte) *codexWSBrokerConnStub {
 	t.Helper()
-	downstream := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{{messageType: websocket.TextMessage, payload: frame}, {err: io.EOF}}, controlWrites: make(chan codexWSBrokerWrite, 16)}
-	broker, err := newCodexTerminatingWSBroker(codexTerminatingWSBrokerConfig{Plans: factory, Upstream: dialer, UpstreamURL: "wss://example.invalid/responses", DownstreamGeneration: 41})
+	return codexWSQuotaReplanServeFrames(t, ctx, factory, dialer, make(chan codexWSBrokerWrite, 16), frame)
+}
+
+func codexWSQuotaReplanServeFrames(t *testing.T, ctx context.Context, factory *CodexHTTPRequestPlanFactory, dialer *codexWSBrokerDialerStub, closes chan codexWSBrokerWrite, frames ...[]byte) *codexWSBrokerConnStub {
+	t.Helper()
+	reads := make([]codexWSBrokerRead, 0, len(frames)+1)
+	for _, frame := range frames {
+		reads = append(reads, codexWSBrokerRead{messageType: websocket.TextMessage, payload: frame})
+	}
+	reads = append(reads, codexWSBrokerRead{err: io.EOF})
+	downstream := &codexWSBrokerConnStub{reads: reads, controlWrites: closes}
+	broker, err := newCodexTerminatingWSBroker(codexTerminatingWSBrokerConfig{Plans: factory, Capacity: factory.Capacity, Upstream: dialer, UpstreamURL: "wss://example.invalid/responses", DownstreamGeneration: 41})
 	if err != nil {
 		t.Fatal(err)
 	}

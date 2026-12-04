@@ -1032,6 +1032,9 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 	if prepared.Frozen != nil {
 		defer prepared.Frozen.Release()
 	}
+	if prepared.leaseHandle == nil {
+		return codexWSAbandonPrepared(ctx, prepared.Lifecycle, ErrCodexLeaseWriterUnavailable)
+	}
 	requestFrame, err := codexWSPreparedPendingFrame(prepared.Frozen, pending)
 	if err != nil {
 		return codexWSAbandonPrepared(ctx, prepared.Lifecycle, err)
@@ -1040,8 +1043,26 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		defer requestFrame.Release()
 		requestFrame.diagnostics = pending.diagnostics
 	}
-	if prepared.leaseHandle == nil {
-		return codexWSAbandonPrepared(ctx, prepared.Lifecycle, ErrCodexLeaseWriterUnavailable)
+	if displaced := prepared.leaseHandle.displacedWebSocketTurnState(); displaced != "" {
+		store := prepared.leaseHandle.runtime.store
+		clean, err := codexWSWithoutDisplacedTurnState(requestFrame, store, displaced)
+		if err != nil {
+			return codexWSAbandonPrepared(ctx, prepared.Lifecycle, err)
+		}
+		if clean != requestFrame {
+			defer clean.Release()
+			requestFrame = clean
+		}
+		headers := broker.config.Headers
+		state, found, err := ParseCodexTurnStateHeader(headers)
+		if err != nil {
+			return codexWSAbandonPrepared(ctx, prepared.Lifecycle, err)
+		}
+		if found && constantTimeCodexLeaseDigestEqual(displaced, store.hash("turn-state", state)) {
+			broker.config.Headers = headers.Clone()
+			deleteCodexTurnStateHeader(broker.config.Headers)
+			defer func() { broker.config.Headers = headers }()
+		}
 	}
 	accounts := codexWSDispatchAccounts(prepared.Dispatch)
 	if len(accounts) == 0 {
@@ -1055,7 +1076,8 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		closeCodexWSActiveUpstream(active)
 		return writeCodexWSAccountUnavailableClose(downstream)
 	}
-	resetAvailable := len(prepared.Dispatch.AccountUnavailableResetCandidates()) != 0
+	resetCandidates := prepared.Dispatch.AccountUnavailableResetCandidates()
+	resetAvailable := len(resetCandidates) != 0
 	if reserveRetries < 0 {
 		reserveRetries = len(prepared.Dispatch.AccountUnavailableResetCandidates())
 	}
@@ -1175,6 +1197,7 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 			return codexWSAbandonPreparedHandle(ctx, prepared.leaseHandle, ErrCodexLeaseWriterUnavailable)
 		}
 		lifecycle := dial.lifecycle
+		lifecycle.canResynchroniseOverload = broker.overloadRecoveryCheck(ctx, requestFrame, lifecycle.handle.record, choice, resetCandidates)
 		rotated, err := broker.serveDispatchedFrame(ctx, downstream, requestFrame, lifecycle, accounts, &accountIndex, resetAvailable, resetAvailable && reserveRetries > 0 && len(accounts) == 1, active, dial)
 		if err == errCodexWSScheduledQuotaRetry {
 			return broker.serveFrameReserveAttempt(ctx, downstream, pending, active, reserveRetries)
@@ -1703,6 +1726,25 @@ func (broker *codexTerminatingWSBroker) connect(ctx context.Context, handle *Cod
 	}
 	return last
 }
+func (broker *codexTerminatingWSBroker) overloadRecoveryCheck(ctx context.Context, pending *codexWSPendingFrame, record CodexJournalRecordV2, choice RouteChoice, candidates []codex.AccountKey) func() bool {
+	caller, authenticated := runtimeCallerAuthority(ctx)
+	_, identified := runtimeCallerIdentity(ctx)
+	planner, planned := broker.config.Plans.(*CodexHTTPRequestPlanFactory)
+	if !authenticated || !identified || caller.Domain != NormalCallerCodex || !planned || planner.PinnedAccountKey != "" || broker.config.Capacity == nil ||
+		!pending.request.Metadata.Strong || pending.request.Metadata.Metadata.RequestKind != CodexRequestTurn ||
+		record.PreviousTurnStateHash != "" || (record.EverAdmitted && codexLeaseCurrentAttemptAccountDiffersFromBinding(record)) {
+		return nil
+	}
+	return func() bool {
+		for _, account := range candidates {
+			if broker.config.Capacity.hasOverloadRecoveryQuota(account, choice) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
 func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context, downstream websocketRelayConn, pending *codexWSPendingFrame, lifecycle *codexWSLifecycle, accounts []CodexFrozenDispatchAccount, accountIndex *int, resetAvailable, replanQuota bool, active *codexWSActiveUpstream, stream *codexWSStreamTrace) (bool, error) {
 	trace := pending.diagnostics.trace
 	var measurement codexResponseMeasurement
@@ -1766,7 +1808,7 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			trace.observe(result.observation, read.readAt)
 		}
 		if pending.request.Metadata.Strong && pending.request.Metadata.Metadata.RequestKind == CodexRequestTurn &&
-			result.Error.Code == "server_is_overloaded" && (result.Terminal || result.DefinitePreAdmissionRejection) && broker.config.Capacity != nil {
+			result.Error.Code == "server_is_overloaded" && (result.Terminal || result.DefinitePreAdmissionRejection || result.ResynchroniseOverload) && broker.config.Capacity != nil {
 			broker.config.Capacity.observeRouteOverload(accounts[*accountIndex].Choice(), codexWSOverloadDeadline(frame, broker.config.Capacity.now()))
 		}
 		var upstreamError *CodexUpstreamErrorDetails
@@ -1782,6 +1824,24 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			EventName: string(result.Kind), FrameReadAt: frameReadAt, UpstreamResponseID: responseID, AccountHint: codexTraceAccountHint(active.account),
 			UpstreamError: upstreamError, UpstreamStatus: result.Error.Status,
 		})
+		if result.ResynchroniseOverload {
+			generation := active.generation
+			closeCodexWSActiveUpstream(active)
+			if err := lifecycle.RecordAccountUnavailable(ctx, generation, 0); err != nil {
+				return false, err
+			}
+			emitCodexTrace(ctx, CodexTraceEvent{Phase: "failover", Outcome: "resynchronise", Reason: "server_is_overloaded", Retry: true})
+			return false, writeCodexWSAccountUnavailableClose(downstream)
+		}
+		// Output items and tool events can have effects even without a text delta.
+		switch result.observation.Type {
+		case "response.created", "response.in_progress", "response.metadata", "codex.response.metadata", "codex.rate_limits", "keepalive", "responsesapi.websocket_timing":
+			if result.observation.HasEncryptedState {
+				lifecycle.canResynchroniseOverload = nil
+			}
+		default:
+			lifecycle.canResynchroniseOverload = nil
+		}
 		cyberRejected := result.DefinitePreAdmissionRejection && codexWSCyberAccessUnavailable(result.Error)
 		accountUnavailable := result.HardUsageLimit || result.AuthFailure || cyberRejected
 		if accountUnavailable {

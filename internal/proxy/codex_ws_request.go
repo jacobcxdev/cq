@@ -290,6 +290,55 @@ func parseCodexWSPendingFrame(messageType int, payload []byte, clone bool) (*cod
 	}, nil
 }
 
+func codexWSWithoutDisplacedTurnState(frame *codexWSPendingFrame, store *CodexLeaseStore, digest string) (*codexWSPendingFrame, error) {
+	scanner := codexFrozenJSONScanner{source: frame.encoded}
+	scanned, err := scanner.scanRequest()
+	if err != nil {
+		return nil, err
+	}
+	field := scanned.clientMetadata
+	if !field.present {
+		return frame, nil
+	}
+	const stateKey = "x-codex-turn-state"
+	rawMetadata := field.bytes(frame.encoded)
+	if err := validateCodexJSONAuthority(rawMetadata, "Codex WebSocket client metadata", func(path []string, _ string) bool { return len(path) == 0 }); err != nil {
+		return nil, err
+	}
+	var metadata map[string]json.RawMessage
+	if err := json.Unmarshal(rawMetadata, &metadata); err != nil {
+		return nil, err
+	}
+	for key, raw := range metadata {
+		if !codexJSONNameEqual(key, stateKey) {
+			continue
+		}
+		var state string
+		if err := json.Unmarshal(raw, &state); err != nil {
+			return nil, err
+		}
+		if !constantTimeCodexLeaseDigestEqual(digest, store.hash("turn-state", state)) {
+			break
+		}
+		delete(metadata, key)
+		updated, err := json.Marshal(metadata)
+		if err != nil {
+			return nil, err
+		}
+		encoded := make([]byte, 0, len(frame.encoded)-(field.end-field.start)+len(updated))
+		encoded = append(encoded, frame.encoded[:field.start]...)
+		encoded = append(encoded, updated...)
+		encoded = append(encoded, frame.encoded[field.end:]...)
+		clean, err := newCodexWSPendingFrameOwned(frame.messageType, encoded)
+		if err != nil {
+			return nil, err
+		}
+		clean.diagnostics = frame.diagnostics
+		return clean, nil
+	}
+	return frame, nil
+}
+
 // codexWSFrameWithoutPrewarmAnchor removes the connection-scoped anchor after
 // CQ retires a completed prewarm upstream and opens its replacement.
 func codexWSFrameWithoutPrewarmAnchor(original *codexWSPendingFrame, anchor string) (*codexWSPendingFrame, error) {
