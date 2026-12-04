@@ -188,6 +188,7 @@ func InspectCodexNativeRequest(ctx context.Context, encoded []byte, headers http
 	normaliseCodexFrozenFraming(replayHeaders, encoding)
 	ownedEncoded := decodedRequest.original
 	ownedDecoded := decodedRequest.decoded
+	noteCodexRequestTier(ctx, ownedDecoded)
 	fail := func(code CodexFrozenRequestErrorCode, cause error) (*CodexFrozenRequestInspection, error) {
 		clearBytes(ownedEncoded)
 		clearBytes(ownedDecoded)

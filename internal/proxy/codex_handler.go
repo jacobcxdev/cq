@@ -37,6 +37,7 @@ func (s *Server) handleCodex(w http.ResponseWriter, r *http.Request, body []byte
 	}
 
 	// Determine if streaming.
+	noteCodexRequestTier(r.Context(), translated)
 	streaming := extractStream(body)
 	// Normalise [1m] suffix for response translation (effort suffixes are not stripped).
 	model := ParseModel(rawModel)
@@ -75,6 +76,7 @@ func (s *Server) handleCodex(w http.ResponseWriter, r *http.Request, body []byte
 		return
 	}
 
+	metrics := captureCodexHTTPResponseMetrics(r.Context(), resp)
 	if streaming {
 		// Client wants SSE — pipe translated events directly.
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -83,7 +85,9 @@ func (s *Server) handleCodex(w http.ResponseWriter, r *http.Request, body []byte
 		w.WriteHeader(http.StatusOK)
 
 		translator := NewStreamTranslator(model)
-		if err := translator.Translate(w, resp.Body); err != nil {
+		err := translator.Translate(w, resp.Body)
+		metrics.record(err)
+		if err != nil {
 			// Can't write error after headers are sent — log it.
 			fmt.Fprintf(os.Stderr, "cq: stream translation error: %v\n", err)
 		}
@@ -104,7 +108,8 @@ func (s *Server) handleCodex(w http.ResponseWriter, r *http.Request, body []byte
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write(assembled)
+		_, err = w.Write(assembled)
+		metrics.record(err)
 	}
 }
 

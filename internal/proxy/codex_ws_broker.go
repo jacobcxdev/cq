@@ -485,6 +485,7 @@ func (broker *codexTerminatingWSBroker) Serve(ctx context.Context, downstream we
 	defer downstreamReader.close()
 	wsFallback, _ := ctx.Value(codexWSSubscriptionFallbackKey{}).(*codexWSSubscriptionFallback)
 	var active codexWSActiveUpstream
+	responseSink, _ := ctx.Value(codexWSResponseMetricsSinkKey{}).(codexWSResponseMetricsSink)
 	defer func() {
 		broker.cancelActivePrewarm(&active)
 		closeCodexWSActiveUpstream(&active)
@@ -499,7 +500,7 @@ func (broker *codexTerminatingWSBroker) Serve(ctx context.Context, downstream we
 			return nil
 		default:
 		}
-		messageType, encoded, err := downstreamReader.read(ctx, serveCtx, broker.config.Drain, upgrade)
+		messageType, encoded, receivedAt, err := downstreamReader.readTimed(ctx, serveCtx, broker.config.Drain, upgrade)
 		if errors.Is(err, errCodexWSUpgrading) {
 			_ = downstream.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseServiceRestart, "proxy upgrading"), time.Now().Add(time.Second))
 			return nil
@@ -530,6 +531,12 @@ func (broker *codexTerminatingWSBroker) Serve(ctx context.Context, downstream we
 		terminalTrace := &codexWSTerminalTrace{}
 		frameCtx = context.WithValue(frameCtx, codexWSTerminalTraceKey{}, terminalTrace)
 		pending.diagnostics.applyCodexTrace(frameCtx)
+		if responseSink != nil {
+			pending.diagnostics.startCodexTrace(receivedAt)
+			tier, _ := codexRequestTierAndStream(encoded)
+			pending.diagnostics.trace.setRequestedTier(tier)
+			frameCtx = context.WithValue(frameCtx, codexWSRequestDialTraceKey{}, pending.diagnostics.trace)
+		}
 		mergeRouteDiagnostics(frameCtx, pending.diagnostics)
 		emitAcceptedCodexWSFrameObservation(frameCtx, pending.diagnostics)
 		emitCodexTrace(frameCtx, CodexTraceEvent{
@@ -559,6 +566,12 @@ func (broker *codexTerminatingWSBroker) Serve(ctx context.Context, downstream we
 			}
 		}
 		finishCacheProfileWebSocket(frameCtx, "interrupted")
+		if responseSink != nil {
+			if err != nil || terminalTrace.event != nil {
+				pending.diagnostics.trace.endWithoutResponse("failed")
+			}
+			responseSink(pending.diagnostics, pending.diagnostics.responseMetrics)
+		}
 		pending.Release()
 		var limit *CachedUsageLimitError
 		if errors.As(err, &limit) {
@@ -640,7 +653,7 @@ func startCodexWSDownstreamReader(ctx context.Context, cancel context.CancelFunc
 				return
 			}
 			select {
-			case frames <- codexWSUpstreamRead{messageType: messageType, payload: payload}:
+			case frames <- codexWSUpstreamRead{messageType: messageType, payload: payload, readAt: time.Now()}:
 			case <-ctx.Done():
 				clearBytes(payload)
 				return
@@ -655,24 +668,29 @@ var errCodexWSDraining = errors.New("Codex WebSocket draining")
 var errCodexWSUpgrading = errors.New("Codex WebSocket upgrading")
 
 func (reader *codexWSDownstreamReader) read(parent, ctx context.Context, drain, upgrade <-chan struct{}) (int, []byte, error) {
+	messageType, payload, _, err := reader.readTimed(parent, ctx, drain, upgrade)
+	return messageType, payload, err
+}
+
+func (reader *codexWSDownstreamReader) readTimed(parent, ctx context.Context, drain, upgrade <-chan struct{}) (int, []byte, time.Time, error) {
 	if reader == nil {
-		return 0, nil, ErrCodexLeaseWriterUnavailable
+		return 0, nil, time.Time{}, ErrCodexLeaseWriterUnavailable
 	}
 	select {
 	case <-upgrade:
-		return 0, nil, errCodexWSUpgrading
+		return 0, nil, time.Time{}, errCodexWSUpgrading
 	case <-drain:
-		return 0, nil, errCodexWSDraining
+		return 0, nil, time.Time{}, errCodexWSDraining
 	case frame, ok := <-reader.frames:
 		if ok {
-			return frame.messageType, frame.payload, nil
+			return frame.messageType, frame.payload, frame.readAt, nil
 		}
-		return 0, nil, reader.terminalError()
+		return 0, nil, time.Time{}, reader.terminalError()
 	case <-ctx.Done():
 		if parent != nil && parent.Err() != nil {
-			return 0, nil, parent.Err()
+			return 0, nil, time.Time{}, parent.Err()
 		}
-		return 0, nil, reader.terminalError()
+		return 0, nil, time.Time{}, reader.terminalError()
 	}
 }
 
@@ -1020,6 +1038,7 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 	}
 	if requestFrame != pending {
 		defer requestFrame.Release()
+		requestFrame.diagnostics = pending.diagnostics
 	}
 	if prepared.leaseHandle == nil {
 		return codexWSAbandonPrepared(ctx, prepared.Lifecycle, ErrCodexLeaseWriterUnavailable)
@@ -1285,6 +1304,9 @@ func (broker *codexTerminatingWSBroker) serveDispatchedFrame(ctx context.Context
 	beginCacheProfileWebSocket(ctx, requestFrame.encoded, codexTraceAccountHint(active.account))
 	stream := newCodexWSStreamTrace(ctx, active.conn)
 	writeStarted := time.Now()
+	if trace := requestFrame.diagnostics.trace; trace != nil {
+		trace.dispatch(writeStarted)
+	}
 	if err := writeCodexWSMessage(ctx, active.conn, requestFrame.messageType, requestFrame.encoded); err != nil {
 		emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_write", Outcome: "error", LatencyMS: time.Since(writeStarted).Milliseconds(), FrameType: codexTraceWebSocketFrameType(requestFrame.messageType), FrameBytes: len(requestFrame.encoded), Reason: codexTraceErrorReason(err), AccountHint: codexTraceAccountHint(active.account)})
 		indeterminateErr := codexWSMarkIndeterminate(ctx, lifecycle, active.generation)
@@ -1391,6 +1413,9 @@ func (broker *codexTerminatingWSBroker) servePrewarm(ctx context.Context, downst
 			Phase: "upstream_dial", Outcome: "success", AccountHint: codexTraceAccountHint(active.account),
 			UpstreamConnectionUse: dial.connectionUse, UpstreamStatus: handshakeStatus,
 		})
+		if trace := pending.diagnostics.trace; trace != nil {
+			trace.dispatch(time.Now())
+		}
 		if err := writeCodexWSMessage(ctx, active.conn, pending.messageType, pending.encoded); err != nil {
 			broker.cancelActivePrewarm(active)
 			closeCodexWSActiveUpstream(active)
@@ -1400,7 +1425,7 @@ func (broker *codexTerminatingWSBroker) servePrewarm(ctx context.Context, downst
 			return fmt.Errorf("Codex upstream WebSocket write failed")
 		}
 		prewarmCtx, cancelPrewarm := context.WithTimeout(prewarmTraceCtx, broker.config.PrewarmTimeout)
-		rotate, err := broker.readPrewarmResponse(prewarmCtx, ctx, downstream, planner, account, accountIndex+1 < len(accounts), active, pending.request)
+		rotate, err := broker.readPrewarmResponse(prewarmCtx, ctx, downstream, planner, account, accountIndex+1 < len(accounts), active, pending)
 		cancelPrewarm()
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 			noteCodexObservation(ctx, codexObservationFields{Decision: "broker_failed", Reason: "timeout"})
@@ -1479,10 +1504,12 @@ func (broker *codexTerminatingWSBroker) connectPrewarm(ctx context.Context, acco
 	return last
 }
 
-func (broker *codexTerminatingWSBroker) readPrewarmResponse(ctx, activeCtx context.Context, downstream websocketRelayConn, planner codexWebSocketPrewarmPlanner, account CodexFrozenDispatchAccount, canRotate bool, active *codexWSActiveUpstream, request CodexProtocolRequest) (bool, error) {
+func (broker *codexTerminatingWSBroker) readPrewarmResponse(ctx, activeCtx context.Context, downstream websocketRelayConn, planner codexWebSocketPrewarmPlanner, account CodexFrozenDispatchAccount, canRotate bool, active *codexWSActiveUpstream, pending *codexWSPendingFrame) (bool, error) {
 	relayed := false
 	responseAnchor := ""
 	turnState := ""
+	trace := pending.diagnostics.trace
+	var measurement codexResponseMeasurement
 	for {
 		read := readCodexWSActiveMessage(ctx, active)
 		messageType, frame, err := read.messageType, read.payload, read.err
@@ -1513,7 +1540,7 @@ func (broker *codexTerminatingWSBroker) readPrewarmResponse(ctx, activeCtx conte
 			broker.observeHardLimit(account, nil)
 		}
 		if observation.Kind == CodexSSEError && codexWSCyberAccessUnavailable(observation.Error) {
-			broker.markCyberIneligible(account.Choice().AccountKey, request)
+			broker.markCyberIneligible(account.Choice().AccountKey, pending.request)
 		}
 		if observation.Kind == CodexSSEError && !relayed && canRotate && (observation.Error.HardUsageLimit || observation.Error.AuthFailure || codexWSCyberAccessUnavailable(observation.Error)) {
 			reservation := active.prewarm
@@ -1550,6 +1577,10 @@ func (broker *codexTerminatingWSBroker) readPrewarmResponse(ctx, activeCtx conte
 		}
 		if err := writeCodexWSMessage(ctx, downstream, messageType, frame); err != nil {
 			return false, fmt.Errorf("Codex downstream WebSocket write failed")
+		}
+		if trace != nil {
+			trace.observe(observation, read.readAt)
+			pending.diagnostics.recordResponseMetrics(measurement.observe(observation, read.readAt))
 		}
 		relayed = true
 		if observation.Kind == CodexSSECompleted {
@@ -1673,6 +1704,8 @@ func (broker *codexTerminatingWSBroker) connect(ctx context.Context, handle *Cod
 	return last
 }
 func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context, downstream websocketRelayConn, pending *codexWSPendingFrame, lifecycle *codexWSLifecycle, accounts []CodexFrozenDispatchAccount, accountIndex *int, resetAvailable, replanQuota bool, active *codexWSActiveUpstream, stream *codexWSStreamTrace) (bool, error) {
+	trace := pending.diagnostics.trace
+	var measurement codexResponseMeasurement
 	if stream != nil && broker.config.traceStallAfter < broker.config.ResponseIdleTimeout {
 		stopWatch := stream.watch(ctx, active.probe, broker.config.traceStallAfter)
 		defer stopWatch()
@@ -1728,6 +1761,9 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 		if observeErr != nil {
 			emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_frame", Outcome: "invalid", FrameReadAt: frameReadAt, FrameType: codexTraceWebSocketFrameType(messageType), FrameBytes: len(frame), Reason: codexTraceErrorReason(observeErr), AccountHint: codexTraceAccountHint(active.account)})
 			return false, observeErr
+		}
+		if trace != nil {
+			trace.observe(result.observation, read.readAt)
 		}
 		if pending.request.Metadata.Strong && pending.request.Metadata.Metadata.RequestKind == CodexRequestTurn &&
 			result.Error.Code == "server_is_overloaded" && (result.Terminal || result.DefinitePreAdmissionRejection) && broker.config.Capacity != nil {
@@ -1886,6 +1922,9 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			return false, fmt.Errorf("Codex downstream WebSocket write failed: %w", writeErr)
 		}
 		emitCodexTrace(ctx, CodexTraceEvent{Phase: "downstream_write", Outcome: "success", LatencyMS: time.Since(writeStarted).Milliseconds(), FrameType: codexTraceWebSocketFrameType(messageType), FrameBytes: len(frame), EventName: string(result.Kind)})
+		if trace != nil {
+			pending.diagnostics.recordResponseMetrics(measurement.observe(result.observation, read.readAt))
+		}
 		if result.Terminal {
 			if result.Kind == CodexSSEError {
 				markCodexWSProviderTerminal(ctx, string(result.Kind), "provider_failed", "provider_error", codexTraceAccountHint(active.account), 0)

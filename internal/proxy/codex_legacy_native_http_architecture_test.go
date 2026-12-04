@@ -43,12 +43,13 @@ func TestServerNativeCodexOwnsOnlyRoutePolicy(t *testing.T) {
 
 	diagnostics := requireCodexNativeIf(t, handler.Body.List[8])
 	assertCodexNativeStatementShape(t, fileSet, diagnostics.Body.List, []string{
+		"routeDiag.startCodexTrace(start)",
 		"w = wrapped",
 		"defer func literal",
 	})
-	deferred, ok := diagnostics.Body.List[1].(*ast.DeferStmt)
+	deferred, ok := diagnostics.Body.List[2].(*ast.DeferStmt)
 	if !ok {
-		t.Fatalf("diagnostics statement 2 = %T, want defer", diagnostics.Body.List[1])
+		t.Fatalf("diagnostics statement 3 = %T, want defer", diagnostics.Body.List[2])
 	}
 	deferredFunction, ok := deferred.Call.Fun.(*ast.FuncLit)
 	if !ok {
@@ -97,6 +98,7 @@ func TestServerNativeCodexOwnsOnlyRoutePolicy(t *testing.T) {
 		"r.WithContext":                        1,
 		"rec.diagnosticsError":                 2,
 		"rec.statusCode":                       3,
+		"routeDiag.startCodexTrace":            1,
 		"sessionCorrelation":                   1,
 		"s.CodexNativeHTTP.TryServe":           1,
 		"s.codexRoutingHealth":                 1,

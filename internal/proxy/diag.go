@@ -60,6 +60,9 @@ type RouteEvent struct {
 	// remains the downstream HTTP status (usually 101 for WebSockets).
 	UpstreamStatus int                        `json:"upstream_status,omitempty"`
 	UpstreamError  *CodexUpstreamErrorDetails `json:"upstream_error,omitempty"`
+
+	ResponseMetrics *CodexResponseMetrics `json:"response_metrics,omitempty"`
+	CodexTrace      *CodexRequestTrace    `json:"codex_trace,omitempty"`
 }
 
 type routeDiagnosticsContextKey struct{}
@@ -74,6 +77,10 @@ type routeDiagnostics struct {
 	traceID      string
 	connectionID string
 	codex        codexObservationFields
+
+	captureResponseMetrics bool
+	responseMetrics        *CodexResponseMetrics
+	trace                  *codexRequestTrace
 }
 
 type codexObservationFields struct {
@@ -253,6 +260,20 @@ func (d *routeDiagnostics) fields() (accountHint string, failover bool) {
 	return d.accountHint, d.failover
 }
 
+func (d *routeDiagnostics) recordResponseMetrics(metrics *CodexResponseMetrics) {
+	if d == nil || metrics == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.responseMetrics = metrics
+}
+
+func (d *routeDiagnostics) startCodexTrace(start time.Time) {
+	d.trace = newCodexRequestTrace(start, d.traceID)
+	d.captureResponseMetrics = true
+}
+
 func (event *RouteEvent) applyRouteDiagnostics(diag *routeDiagnostics) {
 	if event == nil {
 		return
@@ -271,7 +292,18 @@ func (event *RouteEvent) applyRouteDiagnostics(diag *routeDiagnostics) {
 	codex := diag.codex
 	event.TraceID = diag.traceID
 	event.ConnectionID = diag.connectionID
+	event.ResponseMetrics = diag.responseMetrics
+	trace := diag.trace
 	diag.mu.Unlock()
+	switch event.RouteKind {
+	case "codex_websocket_frame", "codex_native_ingress", "codex_compact_ingress":
+		event.CodexTrace = trace.snapshot(time.Now(), false)
+	default:
+		event.CodexTrace = trace.snapshot(time.Now(), true)
+	}
+	if event.TraceID == "" && event.CodexTrace != nil {
+		event.TraceID = event.CodexTrace.ID
+	}
 	if codex.SessionKey != "" {
 		event.SessionKey = codex.SessionKey
 		event.SessionSource = codex.SessionSource
@@ -315,6 +347,9 @@ func (event *RouteEvent) applyCodexTrace(ctx context.Context) {
 		return
 	}
 	event.TraceID, event.ConnectionID = codexTraceIDs(ctx)
+	if event.CodexTrace != nil && event.TraceID != "" {
+		event.CodexTrace.ID = event.TraceID
+	}
 }
 
 func redactedAccountHint(prefix string, identifiers ...string) string {
@@ -973,7 +1008,23 @@ func safeCodexRouteEvent(event RouteEvent) bool {
 		safeCodexCallerDomain(event.CallerDomain) &&
 		safeCodexDiagnosticsError(event.Error) &&
 		safeCodexModel(event.Model) &&
-		safeCodexDiagnosticsPath(event.Path)
+		safeCodexDiagnosticsPath(event.Path) &&
+		safeCodexTrace(event.CodexTrace)
+}
+
+func safeCodexTrace(trace *CodexRequestTrace) bool {
+	if trace == nil {
+		return true
+	}
+	if trace.ID == "" || !safeCodexTraceIdentifier(trace.ID, "trace") || !safeCodexServiceTier(trace.RequestedServiceTier) || !safeCodexServiceTier(trace.ResponseServiceTier) {
+		return false
+	}
+	switch trace.Outcome {
+	case "", "completed", "incomplete", "failed", "disconnected":
+		return true
+	default:
+		return false
+	}
 }
 
 func safeCodexTraceIdentifier(value, prefix string) bool {
@@ -1003,7 +1054,7 @@ func safeCodexDiagnosticsMethod(value string) bool {
 
 func safeCodexRouteKind(value string) bool {
 	switch value {
-	case "", "anthropic_count_tokens", "anthropic_messages", "codex_app_server", "codex_compact", "codex_compact_ingress", "codex_images", "codex_legacy_websocket", "codex_live_call", "codex_live_sideband", "codex_native", "codex_native_ingress", "codex_search", "codex_websocket_broker", "codex_websocket_frame", "openai_unsupported":
+	case "", "anthropic_count_tokens", "anthropic_messages", "codex_app_server", "codex_compact", "codex_compact_ingress", "codex_images", "codex_legacy_websocket", "codex_live_call", "codex_live_sideband", "codex_native", "codex_native_ingress", "codex_search", "codex_websocket_broker", "codex_websocket_frame", "codex_websocket_response", "openai_unsupported":
 		return true
 	default:
 		return false
