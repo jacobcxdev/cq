@@ -230,12 +230,13 @@ func TestCodexTerminatingWSBrokerDoesNotReplanAuthenticatedQuotaAfterAdmission(t
 
 func TestCodexTerminatingWSBrokerResynchronisesAdmittedOverload(t *testing.T) {
 	for _, test := range []struct {
-		name   string
-		anchor string
-		output bool
-		quota  bool
-		pinned bool
-		busy   bool
+		name    string
+		anchor  string
+		output  bool
+		quota   bool
+		pinned  bool
+		busy    bool
+		rotated bool
 	}{
 		{name: "first create", quota: true},
 		{name: "tool continuation", anchor: "response-a-seed", quota: true},
@@ -243,6 +244,7 @@ func TestCodexTerminatingWSBrokerResynchronisesAdmittedOverload(t *testing.T) {
 		{name: "no confirmed alternative", anchor: "response-a-seed"},
 		{name: "account pinned", quota: true, pinned: true},
 		{name: "alternative overloaded", quota: true, busy: true},
+		{name: "already rotated before admission", quota: true, rotated: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, _, factory, ctx := codexWSQuotaReplanFixtureWithAnchor(t, test.anchor)
@@ -270,6 +272,10 @@ func TestCodexTerminatingWSBrokerResynchronisesAdmittedOverload(t *testing.T) {
 			reads = append(reads, codexWSBrokerRead{messageType: websocket.TextMessage, payload: []byte(`{"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"Selected model is at capacity"}}`)})
 			upstream := &codexWSBrokerConnStub{reads: reads}
 			dialer := &codexWSBrokerDialerStub{connections: map[codex.AccountKey][]websocketRelayConn{"account-a": {upstream}}}
+			if test.rotated {
+				dialer.connections["account-a"] = []websocketRelayConn{&codexWSBrokerConnStub{reads: []codexWSBrokerRead{{messageType: websocket.TextMessage, payload: codexWSBrokerHard429()}}}}
+				dialer.connections["account-b"] = []websocketRelayConn{upstream}
+			}
 			turn := "turn-a"
 			frame := codexTerminatingWSFrame(turn, "")
 			closeFrames := make(chan codexWSBrokerWrite, 16)
@@ -301,7 +307,10 @@ func TestCodexTerminatingWSBrokerResynchronisesAdmittedOverload(t *testing.T) {
 				}
 			}
 			writes := downstream.writtenPayloads()
-			if test.output || !test.quota || test.pinned || test.busy {
+			if test.rotated && !reflect.DeepEqual(dialer.accounts, []codex.AccountKey{"account-a", "account-b"}) {
+				t.Fatalf("admission attempts = %v, want quota-rejected A then overloaded B", dialer.accounts)
+			}
+			if test.output || !test.quota || test.pinned || test.busy || test.rotated {
 				if len(downstream.controlWrites) != 0 || len(writes) == 0 || !bytes.Contains(writes[len(writes)-1], []byte(`"response.failed"`)) {
 					t.Fatalf("want terminal overload, got %q and %d close frames", writes, len(downstream.controlWrites))
 				}

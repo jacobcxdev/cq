@@ -1737,7 +1737,7 @@ func (broker *codexTerminatingWSBroker) overloadRecoveryCheck(ctx context.Contex
 	}
 	return func() bool {
 		for _, account := range candidates {
-			if broker.config.Capacity.hasOverloadRecoveryQuota(account, choice) {
+			if account != choice.AccountKey && broker.config.Capacity.hasOverloadRecoveryQuota(account, choice) {
 				return true
 			}
 		}
