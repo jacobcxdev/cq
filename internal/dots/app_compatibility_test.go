@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,36 @@ func TestQualifiedAppPinAcceptsBuildChangesAndRejectsUnknownContracts(t *testing
 	}
 	if _, err := qualifiedAppPin(options.App, []Settings{pin}); err == nil {
 		t.Fatal("changed archive accepted")
+	}
+}
+
+func TestSplitRendererArchiveDrivesDiscoveryAndVerification(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("split renderer uses the macOS app bundle layout")
+	}
+	options, mainPin := installationFixture(t)
+	archive := filepath.Join(options.App, "Contents", "Resources", "webview.asar")
+	writeNativeArchiveFixture(t, archive, nativeDiscoveryFixture(t))
+
+	pin, err := qualifiedAppPin(options.App, []Settings{mainPin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pin.NativeBindings == nil || pin.ModuleAsset != "app-initial-future.js" {
+		t.Fatalf("wrong renderer selected: %#v", pin)
+	}
+	evaluator := &nativeEvaluator{settings: &pin}
+	if err := evaluator.check(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archive, []byte("unreviewed renderer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := evaluator.check(); err == nil {
+		t.Fatal("changed renderer accepted")
+	}
+	if _, err := qualifiedAppPin(options.App, []Settings{mainPin}); err == nil {
+		t.Fatal("discovery fell back to old archive after renderer changed")
 	}
 }
 

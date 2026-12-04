@@ -71,9 +71,9 @@ func TestInstalledNativeTransportSelection(t *testing.T) {
 		`assert.equal(` + match[1] + `({id:'durable',websocket_url:'wss://fixture.invalid/rpc'}),'wss://fixture.invalid/rpc','CQ must preserve durable websocket ownership');` +
 		`assert.equal(` + match[1] + `({id:'local'}),null,'local host must retain CLI bridge');` +
 		`process.env.CODEX_APP_SERVER_USE_LOCAL_DAEMON='1';` +
-		`const G=async()=>({executablePath:process.env.CODEX_CLI_PATH}),o=require('node:path'),p={D:()=>'/fixture'},L=()=>{throw Error('local daemon probed despite CQ CLI override')},T={parse:JSON.parse},u={dlm:()=>true},i={createConnection:()=>{throw Error('local daemon connected')}},C={b:class{constructor(){throw Error('local daemon transport selected')}}},H=class{constructor(command){this.executablePath=command.executablePath}};` +
+		`let daemonProbes=0;const G=async()=>({executablePath:process.env.CODEX_CLI_PATH,args:[]}),Y=G,o=require('node:path'),p={D:()=>'/fixture'},L=()=>{daemonProbes++;throw Error('local daemon unavailable')},U=L,T={parse:JSON.parse},$=T,u={dlm:()=>true},i={createConnection:()=>{throw Error('local daemon connected')}},C={b:class{constructor(){throw Error('local daemon transport selected')}}},H=class{constructor(command){this.executablePath=command.executablePath}},K=H;` +
 		`const local={options:{hostConfig:{kind:'local'}},ioStatsTracker:{},` + localConnect + `};` +
-		`local.connect().then(transport=>{assert.equal(local.kind,'stdio');assert.equal(transport.executablePath,process.env.CODEX_CLI_PATH);}).catch(error=>{console.error(error);process.exitCode=1});`
+		`local.connect().then(transport=>{assert.equal(daemonProbes,0,'CQ CLI override must skip local daemon discovery');assert.equal(local.kind,'stdio');assert.equal(transport.executablePath,process.env.CODEX_CLI_PATH);}).catch(error=>{console.error(error);process.exitCode=1});`
 	command := exec.Command(node, "-e", script)
 	command.Env = env
 	if output, err := command.CombinedOutput(); err != nil {

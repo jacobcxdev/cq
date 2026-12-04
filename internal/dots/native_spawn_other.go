@@ -12,8 +12,8 @@ func nativeAppExecutable(s *Settings) string {
 	return filepath.Join(s.AppPath, "Contents", "MacOS", "ChatGPT")
 }
 func nativeAppCheck(s *Settings) error { return AppCheck(s) }
-func nativeAppArchive(s *Settings) string {
-	return filepath.Join(s.AppPath, "Contents", "Resources", "app.asar")
+func nativeAppArchive(s *Settings) (string, error) {
+	return bundledRendererArchive(s.AppPath)
 }
 func nativePipeLaunchArgs(args []string) []string {
 	return append(append([]string(nil), args...), "--remote-debugging-pipe")

@@ -47,7 +47,10 @@ func qualifiedAppPin(app string, pins []Settings) (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
-	archive := filepath.Join(app, "Contents", "Resources", "app.asar")
+	archive, err := bundledRendererArchive(app)
+	if err != nil {
+		return Settings{}, err
+	}
 	digest, err := nativeArchiveDigest(archive)
 	if err != nil {
 		return Settings{}, err
@@ -76,6 +79,23 @@ func nativeArchiveDigest(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// Newer macOS bundles package the renderer separately from the main process.
+func bundledRendererArchive(app string) (string, error) {
+	resources := filepath.Join(app, "Contents", "Resources")
+	separate := filepath.Join(resources, "webview.asar")
+	info, err := os.Lstat(separate)
+	if os.IsNotExist(err) {
+		return filepath.Join(resources, "app.asar"), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("native renderer archive is not a regular file")
+	}
+	return separate, nil
 }
 
 // InstallOptions declares credential sources; their contents are never persisted.
@@ -209,16 +229,15 @@ func AppCheck(settings *Settings) error {
 	if _, err := readAppPlist(filepath.Join(settings.AppPath, "Contents", "Info.plist")); err != nil {
 		return err
 	}
-	file, err := os.Open(filepath.Join(settings.AppPath, "Contents", "Resources", "app.asar"))
+	archive, err := bundledRendererArchive(settings.AppPath)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
+	digest, err := nativeArchiveDigest(archive)
+	if err != nil {
 		return err
 	}
-	if hex.EncodeToString(hash.Sum(nil)) != settings.ASARSHA256 {
+	if digest != settings.ASARSHA256 {
 		return fmt.Errorf("Native app renderer differs from configured pin")
 	}
 	return nil
