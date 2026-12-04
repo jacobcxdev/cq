@@ -55,8 +55,8 @@ func projectCodexHandshakeError(response *http.Response, body []byte) *CodexUpst
 		// Reuse strict duplicate-field and shape validation before projecting symbols.
 		wrapped, err := parseCodexHTTPError(trimmed, response.StatusCode)
 		if err == nil && wrapped.Found && !details.BodyTruncated {
-			details.ErrorType = projectCodexHandshakeErrorType(wrapped.ErrorType)
-			details.ErrorCode = projectCodexHandshakeErrorCode(wrapped.Code)
+			details.ErrorType = projectCodexUpstreamErrorType(wrapped.ErrorType)
+			details.ErrorCode = projectCodexUpstreamErrorCode(wrapped.Code)
 		}
 	case bytes.HasPrefix(bytes.ToLower(trimmed), []byte("<!doctype html")) || bytes.HasPrefix(bytes.ToLower(trimmed), []byte("<html")):
 		details.BodyKind = "html"
@@ -79,18 +79,18 @@ func codexHandshakeCorrelation(header http.Header) (requestID, cfRay string) {
 	return requestID, cfRay
 }
 
-func projectCodexHandshakeErrorType(value string) string {
+func projectCodexUpstreamErrorType(value string) string {
 	switch value {
-	case "api_error", "authentication_error", "permission_error", "invalid_request_error", "rate_limit_error", "usage_limit_reached", "server_error", "access_denied":
+	case "api_error", "authentication_error", "permission_error", "invalid_request_error", "rate_limit_error", "usage_limit_reached", "server_error", "service_unavailable_error", "access_denied":
 		return value
 	default:
 		return ""
 	}
 }
 
-func projectCodexHandshakeErrorCode(value string) string {
+func projectCodexUpstreamErrorCode(value string) string {
 	switch value {
-	case "access_denied", "permission_denied", "token_expired", "invalid_api_key", "invalid_token", "account_deactivated", "invalid_workspace_selected", "access_program_not_enabled", "unsupported_country_region_territory", "rate_limit_exceeded", "usage_limit_reached", "insufficient_quota", "content_policy_violation", "policy_violation", "model_not_found":
+	case "access_denied", "permission_denied", "token_expired", "invalid_api_key", "invalid_token", "account_deactivated", "invalid_workspace_selected", "access_program_not_enabled", "unsupported_country_region_territory", "rate_limit_exceeded", "usage_limit_reached", "insufficient_quota", "content_policy_violation", "policy_violation", "model_not_found", "cyber_policy", "server_error", "server_is_overloaded":
 		return value
 	default:
 		return ""
@@ -107,8 +107,8 @@ func safeCodexUpstreamErrorDetails(details *CodexUpstreamErrorDetails) bool {
 		return false
 	}
 	return details.BodyBytes >= 0 &&
-		details.ErrorType == projectCodexHandshakeErrorType(details.ErrorType) &&
-		details.ErrorCode == projectCodexHandshakeErrorCode(details.ErrorCode) &&
+		details.ErrorType == projectCodexUpstreamErrorType(details.ErrorType) &&
+		details.ErrorCode == projectCodexUpstreamErrorCode(details.ErrorCode) &&
 		(details.RequestID == "" || codexHandshakeRequestID.MatchString(details.RequestID)) &&
 		(details.CFRay == "" || codexHandshakeCFRay.MatchString(details.CFRay))
 }

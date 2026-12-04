@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1727,15 +1729,20 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_frame", Outcome: "invalid", FrameReadAt: frameReadAt, FrameType: codexTraceWebSocketFrameType(messageType), FrameBytes: len(frame), Reason: codexTraceErrorReason(observeErr), AccountHint: codexTraceAccountHint(active.account)})
 			return false, observeErr
 		}
+		var upstreamError *CodexUpstreamErrorDetails
+		if result.Error.Found {
+			upstreamError = &CodexUpstreamErrorDetails{
+				BodyKind: "json", BodyBytes: len(frame),
+				ErrorType: projectCodexUpstreamErrorType(result.Error.ErrorType),
+				ErrorCode: projectCodexUpstreamErrorCode(result.Error.Code),
+			}
+		}
 		emitCodexTrace(ctx, CodexTraceEvent{
 			Phase: "upstream_frame", Outcome: "accepted", FrameType: codexTraceWebSocketFrameType(messageType), FrameBytes: len(frame),
 			EventName: string(result.Kind), FrameReadAt: frameReadAt, UpstreamResponseID: responseID, AccountHint: codexTraceAccountHint(active.account),
+			UpstreamError: upstreamError, UpstreamStatus: result.Error.Status,
 		})
-		cyberRejected := false
-		if result.DefinitePreAdmissionRejection {
-			wrapped, _ := ParseCodexWrappedError(frame)
-			cyberRejected = codexWSCyberAccessUnavailable(wrapped)
-		}
+		cyberRejected := result.DefinitePreAdmissionRejection && codexWSCyberAccessUnavailable(result.Error)
 		accountUnavailable := result.HardUsageLimit || result.AuthFailure || cyberRejected
 		if accountUnavailable {
 			if cyberRejected {
@@ -1890,11 +1897,11 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 }
 
 func (broker *codexTerminatingWSBroker) writeResponseMessage(ctx context.Context, downstream websocketRelayConn, messageType int, frame []byte, kind CodexSSEEventKind) error {
-	// Codex ignores status-less top-level cyber_policy errors. Surface the same
-	// rejection as a failed response so it terminates instead of timing out.
+	// Some Codex clients ignore these top-level errors without a status.
+	// A failed response delivers the same provider error to the client promptly.
 	if kind == CodexSSEError && messageType == websocket.TextMessage {
 		wrapped, err := ParseCodexWrappedError(frame)
-		if err == nil && wrapped.Found && wrapped.Code == "cyber_policy" && wrapped.Status == 0 {
+		if err == nil && wrapped.Found && wrapped.Status == 0 && codexWSNeedsFailedResponse(wrapped.Code) {
 			var envelope map[string]json.RawMessage
 			if err := json.Unmarshal(frame, &envelope); err != nil {
 				return err
@@ -1903,7 +1910,15 @@ func (broker *codexTerminatingWSBroker) writeResponseMessage(ctx context.Context
 			_, hasStatus := envelope["status"]
 			_, hasStatusCode := envelope["status_code"]
 			if !hasStatus && !hasStatusCode {
-				response := map[string]json.RawMessage{"status": json.RawMessage(`"failed"`), "error": envelope["error"]}
+				providerError := envelope["error"]
+				interactiveError := providerError
+				if wrapped.Code == "server_is_overloaded" {
+					interactiveError, err = codexWSInteractiveOverload(providerError, time.Now())
+					if err != nil {
+						return err
+					}
+				}
+				response := map[string]json.RawMessage{"status": json.RawMessage(`"failed"`), "error": interactiveError}
 				if id, ok := envelope["response_id"]; ok {
 					response["id"] = id
 				}
@@ -1912,7 +1927,9 @@ func (broker *codexTerminatingWSBroker) writeResponseMessage(ctx context.Context
 					return err
 				}
 				envelope["type"] = json.RawMessage(`"response.failed"`)
-				delete(envelope, "error")
+				if bytes.Equal(interactiveError, providerError) {
+					delete(envelope, "error")
+				}
 				delete(envelope, "response_id")
 				frame, err = json.Marshal(envelope)
 				if err != nil {
@@ -1931,6 +1948,53 @@ func (broker *codexTerminatingWSBroker) writeResponseMessage(ctx context.Context
 	writeCtx, cancelWrite := context.WithTimeout(ctx, broker.config.ResponseIdleTimeout)
 	defer cancelWrite()
 	return writeCodexWSMessage(writeCtx, downstream, messageType, frame)
+}
+
+// Long overload deadlines are unsuitable for an interactive retry. Preserve the
+// original error on the failed event while omitting its nested retry hint so
+// Codex reports capacity immediately. CQ does not retry the upstream request.
+func codexWSInteractiveOverload(providerError json.RawMessage, now time.Time) (json.RawMessage, error) {
+	const maxInteractiveRetrySeconds = 30
+	var detail, headers map[string]json.RawMessage
+	if json.Unmarshal(providerError, &detail) != nil || json.Unmarshal(detail["headers"], &headers) != nil {
+		return providerError, nil
+	}
+	for name, raw := range headers {
+		if !strings.EqualFold(name, "Retry-After") {
+			continue
+		}
+		var value string
+		if json.Unmarshal(raw, &value) != nil {
+			value = string(raw)
+		}
+		value = strings.TrimSpace(value)
+		seconds, _ := strconv.ParseUint(value, 10, 64)
+		deadline, _ := http.ParseTime(value)
+		if seconds <= maxInteractiveRetrySeconds && !deadline.After(now.Add(maxInteractiveRetrySeconds*time.Second)) {
+			continue
+		}
+		for header := range headers {
+			if strings.EqualFold(header, "Retry-After") {
+				delete(headers, header)
+			}
+		}
+		updated, err := json.Marshal(headers)
+		if err != nil {
+			return nil, err
+		}
+		detail["headers"] = updated
+		return json.Marshal(detail)
+	}
+	return providerError, nil
+}
+
+func codexWSNeedsFailedResponse(code string) bool {
+	switch code {
+	case "cyber_policy", "server_error", "server_is_overloaded":
+		return true
+	default:
+		return false
+	}
 }
 
 func (broker *codexTerminatingWSBroker) applicationAuthRetryAccount(ctx context.Context, account CodexFrozenDispatchAccount, current CandidateAttempt) (CodexFrozenDispatchAccount, bool) {
