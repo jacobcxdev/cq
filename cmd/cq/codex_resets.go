@@ -420,7 +420,7 @@ func renderCodexResetUsePreview(w io.Writer, plan app.CodexResetUsePlan) error {
 		return err
 	}
 	for _, item := range plan.Recommendation.Items {
-		if item.CreditID != plan.Credit.ID || (plan.AccountID != "" && item.AccountID != plan.AccountID) {
+		if item.CreditID != plan.Credit.ID || item.AccountID != plan.AccountID || (plan.AccountID == "" && item.AccountEmail != plan.Email) {
 			continue
 		}
 		_, err := fmt.Fprintf(w, "Recommendation: %s; use at %s; forecast deadline %s; %s\n",

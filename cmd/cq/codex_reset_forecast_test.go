@@ -187,3 +187,33 @@ func TestCodexResetForecastKeepsLastConfirmedRedemptionWhenPaused(t *testing.T) 
 		t.Errorf("forecast = %v, want %v", got, want)
 	}
 }
+
+func TestCodexWeeklyDecisionPublishedToEveryAccountEvenWithoutDatedCredit(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	next := now.Add(5 * time.Minute)
+	path := filepath.Join(t.TempDir(), "state", "schedule.json")
+	store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, path)
+	_, err := store.Update(context.Background(), func(s *codex.ResetAutomationState) error {
+		s.Enabled, s.PlanValid, s.Mode = true, true, codex.ResetAutomationAdaptive
+		s.LastReplanAt, s.NextReplanAt = &now, &next
+		s.WeeklyPlan = &quota.WeeklyPlan{Revision: s.Revision + 1, AsOf: now, Until: now.Add(48 * time.Hour), Accounts: []string{"a", "b"}}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, path)
+	running := func(context.Context) proxy.CodexResetSchedulerStatus {
+		return proxy.CodexResetSchedulerStatus{Running: true, State: "running", CheckedAt: now}
+	}
+	got := codexResetForecastFrom(context.Background(), now, time.Time{}, reader, running)
+	if got["a"].WeeklyPlan == nil || got["b"].WeeklyPlan == nil || got["a"].WeeklyPlan.Revision != 1 {
+		t.Fatalf("decision missing from reloaded report: %+v", got)
+	}
+	if got := codexResetForecastFrom(context.Background(), now, now.Add(4*time.Hour), reader, running); len(got) > 0 {
+		t.Fatalf("outdated announcement decision remained: %+v", got)
+	}
+	if got := codexResetForecastFrom(context.Background(), next, time.Time{}, reader, running); len(got) > 0 {
+		t.Fatalf("stale decision remained: %+v", got)
+	}
+}

@@ -36,6 +36,7 @@ type CLI struct {
 	Refresh bool             `help:"Bypass cache" short:"r"`
 	Version kong.VersionFlag `help:"Print version" short:"v"`
 
+	Need      NeedCmd     `cmd:"" help:"Forecast a temporary change in Codex workload"`
 	Check     CheckCmd    `cmd:"" default:"withargs" help:"Check provider quota usage"`
 	Claude    ClaudeCmd   `cmd:"" help:"Manage Claude accounts"`
 	Codex     CodexCmd    `cmd:"" help:"Manage Codex accounts"`
@@ -497,6 +498,9 @@ func dispatch(ctx *kong.Context, cli *CLI) error {
 	}
 	if strings.HasPrefix(ctx.Command(), "zai resets ") {
 		return runZAIResetsCommand(context.Background(), strings.TrimPrefix(ctx.Command(), "zai resets "), cli.ZAI.Resets, cli.JSON, defaultZAIResetsDependencies())
+	}
+	if strings.HasPrefix(ctx.Command(), "need ") {
+		return runNeed(context.Background(), cli.Need, cli.JSON)
 	}
 	switch ctx.Command() {
 	case "check", "check <providers>":

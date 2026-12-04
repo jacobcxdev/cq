@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -81,7 +82,7 @@ func TestAdaptiveScheduleDisplaysJointPace(t *testing.T) {
 	pace := &quota.ResetPacePhase{From: now, Until: now.Add(time.Hour), Percent: 41}
 	state := codex.ResetAutomationState{Enabled: true, PlanValid: true, Mode: codex.ResetAutomationAdaptive, NextPace: pace}
 	var out bytes.Buffer
-	if err := renderCodexAutomation(&out, state, nil, time.Time{}); err != nil {
+	if err := renderCodexAutomation(&out, state, nil, time.Time{}, now); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "Slow down to 41% of observed burn") ||
@@ -209,5 +210,48 @@ func TestResetAutomationCLIRequiresYesForPipedConfirmation(t *testing.T) {
 	state, err = fixture.deps.App.Schedule.Load()
 	if err != nil || !state.Enabled {
 		t.Fatalf("explicit acceptance failed: %+v, %v", state, err)
+	}
+}
+
+func TestAdaptiveScheduleStatusIncludesCurrentDecision(t *testing.T) {
+	f := newCodexResetCLIFixture(nil)
+	now := f.deps.App.Clock.Now()
+	next := now.Add(5 * time.Minute)
+	f.deps.App.Schedule = codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	f.deps.ExecutorStatus = func(context.Context) proxy.CodexResetSchedulerStatus {
+		return proxy.CodexResetSchedulerStatus{Running: true, State: "running", CheckedAt: now}
+	}
+	_, err := f.deps.App.Schedule.Update(context.Background(), func(s *codex.ResetAutomationState) error {
+		s.Mode, s.Enabled, s.PlanValid = codex.ResetAutomationAdaptive, true, true
+		s.LastReplanAt, s.NextReplanAt = &now, &next
+		target := 113
+		s.WeeklyPlan = &quota.WeeklyPlan{AsOf: now, Until: now.Add(2 * time.Hour), Revision: s.Revision + 1, Accounts: []string{"a"},
+			Event: "credit_expiry", Advice: quota.PaceBurnHarder, TargetPct: &target, CreditPaceFeasibility: quota.CreditPaceUnverified}
+		s.DemandHint = &quota.DemandHint{Start: now, Until: next, Multiplier: 1, ReferenceRate: 6}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runCodexResetScheduleStatus(context.Background(), true, f.deps); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Revision uint64            `json:"revision"`
+		Plan     *quota.WeeklyPlan `json:"weekly_plan"`
+		Hint     *quota.DemandHint `json:"demand_hint"`
+	}
+	if err := json.Unmarshal(f.out.Bytes(), &got); err != nil || got.Plan == nil || got.Revision != got.Plan.Revision || got.Hint == nil {
+		t.Fatalf("missing committed decision/hint: %s (%v)", f.out, err)
+	}
+	if got.Plan.CreditPaceFeasibility != quota.CreditPaceUnverified {
+		t.Errorf("status lost the published feasibility qualifier: %s", f.out)
+	}
+	f.out.Reset()
+	if err := runCodexResetScheduleStatus(context.Background(), false, f.deps); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "113% of current burn") || !strings.Contains(f.out.String(), "credit expiry in 2h") {
+		t.Errorf("human status lost the required pace and its deadline: %s", f.out)
 	}
 }

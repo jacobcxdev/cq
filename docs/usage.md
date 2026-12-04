@@ -161,9 +161,9 @@ approved credits. To add new credits automatically, run
 Automatic redemption uses the seven-day allowance. Adaptive mode plans dates
 and recommended burn together, and a flexible reset waits for the weekly
 allowance to run out. CQ rechecks that allowance before redeeming. A five-hour
-limit alone leaves the credit banked. If available quota would run out before
-the next refill and no credit can be used yet, the plan includes a slower pace
-to bridge the gap.
+limit alone leaves the credit banked. Even with a credit available, the report
+shows the pace that bridges to the free refill, and what continuing at current
+burn would cost. A credit redeemed early starts a new weekly refill clock.
 `schedule status` shows the next planned pace change as a percentage of
 observed burn. Pace is guidance for your workload. Use an explicit pin to
 authorise a specific date.
@@ -213,13 +213,39 @@ executor heartbeat, upcoming resets, credit expiry, and redemption history.
 A routing refresh warning can accompany a successful redemption. Use `--json`
 for full credit IDs and machine-readable warning codes.
 
-The main quota report incorporates future resets from a running, enabled
-schedule. Codex and routing pool forecasts use scheduled redemption times and
-only include credits for their own accounts. The balance and natural reset
-column still show upstream quota. The pace marker targets the next replacement
-of the current allowance, and an observed redemption starts a new burn interval.
-Scheduled refills are conditional. The forecast can still show a gap before
-the next refill or unused quota when a later reset replaces the balance.
+The main Codex report shows the pace for a named event, such as a free weekly
+refill or an expiring credit. With one account, the advice appears beneath
+its weekly row. When continuing at the current burn rate would require a
+credit, the report shows the conditional redemption time. The account balance
+and natural refill time come from observed quota. A previously published
+trajectory supplies the pace difference when available.
+
+Pool forecasts use only accounts eligible for that pool. When CQ cannot
+identify the pool's share of demand, it labels that uncertainty. A projected
+credit on an eligible account can still be shown with its portfolio context.
+For an older schedule containing dates alone, CQ labels its estimate separately.
+
+Use `cq check codex --json` to inspect `local_workload`. It summarises roughly
+the last half hour of model activity seen by this device's proxy, including
+active sessions and turns, routed models, requested effort and speed,
+provider-confirmed speed where available, and unexplained weekly quota use.
+CQ retains five-minute aggregate buckets for seven days. Measured weekly burn
+remains the forecast baseline. A local workload can change the next five
+minutes of the projection once it has improved predictions on later, comparable
+quota readings. The main display mentions that interval when it changes whether
+a gap is expected before a free refill.
+
+If you know how long a batch will run, `cq need current 2h` tells CQ to expect
+the recently measured Codex workload for the next two hours. Use `cq need 2x 30m`
+for twice that workload, or `cq need 0.5x 2 hours and 30 minutes` for half.
+CQ shows the expiry when it saves the hint. Each pace percentage compares the
+recommended rate for that interval with the burn measured now. For example,
+a batch might call for 150% of current burn for two hours, then 75% until the
+refill. When CQ cannot form a percentage, it shows weighted quota points per
+hour. A hint updates the forecast even when reset automation is paused.
+Setting one requires a recent weekly burn
+measurement for each account. The hint expires automatically, and
+`cq need clear` resumes the ordinary forecast immediately.
 
 CQ also uses explicit future global reset announcements from
 [Codex Resets](https://codex-resets.com) to forecast a free weekly refill
@@ -724,7 +750,7 @@ cq proxy policy session unbind --session-id YOUR_SESSION_ID
 
 Session selectors accept `--session-id`, `--session-id-stdin`, or a full keyed `--digest`. Live policy operations use authenticated loopback control; explicit `--state-root` supports offline state.
 
-Pool names are case-insensitive selectors and retain their configured display casing. For unbound work, CQ gives eligible accounts with usable weekly quota in its final 24 hours first priority, in reset-time order. CQ uses fresh quota for the requested model and can switch away from soft affinity at a new turn.
+Pool names are case-insensitive selectors and retain their configured display casing. For unbound work, an adaptive weekly plan ranks eligible accounts by the next opportunity to spend quota before it is replaced. This includes actionable credit deadlines and natural weekly refills in their final 24 hours. CQ sends work to the first ranked account that can serve the request. At otherwise equal credit deadlines, draining a smaller balance first can secure a redemption sooner. Without an adaptive priority, the ordinary near-refill rule still applies. CQ uses fresh quota for the requested model and can switch away from soft affinity at a new turn.
 
 When expiry priority ties or no account qualifies, ordinary routing preserves the current Codex system account for other clients and favours lower-value pools within each tier. Hard continuation bindings, explicit pins, session-pool restrictions, and the configured quota reserve still apply.
 

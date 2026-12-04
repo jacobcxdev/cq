@@ -310,6 +310,7 @@ cq models overlay add
 cq models overlay prune
 cq models overlay remove
 cq models refresh
+cq need
 cq opencode
 cq opencode login
 cq opencode switch

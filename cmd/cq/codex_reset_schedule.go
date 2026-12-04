@@ -14,6 +14,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/app"
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/output"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/proxy"
 	"github.com/jacobcxdev/cq/internal/quota"
@@ -54,7 +55,39 @@ type codexAutomationEntryJSON struct {
 	Warnings      []string                        `json:"warnings,omitempty"`
 	NextAttemptAt *time.Time                      `json:"next_attempt_at,omitempty"`
 }
+
+// Public schedule status exposes the decision and its costs. Internal routing
+// keys and per-account balance trajectories stay in the local publication.
+type codexWeeklyDecisionJSON struct {
+	CreditPaceFeasibility quota.CreditPaceFeasibility `json:"credit_pace_feasibility,omitempty"`
+	ObservedRate          float64                     `json:"observed_weighted_points_per_second"`
+	RateKnown             bool                        `json:"rate_known"`
+	SustainedGapAt        time.Time                   `json:"sustained_current_burn_gap_at,omitzero"`
+	WorkloadUntil         time.Time                   `json:"workload_until,omitzero"`
+	HintUntil             time.Time                   `json:"hint_until,omitzero"`
+	CreditPaceTargets     []quota.WeeklyPaceTarget    `json:"conditional_credit_pace_targets,omitempty"`
+	PaceTargets           []quota.WeeklyPaceTarget    `json:"pace_targets,omitempty"`
+	Revision              uint64                      `json:"revision"`
+	AsOf                  time.Time                   `json:"as_of"`
+	Until                 time.Time                   `json:"until"`
+	Event                 string                      `json:"event"`
+	Advice                quota.PaceAdvice            `json:"advice,omitempty"`
+	TargetPct             *int                        `json:"target_pct,omitempty"`
+	FreeGapAt             time.Time                   `json:"free_gap_at,omitzero"`
+	FreeGapDuration       time.Duration               `json:"free_gap_duration_ns,omitempty"`
+	CreditID              string                      `json:"credit_id,omitempty"`
+	CreditAt              time.Time                   `json:"credit_at,omitzero"`
+	CreditExpiry          time.Time                   `json:"credit_expiry,omitzero"`
+	PinnedCreditID        string                      `json:"pinned_credit_id,omitempty"`
+	PinnedCreditAt        time.Time                   `json:"pinned_credit_at,omitzero"`
+	Shortfall             float64                     `json:"shortfall_weighted_points,omitempty"`
+	ShortfallBy           time.Time                   `json:"shortfall_by,omitzero"`
+	DriftPct              *int                        `json:"drift_pct,omitempty"`
+	RemainingAtRefill     float64                     `json:"remaining_at_refill_pct"`
+}
 type codexAutomationJSON struct {
+	WeeklyPlan     *codexWeeklyDecisionJSON    `json:"weekly_plan,omitempty"`
+	DemandHint     *quota.DemandHint           `json:"demand_hint,omitempty"`
 	Revision       uint64                      `json:"revision"`
 	Enabled        bool                        `json:"enabled"`
 	Mode           codex.ResetAutomationMode   `json:"mode"`
@@ -72,7 +105,9 @@ type codexAutomationJSON struct {
 func publicCodexAutomation(state codex.ResetAutomationState) codexAutomationJSON {
 	result := codexAutomationJSON{Revision: state.Revision, Enabled: state.Enabled, Mode: state.Mode, AutoEnrol: state.AutoEnrol, PlanValid: state.PlanValid, PlanError: state.PlanError, LastReplanAt: state.LastReplanAt, NextReplanAt: state.NextReplanAt, Entries: []codexAutomationEntryJSON{}}
 	if state.Enabled && state.PlanValid && state.Mode == codex.ResetAutomationAdaptive {
-		result.NextPace = state.NextPace
+		if state.WeeklyPlan == nil || len(state.WeeklyPlan.PaceTargets) == 0 {
+			result.NextPace = state.NextPace
+		}
 	}
 	for _, entry := range state.Entries {
 		result.Entries = append(result.Entries, codexAutomationEntryJSON{ID: entry.ID, AccountID: entry.AccountID, Email: entry.Email, CreditID: entry.CreditID, At: entry.At, ExpiresAt: entry.ExpiresAt, UseBy: entry.UseBy, Pinned: entry.Pinned, Source: entry.Source, Confidence: entry.Confidence, State: entry.State, Outcome: entry.Outcome, LastError: entry.LastError, Warnings: entry.Warnings, NextAttemptAt: entry.NextAttemptAt})
@@ -161,7 +196,7 @@ func runCodexResetScheduleChange(ctx context.Context, change app.CodexResetSched
 		if _, err := fmt.Fprintln(preview, "Schedule preview"); err != nil {
 			return err
 		}
-		if err := renderCodexAutomation(preview, plan.State, nil, time.Time{}); err != nil {
+		if err := renderCodexAutomation(preview, plan.State, nil, time.Time{}, time.Time{}); err != nil {
 			return err
 		}
 		authority := "The schedule will stay paused until enabled."
@@ -207,7 +242,7 @@ func runCodexResetScheduleChange(ctx context.Context, change app.CodexResetSched
 	if jsonOutput {
 		return encodeCodexResetJSON(deps.Out, publicCodexAutomation(state))
 	}
-	return renderCodexAutomation(deps.Out, state, nil, time.Time{})
+	return renderCodexAutomation(deps.Out, state, nil, time.Time{}, time.Time{})
 }
 func runCodexResetScheduleStatus(ctx context.Context, jsonOutput bool, deps codexResetsDependencies) error {
 	if err := validateCodexResetsDependencies(deps); err != nil {
@@ -227,6 +262,11 @@ func runCodexResetScheduleStatus(ctx context.Context, jsonOutput bool, deps code
 	}
 	announced := deps.App.AnnouncedResetAt(ctx, now)
 	state = state.WithAnnouncedReset(now, announced)
+	if executor.Running && executor.State == "running" && executor.LastError == "" {
+		state.WeeklyPlan = state.FreshWeeklyPlan(now, announced)
+	} else {
+		state.WeeklyPlan = nil
+	}
 	if state.NextPace != nil {
 		if !executor.Running || executor.LastError != "" || !state.FreshAdaptivePlan(now) || !state.NextPace.Until.After(now) {
 			state.NextPace = nil
@@ -234,14 +274,28 @@ func runCodexResetScheduleStatus(ctx context.Context, jsonOutput bool, deps code
 	}
 	if jsonOutput {
 		result := publicCodexAutomation(state)
+		if p := state.WeeklyPlan; p != nil {
+			result.WeeklyPlan = &codexWeeklyDecisionJSON{
+				CreditPaceFeasibility: p.CreditPaceFeasibility, RateKnown: p.RateKnown, ObservedRate: p.ObservedRate,
+				SustainedGapAt: p.SustainedGapAt, WorkloadUntil: p.WorkloadUntil, HintUntil: p.HintUntil,
+				PaceTargets: p.PaceTargets, CreditPaceTargets: p.CreditPaceTargets, Revision: p.Revision, AsOf: p.AsOf, Until: p.Until, Event: p.Event, Advice: p.Advice, TargetPct: p.TargetPct,
+				FreeGapAt: p.FreeGapAt, FreeGapDuration: p.FreeGapDuration, CreditID: p.CreditID, CreditAt: p.CreditAt, CreditExpiry: p.CreditExpiry,
+				PinnedCreditID: p.PinnedCreditID, PinnedCreditAt: p.PinnedCreditAt,
+				Shortfall: p.Shortfall, ShortfallBy: p.ShortfallBy, DriftPct: p.DriftPct, RemainingAtRefill: p.RemainingAtRefill,
+			}
+		}
+		if state.DemandHint.Active(now) {
+			hint := state.DemandHint.Public()
+			result.DemandHint = &hint
+		}
 		result.Executor = executor
 		result.AnnouncedReset = publicCodexResetAnnouncement(announced)
 		return encodeCodexResetJSON(deps.Out, result)
 	}
-	return renderCodexAutomation(deps.Out, state, &executor, announced)
+	return renderCodexAutomation(deps.Out, state, &executor, announced, now)
 }
 
-func renderCodexAutomation(w io.Writer, state codex.ResetAutomationState, executor *proxy.CodexResetSchedulerStatus, announced time.Time) error {
+func renderCodexAutomation(w io.Writer, state codex.ResetAutomationState, executor *proxy.CodexResetSchedulerStatus, announced, now time.Time) error {
 	var out strings.Builder
 	mode := "Fixed"
 	if state.Mode == codex.ResetAutomationAdaptive {
@@ -273,7 +327,13 @@ func renderCodexAutomation(w io.Writer, state codex.ResetAutomationState, execut
 		if state.NextReplanAt != nil {
 			fmt.Fprintf(&out, "  Next check %s\n", formatCodexResetDisplayTime(*state.NextReplanAt))
 		}
-		if pace := state.NextPace; pace != nil && state.PlanValid && (executor == nil || executor.Running) {
+		if plan := state.WeeklyPlan; plan != nil {
+			if now.IsZero() {
+				now = plan.AsOf
+			}
+			summary := output.WeeklyPlanSummary(plan, now.Unix())
+			fmt.Fprintln(&out, "  "+strings.ReplaceAll(summary, "\n", "\n  "))
+		} else if pace := state.NextPace; pace != nil && state.PlanValid && (executor == nil || executor.Running) {
 			fmt.Fprintf(&out, "  Slow down to %d%% of observed burn\n    From %s until %s\n",
 				pace.Percent, formatCodexResetDisplayTime(pace.From), formatCodexResetDisplayTime(pace.Until))
 		}
