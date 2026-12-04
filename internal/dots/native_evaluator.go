@@ -29,7 +29,11 @@ func NewNativeEvaluator(s *Settings) NativeEvaluator { return &nativeEvaluator{s
 func (e *nativeEvaluator) check() error {
 	e.verification.Lock()
 	defer e.verification.Unlock()
-	info, err := os.Stat(nativeAppArchive(e.settings))
+	archive, err := nativeAppArchive(e.settings)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(archive)
 	if err != nil {
 		return err
 	}

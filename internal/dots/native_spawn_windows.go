@@ -15,8 +15,8 @@ import (
 
 func nativeAppExecutable(s *Settings) string { return filepath.Join(s.AppPath, "app", "ChatGPT.exe") }
 func nativeAppCheck(s *Settings) error       { return CheckWindowsApp(s) }
-func nativeAppArchive(s *Settings) string {
-	return filepath.Join(s.AppPath, "app", "resources", "app.asar")
+func nativeAppArchive(s *Settings) (string, error) {
+	return filepath.Join(s.AppPath, "app", "resources", "app.asar"), nil
 }
 func nativePipeLaunchArgs(args []string) []string {
 	return append([]string(nil), args...)

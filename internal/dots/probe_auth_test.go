@@ -72,17 +72,27 @@ func TestInstalledNativeSecondaryAuthenticationBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal("Node required for installed authentication qualification")
 	}
-	var retry string
+	var retry, inputs string
+	fixtures := []struct {
+		start  string
+		inputs string
+	}{
+		{`W="never"!==l&&`, `const x={status:test.status},b={attachAuth:true,token:'fixture-native-token'},T=null,l='default',i='GET',o='https://chatgpt.com/backend-api/resource',ei={d33:'/uploads'};let u,h;`},
+		{`B="never"!==c&&`, `const F={status:test.status},S={attachAuth:true,token:'fixture-native-token'},j=null,c='default',i='GET',l='https://chatgpt.com/backend-api/resource',th={d33:'/uploads'};let g,f;`},
+	}
 	for _, source := range installedBootstrapSourcesForTest(t, app) {
-		start := strings.Index(source, `W="never"!==l&&`)
-		if start < 0 {
-			continue
+		for _, fixture := range fixtures {
+			start := strings.Index(source, fixture.start)
+			if start < 0 {
+				continue
+			}
+			end := strings.Index(source[start:], ";if(401===")
+			if end < 0 || retry != "" {
+				t.Fatal("installed authentication retry contract ambiguous")
+			}
+			retry = source[start+2 : start+end]
+			inputs = fixture.inputs
 		}
-		end := strings.Index(source[start:], ";if(401===")
-		if end < 0 || retry != "" {
-			t.Fatal("installed authentication retry contract ambiguous")
-		}
-		retry = strings.TrimPrefix(source[start:start+end], "W=")
 	}
 	if retry == "" {
 		t.Fatal("installed authentication retry contract changed")
@@ -105,7 +115,8 @@ func TestInstalledNativeSecondaryAuthenticationBoundary(t *testing.T) {
 			w := httptest.NewRecorder()
 			p.ServeHTTP(w, probeRequest("GET", test.path, ""))
 			input, _ := json.Marshal(map[string]any{"status": w.Code, "want": test.want})
-			script := `const assert=require('node:assert/strict'),fs=require('node:fs');const test=JSON.parse(fs.readFileSync(0,'utf8'));const x={status:test.status},b={attachAuth:true,token:'fixture-native-token'},T=null,l='default',i='GET',o='https://chatgpt.com/backend-api/resource',ei={d33:'/uploads'};let u,h;assert.equal(Boolean(` + retry + `),test.want,'foreign-owner auth must not refresh native principal');`
+			script := `const assert=require('node:assert/strict'),fs=require('node:fs');const test=JSON.parse(fs.readFileSync(0,'utf8'));` +
+				inputs + `assert.equal(Boolean(` + retry + `),test.want,'foreign-owner auth must not refresh native principal');`
 			command := exec.Command(node, "-e", script)
 			command.Stdin = strings.NewReader(string(input))
 			if output, err := command.CombinedOutput(); err != nil {
