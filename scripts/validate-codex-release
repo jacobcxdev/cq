@@ -168,32 +168,76 @@ TestCodexExactExecutableNormalPassesThroughLiveUpstream
 TestCodexExactExecutableDegradedRescuePassesThroughLiveUpstream
 TestCodexLiveProxyLatencyMatchesDirect
 '
-release_test_pattern='^(TestCodexInstalledNormalPassesThroughLiveUpstream|TestCodexInstalledNormalContinuesAfterLiveToolCall|TestCodexInstalledRescuePassesThroughLiveUpstream|TestCodexInstalledLiveRescueTaskResumesInNormal|TestCodexInstalledTaskAffinityUsesHardLimitOnlyFailover|TestCodexExactExecutableNormalPassesThroughLiveUpstream|TestCodexExactExecutableDegradedRescuePassesThroughLiveUpstream|TestCodexLiveProxyLatencyMatchesDirect)$'
 release_test_log=$validation_root/live-routing-tests.log
-if ! env \
-	CQ_CODEX_LIVE_EGRESS_PORT="$production_port" \
-	CQ_RUN_CODEX_LIVE_UPSTREAM_ACCEPTANCE=1 \
-	CQ_RUN_CODEX_LIVE_LATENCY_ACCEPTANCE=1 \
-	CQ_RUN_CODEX_RELEASE_EXECUTABLE_ACCEPTANCE=1 \
-	CQ_RUN_CODEX_TASK_AFFINITY_ACCEPTANCE=1 \
-	CQ_CODEX_LIVE_AUTH_FILE="$auth_file" \
-	CQ_CODEX_RELEASE_NORMAL_CLIENT_AUTH_FILE="$normal_client_auth_file" \
-	CQ_CODEXBAR_LIVE_ROOT="$codexbar_root" \
-	CQ_CODEX_ACCEPTANCE_EXECUTABLE="$codex_executable" \
-	CQ_CODEX_PROXY_ACCEPTANCE_EXECUTABLE="$validation_binary" \
-	go test -race -count=1 -timeout=30m -v ./internal/proxy -run "$release_test_pattern" \
-	>"$release_test_log" 2>&1; then
-	cat "$release_test_log" >&2
-	fail "live Codex routing tests failed"
-fi
-cat "$release_test_log"
+
+retryable_live_failure() {
+	# Match the failing Go diagnostic and its attached output. Unrelated
+	# lines, generic fallbacks, or multiple failures cannot authorise a retry.
+	if grep -Eiq 'usage_limit_reached|usageLimitExceeded|insufficient_quota|^WARNING: DATA RACE|^(panic|fatal error):' "$release_test_log"; then
+		return 1
+	fi
+	awk -v test="$release_test" '
+		/^--- FAIL: / { terminal_failures++; failed_test = $3 }
+		/^    [^[:space:]]+_test[.]go:[0-9]+: Codex live latency websocket=/ { next }
+		/^    [^[:space:]]+[.]go:[0-9]+:/ {
+			failures++
+			if ($0 ~ /: (Codex app-server reported an error: (responseTooManyFailedAttempts[(]status=429[)]|serverOverloaded) |Codex app-server continuity deadline exceeded: |direct Codex latency sample: direct Codex request deadline exceeded: )/)
+				retry = 1
+			if ($0 ~ /: (live Codex tool continuation|proxied Codex latency sample): Codex task-affinity WebSocket transport fell back/ ||
+			    $0 ~ /: direct Codex latency sample: Codex task-affinity command failed:/)
+				check_output = 1
+			next
+		}
+		check_output && /^        (warning: Falling back from WebSockets|[{]"type":"item.completed".*"type":"error","message":"Falling back from WebSockets).*exceeded retry limit, last status: 429 Too Many Requests/ { retry = 1 }
+		check_output && /^        ERROR: Selected model is at capacity[.]/ { retry = 1 }
+		END { exit !(terminal_failures == 1 && failed_test == test && failures == 1 && retry) }
+	' "$release_test_log"
+}
+
+validation_deadline=$(($(date +%s) + 30 * 60))
 for release_test in $release_tests; do
-	grep -F -- "--- PASS: $release_test " "$release_test_log" >/dev/null ||
-		fail "$release_test did not execute"
+	attempt=1
+	while :; do
+		remaining=$((validation_deadline - $(date +%s)))
+		[ "$remaining" -gt 0 ] || fail "live routing validation exceeded its 30-minute budget"
+		[ "$remaining" -le 540 ] || remaining=540
+		if env \
+			CQ_CODEX_LIVE_EGRESS_PORT="$production_port" \
+			CQ_RUN_CODEX_LIVE_UPSTREAM_ACCEPTANCE=1 \
+			CQ_RUN_CODEX_LIVE_LATENCY_ACCEPTANCE=1 \
+			CQ_RUN_CODEX_RELEASE_EXECUTABLE_ACCEPTANCE=1 \
+			CQ_RUN_CODEX_TASK_AFFINITY_ACCEPTANCE=1 \
+			CQ_CODEX_LIVE_AUTH_FILE="$auth_file" \
+			CQ_CODEX_RELEASE_NORMAL_CLIENT_AUTH_FILE="$normal_client_auth_file" \
+			CQ_CODEXBAR_LIVE_ROOT="$codexbar_root" \
+			CQ_CODEX_ACCEPTANCE_EXECUTABLE="$codex_executable" \
+			CQ_CODEX_PROXY_ACCEPTANCE_EXECUTABLE="$validation_binary" \
+			go test -race -count=1 -timeout="${remaining}s" -v ./internal/proxy -run "^$release_test$" \
+			>"$release_test_log" 2>&1; then
+			cat "$release_test_log"
+			grep -F -- "--- PASS: $release_test " "$release_test_log" >/dev/null ||
+				fail "$release_test did not execute"
+			break
+		fi
+		cat "$release_test_log" >&2
+		if [ "$attempt" -ge 3 ] || [ "$release_test" = TestCodexInstalledTaskAffinityUsesHardLimitOnlyFailover ] ||
+		   ! retryable_live_failure; then
+			fail "$release_test failed after $attempt attempt(s)"
+		fi
+		printf 'cq release validation: retrying %s after transient request failure (attempt %s of 3)\n' \
+			"$release_test" "$((attempt + 1))" >&2
+		delay=$((attempt * 15))
+		[ "$((validation_deadline - $(date +%s)))" -gt "$delay" ] || fail "live routing validation exceeded its retry budget"
+		sleep "$delay"
+		attempt=$((attempt + 1))
+	done
 done
 
+[ "$(git rev-parse HEAD)" = "$sha" ] || fail "source commit changed during validation"
+[ -z "$(git status --porcelain=v1 --untracked-files=all)" ] || fail "worktree changed during validation"
 production_after=$(production_snapshot)
 [ "$production_before" = "$production_after" ] || fail "production proxy changed during validation"
+[ "$(date +%s)" -lt "$validation_deadline" ] || fail "live routing validation exceeded its 30-minute budget"
 cleanup_validation_root || fail "cannot clean validation build directory"
 
 gh api --method POST "repos/$repo/statuses/$sha" \

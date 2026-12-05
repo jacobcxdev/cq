@@ -146,7 +146,12 @@ func runCodexLiveDirectLatencyTurn(ctx context.Context, client codexInstalledExe
 		outputPath: outputPath,
 	}
 	command = codexLiveLatencyConfinedCommand(command, egress, isolation.root, client)
-	if _, err := (codexTaskAffinityAcceptanceRunner{}).Run(ctx, command); err != nil {
+	sampleContext, cancelSample := context.WithTimeout(ctx, 60*time.Second)
+	defer cancelSample()
+	if _, err := (codexTaskAffinityAcceptanceRunner{}).Run(sampleContext, command); err != nil {
+		if ctx.Err() == nil && sampleContext.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("direct Codex request deadline exceeded: %w", err)
+		}
 		return err
 	}
 	after, err := captureCodexInstalledExecutable(client.path)
