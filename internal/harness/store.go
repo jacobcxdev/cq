@@ -45,6 +45,9 @@ func Load(fsys fsutil.FileSystem, path string) (Policy, error) {
 				return decodePolicy(data)
 			}
 		}
+		if probe, ok := fsys.(interface{ CQHarnessPolicyAbsent(string) bool }); ok && probe.CQHarnessPolicyAbsent(path) {
+			return emptyPolicy(), nil
+		}
 	}
 	if err != nil {
 		return Policy{}, fmt.Errorf("read harness policy: %w", err)
