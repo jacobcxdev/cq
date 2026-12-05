@@ -94,6 +94,43 @@ func TestValidateCodexReleaseHonoursExplicitAcceptanceExecutable(t *testing.T) {
 	}
 }
 
+func TestValidateCodexReleaseRetriesOnlyTransientFailedCheck(t *testing.T) {
+	const probe = "TestCodexInstalledNormalPassesThroughLiveUpstream"
+	for _, fixture := range []struct {
+		name, errorText string
+		persistent      bool
+		wantAttempts    int
+		wantSuccess     bool
+	}{
+		{"transient rate limit", "live Codex text turn: Codex app-server reported an error: responseTooManyFailedAttempts(status=429) will_retry=false message=unclassified", false, 2, true},
+		{"persistent capacity", "live Codex text turn: Codex app-server reported an error: serverOverloaded will_retry=false message=unclassified", true, 3, false},
+		{"mixed failure", "live Codex text turn: Codex app-server reported an error: serverOverloaded will_retry=false message=unclassified\n    fixture.go:43: live Codex app-server websocket traffic mismatch", false, 1, false},
+		{"race during cleanup", "live Codex text turn: Codex app-server reported an error: serverOverloaded will_retry=false message=unclassified\nWARNING: DATA RACE", false, 1, false},
+		{"routing regression", "live Codex app-server websocket traffic = 1 handshakes/2 HTTP responses/1 HTTP compactions, want 1/0/0", false, 1, false},
+		{"hard quota", "usage_limit_reached: This account is exhausted (429 Too Many Requests)", true, 1, false},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			home := t.TempDir()
+			writeValidateCodexReleaseAuth(t, filepath.Join(home, ".codex", "auth.json"), 0o600)
+			environment := []string{"CQ_TEST_FLAKY_TEST=" + probe, "CQ_TEST_FAILURE=" + fixture.errorText}
+			if fixture.persistent {
+				environment = append(environment, "CQ_TEST_PERSIST_FAILURE=1")
+			}
+			_, events, err := runValidateCodexReleaseShellOptions(t, validateCodexReleaseRepositoryRoot(t),
+				home, t.TempDir(), "", "", "", environment...)
+			if got := strings.Count(events, "attempt="+probe+"\n"); got != fixture.wantAttempts {
+				t.Fatalf("attempts = %d, want %d; error = %v", got, fixture.wantAttempts, err)
+			}
+			if (err == nil) != fixture.wantSuccess || strings.Contains(events, "status=success\n") != fixture.wantSuccess {
+				t.Fatalf("release success = %t, status events = %q, want success = %t", err == nil, events, fixture.wantSuccess)
+			}
+			if fixture.wantSuccess && strings.Count(events, "attempt=TestCodexInstalledRescuePassesThroughLiveUpstream\n") != 1 {
+				t.Fatal("passing rescue check was rerun")
+			}
+		})
+	}
+}
+
 func TestValidateCodexReleaseRejectsMissingLiveGate(t *testing.T) {
 	repositoryRoot := validateCodexReleaseRepositoryRoot(t)
 	home := t.TempDir()
@@ -247,6 +284,7 @@ func runValidateCodexReleaseShellOptions(t *testing.T, repositoryRoot, home, cod
 
 	commands := map[string]string{
 		"jq":    "#!/bin/sh\nexec \"$CQ_TEST_JQ\" \"$@\"\n",
+		"sleep": "#!/bin/sh\nexit 0\n",
 		"uname": "#!/bin/sh\nprintf 'Darwin\\n'\n",
 		"git": `#!/bin/sh
 case "$*" in
@@ -260,7 +298,11 @@ esac
 		"gh": `#!/bin/sh
 case "$1" in
   repo) printf 'owner/repository\n' ;;
-  api) printf 'status\n' >>"$CQ_TEST_EVENTS" ;;
+  api)
+    for argument in "$@"; do
+      case "$argument" in state=*) printf 'status=%s\n' "${argument#state=}" >>"$CQ_TEST_EVENTS" ;; esac
+    done
+    ;;
   *) printf 'unexpected gh arguments: %s\n' "$*" >&2; exit 97 ;;
 esac
 `,
@@ -274,10 +316,6 @@ case "$1" in
   test)
 	printf 'acceptance-executable=%s\n' "$CQ_CODEX_ACCEPTANCE_EXECUTABLE" >>"$CQ_TEST_EVENTS"
 	printf 'egress-port=%s\n' "$CQ_CODEX_LIVE_EGRESS_PORT" >>"$CQ_TEST_EVENTS"
-	case "$*" in
-	  *TestCodexInstalledTaskAffinityUsesHardLimitOnlyFailover*) ;;
-	  *) printf 'hard-limit failover missing from test pattern\n' >&2; exit 96 ;;
-	esac
 	[ "${CQ_RUN_CODEX_TASK_AFFINITY_ACCEPTANCE:-}" = 1 ] || {
 	  printf 'hard-limit failover opt-in missing\n' >&2
 	  exit 96
@@ -299,6 +337,14 @@ case "$1" in
 		TestCodexExactExecutableDegradedRescuePassesThroughLiveUpstream \
 		TestCodexLiveProxyLatencyMatchesDirect
 	do
+		case "$*" in *"$release_test"*) ;; *) continue ;; esac
+		printf 'attempt=%s\n' "$release_test" >>"$CQ_TEST_EVENTS"
+		if [ "$release_test" = "${CQ_TEST_FLAKY_TEST:-}" ] &&
+		   { [ "${CQ_TEST_PERSIST_FAILURE:-}" = 1 ] || [ ! -f "$CQ_TEST_AUTH_CAPTURE.failed" ]; }; then
+			: >"$CQ_TEST_AUTH_CAPTURE.failed"
+			printf '%s\n' "    fixture.go:42: $CQ_TEST_FAILURE" "--- FAIL: $release_test (0.01s)"
+			exit 1
+		fi
 		[ "$release_test" = "$CQ_TEST_OMIT_RELEASE_TEST" ] || printf '%s\n' "--- PASS: $release_test (0.01s)"
 	done
     ;;

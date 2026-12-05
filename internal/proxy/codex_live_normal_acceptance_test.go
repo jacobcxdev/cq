@@ -365,6 +365,10 @@ func runCodexAppServerContinuityAcceptance(
 	isolation codexTaskAffinityAcceptanceIsolation,
 	webSocket bool,
 ) (returnErr error) {
+	// Bound this client independently of the surrounding test. A stuck
+	// app-server must leave time for the other transport and a clean retry.
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
 	const initialText = "LIVE-APP-SERVER-STARTING"
 	model, err := codexLiveAcceptanceModel()
 	if err != nil {
@@ -434,6 +438,14 @@ func runCodexAppServerContinuityAcceptance(
 		after, err := captureCodexInstalledExecutable(command.executable)
 		if (err != nil || after != client) && returnErr == nil {
 			returnErr = errors.New("Codex app-server executable changed")
+		}
+	}()
+
+	// Check the response read before child cleanup can consume the deadline
+	// and obscure an earlier protocol error.
+	defer func() {
+		if errors.Is(returnErr, errCodexAppServerResponseRead) && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			returnErr = fmt.Errorf("Codex app-server continuity deadline exceeded: %w", returnErr)
 		}
 	}()
 
@@ -713,10 +725,12 @@ func awaitCodexAppServerToolTurn(decoder *json.Decoder, id int, threadID, finalT
 	}
 }
 
+var errCodexAppServerResponseRead = errors.New("read Codex app-server response")
+
 func decodeCodexAppServerMessage(decoder *json.Decoder) (codexAppServerMessage, error) {
 	var message codexAppServerMessage
 	if err := decoder.Decode(&message); err != nil {
-		return message, errors.New("read Codex app-server response")
+		return message, errCodexAppServerResponseRead
 	}
 	if message.Method == "error" {
 		return message, fmt.Errorf("Codex app-server reported an error: %s", codexAppServerSafeErrorClassification(message.Params))
@@ -765,6 +779,10 @@ func codexAppServerSafeErrorClassification(params json.RawMessage) string {
 func codexAppServerSafeMessageClassification(message string) string {
 	lower := strings.ToLower(message)
 	classes := make([]string, 0, 8)
+	if strings.Contains(lower, "usage limit has been reached") || strings.Contains(lower, "you've hit your usage limit") ||
+		strings.Contains(lower, "usage_limit_reached") {
+		classes = append(classes, "usage_limit_reached")
+	}
 	if strings.Contains(lower, "websocket") && (strings.Contains(lower, "closed") || strings.Contains(lower, "disconnect")) {
 		classes = append(classes, "websocket_closed")
 	}

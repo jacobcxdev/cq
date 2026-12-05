@@ -94,6 +94,11 @@ commit-bound `cq/live-normal-routing` status consumed by release preflight.
 Treat that status publication and upstream traffic as part of an authorised
 release qualification run.
 
+Checks run in isolated processes. The validator retries only a failed check
+that reports a recognised transient request error, at most twice with backoff.
+Every required check must still pass on the candidate. Hard quota limits,
+missing evidence, and routing assertion failures block qualification.
+
 The validator requires the installed runtime's private egress broker. It reads
 its port from the installed configuration; `CQ_CODEX_LIVE_EGRESS_PORT` selects
 an explicit runtime when qualifying another instance. Direct Go live-test
