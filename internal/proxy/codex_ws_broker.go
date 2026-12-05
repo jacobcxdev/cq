@@ -416,13 +416,14 @@ func codexWSActiveUpstreamMatchesAnchoredCandidate(active *codexWSActiveUpstream
 }
 
 type codexWSDialResult struct {
-	connectionID  string
-	connectionUse string
-	lifecycle     *codexWSLifecycle
-	wrapped       CodexWrappedError
-	response      *http.Response
-	body          []byte
-	err           error
+	connectionID   string
+	connectionUse  string
+	lifecycle      *codexWSLifecycle
+	preparedHandle *CodexLeaseRequestHandle
+	wrapped        CodexWrappedError
+	response       *http.Response
+	body           []byte
+	err            error
 }
 
 type codexWSUpstreamRead struct {
@@ -1074,7 +1075,7 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 	}
 	if retry := codexWSScheduledQuotaRetry(ctx); retry != nil && retry.restored && !pending.portable &&
 		!codexWSActiveUpstreamMatchesAnchoredCandidate(active, accounts[0]) {
-		if err := codexWSAbandonPreparedHandle(ctx, prepared.leaseHandle, nil); err != nil {
+		if err := codexWSAbandonPreparedRequest(ctx, &prepared, nil); err != nil {
 			return err
 		}
 		closeCodexWSActiveUpstream(active)
@@ -1088,13 +1089,13 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 	if idleErr := codexWSIdleUpstreamError(active); idleErr != nil {
 		closeCodexWSActiveUpstream(active)
 		if codexWSIdleUpstreamClosed(idleErr) && !pending.portable {
-			if err := codexWSAbandonPreparedHandle(ctx, prepared.leaseHandle, nil); err != nil {
+			if err := codexWSAbandonPreparedRequest(ctx, &prepared, nil); err != nil {
 				return err
 			}
 			return writeCodexWSAccountUnavailableClose(downstream)
 		}
 		if !codexWSIdleUpstreamClosed(idleErr) {
-			return codexWSAbandonPreparedHandle(ctx, prepared.leaseHandle, idleErr)
+			return codexWSAbandonPreparedRequest(ctx, &prepared, idleErr)
 		}
 	}
 	accountIndex := 0
@@ -1111,7 +1112,7 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 			if pending.portable && accountIndex+1 < len(accounts) {
 				replacementSlot, err = codexWSReplacementSlot(prepared.leaseHandle, accounts[accountIndex+1].Choice().AccountKey)
 				if err != nil {
-					return err
+					return codexWSAbandonPreparedRequest(ctx, &prepared, err)
 				}
 			}
 			finishTrace := beginCodexTraceLeaseTransition(ctx, "account_unavailable", prepared.leaseHandle)
@@ -1121,7 +1122,7 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 				prepared.leaseHandle = next
 			}
 			if unavailableErr != nil {
-				return errors.Join(refreshErr, unavailableErr)
+				return codexWSAbandonPreparedRequest(ctx, &prepared, errors.Join(refreshErr, unavailableErr))
 			}
 			if replacementSlot != 0 {
 				accountIndex++
@@ -1137,6 +1138,9 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		}
 		emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_dial", Outcome: "started", AccountHint: codexTraceAccountHint(choice.AccountKey), Retry: accountIndex > 0, Failover: accountIndex > 0})
 		dial := broker.connect(ctx, prepared.leaseHandle, prepared.receipt, account, active, requestFrame.request.PreviousResponseID != "")
+		if dial.preparedHandle != nil {
+			prepared.leaseHandle = dial.preparedHandle
+		}
 		dialStatus := 0
 		if dial.response != nil && dial.connectionUse != "reused" {
 			dialStatus = dial.response.StatusCode
@@ -1158,11 +1162,14 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		if errors.As(dial.err, &reserveLimit) {
 			now := time.Now()
 			startWSWorkload(ctx, now, requestFrame, accounts[accountIndex:]).finish(now, "blocked")
-			if !pending.portable {
+			finishLocalRejection := func(cause error) error {
 				if dial.lifecycle != nil {
-					return errors.Join(dial.err, dial.lifecycle.FinishRejected(dial.lifecycle.upstreamGeneration))
+					return errors.Join(cause, dial.lifecycle.FinishRejected(dial.lifecycle.upstreamGeneration))
 				}
-				return codexWSAbandonPreparedHandle(ctx, prepared.leaseHandle, dial.err)
+				return codexWSAbandonPreparedRequest(ctx, &prepared, cause)
+			}
+			if !pending.portable {
+				return finishLocalRejection(dial.err)
 			}
 			if dial.lifecycle != nil {
 				prepared.leaseHandle = dial.lifecycle.handle
@@ -1171,12 +1178,14 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 			if accountIndex+1 < len(accounts) {
 				replacementSlot, err = codexWSReplacementSlot(prepared.leaseHandle, accounts[accountIndex+1].Choice().AccountKey)
 				if err != nil {
-					return codexWSAbandonPreparedHandle(ctx, prepared.leaseHandle, err)
+					return finishLocalRejection(err)
 				}
 			}
+			finishTrace := beginCodexTraceLeaseTransition(ctx, "account_unavailable", prepared.leaseHandle)
 			next, unavailableErr := prepared.leaseHandle.RecordAccountUnavailableContext(ctx, replacementSlot)
+			finishTrace(next, unavailableErr)
 			if unavailableErr != nil {
-				return errors.Join(dial.err, unavailableErr)
+				return finishLocalRejection(errors.Join(dial.err, unavailableErr))
 			}
 			prepared.leaseHandle = next
 			closeCodexWSActiveUpstream(active)
@@ -1198,9 +1207,9 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		}
 		if dial.lifecycle == nil {
 			if dial.err != nil {
-				return codexWSAbandonPreparedHandle(ctx, prepared.leaseHandle, dial.err)
+				return codexWSAbandonPreparedRequest(ctx, &prepared, dial.err)
 			}
-			return codexWSAbandonPreparedHandle(ctx, prepared.leaseHandle, ErrCodexLeaseWriterUnavailable)
+			return codexWSAbandonPreparedRequest(ctx, &prepared, ErrCodexLeaseWriterUnavailable)
 		}
 		lifecycle := dial.lifecycle
 		lifecycle.canResynchroniseOverload = broker.overloadRecoveryCheck(ctx, requestFrame, lifecycle.handle.record, choice, resetCandidates)
@@ -1388,11 +1397,14 @@ func codexWSAbandonPrepared(ctx context.Context, lifecycle CodexHTTPRequestLifec
 	return errors.Join(cause, err)
 }
 
-func codexWSAbandonPreparedHandle(ctx context.Context, handle *CodexLeaseRequestHandle, cause error) error {
-	if handle == nil {
+func codexWSAbandonPreparedRequest(ctx context.Context, prepared *CodexPreparedHTTPRequest, cause error) error {
+	if prepared.leaseHandle == nil {
 		return cause
 	}
-	_, err := handle.AbandonBeforeDispatchContext(context.WithoutCancel(ctx))
+	_, err := prepared.leaseHandle.AbandonBeforeDispatchContext(context.WithoutCancel(ctx))
+	if err == nil {
+		prepared.receipt.terminal(CodexTurnReceiptRejected)
+	}
 	return errors.Join(cause, err)
 }
 
@@ -1697,7 +1709,7 @@ func (broker *codexTerminatingWSBroker) connect(ctx context.Context, handle *Cod
 		marked, err := current.MarkDispatchedContext(ctx)
 		finishTrace(marked, err)
 		if err != nil {
-			return codexWSDialResult{err: err}
+			return codexWSDialResult{preparedHandle: current, err: err}
 		}
 		broker.upstreamGeneration++
 		generation := broker.upstreamGeneration
@@ -1931,6 +1943,9 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 					}
 					dial := broker.connect(ctx, lifecycle.handle, lifecycle.receipt, retryAccount, active, false)
 					if dial.lifecycle == nil {
+						if dial.preparedHandle != nil {
+							lifecycle.handle = dial.preparedHandle
+						}
 						cause := dial.err
 						if cause == nil {
 							cause = ErrCodexLeaseWriterUnavailable
@@ -1938,6 +1953,7 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 						abandoned, abandonErr := lifecycle.handle.AbandonBeforeDispatchContext(context.WithoutCancel(ctx))
 						if abandoned != nil {
 							lifecycle.handle = abandoned
+							lifecycle.receipt.terminal(CodexTurnReceiptRejected)
 						}
 						return false, errors.Join(cause, abandonErr)
 					}
