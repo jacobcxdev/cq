@@ -235,7 +235,7 @@ func TestPackageInstallerLockWaitIsBoundedAndSelective(t *testing.T) {
 			switch scenario {
 			case "Windows upgrade contention":
 				args = []string{"uninstall", "--owner=winget"}
-				budget = 3 * time.Minute
+				budget = 40 * time.Second
 			case "permission error":
 				locker.err = os.ErrPermission
 			case "other owner":

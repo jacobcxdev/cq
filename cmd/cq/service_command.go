@@ -106,7 +106,7 @@ func runServiceWithLifecycleInput(args []string, lifecycle *serviceLifecycle, ou
 			lockBudget = 30 * time.Second
 		case command.Action == "uninstall" && command.Owner == installstate.OwnerWinGet:
 			// Keep the proxy serving while a committed Desktop handoff finishes.
-			lockBudget = 3 * time.Minute
+			lockBudget = 40 * time.Second
 		}
 		if lockBudget > 0 && errors.Is(err, installer.ErrInstallationInProgress) {
 			lockWait, cancel := context.WithTimeout(context.Background(), lockBudget)

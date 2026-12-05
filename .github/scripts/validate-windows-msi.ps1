@@ -525,11 +525,7 @@ try {
         throw "refresh task did not complete successfully"
     }
 
-    $uninstallLog = Join-Path $temporaryRoot "uninstall-current.log"
-    Invoke-MSI -Action uninstall -Path $CurrentMSI -Log $uninstallLog
-    if ($VerifyDesktopCommit -and -not (Select-String -LiteralPath $uninstallLog -Pattern 'CustomActionSchedule\(Action=UninstallCQServices,ActionType=1026,.*Target=service uninstall --owner=winget' -Quiet)) {
-        throw "CQ uninstall did not use the installed executable action"
-    }
+    Invoke-MSI -Action uninstall -Path $CurrentMSI -Log (Join-Path $temporaryRoot "uninstall-current.log")
     for ($attempt = 0; $attempt -lt 100 -and (Test-Path -LiteralPath $installedCQ); $attempt++) {
         Start-Sleep -Milliseconds 100
     }

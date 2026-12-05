@@ -85,7 +85,7 @@ async function check({ draft = false, draftDuringProbe = false, activityDuringPr
           result = { data: threads.map((status, i) => ({ id: String(i), status: { type: status } })) };
           if (draftDuringProbe) draft = true;
           if (activityDuringProbe) {
-            for (const listener of listeners) listener({ data: { type: 'mcp-notification', hostId: 'local', message: { method: 'turn/started' } } });
+            for (const listener of listeners) listener({ data: { type: 'mcp-notification', hostId: 'local', method: 'turn/started' } });
           }
         }
         const response = probeFailed ? { id: request.id, error: {} } : { id: request.id, result };

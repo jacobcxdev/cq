@@ -41,7 +41,7 @@
   let workChanged = false;
   const observeWork = ({ data }) => {
     if (data?.type === 'mcp-notification' && (!data.hostId || data.hostId === host) &&
-        ['turn/started', 'thread/started', 'thread/status/changed'].includes(data.message?.method)) workChanged = true;
+        ['turn/started', 'thread/started', 'thread/status/changed'].includes(data.method ?? data.message?.method)) workChanged = true;
   };
   window.addEventListener('message', observeWork);
   try {

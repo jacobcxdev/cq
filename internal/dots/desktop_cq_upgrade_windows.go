@@ -21,13 +21,18 @@ var desktopCQUpgradeScript string
 
 // WindowsDesktopHandoff records the exact process CQ is asking to exit.
 type WindowsDesktopHandoff struct {
-	PID     uint32
-	Started windows.Filetime
+	PID         uint32
+	Started     windows.Filetime
+	RequestedAt time.Time
 }
+
+// Allow the next half-hour Refresh to resume the handoff. A later ordinary quit
+// has no authority to reopen Desktop.
+const desktopHandoffExpiry = 40 * time.Minute
 
 // ReconcileWindowsDesktopUpgrade adopts the installed CQ executable in an
 // already-open, idle Desktop owned by this Dots installation.
-func (c Controller) ReconcileWindowsDesktopUpgrade(ctx context.Context, installedDigest string, pending *WindowsDesktopHandoff, save func(WindowsDesktopHandoff) error) (bool, error) {
+func (c Controller) ReconcileWindowsDesktopUpgrade(ctx context.Context, installedDigest string, pending *WindowsDesktopHandoff, releaseInstaller func(), save func(*WindowsDesktopHandoff) error) (bool, error) {
 	settings, err := c.settings()
 	if err != nil {
 		return false, err
@@ -35,12 +40,19 @@ func (c Controller) ReconcileWindowsDesktopUpgrade(ctx context.Context, installe
 	if settings.IntegrationMode != "native" {
 		return true, nil
 	}
+	if pending != nil && !pending.validAt(time.Now()) {
+		if err := save(nil); err != nil {
+			return false, err
+		}
+		pending = nil
+	}
 	if pending != nil {
 		exited, err := pending.exited()
 		if err != nil {
 			return false, err
 		}
 		if exited {
+			releaseInstaller()
 			err := c.startDesktopAfterWindowsUpgrade(ctx, settings, installedDigest)
 			return err == nil, err
 		}
@@ -92,8 +104,14 @@ func (c Controller) ReconcileWindowsDesktopUpgrade(ctx context.Context, installe
 			return err == nil && !current
 		})
 	}, func(ctx context.Context) error {
+		releaseInstaller()
 		return c.startDesktopAfterWindowsUpgrade(ctx, settings, installedDigest)
 	})
+}
+
+func (p WindowsDesktopHandoff) validAt(now time.Time) bool {
+	age := now.Sub(p.RequestedAt)
+	return !p.RequestedAt.IsZero() && age >= 0 && age < desktopHandoffExpiry
 }
 
 func (p WindowsDesktopHandoff) exited() (bool, error) {
@@ -156,8 +174,8 @@ func verifyUpdatedDesktopRuntime(settings *Settings, installedDigest string) err
 	return nil
 }
 
-func closeIdleWindowsDesktopForCQUpgrade(ctx context.Context, settings *Settings, save func(WindowsDesktopHandoff) error, stillStale func() bool) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+func closeIdleWindowsDesktopForCQUpgrade(ctx context.Context, settings *Settings, save func(*WindowsDesktopHandoff) error, stillStale func() bool) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	pid, err := nativeProcessPID(ctx, settings, 0)
 	if err != nil {
@@ -175,17 +193,32 @@ func closeIdleWindowsDesktopForCQUpgrade(ctx context.Context, settings *Settings
 	}
 
 	var saveErr error
+	var pending *WindowsDesktopHandoff
+	idle := func() bool {
+		values, err := NewNativeEvaluator(settings).EvaluateAll(ctx, desktopCQUpgradeScript)
+		return err == nil && len(values) == 1 && values[0] == true && ctx.Err() == nil
+	}
 	closed, err := closeDesktopForUpdate(desktopRestartProcess{PID: uint32(pid), Start: started}, func() bool {
 		currentPID, err := nativeProcessPID(ctx, settings, 0)
-		if err != nil || currentPID != pid || !stillStale() {
+		if err != nil || currentPID != pid || !stillStale() || !idle() {
 			return false
 		}
-		values, err := NewNativeEvaluator(settings).EvaluateAll(ctx, desktopCQUpgradeScript)
-		if err != nil || len(values) != 1 || values[0] != true || ctx.Err() != nil {
+		pending = &WindowsDesktopHandoff{PID: uint32(pid), Started: started, RequestedAt: time.Now()}
+		if saveErr = save(pending); saveErr != nil {
 			return false
 		}
-		saveErr = save(WindowsDesktopHandoff{PID: uint32(pid), Started: started})
-		return saveErr == nil
+		if !idle() {
+			saveErr = save(nil)
+			pending = nil
+			return false
+		}
+		return true
 	})
+	if pending != nil && saveErr == nil && (errors.Is(err, windows.ERROR_CANCELLED) || errors.Is(err, windows.ERROR_ACCESS_DENIED)) {
+		exited, checkErr := pending.exited()
+		if checkErr == nil && !exited {
+			saveErr = save(nil)
+		}
+	}
 	return closed, errors.Join(err, saveErr)
 }

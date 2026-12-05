@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/dots"
@@ -48,13 +50,20 @@ func commitWindowsDesktopUpgrade() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	var scheduler *windowsTaskServicePlatform
-	err := withWindowsDesktopInstallation(ctx, func(root string, lifecycle *serviceLifecycle, record installstate.Record) error {
+	err := withWindowsDesktopInstallation(ctx, func(root string, lifecycle *serviceLifecycle, record installstate.Record, _ func()) error {
 		platform, ok := lifecycle.Platform.(*windowsTaskServicePlatform)
 		if !ok {
 			return errors.New("Windows task scheduler unavailable")
 		}
 		path := filepath.Join(root, desktopUpgradeMarker)
-		if err := saveWindowsDesktopUpgrade(path, windowsDesktopUpgrade{Digest: record.BinaryDigest}); err != nil {
+		upgrade, err := loadWindowsDesktopUpgrade(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		// A newer MSI may stop Refresh during the final relaunch. Retain the
+		// bounded shutdown intent and let the newly installed build finish it.
+		upgrade.Digest = record.BinaryDigest
+		if err := saveWindowsDesktopUpgrade(path, upgrade); err != nil {
 			return err
 		}
 		scheduler = platform
@@ -66,18 +75,25 @@ func commitWindowsDesktopUpgrade() error {
 	return scheduler.runTask(ctx, windowsRefreshTaskPath)
 }
 
+func loadWindowsDesktopUpgrade(path string) (windowsDesktopUpgrade, error) {
+	var upgrade windowsDesktopUpgrade
+	data, err := fsutil.ReadSecureFile(fsutil.OSFileSystem{}, path, 1024)
+	if err != nil {
+		return upgrade, err
+	}
+	err = json.Unmarshal(data, &upgrade)
+	return upgrade, err
+}
+
 func reconcileWindowsDesktopUpgrade(ctx context.Context) error {
-	return withWindowsDesktopInstallation(ctx, func(root string, lifecycle *serviceLifecycle, record installstate.Record) error {
+	var completed []byte
+	err := withWindowsDesktopInstallation(ctx, func(root string, lifecycle *serviceLifecycle, record installstate.Record, release func()) error {
 		marker := filepath.Join(root, desktopUpgradeMarker)
-		data, err := fsutil.ReadSecureFile(fsutil.OSFileSystem{}, marker, 1024)
+		upgrade, err := loadWindowsDesktopUpgrade(marker)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		if err != nil {
-			return err
-		}
-		var upgrade windowsDesktopUpgrade
-		if err := json.Unmarshal(data, &upgrade); err != nil {
 			return err
 		}
 		if upgrade.Digest != record.BinaryDigest {
@@ -95,18 +111,33 @@ func reconcileWindowsDesktopUpgrade(ctx context.Context) error {
 			Root: root, Executable: record.Executable, BaseURL: baseURL,
 			Stdout: os.Stdout, Stderr: os.Stderr,
 		}
-		adopted, err := controller.ReconcileWindowsDesktopUpgrade(ctx, record.BinaryDigest, upgrade.Pending, func(handoff dots.WindowsDesktopHandoff) error {
-			upgrade.Pending = &handoff
+		adopted, err := controller.ReconcileWindowsDesktopUpgrade(ctx, record.BinaryDigest, upgrade.Pending, release, func(handoff *dots.WindowsDesktopHandoff) error {
+			upgrade.Pending = handoff
 			return saveWindowsDesktopUpgrade(marker, upgrade)
 		})
 		if err != nil || !adopted {
+			return err
+		}
+		completed, err = json.Marshal(upgrade)
+		return err
+	})
+	if err != nil || completed == nil {
+		return err
+	}
+	return withWindowsDesktopInstallation(ctx, func(root string, _ *serviceLifecycle, _ installstate.Record, _ func()) error {
+		marker := filepath.Join(root, desktopUpgradeMarker)
+		current, err := fsutil.ReadSecureFile(fsutil.OSFileSystem{}, marker, 1024)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil || !bytes.Equal(current, completed) {
 			return err
 		}
 		return os.Remove(marker)
 	})
 }
 
-func withWindowsDesktopInstallation(ctx context.Context, run func(string, *serviceLifecycle, installstate.Record) error) error {
+func withWindowsDesktopInstallation(ctx context.Context, run func(string, *serviceLifecycle, installstate.Record, func()) error) error {
 	root, err := dotsDefaultRoot("")
 	if err != nil {
 		return err
@@ -127,7 +158,8 @@ func withWindowsDesktopInstallation(ctx context.Context, run func(string, *servi
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	release := sync.OnceFunc(func() { _ = lock.Close() })
+	defer release()
 	if err = ctx.Err(); err != nil {
 		return err
 	}
@@ -146,7 +178,7 @@ func withWindowsDesktopInstallation(ctx context.Context, run func(string, *servi
 	if err != nil || digest != record.BinaryDigest {
 		return err
 	}
-	return run(root, lifecycle, record)
+	return run(root, lifecycle, record, release)
 }
 
 func dotsDefaultRoot(string) (string, error) {
