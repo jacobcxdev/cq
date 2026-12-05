@@ -478,8 +478,18 @@ try {
 
     $upgradeLog = Join-Path $temporaryRoot "upgrade-current.log"
     Invoke-MSI -Action install -Path $CurrentMSI -Log $upgradeLog
-    if ($VerifyDesktopCommit -and -not (Select-String -LiteralPath $upgradeLog -Pattern 'CustomActionSchedule\(Action=RefreshCQDesktop,ActionType=1601,.*service __package-committed' -Quiet)) {
-        throw "upgrade did not execute the CQ Desktop commit action"
+    if ($VerifyDesktopCommit) {
+        if (-not (Select-String -LiteralPath $upgradeLog -Pattern 'CustomActionSchedule\(Action=RefreshCQDesktop,ActionType=1601,.*service __package-committed' -Quiet)) {
+            throw "upgrade did not schedule the CQ Desktop commit action"
+        }
+        if (Select-String -LiteralPath $upgradeLog -Pattern 'CustomAction RefreshCQDesktop returned actual error code [1-9][0-9]*' -Quiet) {
+            throw "CQ Desktop commit action failed after MSI commit"
+        }
+        # Exercise the installed CLI entry point even when Desktop is absent.
+        & $installedCQ service __package-committed
+        if ($LASTEXITCODE -ne 0) {
+            throw "installed CQ rejected the Desktop commit action"
+        }
     }
     if ($legacyMigration) {
         Assert-PatchedLegacyUninstall -Log $upgradeLog
