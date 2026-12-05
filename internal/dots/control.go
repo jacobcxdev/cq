@@ -92,6 +92,11 @@ func (c Controller) refreshAppPin(s *Settings, pins []Settings) error {
 	next.AppVersion, next.AppBuild = pin.AppVersion, pin.AppBuild
 	next.ASARSHA256, next.ModuleAsset = pin.ASARSHA256, pin.ModuleAsset
 	next.NativeBindings = pin.NativeBindings
+	if runtime.GOOS == "windows" && next.AppPath != s.AppPath && c.Executable != "" {
+		if err := RefreshWindowsDotsLauncher(c.Root, next.AppPath, c.Executable); err != nil && c.Stderr != nil {
+			fmt.Fprintf(c.Stderr, "cq: refresh ChatGPT via CQ shortcut: %v\n", err)
+		}
+	}
 	if err := SaveJSON(filepath.Join(c.Root, "settings.json"), &next); err != nil {
 		return err
 	}

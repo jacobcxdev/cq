@@ -55,7 +55,42 @@ func installWindowsDotsLauncher(root, app, executable string) (string, error) {
 	return installWindowsDotsLauncherAt(path, root, app, executable)
 }
 
+// RefreshWindowsDotsLauncher updates existing links for the same Dots install.
+// The shortcut keeps its stable CQ target and taskbar identity across updates.
+func RefreshWindowsDotsLauncher(root, app, executable string) error {
+	anchors, err := userdirs.WindowsAppDataAnchors()
+	if err != nil {
+		return err
+	}
+	paths := []string{
+		filepath.Join(anchors.RoamingAppData, "Microsoft", "Windows", "Start Menu", "Programs", windowsDotsShortcutName),
+		filepath.Join(anchors.RoamingAppData, "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar", windowsDotsShortcutName),
+	}
+	var refreshErr error
+	for _, path := range paths {
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			refreshErr = errors.Join(refreshErr, err)
+			continue
+		}
+		if app == "" {
+			app, err = winpackage.RegisteredCodexRoot()
+			if err != nil {
+				return errors.Join(refreshErr, err)
+			}
+		}
+		_, err := writeWindowsDotsLauncher(path, root, app, executable, false)
+		refreshErr = errors.Join(refreshErr, err)
+	}
+	return refreshErr
+}
+
 func installWindowsDotsLauncherAt(path, root, app, executable string) (string, error) {
+	return writeWindowsDotsLauncher(path, root, app, executable, true)
+}
+
+func writeWindowsDotsLauncher(path, root, app, executable string, allowCreate bool) (string, error) {
 	for _, value := range []string{path, root, app, executable} {
 		if !cleanAbsolute(value) {
 			return "", errors.New("Windows Dots launcher paths must be clean and absolute")
@@ -74,6 +109,9 @@ func installWindowsDotsLauncherAt(path, root, app, executable string) (string, e
 	original, originalInfo, err := readWindowsDotsShortcut(fsys, path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return "", err
+	}
+	if originalInfo == nil && !allowCreate {
+		return "", nil
 	}
 	stageFS, err := windowsStateFS(root)
 	if err != nil {

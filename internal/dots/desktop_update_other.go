@@ -1,0 +1,10 @@
+//go:build !windows
+
+package dots
+
+import (
+	"context"
+	"time"
+)
+
+func resumeDesktopAfterUpdate(context.Context, *Settings, time.Time) error { return nil }
