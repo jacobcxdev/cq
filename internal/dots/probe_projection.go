@@ -458,7 +458,10 @@ func (p *Probe) transform(r *http.Request, response *http.Response, data []byte,
 			gates = map[string]any{}
 			payload["feature_gates"] = gates
 		}
-		values := map[string]bool{"2929219922": true}
+		values := map[string]bool{
+			"2929219922": true,
+			"1937538638": true, // Allow editing earlier messages in Codex Desktop.
+		}
 		if native {
 			// Sparkle uses the API base for backend appcasts, but cannot trust
 			// CQ's loopback certificate. Keep its packaged vendor feed enabled.

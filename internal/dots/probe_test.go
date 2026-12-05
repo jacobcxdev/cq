@@ -297,7 +297,7 @@ func TestProbeRequestUploadBoundAndContentValidation(t *testing.T) {
 
 func TestProbeStatsigPreservesIdentityAndOtherEvaluations(t *testing.T) {
 	p, _, _ := probeFixtureForTest(t)
-	payload := `{"user":{"id":"native"},"feature_gates":{"other":{"value":false}},"dynamic_configs":{"x":1}}`
+	payload := `{"user":{"id":"native"},"feature_gates":{"other":{"value":false},"1937538638":{"value":false,"rule_id":"upstream"}},"dynamic_configs":{"x":1}}`
 	envelope, _ := json.Marshal(map[string]any{"user": map[string]any{"id": "native"}, "statsigPayload": payload})
 	r := probeRequest("GET", "/backend-api/wham/statsig/bootstrap", "")
 	data, err := p.transform(r, probeSuccess(""), envelope, nil, nil, 0, false, true)
@@ -309,6 +309,10 @@ func TestProbeStatsigPreservesIdentityAndOtherEvaluations(t *testing.T) {
 	gates := inner["feature_gates"].(map[string]any)
 	if gates["other"].(map[string]any)["value"] != false || gates["2929219922"].(map[string]any)["value"] != true || inner["user"].(map[string]any)["id"] != "native" {
 		t.Fatal("identity or other evaluation changed")
+	}
+	edit, _ := gates["1937538638"].(map[string]any)
+	if edit["value"] != true || edit["rule_id"] != "upstream" {
+		t.Fatal("earlier-message editing was not enabled with its upstream metadata")
 	}
 }
 
@@ -339,6 +343,10 @@ func TestProbeStatsigKeepsNativeUpdaterOnPackagedFeed(t *testing.T) {
 			}
 			if gates["other"].(map[string]any)["value"] != true || gates["2929219922"].(map[string]any)["value"] != true {
 				t.Fatal("unrelated gate or Dot catalogue changed")
+			}
+			edit, _ := gates["1937538638"].(map[string]any)
+			if edit["value"] != true {
+				t.Fatal("missing earlier-message editing gate was not enabled")
 			}
 		})
 	}
