@@ -245,7 +245,13 @@ func LaunchNativeBroker(ctx context.Context, s *Settings, executable string, arg
 	for {
 		select {
 		case <-exited:
-			return nil
+			b.close()
+			select {
+			case <-signals:
+				return nil
+			default:
+			}
+			return resumeDesktopAfterUpdate(ctx, s, time.Now())
 		case <-ctx.Done():
 			b.close()
 			<-exited

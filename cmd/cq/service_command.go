@@ -50,7 +50,15 @@ func runService(args []string) error {
 	if err != nil {
 		return err
 	}
-	return runServiceWithLifecycle(args, lifecycle, os.Stdout)
+	if err := runServiceWithLifecycle(args, lifecycle, os.Stdout); err != nil {
+		return err
+	}
+	if command.LegacyMSIExecutable == "" && command.HelpPath == nil && (command.Action == "install" || command.Action == "upgrade") {
+		if err := refreshDotsShortcutAfterServiceInstall(lifecycle.Executable); err != nil {
+			fmt.Fprintf(os.Stderr, "cq: refresh ChatGPT via CQ shortcut: %v\n", err)
+		}
+	}
+	return nil
 }
 
 func runServiceWithLifecycle(args []string, lifecycle *serviceLifecycle, output io.Writer) (returnErr error) {

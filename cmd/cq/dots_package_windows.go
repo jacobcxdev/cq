@@ -20,6 +20,14 @@ func dotsDefaultRoot(string) (string, error) {
 	return filepath.Join(roots.State, "dots"), nil
 }
 
+func refreshDotsShortcutAfterServiceInstall(executable string) error {
+	root, err := dotsDefaultRoot("")
+	if err != nil {
+		return err
+	}
+	return dots.RefreshWindowsDotsLauncher(root, "", executable)
+}
+
 func resolveDotsInstallApp() (dots.Settings, string, error) { return resolveWindowsDotsApp() }
 
 func dotsInstallApp(options *CodexDotsInstallCmd, resolve func() (dots.Settings, string, error)) error {

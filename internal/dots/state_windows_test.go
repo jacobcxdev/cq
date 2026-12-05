@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -323,7 +324,13 @@ $item = $shell.Namespace($env:CQ_TEST_SHORTCUT_DIRECTORY).ParseName('ChatGPT via
 	}
 	iconPath := filepath.Join(root, windowsDotsIconName)
 	windowProperties := windowsDotsRelaunchProperties(executable, root, iconPath)
-	for _, phase := range []string{"first", "repeat", "legacy repair"} {
+	if got, err := writeWindowsDotsLauncher(path, root, app, executable, false); err != nil || got != "" {
+		t.Fatalf("refresh of absent shortcut: %q, %v", got, err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refresh created an uninstalled shortcut: %v", err)
+	}
+	for _, phase := range []string{"first", "refresh", "legacy repair"} {
 		if phase == "legacy repair" {
 			legacy := filepath.Join(anchor, "legacy.lnk")
 			powerShell(windowsDotsShortcutStageScript, "CQ_DOTS_SHORTCUT_STAGE="+legacy, "CQ_DOTS_SHORTCUT_TARGET="+executable,
@@ -339,7 +346,7 @@ $item = $shell.Namespace($env:CQ_TEST_SHORTCUT_DIRECTORY).ParseName('ChatGPT via
 				t.Fatalf("old shortcut unexpectedly has AppUserModelID %q", id)
 			}
 		}
-		got, err := installWindowsDotsLauncherAt(path, root, app, executable)
+		got, err := writeWindowsDotsLauncher(path, root, app, executable, phase != "refresh")
 		if err != nil || got != path {
 			t.Fatalf("%s Start Menu shortcut install: %q, %v", phase, got, err)
 		}

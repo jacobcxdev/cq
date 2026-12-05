@@ -13,6 +13,8 @@ func dotsDefaultRoot(home string) (string, error) {
 	return filepath.Join(home, ".local", "share", "cq", "dots"), nil
 }
 
+func refreshDotsShortcutAfterServiceInstall(string) error { return nil }
+
 func resolveDotsInstallApp() (dots.Settings, string, error) {
 	return dots.Settings{}, "", errors.New("Windows Dots package resolver unavailable")
 }

@@ -30,6 +30,14 @@ If ChatGPT stays in the system tray after you close its window, the shortcut
 reopens that session. To start a fresh session with Dots, quit ChatGPT from the
 tray before you open **ChatGPT via CQ**.
 
+When Windows relaunches a CQ-managed session after a Store update, CQ checks
+the new package and the updater's restart marker. If Windows confirms the
+replacement can close gracefully, CQ reopens the updated app through its
+launcher. Ordinary ChatGPT launches and quits follow the usual Windows flow.
+CQ refreshes existing Start Menu and taskbar shortcuts when it adopts a new
+ChatGPT package and after a CQ upgrade. The shortcut keeps the same taskbar
+identity and points to the installed CQ executable.
+
 The launcher sets `OPENAI_BASE_URL` to CQ's configured local proxy, normally
 `http://127.0.0.1:19280`. The app and its child Codex app-server inherit this
 endpoint and use the native OpenAI provider with the existing sign-in. CQ acts

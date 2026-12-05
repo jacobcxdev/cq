@@ -16,3 +16,5 @@ func windowsAppCheck(*Settings) error { return errors.New("Windows Dots app unav
 func installWindowsDotsLauncher(string, string, string) (string, error) {
 	return "", errors.New("Windows Dots launcher unavailable")
 }
+
+func RefreshWindowsDotsLauncher(string, string, string) error { return nil }
