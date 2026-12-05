@@ -20,6 +20,7 @@ func TestNativeDotHubPinsAndTeamModes(t *testing.T) {
 	const windows6357Hash = "c524092e7df40f372081771fe2afe1b2fdf4920c6df014c5432b4517a5330ba0"
 	const mac30866Hash = "c6488597167abbbeff5a2422cdbe63f7466143b9770a224c9bc6ac2168631f13"
 	const mac33106Hash = "5609ffc31be92c3fea3193bec625386595bdb74b84c48916c096d6ebe191c578"
+	const mac33981Hash = "b6a93f6112445258f41c4b1b629bf8af689b76f89d9541e104f5060d70c8a2a1"
 	base := Settings{
 		IntegrationMode: "native",
 		Dots: map[string]Dot{
@@ -55,6 +56,8 @@ func TestNativeDotHubPinsAndTeamModes(t *testing.T) {
 		{"unqualified Mac build 30866", func(s *Settings) { s.AppBuild, s.ASARSHA256 = "30866", dotHubArchive30607 }, false, false},
 		{"Team Hub Mac build 33106", func(s *Settings) { s.AppBuild, s.ASARSHA256 = "33106", mac33106Hash }, true, true},
 		{"Mac build 33106 with old renderer", func(s *Settings) { s.AppBuild, s.ASARSHA256 = "33106", mac30866Hash }, false, false},
+		{"Team Hub Mac build 33981", func(s *Settings) { s.AppBuild, s.ASARSHA256 = "33981", mac33981Hash }, true, true},
+		{"Mac build 33981 with old renderer", func(s *Settings) { s.AppBuild, s.ASARSHA256 = "33981", mac33106Hash }, false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := base
@@ -64,6 +67,9 @@ func TestNativeDotHubPinsAndTeamModes(t *testing.T) {
 				calls++
 				if !strings.Contains(expression, "const teamHub = "+strconv.FormatBool(test.team)+";") {
 					t.Fatalf("wrong Team Hub mode for %s", test.name)
+				}
+				if cfg.AppBuild == "33981" && !strings.Contains(expression, `hub["Jm"]`) {
+					t.Fatal("build 33981 needs its renamed reachability export")
 				}
 				return []any{map[string]any{"enabled": true}}, nil
 			})
@@ -81,17 +87,21 @@ func TestNativeDotHubRendererOverride(t *testing.T) {
 	}
 	for _, teamHub := range []bool{false, true} {
 		t.Run(strconv.FormatBool(teamHub), func(t *testing.T) {
-			testNativeDotHubRendererOverride(t, node, teamHub)
+			testNativeDotHubRendererOverride(t, node, teamHub, "bb")
 		})
 	}
+	t.Run("build 33981 reachability", func(t *testing.T) {
+		testNativeDotHubRendererOverride(t, node, true, "Jm")
+	})
 }
 
-func testNativeDotHubRendererOverride(t *testing.T, node string, teamHub bool) {
+func testNativeDotHubRendererOverride(t *testing.T, node string, teamHub bool, reachabilityExport string) {
 	t.Helper()
 	mode := strconv.FormatBool(teamHub)
 	expression := strings.NewReplacer(
 		"import('app://-/assets/MODULE_ASSET_PLACEHOLDER')", "Promise.resolve(fixtureExports)",
 		"CQ_TEAM_DOT_HUB", mode,
+		"CQ_DOT_REACHABILITY_EXPORT", strconv.Quote(reachabilityExport),
 		"CQ_DOT_PROFILE_IDS", "[\"one\",\"two\"]",
 		"CQ_SYSTEM_ACCOUNT", "\"local-account\"",
 	).Replace(nativeDotHubJS)
@@ -100,7 +110,8 @@ const assert = require('node:assert/strict');
 const teamHub = ` + mode + `;
 const gate = {scope: {}};
 const fixtureExports = {GMr: 'account', XMr: 'user', JMr: 'ready', __webpack_require__: Object.assign(id => id === 'vXFM' ? hub : {Tr: 'profiles'}, {m: {vXFM: true}})};
-const hub = {QO: gate, M1: 'profiles', bb: 'reachable', Ur: 'groups'};
+const reachabilityExport = ` + strconv.Quote(reachabilityExport) + `;
+const hub = {QO: gate, M1: 'profiles', [reachabilityExport]: 'reachable', Ur: 'groups'};
 const primary = {id: 'one', status: 'active', scope: 'personal'};
 const secondary = {id: 'two', status: 'active', scope: 'shared'};
 const original = () => false;
@@ -171,13 +182,13 @@ const enable = () => ` + expression + `;
   assert.deepEqual(await enable(), {enabled: true});
   assert.deepEqual(await enable(), {enabled: true});
   assert.equal(writes, baseline + 1);
-  assert.equal(scope.get(hub.bb, 'one'), true);
-  assert.equal(scope.get(hub.bb, 'two'), true);
+  assert.equal(scope.get(hub[reachabilityExport], 'one'), true);
+  assert.equal(scope.get(hub[reachabilityExport], 'two'), true);
   if (teamHub) {
     assert.deepEqual(store.get(members), profiles);
     profiles = [primary, {...secondary, status: 'inactive', scope: 'personal'}];
     assert.deepEqual(store.get(members), [primary]);
-    assert.equal(scope.get(hub.bb, 'two'), false);
+    assert.equal(scope.get(hub[reachabilityExport], 'two'), false);
   }
   binding[marker].restore();
   assert.equal(value, false);
