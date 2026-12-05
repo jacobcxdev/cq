@@ -165,19 +165,22 @@ func TestWindowsMSIPackageOwnsCompleteLifecycle(t *testing.T) {
 		`Value="[INSTALLFOLDER]"`,
 		`Value="&quot;[#CQExe]&quot; service install --owner=winget"`,
 		`Value="&quot;[#CQExe]&quot; service uninstall --owner=winget"`,
+		`Value="&quot;[#CQExe]&quot; service package-committed"`,
 		`BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"`,
 		`Execute="rollback"`,
+		`Execute="commit"`,
 		`Return="check"`,
 		`<MajorUpgrade`,
 		`Condition="NOT Installed"`,
 		`Condition="Installed AND REMOVE~=&quot;ALL&quot;"`,
+		`Condition="NOT Installed AND WIX_UPGRADE_DETECTED"`,
 	} {
 		if !strings.Contains(text, required) {
 			t.Fatalf("Windows MSI missing %q", required)
 		}
 	}
-	if strings.Count(text, `DllEntry="WixQuietExec"`) != 3 || strings.Contains(text, `ExeCommand="service `) {
-		t.Fatal("Windows MSI must launch install, uninstall, and rollback service actions without a console")
+	if strings.Count(text, `DllEntry="WixQuietExec"`) != 4 || strings.Contains(text, `ExeCommand="service `) {
+		t.Fatal("Windows MSI must launch install, uninstall, rollback, and commit service actions without a console")
 	}
 	for _, forbidden := range []string{"SignTool", "notar", "App Store Connect"} {
 		if strings.Contains(text, forbidden) {
