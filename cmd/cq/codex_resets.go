@@ -26,13 +26,15 @@ import (
 )
 
 type codexResetsDependencies struct {
-	ReportSchedule *codexprov.ResetAutomationStore
-	SharedMode     bool
-	ExecutorStatus func(context.Context) proxy.CodexResetSchedulerStatus
-	App            *app.CodexResetApp
-	In             io.Reader
-	Out            io.Writer
-	ErrOut         io.Writer
+	SharedHints     needHintController
+	SharedHintError error
+	ReportSchedule  *codexprov.ResetAutomationStore
+	SharedMode      bool
+	ExecutorStatus  func(context.Context) proxy.CodexResetSchedulerStatus
+	App             *app.CodexResetApp
+	In              io.Reader
+	Out             io.Writer
+	ErrOut          io.Writer
 }
 
 type codexResetScheduleJSON struct {
@@ -112,9 +114,14 @@ func newCodexResetsDependencies(ctx context.Context) (codexResetsDependencies, f
 	}
 
 	cfg, cfgErr := loadSharedResetConfig(roots)
+	var reportStore *codexprov.ResetAutomationStore
+	if cfgErr != nil || cfg != nil {
+		reportStore = sharedResetSchedule(fs, roots)
+	}
 	return codexResetsDependencies{
-		SharedMode: cfgErr != nil || cfg != nil && cfg.Mode == sharedResetActive,
-		App:        service, In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr, ExecutorStatus: codexResetExecutorStatus,
+		SharedMode:     cfgErr != nil || cfg != nil && cfg.Mode == sharedResetActive,
+		ReportSchedule: reportStore,
+		App:            service, In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr, ExecutorStatus: codexResetExecutorStatus,
 	}, closeDependencies, nil
 }
 
@@ -175,6 +182,9 @@ func runCodexResetsList(ctx context.Context, cmd CodexResetsListCmd, jsonOutput 
 func runCodexResetsRecommend(ctx context.Context, jsonOutput bool, deps codexResetsDependencies) error {
 	if err := validateCodexResetsDependencies(deps); err != nil {
 		return err
+	}
+	if deps.SharedMode || deps.ReportSchedule != nil {
+		return runCodexResetScheduleStatus(ctx, jsonOutput, deps)
 	}
 	schedule, recommendationErr := deps.App.Recommend(ctx)
 	var renderErr error

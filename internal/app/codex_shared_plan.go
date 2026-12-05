@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"math"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/aggregate"
+	"github.com/jacobcxdev/cq/internal/history"
+	"github.com/jacobcxdev/cq/internal/provider"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/quota"
 	"github.com/jacobcxdev/cq/internal/resetcoord"
@@ -22,6 +26,8 @@ type sharedProjection struct {
 	valid    bool
 	expires  time.Time
 	plan     *quota.WeeklyPlan
+	nextPace *quota.ResetPacePhase
+	hint     *quota.DemandHint
 	entries  []codex.ResetAutomationEntry
 }
 
@@ -41,6 +47,7 @@ func applySharedProjection(state *codex.ResetAutomationState, view sharedProject
 	state.Mode = codex.ResetAutomationAdaptive
 	state.AutoEnrol = false // Authority for auto-enrolment belongs to the coordinator.
 	state.Entries = entries
+	state.DemandHint = view.hint
 	state.PlanValid = view.enabled && view.valid && view.plan != nil
 	state.PlanError = ""
 	state.WeeklyPlan, state.NextPace = nil, nil
@@ -54,16 +61,28 @@ func applySharedProjection(state *codex.ResetAutomationState, view sharedProject
 	plan.Revision = state.Revision + 1
 	state.AnnouncedResetAt = plan.GlobalResetAt
 	state.WeeklyPlan = &plan
-	state.NextPace = plan.NextPace
+	state.NextPace = view.nextPace
 	state.LastReplanAt = resetTimePointer(plan.AsOf)
 	state.SharedPlan.AsOf = plan.AsOf
 }
 
 const sharedObservationLifetime = 5 * time.Minute
 
-// planSharedCredits uses one observation for each physical account. Source
-// order and repeated observations of the same physical quota cannot add supply.
-func planSharedCredits(state resetcoord.State, now time.Time) (*quota.WeeklyPlan, []resetcoord.Action, error) {
+type sharedCreditPlan struct {
+	plan        *quota.WeeklyPlan
+	actions     []resetcoord.Action
+	nextPace    *quota.ResetPacePhase
+	predecessor sharedPlanningContext
+}
+
+type sharedPlanningContext struct {
+	continuePace       bool
+	reserveNextAccount string
+}
+
+// buildSharedCredits uses one observation per physical account. Duplicate
+// observations cannot add supply.
+func buildSharedCredits(state resetcoord.State, now time.Time, replay *sharedPlanningContext) (sharedCreditPlan, error) {
 	input := aggregate.ResetScheduleInput{Now: now, AdaptivePace: true,
 		GlobalResetAt: sharedAnnouncedReset(state, now)}
 	constraints := &aggregate.ResetScheduleConstraints{}
@@ -80,11 +99,17 @@ func planSharedCredits(state resetcoord.State, now time.Time) (*quota.WeeklyPlan
 		accounts[observed.Account] = observed
 	}
 	if len(accounts) == 0 {
-		return nil, nil, errors.New("shared reset observations unavailable")
+		return sharedCreditPlan{}, errors.New("shared reset observations unavailable")
 	}
 	for _, key := range state.Accounts {
 		if _, exists := accounts[key]; !exists {
-			return nil, nil, errors.New("shared portfolio has a missing or stale account observation")
+			return sharedCreditPlan{}, errors.New("shared portfolio has a missing or stale account observation")
+		}
+	}
+	if state.Hint.Active(now) {
+		input.DemandHint = state.Hint.ForAccounts(slices.Sorted(maps.Keys(accounts)))
+		if !input.DemandHint.Valid() {
+			return sharedCreditPlan{}, errors.New("shared workload hint does not cover the current portfolio")
 		}
 	}
 	blocked := make(map[string]bool)
@@ -93,7 +118,7 @@ func planSharedCredits(state resetcoord.State, now time.Time) (*quota.WeeklyPlan
 		switch {
 		case claim.Outcome == resetcoord.Applied:
 			spent[resetcoord.GrantRef{Account: claim.Account, Grant: claim.Grant}] = true
-		case claim.State == resetcoord.Armed || claim.State == resetcoord.ClaimIndeterminate || (claim.State == resetcoord.Reserved && claim.ExpiresAt > now.Unix()):
+		case claim.State == resetcoord.Armed || claim.State == resetcoord.ClaimIndeterminate:
 			blocked[claim.Account] = true
 		}
 	}
@@ -129,9 +154,28 @@ func planSharedCredits(state resetcoord.State, now time.Time) (*quota.WeeklyPlan
 		input.Accounts = append(input.Accounts, account)
 	}
 	input.Workloads = aggregate.ObservedResetWorkloads(input.Accounts)
-	result := aggregate.RecommendResetSchedule(input)
+	reserve, multipleReserves := sharedReserve(input.Accounts)
+	predecessor := sharedPlanningContext{}
+	if replay != nil {
+		predecessor = *replay
+	} else if previous := state.Plan; previous != nil && previous.PolicyRevision == state.Policy.Revision {
+		if phase := sharedPublishedNextPace(previous); phase != nil {
+			predecessor.continuePace = !now.Before(phase.From) && now.Before(phase.Until)
+		}
+		if !multipleReserves && reserve.Window != "" {
+			predecessor.reserveNextAccount = sharedRevalidateReserveOrder(input, state, accounts)
+		}
+	}
+	input.ContinuePace = predecessor.continuePace
+	input.Constraints.NextAccountKey = predecessor.reserveNextAccount
+	var result aggregate.ResetSchedule
+	if multipleReserves {
+		result = aggregate.RecommendResetSchedule(input)
+	} else {
+		result = recommendResetReserve(input, reserve)
+	}
 	if !result.Complete || result.WeeklyPlan == nil {
-		return nil, nil, errors.New("shared reset recommendation incomplete")
+		return sharedCreditPlan{}, errors.New("shared reset recommendation incomplete")
 	}
 	actions := make([]resetcoord.Action, 0, len(result.Items))
 	for _, item := range result.Items {
@@ -153,7 +197,193 @@ func planSharedCredits(state resetcoord.State, now time.Time) (*quota.WeeklyPlan
 			break
 		}
 	}
-	return result.WeeklyPlan, actions, nil
+	return sharedCreditPlan{plan: result.WeeklyPlan, actions: actions, nextPace: result.NextPace, predecessor: predecessor}, nil
+}
+
+// A single reserve has the same look-ahead and first-credit release policy as
+// standalone planning. Multiple devices can supply independent window gates.
+func sharedReserve(accounts []aggregate.ResetScheduleAccountInput) (quota.ReservePolicy, bool) {
+	var reserve quota.ReservePolicy
+	for _, account := range accounts {
+		for name, window := range account.Windows {
+			if window.ReservePct == 0 {
+				continue
+			}
+			if reserve.Window != "" {
+				return quota.ReservePolicy{}, true
+			}
+			reserve = quota.ReservePolicy{AccountKey: account.Key, Window: name, Percent: window.ReservePct}
+		}
+	}
+	return reserve, false
+}
+
+// The continuation can be absent from the public decision when its next
+// target depends on a credit. Read that public phase only for legacy plans.
+func sharedPublishedNextPace(plan *resetcoord.Plan) *quota.ResetPacePhase {
+	if plan.NextPace != nil {
+		return plan.NextPace
+	}
+	var legacy struct {
+		NextPace *quota.ResetPacePhase `json:"next_pace"`
+	}
+	if json.Unmarshal(plan.Decision, &legacy) == nil {
+		return legacy.NextPace
+	}
+	return nil
+}
+
+func sharedRevalidateReserveOrder(input aggregate.ResetScheduleInput, state resetcoord.State, accounts map[string]resetcoord.Observation) string {
+	// A plan's TTL gates execution. Preserve its earlier reserve order when
+	// the latest observations still qualify the same credit and weekly epoch.
+	var first resetcoord.Action
+	for _, action := range state.Plan.Actions {
+		seen, ok := accounts[action.Account]
+		allowed := slices.Contains(input.Constraints.AllowedCredits, aggregate.ResetScheduleCreditRef{AccountKey: action.Account, CreditID: action.Grant})
+		if ok && allowed && seen.ResetAt == action.ResetAt &&
+			(action.ExpiresAt == 0 || action.ExpiresAt > input.Now.Unix()) &&
+			!quota.KeepCreditForAnnouncedReset(input.Now, input.GlobalResetAt, resetTimePointer(sharedResetTime(action.ExpiresAt))) &&
+			(first.Account == "" || action.At < first.At) {
+			first = action
+		}
+	}
+	return first.Account
+}
+
+func sharedPlanningDecision(state resetcoord.State, ids *resetcoord.IdentityMap, local []aggregate.ResetScheduleAccountInput, now time.Time) (resetcoord.PublishRequest, time.Time, error) {
+	input, localOrder := sharedStateWithLocalKeys(state, ids, local, now)
+	result, err := buildSharedCredits(input, now, nil)
+	if err != nil {
+		return resetcoord.PublishRequest{}, time.Time{}, err
+	}
+	request := resetcoord.PublishRequest{
+		NextPace: result.nextPace, Actions: result.actions,
+		ContinuePace: result.predecessor.continuePace, ReserveNextAccount: result.predecessor.reserveNextAccount,
+	}
+	if localOrder {
+		request.Decision, err = ids.EncodeDecision(result.plan)
+		if request.ReserveNextAccount != "" {
+			request.ReserveNextAccount, _ = ids.Account(codex.AccountKey(request.ReserveNextAccount))
+		}
+		for i := range request.Actions {
+			key := codex.AccountKey(request.Actions[i].Account)
+			account, _ := ids.Account(key)
+			grant, mapErr := ids.Grant(key, request.Actions[i].Grant)
+			if account == "" || mapErr != nil {
+				return resetcoord.PublishRequest{}, time.Time{}, errors.New("shared planner produced an unmappable action")
+			}
+			request.Actions[i].GrantRef = resetcoord.GrantRef{Account: account, Grant: grant}
+		}
+	} else {
+		request.Decision, err = resetcoord.EncodeCanonicalDecision(result.plan)
+	}
+	return request, result.plan.Until, err
+}
+
+// Use native ordering for a single device. A portfolio spanning multiple
+// devices uses canonical ordering so switching owners cannot change ties.
+func sharedStateWithLocalKeys(state resetcoord.State, ids *resetcoord.IdentityMap, local []aggregate.ResetScheduleAccountInput, now time.Time) (resetcoord.State, bool) {
+	devices := 0
+	for _, device := range state.Devices {
+		if !device.Revoked {
+			devices++
+		}
+	}
+	if devices != 1 {
+		return state, false
+	}
+	available := make(map[codex.AccountKey][]string, len(local))
+	for _, a := range local {
+		key := codex.AccountKey(a.Key)
+		for _, c := range a.Credits {
+			available[key] = append(available[key], c.ID)
+		}
+	}
+	mapAccount := func(opaque string) string {
+		if key, ok := ids.LocalAccount(opaque); ok {
+			return string(key)
+		}
+		return "shared:" + opaque
+	}
+	mapRef := func(ref resetcoord.GrantRef) resetcoord.GrantRef {
+		key := mapAccount(ref.Account)
+		grant, ok := ids.LocalGrant(codex.AccountKey(key), ref.Grant, available[codex.AccountKey(key)])
+		if !ok {
+			grant = "shared:" + ref.Grant
+		}
+		return resetcoord.GrantRef{Account: key, Grant: grant}
+	}
+	out := state
+	out.Accounts = slices.Clone(state.Accounts)
+	for i, account := range out.Accounts {
+		key, ok := ids.LocalAccount(account)
+		if !ok {
+			return state, false
+		}
+		out.Accounts[i] = string(key)
+	}
+	out.Observations = slices.Clone(state.Observations)
+	for i := range out.Observations {
+		o := &out.Observations[i]
+		original := o.Account
+		key, ok := ids.LocalAccount(original)
+		if !ok {
+			return state, false
+		}
+		o.Account = string(key)
+		o.Windows = maps.Clone(o.Windows)
+		for name, w := range o.Windows {
+			w.EligibleAccounts = slices.Clone(w.EligibleAccounts)
+			for n, eligible := range w.EligibleAccounts {
+				w.EligibleAccounts[n] = mapAccount(eligible)
+			}
+			o.Windows[name] = w
+		}
+		o.Grants = slices.Clone(o.Grants)
+		for n := range o.Grants {
+			grant, ok := ids.LocalGrant(key, o.Grants[n].Grant, available[key])
+			if !ok {
+				return state, false
+			}
+			o.Grants[n].Grant = grant
+		}
+	}
+	out.Hint = sharedHintForLocal(state.Hint, ids, now)
+	if state.Hint.Active(now) && out.Hint == nil {
+		return state, false
+	}
+	out.Policy.AllowedGrants, out.Policy.Holds = slices.Clone(state.Policy.AllowedGrants), slices.Clone(state.Policy.Holds)
+	for i, ref := range out.Policy.AllowedGrants {
+		out.Policy.AllowedGrants[i] = mapRef(ref)
+	}
+	for i, ref := range out.Policy.Holds {
+		out.Policy.Holds[i] = mapRef(ref)
+	}
+	out.Policy.Pins = slices.Clone(state.Policy.Pins)
+	for i, pin := range out.Policy.Pins {
+		out.Policy.Pins[i].GrantRef = mapRef(pin.GrantRef)
+	}
+	out.Claims = slices.Clone(state.Claims)
+	for i, claim := range out.Claims {
+		ref := mapRef(resetcoord.GrantRef{Account: claim.Account, Grant: claim.Grant})
+		out.Claims[i].Account, out.Claims[i].Grant = ref.Account, ref.Grant
+	}
+	if state.Plan != nil {
+		plan := *state.Plan
+		if plan.ReserveNextAccount != "" {
+			plan.ReserveNextAccount = mapAccount(plan.ReserveNextAccount)
+		}
+		plan.Actions = slices.Clone(plan.Actions)
+		for i, action := range plan.Actions {
+			plan.Actions[i].GrantRef = mapRef(action.GrantRef)
+		}
+		out.Plan = &plan
+	}
+	return out, true
+}
+
+func finiteSharedDemandRate(rate float64) bool {
+	return rate >= 0 && !math.IsInf(rate, 0) && !math.IsNaN(rate)
 }
 
 func newSharedPlanAccount(observed resetcoord.Observation) aggregate.ResetScheduleAccountInput {
@@ -163,11 +393,17 @@ func newSharedPlanAccount(observed resetcoord.Observation) aggregate.ResetSchedu
 		if key != quota.Window7Day && key != quota.Window5Hour {
 			continue
 		}
-		windows[key] = aggregate.ResetScheduleWindowInput{
+		mapped := aggregate.ResetScheduleWindowInput{
 			RemainingPct: window.Remaining, ResetAt: sharedResetTime(window.ResetAt), Period: quota.PeriodFor(key),
 			BurnPctPerS: window.BurnPctPerSecond, RateSource: quota.ResetRateSource(window.RateSource), Samples: window.Samples,
-			ReservePct: window.ReservePct, EligibleAccounts: window.EligibleAccounts,
+			ReservePct: window.ReservePct, ReserveReleased: window.ReserveReleased, EligibleAccounts: window.EligibleAccounts,
 		}
+		if window.ForecastRatePctPerSecond != nil && finiteSharedDemandRate(*window.ForecastRatePctPerSecond) {
+			mapped.WorkloadForecast = &quota.WorkloadForecast{
+				Rate: *window.ForecastRatePctPerSecond, Until: sharedResetTime(window.ForecastUntil),
+			}
+		}
+		windows[key] = mapped
 	}
 	weekly := windows[quota.Window7Day]
 	weekly.RemainingPct, weekly.ResetAt, weekly.Period = observed.Remaining, sharedResetTime(observed.ResetAt), quota.PeriodFor(quota.Window7Day)
@@ -264,7 +500,7 @@ func (p *CodexSharedPlanning) Refresh(ctx context.Context, app *CodexResetApp, f
 		inputs, inputErr := app.readResetRecommendation(ctx, true, from, &initial)
 		if inputErr == nil {
 			p.localInputs = inputs.portfolio.Accounts
-			report := sharedObservations(inputs, ids)
+			report := sharedObservations(inputs, ids, app.History)
 			for i := range p.localInputs {
 				account := &p.localInputs[i]
 				for _, redeemed := range inputs.redeemed[codex.AccountKey(account.Key)] {
@@ -315,27 +551,30 @@ func (p *CodexSharedPlanning) Refresh(ctx context.Context, app *CodexResetApp, f
 	}
 	current := sharedPlanCurrent(state, now)
 	if state.Lease != nil && state.Lease.Device == state.Device &&
-		(!current || (!force && observed && state.Plan.ObservationGeneration != state.ObservationGeneration)) {
-		plan, actions, planErr := planSharedCredits(state, now)
+		!current {
+		request, horizon, planErr := sharedPlanningDecision(state, ids, p.localInputs, now)
 		if planErr == nil {
-			decision, encodeErr := resetcoord.EncodeCanonicalDecision(plan)
-			if encodeErr != nil {
-				return encodeErr
-			}
-			expires := minTime(plan.Until, now.Add(sharedObserveInterval*2))
+			expires := minTime(horizon, now.Add(sharedObserveInterval*2))
 			for _, seen := range state.Observations {
 				expires = minTime(expires, sharedResetTime(seen.ObservedAt).Add(sharedObservationLifetime))
+				for _, window := range seen.Windows {
+					if window.ForecastUntil > now.Unix() {
+						expires = minTime(expires, sharedResetTime(window.ForecastUntil))
+					}
+				}
 			}
-			request := resetcoord.PublishRequest{
-				Term: state.Lease.Term, PolicyRevision: state.Policy.Revision,
-				ObservationGeneration: state.ObservationGeneration, ExpiresAt: expires.Unix(),
-				Decision: decision, Actions: actions,
+			if state.Hint.Active(now) {
+				expires = minTime(expires, state.Hint.Until)
 			}
-			state, err = p.client.Publish(ctx, request)
-			if err != nil {
-				return err
+			if expires.Unix() > now.Unix() {
+				request.Term, request.PolicyRevision = state.Lease.Term, state.Policy.Revision
+				request.ObservationGeneration, request.ExpiresAt = state.ObservationGeneration, expires.Unix()
+				state, err = p.client.Publish(ctx, request)
+				if err != nil {
+					return err
+				}
+				p.accept(state)
 			}
-			p.accept(state)
 		}
 	}
 	view, err := decodeSharedProjection(state, ids, p.localInputs, initial, now)
@@ -374,19 +613,29 @@ func (p *CodexSharedPlanning) accept(state resetcoord.State) {
 
 func sharedPlanCurrent(state resetcoord.State, now time.Time) bool {
 	plan := state.Plan
-	if plan == nil || plan.Revision == 0 || plan.PolicyRevision != state.Policy.Revision ||
+	if plan == nil || plan.Revision == 0 || plan.PolicyRevision != state.Policy.Revision || plan.ObservationGeneration != state.ObservationGeneration ||
 		plan.ExpiresAt <= now.Unix() || (!state.Policy.Enabled && len(plan.Actions) > 0) {
 		return false
 	}
-	// A new observation of usage in the same epoch need not discard an
-	// accepted plan. A replaced allowance or claim on a displayed future
-	// action does. The separate arm check still uses fresh physical quota.
+	// In addition to the version fence, independently reject changed epochs
+	// and claims against actions represented in this decision.
 	var epoch struct {
 		ResetAt       map[string]time.Time `json:"reset_at"`
 		GlobalResetAt time.Time            `json:"global_reset_at"`
+		HintUntil     time.Time            `json:"hint_until"`
 	}
 	if err := json.Unmarshal(plan.Decision, &epoch); err != nil || len(epoch.ResetAt) == 0 ||
 		!epoch.GlobalResetAt.Equal(sharedAnnouncedReset(state, now)) {
+		return false
+	}
+	var hintUntil time.Time
+	if state.Hint.Active(now) {
+		hintUntil = state.Hint.Until
+		if plan.ExpiresAt > hintUntil.Unix() {
+			return false
+		}
+	}
+	if !epoch.HintUntil.Equal(hintUntil) {
 		return false
 	}
 	for _, account := range state.Accounts {
@@ -412,12 +661,15 @@ func sharedPlanCurrent(state resetcoord.State, now time.Time) bool {
 	return true
 }
 
-func sharedObservations(input codexResetRecommendationInputs, ids *resetcoord.IdentityMap) []resetcoord.Observation {
+func sharedObservations(input codexResetRecommendationInputs, ids *resetcoord.IdentityMap, source CodexResetHistory) []resetcoord.Observation {
 	if slices.ContainsFunc(input.blockers, func(blocker aggregate.ResetScheduleBlocker) bool {
 		return blocker.Code == "reserve_unavailable"
 	}) {
 		return nil
 	}
+	ordinary, haveOrdinary := source.(interface {
+		OrdinaryWorkloadRate(history.BurnRateKey, time.Time) (float64, bool)
+	})
 	accounts := make([]resetcoord.Observation, 0, len(input.portfolio.Accounts))
 	for _, account := range input.portfolio.Accounts {
 		key, known := ids.Account(codex.AccountKey(account.Key))
@@ -436,10 +688,35 @@ func sharedObservations(input codexResetRecommendationInputs, ids *resetcoord.Id
 		for name, window := range account.Windows {
 			scoped := resetcoord.ObservedWindow{
 				Remaining: window.RemainingPct, ResetAt: window.ResetAt.Unix(), BurnPctPerSecond: window.BurnPctPerS,
-				RateSource: string(window.RateSource), Samples: window.Samples, ReservePct: window.ReservePct,
+				RateSource: string(window.RateSource), Samples: window.Samples, ReservePct: window.ReservePct, ReserveReleased: window.ReserveReleased,
 			}
 			if input.reserve.AccountKey == account.Key && input.reserve.Window == name {
 				scoped.ReservePct = input.reserve.Percent
+			}
+			if name == quota.Window7Day {
+				if forecast := window.WorkloadForecast; forecast != nil && forecast.Until.Unix() > input.portfolio.Now.Unix() &&
+					window.RateSource == aggregate.ResetRateObserved && finiteSharedDemandRate(forecast.Rate) {
+					rate := forecast.Rate
+					scoped.ForecastRatePctPerSecond = &rate
+					scoped.ForecastUntil = forecast.Until.Unix()
+				}
+				id := account.AccountID
+				if id == "" {
+					id = account.Email
+				}
+				key := history.BurnRateKey{ProviderID: string(provider.Codex), AccountKey: id, Window: string(name)}
+				if estimate, ok := input.estimates.Get(key); ok && estimate.RecentRatePctPerS != nil && finiteSharedDemandRate(*estimate.RecentRatePctPerS) {
+					rate := *estimate.RecentRatePctPerS
+					scoped.RecentPctPerSecond = &rate
+				} else if window.RateSource == aggregate.ResetRateObserved && finiteSharedDemandRate(window.BurnPctPerS) {
+					rate := window.BurnPctPerS
+					scoped.RecentPctPerSecond = &rate
+				}
+				if haveOrdinary {
+					if rate, ok := ordinary.OrdinaryWorkloadRate(key, input.portfolio.Now); ok && finiteSharedDemandRate(rate) {
+						scoped.OrdinaryPctPerSecond = &rate
+					}
+				}
 			}
 			for _, eligible := range window.EligibleAccounts {
 				if canonical, exists := ids.Account(codex.AccountKey(eligible)); exists {
@@ -476,7 +753,7 @@ func sharedObservations(input codexResetRecommendationInputs, ids *resetcoord.Id
 }
 
 func decodeSharedProjection(state resetcoord.State, ids *resetcoord.IdentityMap, local []aggregate.ResetScheduleAccountInput, previous codex.ResetAutomationState, now time.Time) (sharedProjection, error) {
-	view := sharedProjection{enabled: state.Policy.Enabled}
+	view := sharedProjection{enabled: state.Policy.Enabled, hint: sharedHintForLocal(state.Hint, ids, now)}
 	grants := make(map[codex.AccountKey][]string, len(local))
 	identities := make(map[codex.AccountKey]aggregate.ResetScheduleAccountInput, len(local))
 	for _, entry := range previous.Entries {
@@ -525,6 +802,24 @@ func decodeSharedProjection(state resetcoord.State, ids *resetcoord.IdentityMap,
 	if err != nil {
 		return view, err
 	}
+	view.nextPace = sharedPublishedNextPace(state.Plan)
+	if previous.SharedPlan != nil && previous.SharedPlan.Revision == state.Plan.Revision &&
+		previous.WeeklyPlan != nil && slices.Equal(previous.WeeklyPlan.Accounts, decision.Accounts) &&
+		previous.WeeklyPlan.ScopeInputs != nil {
+		decision.ScopeInputs = previous.WeeklyPlan.ScopeInputs
+	} else if localState, ok := sharedStateWithLocalKeys(state, ids, local, decision.AsOf); ok {
+		predecessor := sharedPlanningContext{
+			continuePace: localState.Plan.ContinuePace, reserveNextAccount: localState.Plan.ReserveNextAccount,
+		}
+		if localResult, err := buildSharedCredits(localState, decision.AsOf, &predecessor); err == nil {
+			var rebuilt, published quota.WeeklyPlan
+			wire, encodeErr := ids.EncodeDecision(localResult.plan)
+			if encodeErr == nil && json.Unmarshal(wire, &rebuilt) == nil &&
+				json.Unmarshal(state.Plan.Decision, &published) == nil && reflect.DeepEqual(rebuilt, published) {
+				decision.ScopeInputs = localResult.plan.ScopeInputs
+			}
+		}
+	}
 	balances := state.Plan.Balances
 	if len(balances) == 0 && state.Plan.ObservationGeneration == state.ObservationGeneration {
 		balances = make(map[string]float64, len(state.Observations))
@@ -571,8 +866,57 @@ func decodeSharedProjection(state resetcoord.State, ids *resetcoord.IdentityMap,
 	return view, nil
 }
 
+// A mirror never retains remote routing aliases. Scope the forecast to accounts
+// available on this device before translating the origin and eligible set.
+func sharedHintForLocal(hint *quota.DemandHint, ids *resetcoord.IdentityMap, now time.Time) *quota.DemandHint {
+	if !hint.Active(now) {
+		return nil
+	}
+	var keys []string
+	for _, key := range slices.Sorted(maps.Keys(hint.AccountRates)) {
+		if _, ok := ids.LocalAccount(key); ok {
+			keys = append(keys, key)
+		}
+	}
+	scoped := hint.ForAccounts(keys)
+	if scoped == nil {
+		return nil
+	}
+	local := *scoped
+	local.AccountRates = make(map[string]float64, len(scoped.AccountRates))
+	local.OrdinaryAccountRates = nil
+	if len(scoped.OrdinaryAccountRates) != 0 {
+		local.OrdinaryAccountRates = make(map[string]float64, len(scoped.OrdinaryAccountRates))
+	}
+	for _, key := range keys {
+		mapped, _ := ids.LocalAccount(key)
+		local.AccountRates[string(mapped)] = scoped.AccountRates[key]
+		if rate, ok := scoped.OrdinaryAccountRates[key]; ok {
+			local.OrdinaryAccountRates[string(mapped)] = rate
+		}
+	}
+	local.Workloads = make([]quota.DemandHintWorkload, 0, len(scoped.Workloads))
+	for _, work := range scoped.Workloads {
+		origin, _ := ids.LocalAccount(work.AccountKey)
+		eligible := make([]string, len(work.EligibleAccounts))
+		for i, key := range work.EligibleAccounts {
+			mapped, _ := ids.LocalAccount(key)
+			eligible[i] = string(mapped)
+		}
+		local.Workloads = append(local.Workloads, quota.DemandHintWorkload{
+			AccountKey: string(origin), EligibleAccounts: eligible, BurnUnitsPerS: work.BurnUnitsPerS,
+		})
+	}
+	if !local.Valid() {
+		return nil
+	}
+	return &local
+}
+
 func sharedProjectionUnchanged(state codex.ResetAutomationState, view sharedProjection) bool {
-	if state.SharedPlan == nil || state.SharedPlan.Revision != view.revision || state.SharedPlan.Owner != view.owner ||
+	if !reflect.DeepEqual(state.DemandHint, view.hint) || !reflect.DeepEqual(state.NextPace, view.nextPace) ||
+		(state.WeeklyPlan != nil && view.plan != nil && (state.WeeklyPlan.ScopeInputs == nil) != (view.plan.ScopeInputs == nil)) ||
+		state.SharedPlan == nil || state.SharedPlan.Revision != view.revision || state.SharedPlan.Owner != view.owner ||
 		!state.SharedPlan.ExpiresAt.Equal(view.expires) || state.Enabled != view.enabled || state.PlanValid != (view.valid && view.enabled && view.plan != nil) ||
 		(state.WeeklyPlan == nil) != (view.plan == nil) {
 		return false

@@ -32,7 +32,7 @@ function fixture() {
     const response = await service(request)
     const data = response.status === 304 ? null : await response.json()
     if (data?.instance_id && !instance) instance = data.instance_id
-    return { status: response.status, etag: response.headers.get('ETag'), data }
+    return { status: response.status, etag: response.headers.get('ETag'), instance: response.headers.get('CQ-Reset-Instance'), data }
   }
   return { call, advance: step => { time += step }, now: () => time, restart: () => { service = make() } }
 }
@@ -86,6 +86,58 @@ test('one reservation and one arm across competing devices and duplicate retries
   assert.equal((await f.call('complete', winner, completion)).status, 200)
   assert.equal((await f.call('complete', winner, completion)).status, 200)
   assert.equal((await f.reserve(winner)).status, 409)
+})
+
+test('planner continuation is shared separately from public advice and rejects invalid metadata', async () => {
+  const f = await setUp()
+  const state = (await f.call('state', macToken)).data
+  const next_pace = {
+    from: new Date((f.now() + 40) * 1000).toISOString(),
+    until: new Date((f.now() + 180) * 1000).toISOString(), percent: 75
+  }
+  const publication = {
+    term: state.lease.term, policy_revision: state.policy.revision,
+    observation_generation: state.observation_generation, expires_at: f.now() + 60,
+    decision: { advice: 'keep_pace' }, actions: [], next_pace, continue_pace: true,
+    reserve_next_account: account
+  }
+  for (const invalid of [
+    { next_pace: { ...next_pace, percent: 101 } },
+    { next_pace: { ...next_pace, until: next_pace.from } },
+    { next_pace: { ...next_pace, note: 'extra' } },
+    { continue_pace: 'true' },
+    { reserve_next_account: other }
+  ]) {
+    const rejected = await f.call('plan', macToken, { ...publication, ...invalid })
+    assert.equal(rejected.status, 400)
+  }
+  assert.equal((await f.call('plan', macToken, publication)).status, 200)
+  f.restart()
+  const { plan } = (await f.call('state', pcToken)).data
+  assert.deepEqual(plan.next_pace, next_pace)
+  assert.equal(plan.continue_pace, true)
+  assert.equal(plan.reserve_next_account, account)
+  assert.deepEqual(plan.decision, publication.decision)
+})
+
+test('a publication cannot outlive the workload evidence it uses', async () => {
+  const f = await setUp()
+  f.advance(1)
+  const forecastUntil = f.now() + 10
+  const { data: state } = await f.call('observations', macToken, { sequence: 2, accounts: [{
+    account, observed_at: f.now(), reset_at: f.resetAt, remaining: 9, grants: [], windows: { '7d': {
+      reset_at: f.resetAt, remaining: 9, burn_pct_per_second: 0.001, rate_source: 'observed',
+      forecast_rate_pct_per_second: 0.002, forecast_until: forecastUntil
+    } }
+  }] })
+  const publication = { term: state.lease.term, policy_revision: state.policy.revision,
+    observation_generation: state.observation_generation, expires_at: forecastUntil + 1, decision: {}, actions: [] }
+  assert.equal((await f.call('plan', macToken, publication)).status, 409)
+  assert.equal((await f.call('plan', macToken, { ...publication, expires_at: forecastUntil })).status, 200)
+  f.advance(10)
+  const current = await f.call('state', macToken)
+  assert.equal(current.data.observations[0].windows['7d'].forecast_until, undefined)
+  assert.equal((await f.call('plan', macToken, publication)).status, 200)
 })
 
 test('online follower claims while Mac owns planning and takes over after expiry', async () => {
@@ -273,4 +325,265 @@ test('a retired coordinator can acknowledge an identical committed receipt only'
   assert.equal(replay.etag, before.etag)
   assert.equal((await f.call('complete', macToken, { ...receipt, reset_at: receipt.reset_at + 1 })).status, 409)
   assert.equal((await f.call('complete', pcToken, receipt)).status, 403)
+})
+
+function workloadHint(f) {
+  const start = new Date(f.now() * 1000).toISOString()
+  const until = new Date((f.now() + 120) * 1000).toISOString().replace('000Z', '125123456Z')
+  return { start, until, multiplier: 2, reference_rate: 0.1,
+    account_rates: { [account]: 0.1 }, ordinary_known: true, ordinary_rate: 0.05,
+    ordinary_account_rates: { [account]: 0.05 },
+    workloads: [{ account, eligible_accounts: [account], burn_units_per_s: 0.1 }] }
+}
+
+test('shared workload hint fences prior plans and preserves exact times across lease and process takeover', async () => {
+  const f = await setUp()
+  const before = await f.call('state', pcToken)
+  const reservation = await f.reserve(macToken)
+  const hint = workloadHint(f)
+  const changed = await f.call('hint', pcToken, { policy_revision: before.data.policy.revision, hint })
+  assert.equal(changed.status, 200)
+  assert.equal(changed.data.policy.revision, before.data.policy.revision + 1)
+  assert.equal(changed.data.plan, null)
+  assert.deepEqual(changed.data.hint, hint)
+  assert.equal((await f.arm(macToken, reservation.data.claim.id)).status, 409)
+  assert.equal((await f.call('hint', pcToken, { policy_revision: before.data.policy.revision, hint: null })).status, 409)
+  f.advance(46)
+  assert.equal((await f.call('lease', pcToken, {})).status, 200)
+  f.restart()
+  const current = await f.call('state', pcToken)
+  assert.deepEqual(current.data.hint, hint)
+  assert.equal(current.data.lease.device, 'pc')
+  const publication = { term: current.data.lease.term, policy_revision: current.data.policy.revision,
+    observation_generation: current.data.observation_generation, expires_at: f.now() + 80,
+    decision: { advice: 'keep_pace', hint_until: hint.until }, actions: [] }
+  assert.equal((await f.call('plan', pcToken, publication)).status, 409)
+  publication.expires_at = f.now() + 60
+  assert.equal((await f.call('plan', pcToken, { ...publication, decision: { advice: 'keep_pace' } })).status, 409)
+  assert.equal((await f.call('plan', pcToken, publication)).status, 200)
+  f.advance(74)
+  const beforeExpiry = await f.call('state', macToken)
+  f.advance(1)
+  assert.equal((await f.call('state', macToken, undefined, { 'If-None-Match': beforeExpiry.etag })).status, 200)
+  const clear = await f.call('hint', macToken, { policy_revision: current.data.policy.revision, hint: null })
+  assert.equal(clear.status, 200)
+  assert.equal(clear.data.hint, null)
+  assert.equal(clear.data.plan, null)
+})
+
+test('shared workload hint accepts paused preview and rejects non-finite, private and contradictory evidence', async () => {
+  const f = fixture()
+  await addDevice(f, 'mac', macToken, true, false)
+  const hint = workloadHint(f)
+  for (const invalid of [
+    { ...hint, start: '2026-11-31T12:00:00Z' },
+    { ...hint, multiplier: 0 },
+    { ...hint, multiplier: 1e308, reference_rate: 100, account_rates: { [account]: 100 }, workloads: [] },
+    { ...hint, account_rates: { 'private@email.test': 0.1 } },
+    { ...hint, ordinary_account_rates: { [account]: 0.15 } },
+    { ...hint, workloads: [{ ...hint.workloads[0], eligible_accounts: [other] }] },
+    { ...hint, unknown_field: 'private text' }
+  ]) {
+    assert.equal((await f.call('hint', macToken, { policy_revision: 0, hint: invalid })).status, 400)
+  }
+  assert.equal((await f.call('hint', operator, { policy_revision: 0, hint })).status, 403)
+  const changed = await f.call('hint', macToken, { policy_revision: 0, hint })
+  assert.equal(changed.status, 200)
+  assert.equal(changed.data.policy.enabled, false)
+  assert.deepEqual(changed.data.hint, hint)
+})
+
+test('a fresh physical balance can borrow one recent measured rate across devices without extending the evidence lifetime', async () => {
+  const f = await setUp()
+  f.advance(1)
+  const sample = (token, sequence, reset_at, remaining, fields) => f.call('observations', token, {
+    sequence, accounts: [{ account, observed_at: f.now(), reset_at, remaining, grants: [],
+      windows: { '7d': { remaining, reset_at, ...fields } } }]
+  })
+  const historical = { rate_source: 'observed', burn_pct_per_second: 0.02, samples: 4,
+    ordinary_pct_per_second: 0, forecast_rate_pct_per_second: 0.03, forecast_until: f.now() + 40,
+    eligible_accounts: [account] }
+  const baseline = await sample(macToken, 2, f.resetAt, 12, historical)
+  assert.equal(baseline.status, 200)
+  assert.equal(baseline.data.observations[0].windows['7d'].ordinary_pct_per_second, 0)
+  f.advance(1)
+  const newest = await sample(pcToken, 1, f.resetAt, 10, { rate_source: 'cycle_average', burn_pct_per_second: 1 })
+  assert.equal(newest.status, 200)
+  assert.equal(newest.data.observations.length, 1)
+  const { forecast_rate_pct_per_second, forecast_until, ...measured } = historical
+  assert.deepEqual(newest.data.observations[0].windows['7d'], { remaining: 10, reset_at: f.resetAt, ...measured })
+  assert.equal((await sample(pcToken, 2, f.resetAt, 10, { forecast_rate_pct_per_second: 0.3 })).status, 400)
+  f.advance(39)
+  const afterForecast = await f.call('state', pcToken)
+  assert.equal(afterForecast.data.observations[0].windows['7d'].forecast_rate_pct_per_second, undefined)
+  f.advance(262)
+  const afterHistory = await sample(pcToken, 2, f.resetAt, 9, { rate_source: 'cycle_average', burn_pct_per_second: 1 })
+  assert.equal(afterHistory.data.observations[0].windows['7d'].burn_pct_per_second, 1)
+  f.advance(1)
+  assert.equal((await sample(pcToken, 3, f.resetAt + 100, 100, {})).data.observations[0].windows['7d'].ordinary_pct_per_second, undefined)
+})
+
+test('coordinator instance response header is present on dressed reads, mutations, and 304s', async () => {
+  const f = await setUp()
+  const snapshot = await f.call('state', pcToken)
+  assert.equal(snapshot.instance, snapshot.data.instance_id)
+  const notModified = await f.call('state', pcToken, undefined, { 'If-None-Match': snapshot.etag })
+  assert.equal(notModified.status, 304)
+  assert.equal(notModified.instance, snapshot.data.instance_id)
+  const changed = await f.call('hint', pcToken, { policy_revision: snapshot.data.policy.revision, hint: workloadHint(f) })
+  assert.equal(changed.instance, snapshot.data.instance_id)
+})
+
+test('a device releasing a reserve cannot clear the other device’s protected reserve', async () => {
+  const f = await setUp()
+  const sample = (token, sequence, reserve_released) => f.call('observations', token, {
+    sequence, accounts: [{ account, observed_at: f.now(), reset_at: f.resetAt, remaining: 4, grants: [],
+      windows: { '7d': { remaining: 4, reset_at: f.resetAt, reserve_pct: 5, reserve_released } } }]
+  })
+  f.advance(1)
+  assert.equal((await sample(macToken, 2, false)).status, 200)
+  f.advance(1)
+  const protectedPlan = await sample(pcToken, 1, true)
+  assert.equal(protectedPlan.status, 200)
+  assert.equal(protectedPlan.data.observations[0].windows['7d'].reserve_released, false)
+  f.advance(1)
+  const releasedPlan = await sample(macToken, 3, true)
+  assert.equal(releasedPlan.status, 200)
+  assert.equal(releasedPlan.data.observations[0].windows['7d'].reserve_released, true)
+})
+
+test('new material observation invalidates reserve and arm without changing the physical epoch', async () => {
+  const f = await setUp()
+  const claim = (await f.reserve(macToken)).data.claim
+  f.advance(1)
+  const update = await f.call('observations', pcToken, { sequence: 1, accounts: [{
+    account, observed_at: f.now(), reset_at: f.resetAt, remaining: 0,
+    windows: { '7d': { remaining: 0, reset_at: f.resetAt, rate_source: 'observed', burn_pct_per_second: 0.001 } },
+    grants: [grant, other].map(grant => ({ grant, expires_at: 100600 }))
+  }] })
+  assert.equal(update.status, 200)
+  assert.equal((await f.arm(macToken, claim.id)).status, 409)
+  assert.equal((await f.reserve(pcToken, other)).status, 409)
+})
+
+test('same-epoch fresh independent preflight can arm without publishing an observation', async () => {
+  const f = await setUp()
+  f.advance(1)
+  const update = await f.call('observations', pcToken, { sequence: 1, accounts: [{
+    account, observed_at: f.now(), reset_at: f.resetAt, remaining: 1,
+    grants: [grant, other].map(grant => ({ grant, expires_at: 100600 }))
+  }] })
+  assert.equal(update.status, 200)
+  const plan = await f.call('plan', macToken, {
+    term: update.data.lease.term, policy_revision: update.data.policy.revision,
+    observation_generation: update.data.observation_generation, expires_at: f.now() + 60, decision: {},
+    actions: [{ account, grant, at: f.now() + 5, reset_at: f.resetAt, expires_at: 100600, pinned: false }]
+  })
+  const reserved = await f.call('reserve', pcToken, { revision: plan.data.plan.revision, account, grant, request_id: 'request' })
+  assert.equal(reserved.status, 200)
+  f.advance(1)
+  assert.equal((await f.arm(pcToken, reserved.data.claim.id)).status, 200)
+})
+
+test('overlapping device observations restrict route attribution and suppress device-local forecasts', async () => {
+  const f = fixture()
+  assert.equal((await f.call('enrolment', operator, { device: 'placeholder', accounts: [account] })).status, 200)
+  const inviteMac = await f.call('enrolment', operator, { device: 'mac', accounts: [account, other] })
+  const invitePC = await f.call('enrolment', operator, { device: 'pc', accounts: [account] })
+  assert.equal((await f.call('enrol', '', { code: inviteMac.data.code, token: macToken })).status, 200)
+  assert.equal((await f.call('enrol', '', { code: invitePC.data.code, token: pcToken })).status, 200)
+  const reset_at = f.now() + 3600
+  const sample = (token, sequence, scope, measurement = {}) => f.call('observations', token, {
+    sequence, accounts: [{ account, observed_at: f.now(), reset_at, remaining: 30, grants: [],
+      windows: { '7d': { remaining: 30, reset_at, eligible_accounts: scope, ...measurement } } }]
+  })
+  const measurement = { rate_source: 'observed', burn_pct_per_second: 0.002,
+    ordinary_pct_per_second: 0.001, forecast_rate_pct_per_second: 0.004, forecast_until: f.now() + 120 }
+  const single = await sample(macToken, 1, [account, other], measurement)
+  const singleWindow = single.data.observations[0].windows['7d']
+  assert.deepEqual(singleWindow.eligible_accounts, [account, other])
+  assert.equal(singleWindow.forecast_rate_pct_per_second, 0.004)
+  f.advance(1)
+  const overlap = await sample(pcToken, 1, [account])
+  const overlapWindow = overlap.data.observations[0].windows['7d']
+  assert.deepEqual(overlapWindow.eligible_accounts, [account])
+  assert.equal(overlapWindow.forecast_rate_pct_per_second, undefined)
+  assert.equal(overlapWindow.ordinary_pct_per_second, 0.001)
+  assert.equal(overlapWindow.burn_pct_per_second, 0.002)
+})
+
+test('arming and definitive rejection invalidate the planner input generation exactly once', async () => {
+  const f = await setUp()
+  const before = await f.call('state', macToken)
+  const claim = (await f.reserve(macToken)).data.claim
+  assert.equal((await f.arm(macToken, claim.id)).status, 200)
+  const afterArm = await f.call('state', pcToken)
+  assert.equal(afterArm.data.observation_generation, before.data.observation_generation + 1)
+  assert.equal((await f.call('plan', macToken, {
+    term: before.data.lease.term, policy_revision: before.data.policy.revision,
+    observation_generation: before.data.observation_generation, expires_at: f.now() + 10, decision: {}, actions: []
+  })).status, 409)
+  const receipt = { claim_id: claim.id, outcome: 'not_applied' }
+  assert.equal((await f.call('complete', macToken, receipt)).status, 200)
+  const afterComplete = await f.call('state', pcToken)
+  assert.equal(afterComplete.data.observation_generation, afterArm.data.observation_generation + 1)
+  assert.equal((await f.call('complete', macToken, receipt)).status, 200)
+  assert.equal((await f.call('state', pcToken)).data.observation_generation, afterComplete.data.observation_generation)
+})
+
+test('removing a physical account invalidates its hint and removes departed quota from the plan input', async () => {
+  const f = await setUp()
+  const current = await f.call('state', pcToken)
+  assert.equal((await f.call('hint', pcToken, { policy_revision: current.data.policy.revision, hint: workloadHint(f) })).status, 200)
+  assert.equal((await f.call('revoke', operator, { device: 'mac' })).status, 200)
+  const revoked = await f.call('revoke', operator, { device: 'pc' })
+  assert.equal(revoked.status, 200)
+  assert.equal(revoked.data.hint, null)
+  assert.equal(revoked.data.plan, null)
+  assert.deepEqual(revoked.data.accounts, [])
+  assert.deepEqual(revoked.data.observations, [])
+})
+
+test('revoked physical writer cannot leak forecast metadata and older same-epoch evidence cannot rewind quota', async () => {
+  const f = await setUp()
+  const sample = (token, sequence, at, balance, fields) => f.call('observations', token, {
+    sequence, accounts: [{ account, observed_at: at, reset_at: f.resetAt, remaining: balance, grants: [],
+      windows: { '7d': { remaining: balance, reset_at: f.resetAt, ...fields } } }]
+  })
+  f.advance(2)
+  const mac = await sample(macToken, 2, f.now(), 4, {
+    rate_source: 'observed', burn_pct_per_second: 0.5, reserve_pct: 5, forecast_rate_pct_per_second: 0.1,
+    forecast_until: f.now() + 100
+  })
+  assert.equal(mac.status, 200)
+  const pc = await sample(pcToken, 1, f.now() - 1, 10, {
+    rate_source: 'observed', burn_pct_per_second: 0.01, eligible_accounts: [account]
+  })
+  assert.equal(pc.status, 200)
+  assert.equal(pc.data.observations[0].remaining, 4)
+  assert.equal(pc.data.observations[0].windows['7d'].forecast_rate_pct_per_second, undefined)
+  const revoked = await f.call('revoke', operator, { device: 'mac' })
+  const retained = revoked.data.observations[0].windows['7d']
+  assert.equal(retained.remaining, 4)
+  assert.equal(retained.reserve_pct, undefined)
+  assert.equal(retained.burn_pct_per_second, 0.01)
+  assert.equal(retained.forecast_rate_pct_per_second, undefined)
+})
+
+test('same-second providers preserve one deterministic balance and independent measured current burn', async () => {
+  const f = await setUp()
+  f.advance(1)
+  const sample = (token, sequence, balance, fields) => f.call('observations', token, {
+    sequence, accounts: [{ account, observed_at: f.now(), reset_at: f.resetAt, remaining: balance, grants: [],
+      windows: { '7d': { remaining: balance, reset_at: f.resetAt, ...fields } } }]
+  })
+  const mac = await sample(macToken, 2, 20, { rate_source: 'ewma', samples: 8, burn_pct_per_second: 0.1 })
+  assert.equal(mac.status, 200)
+  const pc = await sample(pcToken, 1, 19, {
+    rate_source: 'ewma', samples: 8, burn_pct_per_second: 0.1, recent_pct_per_second: 0.25, eligible_accounts: [account]
+  })
+  assert.equal(pc.status, 200)
+  assert.equal(pc.data.observations[0].remaining, 20)
+  assert.equal(pc.data.observations[0].windows['7d'].burn_pct_per_second, 0.1)
+  assert.equal(pc.data.observations[0].windows['7d'].recent_pct_per_second, 0.25)
 })

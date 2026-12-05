@@ -155,3 +155,41 @@ func TestHintedPaceAgreementUsesMeasuredBurn(t *testing.T) {
 		}
 	})
 }
+
+func TestNeedDispatchUsesCoordinatorForSharedSetAndClear(t *testing.T) {
+	original := needLocalDependencies
+	t.Cleanup(func() { needLocalDependencies = original })
+	out := new(bytes.Buffer)
+	control := &testSharedNeedController{}
+	needLocalDependencies = func() (codexResetsDependencies, error) {
+		return codexResetsDependencies{SharedMode: true, Out: out, SharedHints: control}, nil
+	}
+
+	if err := runNeed(t.Context(), NeedCmd{Load: "2x", Duration: []string{"30m"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if control.multiple != 2 || control.duration != 30*time.Minute ||
+		!strings.Contains(out.String(), "demand_hint") || strings.Contains(out.String(), "opaque") {
+		t.Fatalf("unexpected shared hint write or public output: %v %v %s", control.multiple, control.duration, out)
+	}
+	if err := runNeed(t.Context(), NeedCmd{Load: "clear"}, true); err != nil || !control.cleared {
+		t.Fatalf("the same coordinator must handle clear: %v", err)
+	}
+}
+
+type testSharedNeedController struct {
+	multiple float64
+	duration time.Duration
+	cleared  bool
+}
+
+func (c *testSharedNeedController) SetDemandHint(_ context.Context, multiple float64, duration time.Duration) (*quota.DemandHint, error) {
+	c.multiple, c.duration = multiple, duration
+	now := time.Unix(1000, 0)
+	return &quota.DemandHint{Start: now, Until: now.Add(duration), Multiplier: multiple, AccountRates: map[string]float64{"opaque": 1}}, nil
+}
+
+func (c *testSharedNeedController) ClearDemandHint(context.Context) error {
+	c.cleared = true
+	return nil
+}

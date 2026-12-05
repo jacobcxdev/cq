@@ -7,6 +7,7 @@ const observationLifetime = 300
 const plannerLifetime = 45
 const reservationLifetime = 20
 const enrolmentLifetime = 300
+const maxHintDuration = 9_223_372_036 // Largest whole-second Go duration.
 
 const identifier = /^[a-f0-9]{64}$/
 const deviceName = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/
@@ -37,8 +38,8 @@ function emptyState() {
   return {
     instance_id: randomID(), retired: false, version: 0, revision: 0, observation_generation: 0, term: 0,
     policy: { revision: 0, enabled: false, auto_enrol: false, allowed_grants: [], holds: [], pins: [], global_reset_at: 0 },
-    devices: {}, enrolments: {}, observations: {}, claims: {}, latest_replacement: {},
-    lease: null, plan: null
+    devices: {}, enrolments: {}, observations: {}, observation_sources: {}, claims: {}, latest_replacement: {},
+    lease: null, plan: null, hint: null
   }
 }
 
@@ -92,11 +93,32 @@ function roster(state) {
   return [...new Set(Object.values(state.devices).filter(d => !d.revoked).flatMap(d => d.accounts))].sort()
 }
 
+function applyRosterChange(state, previous) {
+  const current = roster(state)
+  if (current.length === previous.length && current.every((account, index) => account === previous[index])) return
+  for (const account of Object.keys(state.observations)) {
+    if (!current.includes(account)) {
+      delete state.observations[account]
+      if (state.observation_sources) delete state.observation_sources[account]
+    }
+  }
+  state.observation_generation++
+  state.hint = null
+  state.plan = null
+}
+
 function effectiveETag(state, now) {
-  const boundaries = [state.lease?.expires_at, state.plan?.expires_at, state.policy.global_reset_at]
+  const boundaries = [state.lease?.expires_at, state.plan?.expires_at, state.policy.global_reset_at, state.hint && hintCeiling(state.hint.until)]
   for (const o of Object.values(state.observations)) {
     boundaries.push(o.observed_at + observationLifetime, o.announced_reset_at, o.reset_at)
+    for (const window of Object.values(o.windows || {})) boundaries.push(window.forecast_until)
     for (const grant of o.grants) boundaries.push(grant.expires_at)
+  }
+  for (const device of Object.values(state.devices)) {
+    if (device.revoked) continue
+    for (const sample of Object.values(device.burn || {})) {
+      for (const window of Object.values(sample)) boundaries.push(window.observed_at + observationLifetime, window.forecast_until)
+    }
   }
   for (const c of Object.values(state.claims)) {
     if (c.state === 'reserved') boundaries.push(c.expires_at)
@@ -106,11 +128,12 @@ function effectiveETag(state, now) {
 }
 
 function view(state, now, id) {
+  const accounts = roster(state)
   return {
-    now, device: id, instance_id: state.instance_id, retired: state.retired === true, policy: state.policy, accounts: roster(state),
-    lease: state.lease, plan: state.plan,
+    now, device: id, instance_id: state.instance_id, retired: state.retired === true, policy: state.policy, accounts,
+    lease: state.lease, plan: state.plan, hint: state.hint || null,
     observation_generation: state.observation_generation,
-    observations: Object.values(state.observations).map(o => activeObservation(state, o, now)),
+    observations: accounts.map(account => state.observations[account]).filter(Boolean).map(o => activeObservation(state, o, now)),
     claims: Object.values(state.claims).filter(claim => isActive(claim, now) || claim.completed_at > now - 86400),
     devices: Object.values(state.devices).map(({ id, accounts, preferred, last_seen, revoked, active, can_edit_policy }) =>
       ({ id, accounts, preferred, last_seen, revoked, active, can_edit_policy }))
@@ -118,24 +141,114 @@ function view(state, now, id) {
 }
 
 function activeObservation(state, observation, now) {
-  let system = observation.system_account
+  const physicalSource = state.devices[state.observation_sources?.[observation.account]]
+  const live = physicalSource && !physicalSource.revoked && observation.observed_at > now - observationLifetime
+  let system = live ? observation.system_account : false
   const windows = observation.windows && Object.fromEntries(
-    Object.entries(observation.windows).map(([name, window]) => [name, { ...window }]))
+    Object.entries(observation.windows).map(([name, window]) => [name, live ?
+      { ...window } : { remaining: window.remaining, reset_at: window.reset_at }]))
   for (const device of Object.values(state.devices)) {
     const sample = device.reserves?.[observation.account]
     if (device.revoked || !sample || sample.observed_at <= now - observationLifetime || sample.reset_at !== observation.reset_at) continue
     if (sample.system_account) system = true
-    for (const [name, [resetAt, reserve]] of Object.entries(sample.windows)) {
+    for (const [name, [resetAt, reserve, released]] of Object.entries(sample.windows)) {
       const window = windows?.[name]
-      if (window?.reset_at === resetAt && reserve > (window.reserve_pct || 0)) window.reserve_pct = reserve
+      if (window?.reset_at !== resetAt) continue
+      const protectedHere = window.reserve_pct > 0 && !window.reserve_released
+      if (reserve > (window.reserve_pct || 0)) window.reserve_pct = reserve
+      if (protectedHere || !released) {
+        if ('reserve_released' in window) window.reserve_released = false
+      } else window.reserve_released = true
+    }
+  }
+  for (const [name, window] of Object.entries(windows || {})) {
+    const alternatives = Object.values(state.devices).filter(device => !device.revoked)
+      .map(device => device.burn?.[observation.account]?.[name])
+      .filter(sample => sample?.reset_at === window.reset_at && sample.observed_at > now - observationLifetime)
+      .sort((a, b) => b.observed_at - a.observed_at)
+    // The most recent qualified measurement represents the physical account.
+    // Balance samples with no measured burn cannot replace it or renew its age.
+    const sample = alternatives[0]
+    if (sample) {
+      for (const key of burnFields) {
+        if (key in sample) window[key] = sample[key]
+        else delete window[key]
+      }
+    }
+    const recent = alternatives.find(evidence => 'recent_pct_per_second' in evidence)
+    if (recent) window.recent_pct_per_second = recent.recent_pct_per_second
+    else delete window.recent_pct_per_second
+    const scopes = Object.values(state.devices).filter(device => !device.revoked)
+      .map(device => device.scopes?.[observation.account]?.[name])
+      .filter(scope => scope?.reset_at === window.reset_at && scope.observed_at > now - observationLifetime)
+    if (scopes.length > 1) {
+      const scope = scopes.map(sample => sample.eligible_accounts?.length ?
+        new Set([...sample.eligible_accounts, observation.account]) : new Set([observation.account]))
+      window.eligible_accounts = [...scope[0]].filter(account => scope.every(eligible => eligible.has(account))).sort()
+    }
+    if (scopes.length > 1 || !(window.forecast_until > now)) {
+      delete window.forecast_until
+      delete window.forecast_rate_pct_per_second
     }
   }
   return { ...observation, system_account: system, windows }
 }
 
+const burnFields = ['burn_pct_per_second', 'recent_pct_per_second', 'rate_source', 'samples', 'eligible_accounts',
+  'ordinary_pct_per_second', 'forecast_rate_pct_per_second', 'forecast_until']
+const measured = window => window.rate_source === 'observed' || window.rate_source === 'ewma' && window.samples >= 2 ||
+  'recent_pct_per_second' in window
+
+function rememberBurn(device, record) {
+  device.burn ||= {}
+  const byWindow = device.burn[record.account] ||= {}
+  let changed = false
+  for (const [name, window] of Object.entries(record.windows || {})) {
+    const old = byWindow[name]
+    if (old && old.observed_at > record.observed_at) continue
+    if (!measured(window)) {
+      if (old && old.reset_at !== window.reset_at) {
+        delete byWindow[name]
+        changed = true
+      }
+      continue
+    }
+    const evidence = Object.fromEntries(burnFields.filter(key => key in window).map(key => [key, window[key]]))
+    const sample = { ...evidence, reset_at: window.reset_at, observed_at: record.observed_at }
+    if (!old || withoutTime(old) !== withoutTime(sample) || record.observed_at - old.observed_at >= observationLifetime) changed = true
+    byWindow[name] = sample
+  }
+  return changed
+}
+
+function rememberScopes(device, record) {
+  device.scopes ||= {}
+  const byWindow = device.scopes[record.account] ||= {}
+  const windows = { '7d': { reset_at: record.reset_at }, ...record.windows }
+  let changed = false
+  for (const [name, window] of Object.entries(windows)) {
+    const old = byWindow[name]
+    if (old && old.observed_at > record.observed_at) continue
+    const sample = { observed_at: record.observed_at, reset_at: window.reset_at, eligible_accounts: window.eligible_accounts }
+    if (!old || withoutTime(old) !== withoutTime(sample)) changed = true
+    byWindow[name] = sample
+  }
+  return changed
+}
+
 function expireReserves(state, now) {
   let changed = false
   for (const device of Object.values(state.devices)) {
+    for (const byAccount of [device.burn, device.scopes]) {
+      for (const byWindow of Object.values(byAccount || {})) {
+        for (const [window, sample] of Object.entries(byWindow)) {
+          if (sample.observed_at <= now - observationLifetime) {
+            delete byWindow[window]
+            changed = true
+          }
+        }
+      }
+    }
     for (const [account, sample] of Object.entries(device.reserves || {})) {
       if (sample.observed_at <= now - observationLifetime) {
         delete device.reserves[account]
@@ -151,7 +264,7 @@ function reserveSample(record) {
   return {
     observed_at: record.observed_at, reset_at: record.reset_at, system_account: record.system_account || false,
     windows: Object.fromEntries(Object.entries(record.windows || {}).filter(([, w]) => w.reserve_pct > 0)
-      .map(([name, w]) => [name, [w.reset_at, w.reserve_pct]]))
+      .map(([name, w]) => [name, [w.reset_at, w.reserve_pct, w.reserve_released || false]]))
   }
 }
 
@@ -176,14 +289,23 @@ function refs(values, pinned = false) {
   })
 }
 
-function observedWindow(value) {
+function observedWindow(value, at) {
   if (!object(value) || !percentage(value.remaining) || !seconds(value.reset_at) || !value.reset_at) bad('invalid_window')
   const result = { remaining: value.remaining, reset_at: value.reset_at }
-  for (const key of ['burn_pct_per_second', 'reserve_pct']) {
+  for (const key of ['burn_pct_per_second', 'reserve_pct', 'recent_pct_per_second', 'ordinary_pct_per_second', 'forecast_rate_pct_per_second']) {
     if (key in value) {
       if (!percentage(value[key])) bad('invalid_window')
       result[key] = value[key]
     }
+  }
+  if ('reserve_released' in value) {
+    if (typeof value.reserve_released !== 'boolean' || value.reserve_released && !(value.reserve_pct > 0)) bad('invalid_window')
+    result.reserve_released = value.reserve_released
+  }
+  if ('forecast_until' in value || 'forecast_rate_pct_per_second' in value) {
+    if (!('forecast_rate_pct_per_second' in value) || !seconds(value.forecast_until) ||
+        value.forecast_until <= at || value.forecast_until > at + 300) bad('invalid_window_forecast')
+    result.forecast_until = value.forecast_until
   }
   if ('rate_source' in value) {
     if (!['', 'observed', 'ewma', 'cycle_average'].includes(value.rate_source)) bad('invalid_window')
@@ -237,7 +359,7 @@ function observation(record, now) {
   }
   if ('windows' in record) {
     if (!object(record.windows) || Object.keys(record.windows).some(key => key !== '7d' && key !== '5h')) bad('invalid_window')
-    result.windows = Object.fromEntries(Object.entries(record.windows).sort().map(([name, value]) => [name, observedWindow(value)]))
+    result.windows = Object.fromEntries(Object.entries(record.windows).sort().map(([name, value]) => [name, observedWindow(value, record.observed_at)]))
     const weekly = result.windows['7d']
     if (weekly && (weekly.reset_at !== record.reset_at || weekly.remaining !== record.remaining)) bad('contradictory_weekly_window')
   }
@@ -245,8 +367,6 @@ function observation(record, now) {
 }
 
 const withoutTime = ({ observed_at, ...record }) => JSON.stringify(record)
-const physicalReading = ({ reset_at, remaining, grants, redeemed_grants }) =>
-  JSON.stringify({ reset_at, remaining, grants, redeemed_grants: redeemed_grants || [] })
 
 function storeObservations(state, device, body, now) {
   if (!Number.isSafeInteger(body.sequence) || body.sequence <= 0 ||
@@ -274,13 +394,17 @@ function storeObservations(state, device, body, now) {
     const replacement = state.latest_replacement[record.account]
     if (replacement && (record.observed_at < replacement.armed_at || record.reset_at === replacement.previous_epoch)) continue
     const old = state.observations[record.account]
-    if (old && record.observed_at < old.observed_at) continue
-    if (old && old.observed_at === record.observed_at) {
-      if (physicalReading(old) !== physicalReading(record)) conflict('contradictory_observation')
-      continue
+    // Accept older evidence for the same physical window without replacing a
+    // newer balance. Preserve the first snapshot when clocks tie. Eligible windows are matched by epoch when compared.
+    if (!old || record.observed_at > old.observed_at || record.reset_at === old.reset_at) {
+      material = rememberScopes(device, record) || material
+      material = rememberBurn(device, record) || material
     }
+    if (old && record.observed_at <= old.observed_at) continue
     if (!old || withoutTime(old) !== withoutTime(record) || old.observed_at <= now - observationLifetime) material = true
     state.observations[record.account] = record
+    state.observation_sources ||= {}
+    state.observation_sources[record.account] = device.id
   }
   if (material) state.observation_generation++
   device.sequence = body.sequence
@@ -296,12 +420,13 @@ function allowedGrant(state, account, grant) {
 
 function announcedReset(state, now) {
   // Honour the earliest current announcement. A stale sample cannot keep a hold.
-  const times = [state.policy.global_reset_at, ...Object.values(state.observations)
-    .filter(o => o.observed_at > now - observationLifetime).map(o => o.announced_reset_at || 0)]
+  const times = [state.policy.global_reset_at, ...roster(state).map(account => state.observations[account])
+    .filter(o => o && o.observed_at > now - observationLifetime).map(o => o.announced_reset_at || 0)]
   return Math.min(...times.filter(at => at > now && at <= now + 7 * 86400))
 }
 
 function actionCurrent(state, action, now, checkHold = true) {
+  if (!roster(state).includes(action.account)) return false
   const current = state.observations[action.account]
   if (!current || current.observed_at <= now - observationLifetime ||
       current.reset_at !== action.reset_at || current.reset_at <= now) return false
@@ -314,7 +439,22 @@ function actionCurrent(state, action, now, checkHold = true) {
 
 function eligibleAction(state, plan, action, now) {
   return state.policy.enabled && plan && plan.policy_revision === state.policy.revision &&
-    plan.expires_at > now && action && (!action.pinned || action.at <= now) && actionCurrent(state, action, now)
+    plan.expires_at > now && plan.observation_generation === state.observation_generation && action && (!action.pinned || action.at <= now) && actionCurrent(state, action, now)
+}
+
+function planContinuation(body, accounts) {
+  const { next_pace, continue_pace, reserve_next_account } = body
+  if (continue_pace !== undefined && typeof continue_pace !== 'boolean' ||
+      reserve_next_account !== undefined && !accounts.includes(reserve_next_account)) bad('invalid_plan_continuation')
+  if (next_pace !== undefined) {
+    if (!object(next_pace) || Object.keys(next_pace).length !== 3 ||
+        !Number.isInteger(next_pace.percent) || !percentage(next_pace.percent)) bad('invalid_plan_continuation')
+    const from = parseHintTime(next_pace.from)
+    const until = parseHintTime(next_pace.until)
+    if (!from || !until || until.second < from.second ||
+        until.second === from.second && until.nanos <= from.nanos) bad('invalid_plan_continuation')
+  }
+  return { next_pace, continue_pace, reserve_next_account }
 }
 
 function storePlan(state, device, body, now) {
@@ -324,6 +464,22 @@ function storePlan(state, device, body, now) {
   if (!seconds(body.expires_at) || body.expires_at <= now || body.expires_at > now + observationLifetime ||
       !object(body.decision) || !Array.isArray(body.actions) || body.actions.length > maxObservations * maxGrants) bad('invalid_plan')
   if (!state.policy.enabled && body.actions.length) conflict('execution_paused')
+  const accounts = roster(state)
+  const continuation = planContinuation(body, accounts)
+  const observations = accounts.map(account => state.observations[account]).filter(Boolean)
+  for (const observation of observations) {
+    const { windows } = activeObservation(state, observation, now)
+    if (Object.values(windows || {}).some(window => window.forecast_until > now && window.forecast_until < body.expires_at)) {
+      conflict('plan_outlives_workload')
+    }
+  }
+  const hintUntil = state.hint && parseHintTime(state.hint.until)
+  const activeHint = hintUntil && hintUntil.second + Number(hintUntil.nanos > 0) > now
+  if (activeHint) {
+    const projected = parseHintTime(body.decision.hint_until)
+    if (!projected || projected.second !== hintUntil.second || projected.nanos !== hintUntil.nanos) conflict('plan_missing_hint')
+    if (body.expires_at > hintUntil.second) conflict('plan_outlives_hint')
+  } else if (body.decision.hint_until) conflict('stale_plan_hint')
   const actions = refs(body.actions).map((ref, i) => {
     const { at, reset_at, expires_at, pinned } = body.actions[i]
     if (!seconds(at) || at === 0 || !seconds(reset_at) || !seconds(expires_at) || typeof pinned !== 'boolean' ||
@@ -334,10 +490,9 @@ function storePlan(state, device, body, now) {
     return target
   })
   const { term, policy_revision, observation_generation, expires_at, decision } = body
-  const balances = Object.fromEntries(Object.values(state.observations)
-    .filter(o => o.observed_at > now - observationLifetime)
+  const balances = Object.fromEntries(observations.filter(o => o.observed_at > now - observationLifetime)
     .map(o => [o.account, o.remaining]))
-  state.plan = { revision: ++state.revision, term, policy_revision, observation_generation, expires_at, decision, actions, balances, device: device.id }
+  state.plan = { revision: ++state.revision, term, policy_revision, observation_generation, expires_at, decision, actions, balances, device: device.id, ...continuation }
 }
 
 function claimFor(state, grant, now) {
@@ -387,6 +542,7 @@ function arm(state, device, body, now) {
       (action.pinned ? body.remaining >= 100 : body.remaining !== 0)) conflict('weekly_preflight_failed')
   claim.state = 'armed'
   claim.armed_at = now
+  state.observation_generation++
   return { claim, changed: true }
 }
 
@@ -415,6 +571,7 @@ function complete(state, actor, body, now) {
   }
   claim.completed_at = now
   claim.state = 'completed'
+  state.observation_generation++
   // A provider receipt alone does not establish a new observed balance.
   // Remove the old action's authority until a device uploads fresh quota.
   if (outcome === 'applied') {
@@ -423,10 +580,84 @@ function complete(state, actor, body, now) {
     const observation = state.observations[claim.account]
     if (observation?.reset_at === claim.reset_at) {
       delete state.observations[claim.account]
-      state.observation_generation++
+      if (state.observation_sources) delete state.observation_sources[claim.account]
     }
   }
   return { claim, changed: true }
+}
+
+// Require UTC Go/RFC3339Nano timestamps and keep their original fractional
+// precision in storage. Date.parse alone would normalise invalid calendar dates.
+function parseHintTime(value) {
+  const match = typeof value === 'string' && /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(value)
+  if (!match) return null
+  const millis = Date.parse(match[1] + 'Z')
+  if (!Number.isFinite(millis) || new Date(millis).toISOString().slice(0, 19) !== match[1]) return null
+  return { second: millis / 1000, nanos: Number((match[2] || '').padEnd(9, '0')) }
+}
+
+function hintCeiling(value) {
+  const at = parseHintTime(value)
+  return at && at.second + Number(at.nanos > 0)
+}
+
+const rate = value => Number.isFinite(value) && value >= 0
+const approximately = (a, b) => Math.abs(a - b) <= Math.max(1e-10, Math.abs(b)) * 1e-9
+const total = values => values.reduce((sum, value) => sum + value, 0)
+
+function hintRates(values, accounts, required) {
+  if (!object(values)) {
+    if (!required && values === undefined) return {}
+    bad('invalid_hint_rates')
+  }
+  const keys = Object.keys(values)
+  if ((required && keys.length !== accounts.length) || keys.some(key => !accounts.includes(key) || !rate(values[key]))) bad('invalid_hint_rates')
+  return values
+}
+
+function setHint(state, device, body, now) {
+  if (!device.active && state.policy.enabled) forbidden()
+  if (body.policy_revision !== state.policy.revision) conflict('stale_policy')
+  const hint = body.hint
+  if (hint !== null) {
+    const fields = ['start', 'until', 'multiplier', 'reference_rate', 'ordinary_rate', 'ordinary_known',
+      'account_rates', 'ordinary_account_rates', 'workloads']
+    if (!object(hint) || Object.keys(hint).some(key => !fields.includes(key))) bad('invalid_hint')
+    const start = parseHintTime(hint.start)
+    const end = parseHintTime(hint.until)
+    if (!start || !end || start.second <= now - observationLifetime ||
+        start.second > now || end.second + Number(end.nanos > 0) <= now ||
+        end.second < start.second || end.second === start.second && end.nanos <= start.nanos ||
+        end.second - start.second > maxHintDuration ||
+        !rate(hint.multiplier) || hint.multiplier === 0 || !rate(hint.reference_rate) ||
+        !rate(hint.multiplier * hint.reference_rate) ||
+        (hint.ordinary_known !== undefined && typeof hint.ordinary_known !== 'boolean') ||
+        !rate(hint.ordinary_rate ?? 0)) bad('invalid_hint')
+    const accounts = roster(state)
+    const observed = hintRates(hint.account_rates, accounts, true)
+    const ordinary = hintRates(hint.ordinary_account_rates, accounts, !!hint.ordinary_known)
+    if (!accounts.length || !approximately(total(Object.values(observed)), hint.reference_rate) ||
+        !approximately(total(Object.values(ordinary)), hint.ordinary_rate ?? 0) ||
+        (!hint.ordinary_known && (Object.keys(ordinary).length || (hint.ordinary_rate ?? 0) !== 0))) bad('invalid_hint_rates')
+    const workloads = hint.workloads === undefined ? [] : hint.workloads
+    const origins = new Map()
+    if (!Array.isArray(workloads) || workloads.length > maxObservations * maxGrants) bad('invalid_hint_workloads')
+    for (const work of workloads) {
+      if (!object(work) || Object.keys(work).some(key => !['account', 'eligible_accounts', 'burn_units_per_s'].includes(key)) ||
+          !rate(work.burn_units_per_s) || !opaqueIDs(work.eligible_accounts) || !work.eligible_accounts.length ||
+          new Set(work.eligible_accounts).size !== work.eligible_accounts.length ||
+          work.eligible_accounts.some(key => !accounts.includes(key)) ||
+          (work.account !== undefined && !work.eligible_accounts.includes(work.account))) bad('invalid_hint_workloads')
+      origins.set(work.account, (origins.get(work.account) || 0) + work.burn_units_per_s)
+    }
+    if (workloads.length && (!approximately(total([...origins.values()]), hint.reference_rate) ||
+        [...origins].some(([account, sum]) => account !== undefined && sum > observed[account] && !approximately(sum, observed[account])))) bad('invalid_hint_workloads')
+  }
+  if (hint === null && !state.hint) return false
+  state.hint = hint
+  state.policy.revision++
+  state.plan = null
+  return true
 }
 
 function setPolicy(state, body) {
@@ -469,7 +700,7 @@ function enrolment(state, body, now, code, hash) {
   return { code, expires_at: now + enrolmentLifetime }
 }
 
-const actions = new Set(['state', 'enrolment', 'enrol', 'activate', 'revoke', 'retire', 'policy', 'observations', 'lease', 'plan', 'reserve', 'arm', 'complete'])
+const actions = new Set(['state', 'enrolment', 'enrol', 'activate', 'revoke', 'retire', 'policy', 'hint', 'observations', 'lease', 'plan', 'reserve', 'arm', 'complete'])
 
 export function createCoordinator({ operator, now, transact }) {
   return async function coordinate(request) {
@@ -493,7 +724,7 @@ export function createCoordinator({ operator, now, transact }) {
         const device = Object.values(state.devices).find(d => !d.revoked && equalDigest(d.token_hash, tokenHash))
         if (op !== 'enrol' && !device && !isAdmin) reject(401, 'authentication_required')
         if (['enrolment', 'revoke', 'retire'].includes(op) && !isAdmin || op === 'policy' && !isAdmin && !device?.can_edit_policy) forbidden()
-        if (['activate', 'observations', 'lease', 'plan', 'reserve', 'arm'].includes(op) && !device) forbidden()
+        if (['activate', 'observations', 'lease', 'plan', 'reserve', 'arm', 'hint'].includes(op) && !device) forbidden()
         if (device && !isAdmin && request.headers.get('CQ-Reset-Instance') !== state.instance_id) conflict('coordinator_instance_mismatch')
         if (state.retired && !['state', 'retire', 'revoke', 'complete'].includes(op)) conflict('coordinator_retired')
         let data = null, changed = expireReserves(state, timestamp) || !initial
@@ -513,10 +744,7 @@ export function createCoordinator({ operator, now, transact }) {
               id: invite.device, accounts: invite.accounts, preferred: invite.preferred,
               token_hash: enrolHash, last_seen: timestamp, sequence: 0, revoked: false, active: false, can_edit_policy: invite.can_edit_policy
             }
-            if (accountsBefore.length !== roster(state).length) {
-              state.observation_generation++
-              state.plan = null
-            }
+            applyRosterChange(state, accountsBefore)
             data = { device: invite.device, instance_id: state.instance_id }
             changed = true
             break
@@ -531,14 +759,12 @@ export function createCoordinator({ operator, now, transact }) {
           case 'revoke': {
             const target = validDeviceName(body.device) && state.devices[body.device]
             if (!target) reject(404, 'device_not_found')
+            if (target.revoked) break
             const accountsBefore = roster(state)
+            const generation = state.observation_generation
             target.revoked = true
-            const accountsAfter = roster(state)
-            if (accountsBefore.length !== accountsAfter.length) {
-              for (const account of accountsBefore) if (!accountsAfter.includes(account)) delete state.observations[account]
-              state.observation_generation++
-              state.plan = null
-            }
+            applyRosterChange(state, accountsBefore)
+            if (generation === state.observation_generation) state.observation_generation++
             if (state.lease?.device === target.id) state.lease.expires_at = timestamp
             changed = true
             break
@@ -546,6 +772,9 @@ export function createCoordinator({ operator, now, transact }) {
           case 'policy':
             setPolicy(state, body)
             changed = true
+            break
+          case 'hint':
+            changed = setHint(state, device, body, timestamp) || changed
             break
           case 'retire':
             if (body.instance_id !== state.instance_id) conflict('coordinator_instance_mismatch')
@@ -593,9 +822,9 @@ export function createCoordinator({ operator, now, transact }) {
         }
         const etag = effectiveETag(state, timestamp)
         if (op === 'state' && request.headers.get('If-None-Match') === etag) {
-          return { response: new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': 'no-store' } }) }
+          return { response: new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': 'no-store', 'CQ-Reset-Instance': state.instance_id } }) }
         }
-        return { state: changed ? state : undefined, response: json(data || view(state, timestamp, device?.id || 'operator'), 200, { ETag: etag }) }
+        return { state: changed ? state : undefined, response: json(data || view(state, timestamp, device?.id || 'operator'), 200, { ETag: etag, 'CQ-Reset-Instance': state.instance_id }) }
       })
     } catch (error) {
       if (error instanceof Rejection) return json({ error: error.message }, error.status)

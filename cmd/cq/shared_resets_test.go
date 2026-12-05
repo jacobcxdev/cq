@@ -15,6 +15,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/quota"
 	"github.com/jacobcxdev/cq/internal/resetcoord"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
@@ -272,4 +273,25 @@ func TestSharedResetLeaveRequiresRetiredInstanceAndPausedLocalSchedule(t *testin
 		t.Fatalf("retirement marker interfered with new shadow enrolment: present=%t error=%v", got != nil, err)
 	}
 
+}
+
+func TestSharedImportPreservesActiveHintOnlyForExactPortfolio(t *testing.T) {
+	now := time.Unix(800, 0).UTC()
+	ids, err := resetcoord.NewIdentityMap(bytes.Repeat([]byte{17}, 32), []codex.LogicalAccount{
+		{Key: "machine-key", Identity: codex.AccountIdentity{AccountID: "workspace", UserID: "user"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, _ := ids.Account("machine-key")
+	local := &quota.DemandHint{Start: now.Add(-10 * time.Minute), Until: now.Add(time.Hour), Multiplier: 2, ReferenceRate: 3, AccountRates: map[string]float64{"machine-key": 3},
+		Workloads: []quota.DemandHintWorkload{{AccountKey: "machine-key", EligibleAccounts: []string{"machine-key"}, BurnUnitsPerS: 3}}}
+	got := canonicalImportedDemandHint(local, ids, []string{account}, now)
+	if got == nil || got.AccountRates[account] != 3 || got.Workloads[0].AccountKey != account ||
+		!got.Until.Equal(local.Until) || !got.Start.Equal(now) || got.Multiplier != 2 || local.AccountRates["machine-key"] != 3 {
+		t.Fatalf("unexpected migrated demand: %+v", got)
+	}
+	if got := canonicalImportedDemandHint(local, ids, []string{account, "unknown"}, now); got != nil {
+		t.Fatal("an existing local hint cannot stand for a larger shared portfolio")
+	}
 }

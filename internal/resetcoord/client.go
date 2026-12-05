@@ -103,6 +103,13 @@ func (c *Client) Observe(ctx context.Context, request ObserveRequest) (State, er
 	return post[State](ctx, c, "observations", request)
 }
 
+func (c *Client) SetHint(ctx context.Context, request HintRequest) (State, error) {
+	if request.Hint != nil && !request.Hint.Valid() {
+		return State{}, errors.New("invalid shared workload hint")
+	}
+	return post[State](ctx, c, "hint", request)
+}
+
 func (c *Client) Lease(ctx context.Context) (State, error) {
 	return post[State](ctx, c, "lease", struct{}{})
 }

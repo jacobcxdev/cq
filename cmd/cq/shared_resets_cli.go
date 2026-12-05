@@ -19,6 +19,7 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/quota"
 	"github.com/jacobcxdev/cq/internal/resetcoord"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
@@ -544,10 +545,75 @@ func importLocalSharedResetPolicy(ctx context.Context, roots userdirs.Roots, cfg
 		if err != nil {
 			return err
 		}
+		now := time.Unix(updated.Now, 0).UTC()
+		if state.DemandHint.Active(now) && !updated.Hint.Active(now) {
+			if hint := canonicalImportedDemandHint(state.DemandHint, ids, updated.Accounts, now); hint != nil {
+				revision := updated.Policy.Revision
+				updated, err = c.SetHint(ctx, resetcoord.HintRequest{PolicyRevision: revision, Hint: hint})
+				if err != nil {
+					return fmt.Errorf("local policy imported at revision %d; workload hint import failed: %w", revision, err)
+				}
+			} else {
+				fmt.Fprintln(os.Stderr, "Local workload hint covers a different account set. Use cq need to set a hint for the shared portfolio.")
+			}
+		}
 		if jsonOutput {
 			return json.NewEncoder(os.Stdout).Encode(updated.Policy)
 		}
 		fmt.Fprintf(os.Stdout, "Imported local reset policy into paused shared revision %d.\n", updated.Policy.Revision)
 		return nil
 	})
+}
+
+// A local hint can transfer only when it describes the entire shared portfolio.
+// Keep its frozen rates and expiry. The coordinator starts its authority now.
+func canonicalImportedDemandHint(hint *quota.DemandHint, ids *resetcoord.IdentityMap, roster []string, now time.Time) *quota.DemandHint {
+	if !hint.Active(now) || len(roster) == 0 || len(roster) != len(hint.AccountRates) {
+		return nil
+	}
+	rates := func(source map[string]float64) map[string]float64 {
+		if source == nil {
+			return nil
+		}
+		target := make(map[string]float64, len(source))
+		for local, value := range source {
+			account, known := ids.Account(codex.AccountKey(local))
+			if !known || !slices.Contains(roster, account) {
+				return nil
+			}
+			target[account] = value
+		}
+		return target
+	}
+	wire := *hint
+	wire.Start = now
+	wire.AccountRates = rates(hint.AccountRates)
+	wire.OrdinaryAccountRates = rates(hint.OrdinaryAccountRates)
+	if len(wire.AccountRates) != len(roster) || wire.OrdinaryKnown && len(wire.OrdinaryAccountRates) != len(roster) {
+		return nil
+	}
+	wire.Workloads = make([]quota.DemandHintWorkload, 0, len(hint.Workloads))
+	for _, original := range hint.Workloads {
+		work := original
+		if original.AccountKey != "" {
+			key, known := ids.Account(codex.AccountKey(original.AccountKey))
+			if !known {
+				return nil
+			}
+			work.AccountKey = key
+		}
+		work.EligibleAccounts = make([]string, 0, len(original.EligibleAccounts))
+		for _, local := range original.EligibleAccounts {
+			key, known := ids.Account(codex.AccountKey(local))
+			if !known {
+				return nil
+			}
+			work.EligibleAccounts = append(work.EligibleAccounts, key)
+		}
+		wire.Workloads = append(wire.Workloads, work)
+	}
+	if !wire.Valid() {
+		return nil
+	}
+	return &wire
 }

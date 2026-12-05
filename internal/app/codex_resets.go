@@ -167,6 +167,7 @@ func (a *CodexResetApp) recommendConstrained(ctx context.Context, updateHistory 
 }
 
 type codexResetRecommendationInputs struct {
+	estimates history.RateEstimates
 	redeemed  map[codexprov.AccountKey][]codexprov.ResetCredit
 	portfolio aggregate.ResetScheduleInput
 	reserve   quota.ReservePolicy
@@ -277,7 +278,7 @@ func (a *CodexResetApp) readResetRecommendation(ctx context.Context, updateHisto
 			blockers = append(blockers, aggregate.ResetScheduleBlocker{Code: "reserve_unavailable"})
 		}
 	}
-	return codexResetRecommendationInputs{portfolio: input, reserve: policy, blockers: blockers, redeemed: sharedRedeemed}, nil
+	return codexResetRecommendationInputs{estimates: estimates, portfolio: input, reserve: policy, blockers: blockers, redeemed: sharedRedeemed}, nil
 }
 
 func (a *CodexResetApp) AnnouncedResetAt(ctx context.Context, now time.Time) time.Time {
@@ -310,7 +311,7 @@ func (inputs codexResetRecommendationInputs) recommend(constraints *aggregate.Re
 }
 
 func (a *CodexResetApp) PrepareUse(ctx context.Context, reference, explicitCreditID string) (CodexResetUsePlan, error) {
-	return a.prepareUse(ctx, reference, explicitCreditID, true)
+	return a.prepareUse(ctx, reference, explicitCreditID, a.SharedPlanning == nil && a.SharedReset == nil)
 }
 
 func (a *CodexResetApp) prepareUse(ctx context.Context, reference, explicitCreditID string, withRecommendation bool) (CodexResetUsePlan, error) {

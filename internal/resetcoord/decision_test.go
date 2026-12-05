@@ -27,7 +27,10 @@ func TestSharedDecisionRewritesIdentitiesWithoutDisclosingPrivateEvidence(t *tes
 		Accounts: []string{string(a.Key), string(b.Key)}, ResetAt: map[string]time.Time{string(a.Key): next, string(b.Key): next},
 		CreditAccount: string(a.Key), CreditID: "personal-credit", CreditAt: claimAt,
 		PinnedCreditAccount: string(b.Key), PinnedCreditID: "pinned-grant", PinnedCreditAt: claimAt,
-		PriorityAccount: string(a.Key), RoutePriorities: []quota.WeeklyRouteTarget{{Account: string(a.Key), Until: claimAt, ResetAt: next}},
+		PriorityAccount: string(a.Key), RoutePriorities: []quota.WeeklyRouteTarget{
+			{Account: string(a.Key), Until: claimAt, ResetAt: next},
+			{Account: string(b.Key), Until: claimAt, ResetAt: next},
+		},
 		Expected:    map[string][]quota.WeeklyBalancePoint{string(a.Key): {{At: now, Remaining: 45.009}}},
 		ScopeInputs: &quota.WeeklyScopeInputs{Accounts: []quota.ResetScheduleAccountInput{{Key: string(a.Key), Email: a.Identity.Email, AccountID: a.Identity.AccountID}}},
 	}
@@ -67,8 +70,9 @@ func TestSharedDecisionRewritesIdentitiesWithoutDisclosingPrivateEvidence(t *tes
 		t.Fatal(err)
 	}
 	partial, err := pc.DecodeDecision(wire, nil)
-	if err != nil || !partial.LimitedScope || len(partial.Accounts) != 2 || partial.PinnedCreditAccount != "" || !partial.PinnedCreditAt.IsZero() || partial.PriorityAccount != "" || len(partial.RoutePriorities) != 0 {
-		t.Fatalf("unmapped account persisted as locally actionable: %+v (%v)", partial, err)
+	if err != nil || !partial.LimitedScope || len(partial.Accounts) != 2 || partial.PinnedCreditAccount != "" || !partial.PinnedCreditAt.IsZero() ||
+		partial.PriorityAccount != string(a.Key) || len(partial.RoutePriorities) != 1 || partial.RoutePriorities[0].Account != string(a.Key) {
+		t.Fatalf("partial mirror did not keep exactly the local routing target: %+v (%v)", partial, err)
 	}
 }
 

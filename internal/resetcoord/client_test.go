@@ -2,6 +2,7 @@ package resetcoord
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,8 +10,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jacobcxdev/cq/internal/httputil"
+	"github.com/jacobcxdev/cq/internal/quota"
 )
 
 const testBearer = "example-device-credential"
@@ -271,5 +274,56 @@ func TestCoordinatorRetireRequiresExactInstanceAndTombstone(t *testing.T) {
 				t.Fatal("accepted invalid retirement receipt")
 			}
 		})
+	}
+}
+
+func TestCoordinatorHintTransportPreservesExpiryAndExplicitClear(t *testing.T) {
+	now := time.Unix(300, 549_982_235).UTC()
+	hint := &quota.DemandHint{Start: now, Until: now.Add(time.Hour), Multiplier: 2, ReferenceRate: 0.2}
+	var calls atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/hint" || r.Header.Get(instanceHeader) != "portfolio" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		var body struct {
+			Revision uint64          `json:"policy_revision"`
+			Hint     json.RawMessage `json:"hint"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Revision != 4 {
+			t.Errorf("unexpected request %+v: %v", body, err)
+		}
+		switch calls.Add(1) {
+		case 1:
+			var got quota.DemandHint
+			if err := json.Unmarshal(body.Hint, &got); err != nil || !got.Until.Equal(hint.Until) || !got.Start.Equal(now) {
+				t.Errorf("precision lost: %s (%v)", body.Hint, err)
+			}
+		case 2:
+			if string(body.Hint) != "null" {
+				t.Errorf("expected explicit clear, got %s", body.Hint)
+			}
+		}
+		w.Header().Set(instanceHeader, "portfolio")
+		_ = json.NewEncoder(w).Encode(map[string]any{"hint": body.Hint})
+	}))
+	defer server.Close()
+	client, err := New(server.URL, testBearer, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err = client.BindInstance("portfolio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.SetHint(t.Context(), HintRequest{PolicyRevision: 4, Hint: &quota.DemandHint{}}); err == nil {
+		t.Fatal("invalid hint reached transport")
+	}
+	got, err := client.SetHint(t.Context(), HintRequest{PolicyRevision: 4, Hint: hint})
+	if err != nil || got.Hint == nil || !got.Hint.Until.Equal(hint.Until) {
+		t.Fatalf("unexpected hint response %+v: %v", got.Hint, err)
+	}
+	got, err = client.SetHint(t.Context(), HintRequest{PolicyRevision: 4})
+	if err != nil || got.Hint != nil || calls.Load() != 2 {
+		t.Fatalf("unexpected clear response %+v: %v", got.Hint, err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -34,9 +35,23 @@ func localCodexResetScheduleDependencies() (codexResetsDependencies, error) {
 	if cfgErr != nil || cfg != nil {
 		reportStore = sharedResetSchedule(fs, roots)
 	}
+	var sharedHints needHintController
+	var hintErr error
+	if cfgErr != nil {
+		hintErr = cfgErr
+	} else if cfg != nil {
+		client, err := cfg.Client(nil)
+		if err != nil {
+			hintErr = err
+		} else {
+			sharedHints = app.SharedDemandHints{Client: client}
+		}
+	}
 	return codexResetsDependencies{
-		ReportSchedule: reportStore,
-		SharedMode:     cfgErr != nil || cfg != nil && cfg.Mode == sharedResetActive,
+		SharedHints:     sharedHints,
+		SharedHintError: hintErr,
+		ReportSchedule:  reportStore,
+		SharedMode:      cfgErr != nil || cfg != nil && cfg.Mode == sharedResetActive,
 		App: &app.CodexResetApp{
 			Schedule: store,
 			Clock:    systemClock{}, AnnouncedReset: localCodexResetAnnouncementSource(fs, roots.Cache),
@@ -283,6 +298,17 @@ func runCodexResetScheduleStatus(ctx context.Context, jsonOutput bool, deps code
 		state.WeeklyPlan = sharedReportRevision(state.FreshWeeklyPlan(now, announced), state.SharedPlan)
 	} else {
 		state.WeeklyPlan = nil
+	}
+	if shared := state.SharedPlan; shared != nil && (shared.At(now).State != "current" || state.Enabled && state.WeeklyPlan == nil) {
+		state.PlanValid = false
+		state.NextPace = nil
+		state.Entries = slices.Clone(state.Entries)
+		for i := range state.Entries {
+			entry := &state.Entries[i]
+			if !entry.Pinned && !entry.Claimed() && !entry.Terminal() {
+				entry.At = nil
+			}
+		}
 	}
 	if state.NextPace != nil {
 		if !executor.Running || executor.LastError != "" || !state.FreshAdaptivePlan(now) || !state.NextPace.Until.After(now) {

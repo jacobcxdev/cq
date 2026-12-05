@@ -2,21 +2,26 @@
 // Timestamps in the protocol are Unix seconds in UTC, with zero meaning absent.
 package resetcoord
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/jacobcxdev/cq/internal/quota"
+)
 
 type State struct {
-	Retired               bool          `json:"retired"`
-	InstanceID            string        `json:"instance_id"`
-	Now                   int64         `json:"now"`
-	Device                string        `json:"device"`
-	Accounts              []string      `json:"accounts"`
-	Devices               []Device      `json:"devices"`
-	Policy                Policy        `json:"policy"`
-	Lease                 *Lease        `json:"lease"`
-	ObservationGeneration uint64        `json:"observation_generation"`
-	Observations          []Observation `json:"observations"`
-	Plan                  *Plan         `json:"plan"`
-	Claims                []Claim       `json:"claims"`
+	Hint                  *quota.DemandHint `json:"hint"`
+	Retired               bool              `json:"retired"`
+	InstanceID            string            `json:"instance_id"`
+	Now                   int64             `json:"now"`
+	Device                string            `json:"device"`
+	Accounts              []string          `json:"accounts"`
+	Devices               []Device          `json:"devices"`
+	Policy                Policy            `json:"policy"`
+	Lease                 *Lease            `json:"lease"`
+	ObservationGeneration uint64            `json:"observation_generation"`
+	Observations          []Observation     `json:"observations"`
+	Plan                  *Plan             `json:"plan"`
+	Claims                []Claim           `json:"claims"`
 }
 
 type Device struct {
@@ -27,6 +32,11 @@ type Device struct {
 	Preferred     bool     `json:"preferred"`
 	LastSeen      int64    `json:"last_seen"`
 	Revoked       bool     `json:"revoked"`
+}
+
+type HintRequest struct {
+	PolicyRevision uint64            `json:"policy_revision"`
+	Hint           *quota.DemandHint `json:"hint"`
 }
 
 type Snapshot struct {
@@ -75,13 +85,18 @@ type Observation struct {
 }
 
 type ObservedWindow struct {
-	Remaining        float64  `json:"remaining"`
-	ResetAt          int64    `json:"reset_at"`
-	BurnPctPerSecond float64  `json:"burn_pct_per_second,omitempty"`
-	RateSource       string   `json:"rate_source,omitempty"`
-	Samples          int      `json:"samples,omitempty"`
-	ReservePct       float64  `json:"reserve_pct,omitempty"`
-	EligibleAccounts []string `json:"eligible_accounts,omitempty"`
+	RecentPctPerSecond       *float64 `json:"recent_pct_per_second,omitempty"`
+	OrdinaryPctPerSecond     *float64 `json:"ordinary_pct_per_second,omitempty"`
+	ForecastRatePctPerSecond *float64 `json:"forecast_rate_pct_per_second,omitempty"`
+	ForecastUntil            int64    `json:"forecast_until,omitempty"`
+	Remaining                float64  `json:"remaining"`
+	ResetAt                  int64    `json:"reset_at"`
+	BurnPctPerSecond         float64  `json:"burn_pct_per_second,omitempty"`
+	RateSource               string   `json:"rate_source,omitempty"`
+	Samples                  int      `json:"samples,omitempty"`
+	ReservePct               float64  `json:"reserve_pct,omitempty"`
+	ReserveReleased          bool     `json:"reserve_released,omitempty"`
+	EligibleAccounts         []string `json:"eligible_accounts,omitempty"`
 }
 
 type Grant struct {
@@ -104,12 +119,15 @@ type Action struct {
 }
 
 type PublishRequest struct {
-	Term                  uint64          `json:"term"`
-	PolicyRevision        uint64          `json:"policy_revision"`
-	ObservationGeneration uint64          `json:"observation_generation"`
-	ExpiresAt             int64           `json:"expires_at"`
-	Decision              json.RawMessage `json:"decision"`
-	Actions               []Action        `json:"actions"`
+	Term                  uint64                `json:"term"`
+	PolicyRevision        uint64                `json:"policy_revision"`
+	ObservationGeneration uint64                `json:"observation_generation"`
+	ExpiresAt             int64                 `json:"expires_at"`
+	Decision              json.RawMessage       `json:"decision"`
+	Actions               []Action              `json:"actions"`
+	NextPace              *quota.ResetPacePhase `json:"next_pace,omitempty"`
+	ContinuePace          bool                  `json:"continue_pace,omitempty"`
+	ReserveNextAccount    string                `json:"reserve_next_account,omitempty"`
 }
 
 type Plan struct {

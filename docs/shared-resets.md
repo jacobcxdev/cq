@@ -79,8 +79,10 @@ owns redemption.
 2. Confirm shared redemption is still disabled. On the device that owns the
    original policy, run `cq codex resets shared import-local`. This copies
    pending allowed grants, cancellations as holds, explicit pins and fixed
-   dates, and existing consent to auto-enrol. Compare the imported policy with
-   the original schedule. Earlier receipts remain in local history.
+   dates, and existing consent to auto-enrol. It also copies a live workload
+   hint with its original expiry if the account roster matches and the
+   coordinator has no live hint. Compare the imported policy with the original
+   schedule. Earlier receipts remain in local history.
 3. Run `cq codex resets shared activate` on both devices and restart each CQ
    service. Confirm both now report shared authority and acknowledged cutover.
    The coordinator requires an acknowledgement from every enrolled device
@@ -97,10 +99,36 @@ owns redemption.
 Local schedule commands after cutover may refer to retained local history.
 Use `cq codex resets shared status` to inspect the shared plan and claims,
 and `cq codex resets shared status --json` for revision and policy details.
-`cq need` applies to local-only scheduling. Shared devices use the published
-demand estimate. To redeem manually while weekly allowance remains, explicitly
-pin the exact shared grant and wait until the pin is due. The ordinary shared
-claim path still checks the provider and records the result.
+`cq`, `cq codex resets recommend`, and `cq codex resets schedule status` show
+the shared planning decision when it is current. To redeem manually while
+weekly allowance remains, explicitly pin the exact shared grant and wait until
+the pin is due. The shared claim path checks the provider and records the result.
+
+## Demand and adaptive planning
+
+Local and shared scheduling use the same planner. With one enrolled device,
+equivalent observations, policy, and time produce the same advice and credit
+timing. An additional device provides evidence about current burn, ordinary
+historical burn, and the accounts eligible for its workload. CQ chooses one
+measurement for each physical quota window. For overlapping observations it
+uses the common eligible accounts and avoids applying one device’s calibrated
+traffic forecast to both. Raw traffic, model history, and provider credentials
+stay on the device. A device that can serve only part of the portfolio keeps
+the published priority order for its own accounts. Its main display limits the
+pace forecast to the evidence available for that pool.
+
+Use `cq need` on either device to set or clear the portfolio’s workload hint.
+The hint retains the captured rates and its original expiry when the planner
+changes devices. It affects forecasts while execution is paused. In shadow
+mode it affects the shared preview, while the local executor keeps its local
+schedule and hint until cutover. If the account roster changed during enrolment,
+set a fresh hint after import so its rates cover the current accounts.
+
+Online CQ services publish fresh evidence periodically. A change to quota,
+grants, workload evidence, or the hint can prompt an earlier replan. The plan
+also refreshes when a workload or hint interval ends. The coordinator rejects
+new reservations from superseded plans and preserves any redemption that has
+already been authorised for dispatch.
 
 ## Recover safely
 

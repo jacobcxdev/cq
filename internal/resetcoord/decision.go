@@ -3,6 +3,7 @@ package resetcoord
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,8 +76,12 @@ func (m *IdentityMap) DecodeDecision(raw json.RawMessage, grants map[codex.Accou
 	}
 	if missing {
 		mapped.LimitedScope = true
-		mapped.PriorityAccount, mapped.PriorityUntil, mapped.PriorityResetAt, mapped.PriorityNatural = "", time.Time{}, time.Time{}, false
-		mapped.RoutePriorities = nil
+		if strings.HasPrefix(mapped.PriorityAccount, "shared:") {
+			mapped.PriorityAccount, mapped.PriorityUntil, mapped.PriorityResetAt, mapped.PriorityNatural = "", time.Time{}, time.Time{}, false
+		}
+		mapped.RoutePriorities = slices.DeleteFunc(mapped.RoutePriorities, func(route quota.WeeklyRouteTarget) bool {
+			return strings.HasPrefix(route.Account, "shared:")
+		})
 	}
 	return mapped, nil
 }

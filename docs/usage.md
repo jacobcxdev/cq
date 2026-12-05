@@ -247,9 +247,10 @@ recommended rate for that interval with the burn measured now. For example,
 a batch might call for 150% of current burn for two hours, then 75% until the
 refill. When CQ cannot form a percentage, it shows weighted quota points per
 hour. A hint updates the forecast even when reset automation is paused.
-Setting one requires a recent weekly burn
-measurement for each account. The hint expires automatically, and
-`cq need clear` resumes the ordinary forecast immediately.
+Setting one requires a recent weekly burn measurement for each account. The
+hint expires automatically, and `cq need clear` resumes the ordinary forecast.
+With shared resets, set or clear the hint from any enrolled device. The
+shared plan follows that hint across devices until it expires or is cleared.
 
 CQ also uses explicit future global reset announcements from
 [Codex Resets](https://codex-resets.com) to forecast a free weekly refill

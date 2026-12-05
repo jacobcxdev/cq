@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/quota"
 )
 
 var needLocalDependencies = localCodexResetScheduleDependencies
@@ -79,6 +81,11 @@ func needDuration(text string) (time.Duration, error) {
 	return total, nil
 }
 
+type needHintController interface {
+	SetDemandHint(context.Context, float64, time.Duration) (*quota.DemandHint, error)
+	ClearDemandHint(context.Context) error
+}
+
 func runNeed(ctx context.Context, cmd NeedCmd, jsonOutput bool) error {
 	if cmd.Load == "clear" {
 		if len(cmd.Duration) != 0 {
@@ -88,10 +95,16 @@ func runNeed(ctx context.Context, cmd NeedCmd, jsonOutput bool) error {
 		if err != nil {
 			return err
 		}
-		if deps.SharedMode {
-			return errors.New("temporary workload hints require a local reset plan")
+		if deps.SharedHintError != nil {
+			return deps.SharedHintError
 		}
-		if err := deps.App.ClearDemandHint(ctx); err != nil {
+		var control needHintController = deps.App
+		if deps.SharedHints != nil {
+			control = deps.SharedHints
+		} else if deps.SharedMode {
+			return errors.New("shared workload hint authority unavailable")
+		}
+		if err := control.ClearDemandHint(ctx); err != nil {
 			return err
 		}
 		if jsonOutput {
@@ -116,19 +129,32 @@ func runNeed(ctx context.Context, cmd NeedCmd, jsonOutput bool) error {
 	if err != nil {
 		return err
 	}
-	return withCodexResetsDependencies(ctx, func(deps codexResetsDependencies) error {
-		if deps.SharedMode {
-			return errors.New("temporary workload hints require a local reset plan")
-		}
-		hint, err := deps.App.SetDemandHint(ctx, multiple, duration)
-		if err != nil {
-			return err
-		}
-		if jsonOutput {
-			public := hint.Public()
-			return encodeCodexResetJSON(deps.Out, map[string]any{"demand_hint": public})
-		}
-		_, err = fmt.Fprintf(deps.Out, "Expect %gx recent Codex demand for %s, until %s (reference %.3g weighted weekly points/hour).\n", hint.Multiplier, duration, hint.Until.Local().Format(time.RFC3339), hint.ReferenceRate*time.Hour.Seconds())
+	deps, err := needLocalDependencies()
+	if err != nil {
 		return err
+	}
+	if deps.SharedHintError != nil {
+		return deps.SharedHintError
+	}
+	if deps.SharedHints != nil {
+		return writeNeedHint(ctx, deps, deps.SharedHints, multiple, duration, jsonOutput)
+	}
+	if deps.SharedMode {
+		return errors.New("shared workload hint authority unavailable")
+	}
+	return withCodexResetsDependencies(ctx, func(deps codexResetsDependencies) error {
+		return writeNeedHint(ctx, deps, deps.App, multiple, duration, jsonOutput)
 	})
+}
+
+func writeNeedHint(ctx context.Context, deps codexResetsDependencies, control needHintController, multiple float64, duration time.Duration, jsonOutput bool) error {
+	hint, err := control.SetDemandHint(ctx, multiple, duration)
+	if err != nil {
+		return err
+	}
+	if jsonOutput {
+		return encodeCodexResetJSON(deps.Out, map[string]any{"demand_hint": hint.Public()})
+	}
+	_, err = fmt.Fprintf(deps.Out, "Expect %gx recent Codex demand for %s, until %s (reference %.3g weighted weekly points/hour).\n", hint.Multiplier, duration, hint.Until.Local().Format(time.RFC3339), hint.ReferenceRate*time.Hour.Seconds())
+	return err
 }

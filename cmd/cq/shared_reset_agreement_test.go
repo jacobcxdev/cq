@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -83,6 +84,63 @@ func TestSharedResetAgreementPCTakesOverAndArchivesReceipt(t *testing.T) {
 	}
 }
 
+func TestSharedNeedFollowsThePlannerAcrossDevices(t *testing.T) {
+	s := newSharedResetAgreement(t)
+	mac, pc := s.devices(t, 30, 20)
+	original := needLocalDependencies
+	t.Cleanup(func() { needLocalDependencies = original })
+	needLocalDependencies = func() (codexResetsDependencies, error) { return pc.deps, nil }
+	if err := mac.deps.App.StepSchedule(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	start := s.now
+	if err := runNeed(t.Context(), NeedCmd{Load: "2x", Duration: []string{"2h"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	s.after(time.Second, mac, pc)
+	for _, host := range []*agreementPortfolio{mac, pc} {
+		if err := host.deps.App.StepSchedule(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		state, err := host.deps.App.Schedule.Load()
+		if err != nil || state.DemandHint == nil || state.WeeklyPlan == nil ||
+			!state.WeeklyPlan.HintUntil.Equal(start.Add(2*time.Hour)) || state.DemandHint.Multiplier != 2 {
+			t.Fatalf("shared hint did not reach both machines: %+v, %v", state.SharedPlan, err)
+		}
+	}
+	// The follower acquires the lease and the old frozen burn remains unchanged.
+	s.after(46*time.Second, mac, pc)
+	s.remaining(pc, 29)
+	s.remaining(mac, 29)
+	if err := pc.deps.App.StepSchedule(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	state, err := pc.deps.App.Schedule.Load()
+	if err != nil || state.SharedPlan.Owner != "pc" || state.DemandHint == nil ||
+		math.Abs(state.DemandHint.ReferenceRate-20/(24*time.Hour).Seconds()) > 1e-12 ||
+		!state.WeeklyPlan.HintUntil.Equal(start.Add(2*time.Hour)) {
+		t.Fatalf("hint was lost or recaptured after takeover: %+v, %v", state.SharedPlan, err)
+	}
+	if err := runNeed(t.Context(), NeedCmd{Load: "clear"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := pc.deps.App.StepSchedule(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := mac.deps.App.StepSchedule(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []*agreementPortfolio{mac, pc} {
+		state, err := host.deps.App.Schedule.Load()
+		if err != nil || state.DemandHint != nil || state.WeeklyPlan == nil || !state.WeeklyPlan.HintUntil.IsZero() {
+			t.Fatalf("clear did not replan both machines: %+v, %v", state.SharedPlan, err)
+		}
+		if host.backend.consumeCalls != 0 {
+			t.Fatal("a workload hint spent a credit before depletion")
+		}
+	}
+}
+
 func TestSharedResetAgreementTimeoutDoesNotPermitASecondProviderPOST(t *testing.T) {
 	s := newSharedResetAgreement(t)
 	mac, pc := s.devices(t, 0, 20)
@@ -148,6 +206,7 @@ type sharedResetAgreement struct {
 	state          resetcoord.State
 	claim          resetcoord.Claim
 	account, grant string
+	revision       uint64
 }
 
 func newSharedResetAgreement(t *testing.T) *sharedResetAgreement {
@@ -210,6 +269,8 @@ func (s *sharedResetAgreement) devices(t *testing.T, remaining, burn int) (*agre
 				return resetcoord.GrantRef{Account: key, Grant: grant}, err
 			},
 		}
+		f.deps.SharedHints = app.SharedDemandHints{Client: client}
+		f.deps.SharedMode = true
 		f.deps.ExecutorStatus = func(context.Context) proxy.CodexResetSchedulerStatus {
 			return proxy.CodexResetSchedulerStatus{Running: true, State: "running"}
 		}
@@ -262,6 +323,14 @@ func (s *sharedResetAgreement) views(t *testing.T, f *agreementPortfolio, owner 
 		schedule.WeeklyPlan.Revision != schedule.SharedPlan.Revision {
 		t.Fatalf("schedule status wanted shared %s %d%% from %s, got %s", advice, target, owner, f.out.String())
 	}
+	statusJSON := f.out.String()
+	f.out.Reset()
+	if err := runCodexResetsRecommend(t.Context(), true, deps); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.out.String(); got != statusJSON {
+		t.Fatalf("recommend and schedule status disagree: recommend=%s status=%s", got, statusJSON)
+	}
 	now := deps.App.Clock.Now()
 	runner := app.Runner{
 		Clock: deps.App.Clock, History: f.deps.App.History,
@@ -311,6 +380,14 @@ func (s *sharedResetAgreement) remote(w http.ResponseWriter, r *http.Request) {
 	invalid := func() { w.WriteHeader(409) }
 	switch r.URL.Path {
 	case "/v1/state":
+	case "/v1/hint":
+		var request resetcoord.HintRequest
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request.PolicyRevision != s.state.Policy.Revision {
+			invalid()
+			return
+		}
+		s.state.Policy.Revision++
+		s.state.Hint, s.state.Plan = request.Hint, nil
 	case "/v1/observations":
 		var request resetcoord.ObserveRequest
 		if json.NewDecoder(r.Body).Decode(&request) != nil || request.Sequence > 1<<53-1 || len(request.Accounts) != 1 || request.Accounts[0].Account != s.account {
@@ -348,15 +425,12 @@ func (s *sharedResetAgreement) remote(w http.ResponseWriter, r *http.Request) {
 			invalid()
 			return
 		}
-		revision := uint64(1)
-		if s.state.Plan != nil {
-			revision = s.state.Plan.Revision + 1
-		}
+		s.revision++
 		balances := make(map[string]float64, len(s.state.Observations))
 		for _, observed := range s.state.Observations {
 			balances[observed.Account] = observed.Remaining
 		}
-		s.state.Plan = &resetcoord.Plan{PublishRequest: request, Balances: balances, Revision: revision, Device: device}
+		s.state.Plan = &resetcoord.Plan{PublishRequest: request, Balances: balances, Revision: s.revision, Device: device}
 	case "/v1/reserve":
 		var request resetcoord.ReserveRequest
 		if json.NewDecoder(r.Body).Decode(&request) != nil || s.claim.ID != "" || s.state.Plan == nil || request.Revision != s.state.Plan.Revision ||
