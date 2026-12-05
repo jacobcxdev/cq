@@ -156,7 +156,8 @@ func (p *realtimeProxy) accounts() (map[string]Account, error) {
 			accounts[account.Alias] = account
 		}
 	}
-	if len(accounts) != len(expected) {
+	if _, systemAvailable := accounts[p.settings.SystemAlias]; !systemAvailable ||
+		(p.settings.IntegrationMode != "native" && len(accounts) != len(expected)) {
 		return nil, errors.New("Configured signalling principals unavailable")
 	}
 	return accounts, nil
@@ -507,7 +508,8 @@ func (p *realtimeProxy) realtime(ctx context.Context, client net.Conn, reader *b
 		return
 	}
 	alias, err := p.signallingOwner(ctx, r, accounts)
-	if err != nil || r.ContentLength < 1 || r.ContentLength > 1<<20 || len(r.TransferEncoding) != 0 {
+	owner, exists := accounts[alias]
+	if err != nil || !exists || r.ContentLength < 1 || r.ContentLength > 1<<20 || len(r.TransferEncoding) != 0 {
 		p.dependencies.event(map[string]any{"signalling_rejected": true, "error_type": "resource_scope"})
 		realtimeFailure(client, http.StatusForbidden)
 		return
@@ -518,11 +520,6 @@ func (p *realtimeProxy) realtime(ctx context.Context, client net.Conn, reader *b
 	_ = client.SetReadDeadline(time.Time{})
 	if err != nil {
 		p.dependencies.event(map[string]any{"signalling_truncated": true})
-		realtimeFailure(client, http.StatusForbidden)
-		return
-	}
-	owner, exists := accounts[alias]
-	if !exists {
 		realtimeFailure(client, http.StatusForbidden)
 		return
 	}
