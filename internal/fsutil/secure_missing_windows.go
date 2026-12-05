@@ -5,6 +5,7 @@ package fsutil
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -77,4 +78,34 @@ func (fsys OSFileSystem) OpenOwnerControlledCQPolicyDirectory(path string) (Secu
 		return nil, fmt.Errorf("%w: non-harness policy file", ErrUnsafeSecurePath)
 	}
 	return fsys.OpenOwnerControlledCQDirectory(filepath.Dir(clean))
+}
+
+// CQHarnessPolicyAbsent checks only for absence, without accepting policy data
+// through an AppData anchor whose ACL is unsuitable for private file access.
+func (fsys OSFileSystem) CQHarnessPolicyAbsent(path string) bool {
+	clean, err := validateWindowsAbsolutePath(path)
+	if err != nil || filepath.Base(clean) != "harness.json" {
+		return false
+	}
+	root := filepath.Dir(clean)
+	selection, err := fsys.resolveSecureBoundary(root, secureBoundaryCQPrivate)
+	if err != nil || !strings.EqualFold(root, filepath.Join(selection.AnchorPath, "cq")) {
+		return false
+	}
+	boundary, err := fsys.windowsPathBoundary(selection, secureBoundaryCQPrivate)
+	if err != nil {
+		return false
+	}
+	boundary.PostAnchorPrivate = false
+	parent, err := openWindowsAbsolutePath(root, windows.FILE_READ_ATTRIBUTES|windows.FILE_TRAVERSE|windows.READ_CONTROL|windows.SYNCHRONIZE, windows.FILE_DIRECTORY_FILE, boundary)
+	if err != nil {
+		return false
+	}
+	directory := &windowsSecureDirectory{file: parent}
+	file, err := openWindowsRelativeRead(parent, filepath.Base(clean), windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE, 0)
+	if file != nil {
+		_ = file.Close()
+	}
+	absent := errors.Is(err, os.ErrNotExist) && ValidateOwnerControlledDirectoryHandle(fsys, directory, root) == nil
+	return directory.Close() == nil && absent
 }

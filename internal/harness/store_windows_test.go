@@ -44,6 +44,45 @@ func TestWindowsMissingPolicyUnderOwnerControlledCQRoot(t *testing.T) {
 	}
 }
 
+func TestWindowsMissingPolicyWithWritableAppDataAnchor(t *testing.T) {
+	root := t.TempDir()
+	setWindowsHarnessACL(t, root, false)
+	dir := filepath.Join(root, "cq")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	setWindowsOwnerControlledHarnessACL(t, dir)
+	fsys, err := fsutil.NewPrivateDestinationFileSystem(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "harness.json")
+	setWindowsHarnessACL(t, root, true)
+
+	policy, err := Load(fsys, path)
+	if err != nil || policy.Enabled || policy.Version != 1 {
+		t.Fatalf("missing policy with writable AppData anchor = %#v, %v", policy, err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read created policy: %v", err)
+	}
+	if _, err := Update(fsys, path, func(*Policy) error { return nil }); !errors.Is(err, fsutil.ErrUnsafeSecurePath) {
+		t.Fatalf("update with writable AppData anchor = %v", err)
+	}
+
+	setWindowsHarnessACL(t, root, false)
+	if _, err := Update(fsys, path, func(policy *Policy) error {
+		policy.Enabled = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	setWindowsHarnessACL(t, root, true)
+	if _, err := Load(fsys, path); !errors.Is(err, fsutil.ErrUnsafeSecurePath) {
+		t.Fatalf("present private policy with writable AppData anchor = %v", err)
+	}
+}
+
 func TestWindowsPolicyFirstAndRepeatWriteUnderOwnerControlledCQRoot(t *testing.T) {
 	root := t.TempDir()
 	setWindowsOwnerControlledHarnessACL(t, root)
