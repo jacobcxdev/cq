@@ -1945,7 +1945,7 @@ func TestCodexTerminatingWSBrokerRoutesTurnWithoutPrewarmAdoption(t *testing.T) 
 func TestCodexTerminatingWSBrokerCancellationReleasesUnsubmittedLease(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"credits check", "local reserve during dial", "credential refresh"} {
+	for _, name := range []string{"credits check", "local reserve during dial", "credential refresh", "replacement dispatch"} {
 		t.Run(name, func(t *testing.T) {
 			coordinator, _, _ := openCodexLeaseRuntimeTestCoordinator(t)
 			runtimeLease := newCodexLeaseRuntimeTest(t, coordinator)
@@ -1953,6 +1953,11 @@ func TestCodexTerminatingWSBrokerCancellationReleasesUnsubmittedLease(t *testing
 			planner.Routes = coordinator
 			planner.TransportKind = "websocket"
 			planner.Authority = CodexLeaseAuthorityPolicy{ModeEpoch: 9, Authoritative: true}
+			receipts, err := NewCodexTurnReceiptStore(strings.NewReader(strings.Repeat("r", 32)), planner.Now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			planner.TurnReceipts = receipts
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			dialer := &codexWSExtraCreditsDialerStub{codexWSBrokerDialerStub: &codexWSBrokerDialerStub{}}
@@ -1982,6 +1987,30 @@ func TestCodexTerminatingWSBrokerCancellationReleasesUnsubmittedLease(t *testing
 					cancel()
 					return codex.CandidateRef{}, "", ctx.Err()
 				})
+			case "replacement dispatch":
+				expires := planner.Now().Add(time.Hour)
+				account := frozenDispatchTestLogicalAccount("account",
+					frozenDispatchCandidate("account", "candidate", "revision", codex.SourceSystem, false, expires),
+					frozenDispatchCandidate("account", "replacement", "revision", codex.SourceManaged, true, expires),
+				)
+				planner.Inventory = &codexHTTPRequestPlanTestInventory{inventory: codex.Inventory{Accounts: []codex.LogicalAccount{account}}}
+				wantDials = 1
+				dialer.outcomes = map[codex.AccountKey][]codexWSBrokerDialOutcome{"account": {{
+					response: &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header)},
+					body:     []byte(`{"error":{"type":"authentication_error"}}`),
+					err:      errors.New("unauthorised"),
+				}}}
+				var retryValidations int
+				runtimeLease.revalidateAccount = func(ctx context.Context, _ codex.AccountKey) error {
+					if len(dialer.accounts) == 1 {
+						retryValidations++
+						// Let the retry prepare its lease, then interrupt its dispatch mark.
+						if retryValidations == 2 {
+							cancel()
+						}
+					}
+					return ctx.Err()
+				}
 			}
 			broker, err := newCodexTerminatingWSBroker(config)
 			if err != nil {
@@ -1997,6 +2026,9 @@ func TestCodexTerminatingWSBrokerCancellationReleasesUnsubmittedLease(t *testing
 			successor := LeaseKey{Lane: LaneKey{Session: "session", Thread: "thread", Namespace: CodexResponsesNamespace}, Turn: "successor"}
 			if available, reason, err := runtimeLease.requestPlanningAvailable(successor, []codex.AccountKey{"account"}, planner.Authority); err != nil || !available {
 				t.Fatalf("successor planning available = %t, reason = %q, err = %v", available, reason, err)
+			}
+			if receipt, ok := receipts.lookup([]byte("session"), []byte("turn")); !ok || receipt.State != CodexTurnReceiptRejected {
+				t.Fatalf("cancelled turn receipt state = %q, found = %t, want rejected", receipt.State, ok)
 			}
 		})
 	}
