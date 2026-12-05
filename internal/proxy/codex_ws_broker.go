@@ -1868,6 +1868,24 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			emitCodexTrace(ctx, CodexTraceEvent{Phase: "failover", Outcome: "resynchronise", Reason: "server_is_overloaded", Retry: true})
 			return false, writeCodexWSAccountUnavailableClose(downstream)
 		}
+		nextAccountIndex := *accountIndex + 1
+		overloadRejected := false
+		if result.DefinitePreAdmissionRejection && result.Error.Code == "server_is_overloaded" &&
+			pending.portable && !result.observation.HasEncryptedState && !lifecycle.handle.record.NonMigratable &&
+			lifecycle.canResynchroniseOverload != nil {
+			// A definite rejection leaves the full create safe to send on a new
+			// upstream. Walk the frozen slots once, requiring included quota.
+			source := accounts[*accountIndex].Choice()
+			for nextAccountIndex < len(accounts) {
+				choice := accounts[nextAccountIndex].Choice()
+				if codexRoutePolicyCompatibleWithFrozen(choice, source) &&
+					broker.config.Capacity.hasOverloadRecoveryQuota(choice.AccountKey, choice) {
+					overloadRejected = true
+					break
+				}
+				nextAccountIndex++
+			}
+		}
 		// Output items and tool events can have effects even without a text delta.
 		switch result.observation.Type {
 		case "response.created", "response.in_progress", "response.metadata", "codex.response.metadata", "codex.rate_limits", "keepalive", "responsesapi.websocket_timing":
@@ -1878,7 +1896,7 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			lifecycle.canResynchroniseOverload = nil
 		}
 		cyberRejected := result.DefinitePreAdmissionRejection && codexWSCyberAccessUnavailable(result.Error)
-		accountUnavailable := result.HardUsageLimit || result.AuthFailure || cyberRejected
+		accountUnavailable := result.HardUsageLimit || result.AuthFailure || cyberRejected || overloadRejected
 		if accountUnavailable {
 			if cyberRejected {
 				broker.markCyberIneligible(active.account, pending.request)
@@ -1888,6 +1906,8 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 				reason = "capacity_exhausted"
 			} else if cyberRejected {
 				reason = "cyber_access_unavailable"
+			} else if overloadRejected {
+				reason = "server_is_overloaded"
 			}
 			terminalAccountHint := codexTraceAccountHint(active.account)
 			emitCodexTrace(ctx, CodexTraceEvent{Phase: "account_unavailable", Outcome: "observed", AccountHint: terminalAccountHint, Reason: reason, Retry: true})
@@ -1925,10 +1945,10 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 					return broker.serveDispatchedFrame(ctx, downstream, pending, lifecycle, accounts, accountIndex, resetAvailable, replanQuota, active, dial)
 				}
 			}
-			hasFallback := *accountIndex+1 < len(accounts)
+			hasFallback := nextAccountIndex < len(accounts)
 			replacementSlot := uint32(0)
 			if !lifecycle.attemptAdmitted && result.DefinitePreAdmissionRejection && pending.portable && hasFallback {
-				replacementSlot, observeErr = lifecycle.replacementSlot(accounts[*accountIndex+1].Choice().AccountKey)
+				replacementSlot, observeErr = lifecycle.replacementSlot(accounts[nextAccountIndex].Choice().AccountKey)
 				if observeErr != nil {
 					return false, observeErr
 				}
@@ -1964,7 +1984,7 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 				return false, nil
 			}
 			if replacementSlot != 0 {
-				*accountIndex++
+				*accountIndex = nextAccountIndex
 				emitCodexTrace(ctx, CodexTraceEvent{Phase: "failover", Outcome: "account", AccountHint: codexTraceAccountHint(accounts[*accountIndex].Choice().AccountKey), Reason: reason, Retry: true, Failover: true})
 				return true, nil
 			}
@@ -2039,7 +2059,7 @@ func (broker *codexTerminatingWSBroker) writeResponseMessage(ctx context.Context
 	// A failed response delivers the same provider error to the client promptly.
 	if kind == CodexSSEError && messageType == websocket.TextMessage {
 		wrapped, err := ParseCodexWrappedError(frame)
-		if err == nil && wrapped.Found && wrapped.Status == 0 && codexWSNeedsFailedResponse(wrapped.Code) {
+		if err == nil && wrapped.Found && wrapped.Status == 0 && codexWSNeedsFailedResponse(wrapped) {
 			var envelope map[string]json.RawMessage
 			if err := json.Unmarshal(frame, &envelope); err != nil {
 				return err
@@ -2151,12 +2171,15 @@ func codexWSRetryAfterDeadline(raw json.RawMessage, now time.Time) time.Time {
 	return deadline
 }
 
-func codexWSNeedsFailedResponse(code string) bool {
-	switch code {
+func codexWSNeedsFailedResponse(wrapped CodexWrappedError) bool {
+	switch wrapped.Code {
 	case "cyber_policy", "server_error", "server_is_overloaded":
 		return true
-	default:
+	case "previous_response_not_found", "websocket_connection_limit_reached", "usage_limit_reached":
+		// These codes have their own client or routing recovery contracts.
 		return false
+	default:
+		return wrapped.ErrorType == "invalid_request_error"
 	}
 }
 
