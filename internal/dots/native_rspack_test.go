@@ -98,6 +98,31 @@ func TestNativeRspackRejectedContractDrift(t *testing.T) {
 		})
 	}
 }
+func TestNativeRspackTemplateChunkLoader(t *testing.T) {
+	const loader = "u.u=e=>`assets/async/${e}.${({67890:\"abcdef0123\"})[e]}.js`"
+	const runtime = "12345.abcdef0123.js"
+	const chunk = "async/67890.abcdef0123.js"
+	assets := rspackFixture()
+	assets[runtime] = strings.Replace(assets[runtime], `u.u=e=>"assets/async/"+e+"."+({67890:"abcdef0123"})[e]+".js"`, loader, 1)
+	if _, _, err := resolveNativeRspack(assets); err != nil {
+		t.Fatalf("template chunk loader: %v", err)
+	}
+	for _, test := range []struct{ name, old, replacement string }{
+		{"path identifier", "${e}.", "${other}."},
+		{"map identifier", "[e]}", "[other]}"},
+		{"hash", `:"abcdef0123"`, `:"bbbbbbbbbb"`},
+		{"suffix", ".js`", ".css`"},
+		{"conflicting loader", loader, loader + `;u.u=e=>"assets/async/"+e+"."+({67890:"abcdef0123"})[e]+".js"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			changed := strings.Replace(assets[runtime], test.old, test.replacement, 1)
+			if err := rspackChunkReference(changed, chunk, assets[chunk]); err == nil {
+				t.Fatal("accepted changed template chunk loader")
+			}
+		})
+	}
+}
+
 func TestNativeRspackModuleScanExcludedNestedMethods(t *testing.T) {
 	assets := map[string]string{"12345.abcdef0123.js": `var e,t,n,u={actual(e,t,n){let x={fake(e,t,n){return /[{}]/.test(` + "`nested${{x:`inner${1}`}}`" + `)}};n.d(t,{},{account:f(x.authenticatedAccountId)})}};u.u=e=>"assets/async/"+e+"."+({67890:"abcdef0123"})[e]+".js";export{u as __webpack_require__};`}
 	modules, err := rspackModules(assets)

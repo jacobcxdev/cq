@@ -79,6 +79,7 @@ func TestInstalledNativeSecondaryAuthenticationBoundary(t *testing.T) {
 	}{
 		{`W="never"!==l&&`, `const x={status:test.status},b={attachAuth:true,token:'fixture-native-token'},T=null,l='default',i='GET',o='https://chatgpt.com/backend-api/resource',ei={d33:'/uploads'};let u,h;`},
 		{`B="never"!==c&&`, `const F={status:test.status},S={attachAuth:true,token:'fixture-native-token'},j=null,c='default',i='GET',l='https://chatgpt.com/backend-api/resource',th={d33:'/uploads'};let g,f;`},
+		{`W="never"!==d&&`, `const L={status:test.status},k={attachAuth:true,token:'fixture-native-token'},B=null,d='default',s='GET',c='https://chatgpt.com/backend-api/resource',tp={d33:'/uploads'};let f,w;`},
 	}
 	for _, source := range installedBootstrapSourcesForTest(t, app) {
 		for _, fixture := range fixtures {

@@ -65,6 +65,53 @@ func TestWindowsNativeEvaluatorChecksQualifiedPackage(t *testing.T) {
 	}
 }
 
+func TestWindowsAppQualifiesSplitRenderer(t *testing.T) {
+	root := windowsAppFixture(t)
+	resources := filepath.Join(root, "app", "resources")
+	mainArchive := filepath.Join(resources, "app.asar")
+	rendererArchive := filepath.Join(resources, "webview.asar")
+	if err := os.Rename(mainArchive, rendererArchive); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mainArchive, []byte("main-process archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pin, _, err := QualifyWindowsApp(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := nativeAppArchive(&pin)
+	if err != nil || archive != rendererArchive {
+		t.Fatalf("native evaluator archive = %q, %v, want %q", archive, err, rendererArchive)
+	}
+	evaluator := &nativeEvaluator{settings: &pin}
+	if err := evaluator.check(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mainArchive, []byte("changed main-process archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckWindowsApp(&pin); err != nil {
+		t.Fatalf("main-process archive replaced the renderer pin: %v", err)
+	}
+	if err := os.WriteFile(rendererArchive, []byte("changed renderer archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := evaluator.check(); err == nil {
+		t.Fatal("changed split renderer accepted by evaluator")
+	}
+}
+
+func TestWindowsAppRejectsInvalidSplitRenderer(t *testing.T) {
+	root := windowsAppFixture(t)
+	if err := os.Mkdir(filepath.Join(root, "app", "resources", "webview.asar"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := QualifyWindowsApp(root); err == nil {
+		t.Fatal("invalid split renderer accepted by falling back to app.asar")
+	}
+}
+
 func TestWindowsAppRejectsWrongIdentityAndTarget(t *testing.T) {
 	for _, replace := range []struct{ old, new string }{
 		{"OpenAI.Codex\"", "Other.Codex\""},

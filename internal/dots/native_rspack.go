@@ -508,19 +508,27 @@ func rspackChunkReference(runtime, name, source string) error {
 	if len(ids) != 1 || ids[0][1] != parts[1] {
 		return errors.New("native Rspack chunk identity changed")
 	}
-	loader := regexp.MustCompile(`\.u=(`+jsIdentifier+`)=>"assets/async/"\+(`+jsIdentifier+`)\+"\."\+\(\{`).FindAllStringSubmatchIndex(runtime, -1)
+	loader := regexp.MustCompile(`\.u=(`+jsIdentifier+`)=>(?:"assets/async/"\+(`+jsIdentifier+`)\+"\."\+\(\{|`+
+		"`"+`assets/async/\$\{(`+jsIdentifier+`)\}\.\$\{\(\{)`).FindAllStringSubmatchIndex(runtime, -1)
 	if len(loader) != 1 {
 		return errors.New("native Rspack chunk loader changed")
 	}
 	m := loader[0]
-	if runtime[m[2]:m[3]] != runtime[m[4]:m[5]] {
+	index := runtime[m[2]:m[3]]
+	pathIndex := m[4:6]
+	suffix := `)[` + index + `]+".js"`
+	if pathIndex[0] < 0 {
+		pathIndex = m[6:8]
+		suffix = `)[` + index + `]}.js` + "`"
+	}
+	if index != runtime[pathIndex[0]:pathIndex[1]] {
 		return errors.New("native Rspack chunk loader identity changed")
 	}
 	body, ok := rspackBody(runtime, m[1]-1)
 	if !ok {
 		return errors.New("native Rspack chunk map invalid")
 	}
-	if !strings.HasPrefix(runtime[m[1]-1+len(body):], `)[`+runtime[m[2]:m[3]]+`]+".js"`) {
+	if !strings.HasPrefix(runtime[m[1]-1+len(body):], suffix) {
 		return errors.New("native Rspack chunk suffix changed")
 	}
 	values := regexp.MustCompile(`(?:[,{])`+regexp.QuoteMeta(parts[1])+`:"([a-f0-9]{1,64})"(?:[,}])`).FindAllStringSubmatch(body, -1)
