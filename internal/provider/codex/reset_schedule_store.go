@@ -68,21 +68,22 @@ func (e ResetAutomationEntry) Claimed() bool {
 }
 
 type ResetAutomationState struct {
-	AnnouncedResetAt time.Time              `json:"-"` // in-memory schedule projection
-	Version          int                    `json:"version"`
-	Revision         uint64                 `json:"revision"`
-	Enabled          bool                   `json:"enabled"`
-	Mode             ResetAutomationMode    `json:"mode"`
-	AutoEnrol        bool                   `json:"-"`
-	Entries          []ResetAutomationEntry `json:"entries"`
-	LastReplanAt     *time.Time             `json:"last_replan_at,omitempty"`
-	PlanValid        bool                   `json:"plan_valid"`
-	PlanError        string                 `json:"plan_error,omitempty"`
-	NextReplanAt     *time.Time             `json:"next_replan_at,omitempty"`
-	NextPace         *quota.ResetPacePhase  `json:"-"`
-	WeeklyPlan       *quota.WeeklyPlan      `json:"-"`
-	DemandHint       *quota.DemandHint      `json:"-"`
-	HintOnly         bool                   `json:"-"` // A hint exists or existed before the first explicit schedule edit.
+	AnnouncedResetAt time.Time                    `json:"-"` // in-memory schedule projection
+	Version          int                          `json:"version"`
+	Revision         uint64                       `json:"revision"`
+	Enabled          bool                         `json:"enabled"`
+	Mode             ResetAutomationMode          `json:"mode"`
+	AutoEnrol        bool                         `json:"-"`
+	Entries          []ResetAutomationEntry       `json:"entries"`
+	LastReplanAt     *time.Time                   `json:"last_replan_at,omitempty"`
+	PlanValid        bool                         `json:"plan_valid"`
+	PlanError        string                       `json:"plan_error,omitempty"`
+	NextReplanAt     *time.Time                   `json:"next_replan_at,omitempty"`
+	NextPace         *quota.ResetPacePhase        `json:"-"`
+	WeeklyPlan       *quota.WeeklyPlan            `json:"-"`
+	SharedPlan       *quota.SharedResetPlanStatus `json:"-"`
+	DemandHint       *quota.DemandHint            `json:"-"`
+	HintOnly         bool                         `json:"-"` // A hint exists or existed before the first explicit schedule edit.
 }
 
 // New metadata lives outside the v1 schedule read by retained executables.
@@ -149,6 +150,10 @@ func (s *ResetAutomationStore) load() (ResetAutomationState, string, error) {
 	}
 	weekly := s.loadWeeklyPublication(state.Revision, hash)
 	state.WeeklyPlan, state.DemandHint, state.HintOnly = weekly.Plan, weekly.Hint, weekly.HintOnly
+	state.SharedPlan = weekly.SharedPlan
+	if state.SharedPlan != nil && state.WeeklyPlan != nil {
+		state.AnnouncedResetAt = state.WeeklyPlan.GlobalResetAt
+	}
 	return state, hash, nil
 }
 
@@ -246,7 +251,7 @@ func (s *ResetAutomationStore) Update(ctx context.Context, change func(*ResetAut
 		return state, err
 	}
 	hasMetadata := state.AutoEnrol || state.NextPace != nil
-	hasWeekly := state.WeeklyPlan != nil || state.DemandHint != nil || state.HintOnly
+	hasWeekly := state.WeeklyPlan != nil || state.DemandHint != nil || state.HintOnly || state.SharedPlan != nil
 	if hasMetadata || hasWeekly {
 		// Legacy writers emit compact JSON. Give a prepared document a
 		// unique identity using valid trailing JSON whitespace, so a legacy

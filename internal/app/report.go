@@ -57,14 +57,15 @@ type Report struct {
 }
 
 type ProviderReport struct {
-	ID               provider.ID             `json:"id"`
-	Name             string                  `json:"name"`
-	Availability     ProviderAvailability    `json:"availability"`
-	Results          []quota.Result          `json:"results"`
-	Aggregate        *AggregateReport        `json:"aggregate,omitempty"`
-	ProxyEligibility *ProxyEligibilityReport `json:"proxy_eligibility,omitempty"`
-	ProxyPools       []ProxyPoolReport       `json:"proxy_pools,omitempty"`
-	AnnouncedReset   *CodexResetAnnouncement `json:"announced_reset,omitempty"`
+	ID               provider.ID                  `json:"id"`
+	Name             string                       `json:"name"`
+	Availability     ProviderAvailability         `json:"availability"`
+	Results          []quota.Result               `json:"results"`
+	Aggregate        *AggregateReport             `json:"aggregate,omitempty"`
+	ProxyEligibility *ProxyEligibilityReport      `json:"proxy_eligibility,omitempty"`
+	ProxyPools       []ProxyPoolReport            `json:"proxy_pools,omitempty"`
+	SharedResetPlan  *quota.SharedResetPlanStatus `json:"shared_reset_plan,omitempty"`
+	AnnouncedReset   *CodexResetAnnouncement      `json:"announced_reset,omitempty"`
 
 	// DisplayAccountValues maps result indexes to known pool values. It is
 	// presentation metadata, not routing input or part of the JSON report.

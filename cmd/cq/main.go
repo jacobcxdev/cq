@@ -95,6 +95,7 @@ type CodexResetsCmd struct {
 	Recommend CodexResetsRecommendCmd `cmd:"" help:"Recommend a portfolio schedule"`
 	Schedule  CodexResetScheduleCmd   `cmd:"" help:"Manage automated reset schedule"`
 	Use       CodexResetsUseCmd       `cmd:"" help:"Use one reset credit"`
+	Shared    sharedResetCmd          `cmd:"" help:"Coordinate a private shared reset schedule"`
 }
 
 type CodexResetsListCmd struct {
@@ -472,6 +473,9 @@ func runAgent(args []string) error {
 }
 
 func dispatch(ctx *kong.Context, cli *CLI) error {
+	if command, ok := strings.CutPrefix(ctx.Command(), "codex resets shared "); ok {
+		return runSharedResetCommand(context.Background(), command, cli.Codex.Resets.Shared, cli.JSON)
+	}
 	if strings.HasPrefix(ctx.Command(), "codex harness ") {
 		return defaultCodexHarnessRunner().execute(strings.TrimPrefix(ctx.Command(), "codex harness "), cli.Codex.Harness, cli.JSON, os.Stdout)
 	}
@@ -675,14 +679,15 @@ func runCheck(cli *CLI) (returnErr error) {
 	}
 
 	runner := &app.Runner{
-		Clock:               systemClock{},
-		Cache:               c,
-		History:             hist,
-		Services:            services,
-		Renderer:            renderer,
-		SharedBudgets:       sharedBudget,
-		CodexResetForecast:  loadCodexResetForecast,
-		CodexAnnouncedReset: localCodexResetAnnouncementSource(fsutil.OSFileSystem{}, roots.Cache),
+		Clock:                  systemClock{},
+		Cache:                  c,
+		History:                hist,
+		Services:               services,
+		Renderer:               renderer,
+		SharedBudgets:          sharedBudget,
+		CodexResetForecast:     loadCodexResetForecast,
+		CodexSharedResetStatus: loadSharedResetReportStatus,
+		CodexAnnouncedReset:    localCodexResetAnnouncementSource(fsutil.OSFileSystem{}, roots.Cache),
 	}
 
 	ctx := context.Background()

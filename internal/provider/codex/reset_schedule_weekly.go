@@ -12,12 +12,13 @@ import (
 // Older executables validate both the core schedule and its metadata with
 // DisallowUnknownFields. Preserve those wire formats for rolling upgrades.
 type weeklyPublication struct {
-	Scope        *quota.WeeklyScopeInputs `json:"scope,omitempty"`
-	Revision     uint64                   `json:"revision"`
-	DocumentHash string                   `json:"document_sha256"`
-	Plan         *quota.WeeklyPlan        `json:"plan,omitempty"`
-	Hint         *quota.DemandHint        `json:"hint,omitempty"`
-	HintOnly     bool                     `json:"hint_only,omitempty"`
+	Scope        *quota.WeeklyScopeInputs     `json:"scope,omitempty"`
+	Revision     uint64                       `json:"revision"`
+	DocumentHash string                       `json:"document_sha256"`
+	Plan         *quota.WeeklyPlan            `json:"plan,omitempty"`
+	SharedPlan   *quota.SharedResetPlanStatus `json:"shared_plan,omitempty"`
+	Hint         *quota.DemandHint            `json:"hint,omitempty"`
+	HintOnly     bool                         `json:"hint_only,omitempty"`
 }
 
 const maxWeeklyPublicationBytes = 1 << 20
@@ -54,7 +55,7 @@ func (s *ResetAutomationStore) loadWeeklyPublication(revision uint64, hash strin
 }
 
 func weeklyRecord(s ResetAutomationState, hash string) weeklyPublication {
-	r := weeklyPublication{Revision: s.Revision, DocumentHash: hash, Plan: s.WeeklyPlan, Hint: s.DemandHint, HintOnly: s.HintOnly}
+	r := weeklyPublication{Revision: s.Revision, DocumentHash: hash, Plan: s.WeeklyPlan, SharedPlan: s.SharedPlan, Hint: s.DemandHint, HintOnly: s.HintOnly}
 	if r.Plan != nil {
 		r.Scope = r.Plan.ScopeInputs
 	}

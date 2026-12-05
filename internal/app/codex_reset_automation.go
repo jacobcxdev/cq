@@ -517,6 +517,16 @@ func adaptiveResetCredits(state codex.ResetAutomationState, inputs codexResetRec
 // StepSchedule performs at most one reset. Its cross-process lock also protects
 // restart recovery; schedule edits use a separate short-lived store lock.
 func (a *CodexResetApp) StepSchedule(ctx context.Context) error {
+	if a.SharedPlanning != nil {
+		var reconcileErr error
+		if a.SharedReset != nil {
+			// Receipt replay still runs while the coordinator policy is paused.
+			reconcileErr = a.reconcileSharedPlanning(ctx)
+		}
+		if err := a.SharedPlanning.Refresh(ctx, a, false); err != nil && a.SharedReset != nil {
+			return errors.Join(err, reconcileErr)
+		}
+	}
 	state, err := a.Schedule.Load()
 	if err != nil {
 		return err
@@ -558,6 +568,9 @@ func (a *CodexResetApp) StepSchedule(ctx context.Context) error {
 	}
 
 	now := a.now()
+	if a.SharedReset != nil && (state.SharedPlan == nil || state.SharedPlan.At(now).State != "current" || !state.PlanValid) {
+		return nil
+	}
 	announced := a.AnnouncedResetAt(ctx, now)
 	needsReplan := state.NextReplanAt == nil || !state.NextReplanAt.After(now) ||
 		(state.WeeklyPlan != nil && !state.WeeklyPlan.GlobalResetAt.Equal(announced))
@@ -568,7 +581,7 @@ func (a *CodexResetApp) StepSchedule(ctx context.Context) error {
 			}
 		}
 	}
-	if state.Mode == codex.ResetAutomationAdaptive && needsReplan {
+	if a.SharedReset == nil && state.Mode == codex.ResetAutomationAdaptive && needsReplan {
 		revision := state.Revision
 		a.replanAutomationState(ctx, &state)
 		state, err = a.Schedule.Update(ctx, func(current *codex.ResetAutomationState) error {
@@ -613,6 +626,9 @@ func (a *CodexResetApp) StepSchedule(ctx context.Context) error {
 				retry = true
 			}
 		}
+		if retry && a.SharedReset != nil {
+			continue // The separate receipt and provider-observation paths own recovery.
+		}
 		if entry.NextAttemptAt != nil && entry.NextAttemptAt.After(now) {
 			continue
 		}
@@ -622,7 +638,7 @@ func (a *CodexResetApp) StepSchedule(ctx context.Context) error {
 		if !retry && (entry.At == nil || entry.At.After(now)) {
 			continue
 		}
-		if !retry && state.Mode == codex.ResetAutomationAdaptive && !entry.Pinned && !state.PlanValid {
+		if (a.SharedReset != nil || (!retry && state.Mode == codex.ResetAutomationAdaptive && !entry.Pinned)) && !state.PlanValid {
 			continue
 		}
 		if !retry {
@@ -660,6 +676,27 @@ func (a *CodexResetApp) holdFixedResetForAnnouncement(ctx context.Context, revis
 // RedeemScheduledReset advances one timed adaptive credit for an account that a
 // request has exhausted. The ordinary executor owns the same durable claim.
 func (a *CodexResetApp) RedeemScheduledReset(ctx context.Context, accounts []codex.AccountKey) (codex.AccountKey, error) {
+	started := a.now()
+	account, err := a.redeemScheduledReset(ctx, accounts)
+	if account != "" || a.SharedReset == nil || ctx.Err() != nil {
+		return account, err
+	}
+	// The local executor lock has been released. A remote winner can still
+	// confirm its refill when the local schedule has no actionable entry.
+	peer, peerErr := a.awaitSharedReset(ctx, accounts, started)
+	if peer != "" {
+		return peer, nil
+	}
+	return "", errors.Join(err, peerErr)
+}
+
+func (a *CodexResetApp) redeemScheduledReset(ctx context.Context, accounts []codex.AccountKey) (codex.AccountKey, error) {
+	if a.SharedReset != nil && a.SharedPlanning != nil {
+		if err := a.SharedPlanning.Refresh(ctx, a, true); err != nil {
+			return "", err
+		}
+	}
+
 	state, err := a.Schedule.Load()
 	if err != nil || !state.FreshAdaptivePlan(a.now()) {
 		return "", err
@@ -761,7 +798,9 @@ func (a *CodexResetApp) cleanupScheduleAttempts(state codex.ResetAutomationState
 			return err
 		}
 		for _, attempt := range pending {
-			if attempt.CreditID == entry.CreditID {
+			// The shared receipt may only be retired after its coordinator
+			// acknowledges it. A local terminal entry cannot prove that.
+			if attempt.Shared == nil && attempt.CreditID == entry.CreditID {
 				if err := a.Attempts.Remove(entry.AccountKey, entry.CreditID); err != nil {
 					return err
 				}
@@ -776,7 +815,7 @@ func (a *CodexResetApp) executeAutomationEntry(ctx context.Context, state codex.
 	// A crash between the schedule claim and attempt creation, or an older
 	// manual client, can leave a durable claim without its replay record.
 	// Rebuild only that claimed credit's deterministic request; never select a replacement.
-	if entry.Claimed() {
+	if a.SharedReset == nil && entry.Claimed() {
 		pending, err := a.Attempts.Pending(entry.AccountKey)
 		if err != nil {
 			return a.blockAutomationEntry(ctx, state.Revision, entry, err)
@@ -822,6 +861,7 @@ func (a *CodexResetApp) executeAutomationEntry(ctx context.Context, state codex.
 		return a.blockAutomationEntry(ctx, state.Revision, entry, cause)
 	}
 	plan, err := a.prepareUse(ctx, string(entry.AccountKey), entry.CreditID, false)
+	plan.sharedPinned, plan.sharedRecovery = entry.Pinned, early
 	if err != nil {
 		return block(err)
 	}

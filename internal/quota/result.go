@@ -35,7 +35,8 @@ type ExtraCredits struct {
 // BankedResetForecast describes confirmed and planned Codex refills separately
 // from upstream quota. Scheduled timestamps are ordered and conditional.
 type BankedResetForecast struct {
-	DemandHint *DemandHint `json:"-"`
+	SharedWeeklyPlan bool        `json:"-"`
+	DemandHint       *DemandHint `json:"-"`
 	// WeeklyPlan is a shared portfolio projection rendered once at its matching scope.
 	WeeklyPlan         *WeeklyPlan `json:"-"`
 	PreviousWeeklyPlan *WeeklyPlan `json:"-"` // Retained for drift after a newer observation invalidates the forecast.

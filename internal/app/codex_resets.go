@@ -38,17 +38,20 @@ type CodexResetAttempts interface {
 }
 
 type CodexResetApp struct {
-	Reserve        func(context.Context, codexprov.ResetAccountSnapshot, []quota.Result, time.Time) (quota.ReservePolicy, error)
-	AnnouncedReset func(context.Context, time.Time) time.Time
-	Schedule       *codexprov.ResetAutomationStore
-	ScheduleClaim  func(context.Context, func() error) error
-	AfterReset     func(context.Context, codexprov.AccountKey, string) error
-	Backend        CodexResetBackend
-	Usage          CodexResetUsage
-	History        CodexResetHistory
-	Attempts       CodexResetAttempts
-	Cache          Cache
-	Clock          Clock
+	SharedPlanning           *CodexSharedPlanning
+	SharedReset              CodexSharedResetAuthority
+	BeginLocalResetAuthority func() (release func(), err error)
+	Reserve                  func(context.Context, codexprov.ResetAccountSnapshot, []quota.Result, time.Time) (quota.ReservePolicy, error)
+	AnnouncedReset           func(context.Context, time.Time) time.Time
+	Schedule                 *codexprov.ResetAutomationStore
+	ScheduleClaim            func(context.Context, func() error) error
+	AfterReset               func(context.Context, codexprov.AccountKey, string) error
+	Backend                  CodexResetBackend
+	Usage                    CodexResetUsage
+	History                  CodexResetHistory
+	Attempts                 CodexResetAttempts
+	Cache                    Cache
+	Clock                    Clock
 }
 
 type CodexResetPublicError struct {
@@ -67,13 +70,14 @@ type CodexResetListResult struct {
 }
 
 type CodexResetUsePlan struct {
-	AccountID      string                            `json:"account_id,omitempty"`
-	Email          string                            `json:"email,omitempty"`
-	Credit         codexprov.ResetCredit             `json:"credit"`
-	CurrentWindows map[quota.WindowName]quota.Window `json:"current_windows"`
-	Recommendation *aggregate.ResetSchedule          `json:"recommendation,omitempty"`
-	account        codexprov.ResetAccount
-	selection      codexprov.ResetCreditSelection
+	AccountID                                  string                            `json:"account_id,omitempty"`
+	Email                                      string                            `json:"email,omitempty"`
+	Credit                                     codexprov.ResetCredit             `json:"credit"`
+	CurrentWindows                             map[quota.WindowName]quota.Window `json:"current_windows"`
+	Recommendation                             *aggregate.ResetSchedule          `json:"recommendation,omitempty"`
+	account                                    codexprov.ResetAccount
+	selection                                  codexprov.ResetCreditSelection
+	sharedManual, sharedPinned, sharedRecovery bool
 }
 
 type CodexResetWindowChange struct {
@@ -163,6 +167,8 @@ func (a *CodexResetApp) recommendConstrained(ctx context.Context, updateHistory 
 }
 
 type codexResetRecommendationInputs struct {
+	estimates history.RateEstimates
+	redeemed  map[codexprov.AccountKey][]codexprov.ResetCredit
 	portfolio aggregate.ResetScheduleInput
 	reserve   quota.ReservePolicy
 	blockers  []aggregate.ResetScheduleBlocker
@@ -208,6 +214,10 @@ func (a *CodexResetApp) readResetRecommendation(ctx context.Context, updateHisto
 		}
 	}
 	blockers := make([]aggregate.ResetScheduleBlocker, 0)
+	var sharedRedeemed map[codexprov.AccountKey][]codexprov.ResetCredit
+	if a.SharedPlanning != nil {
+		sharedRedeemed = make(map[codexprov.AccountKey][]codexprov.ResetCredit)
+	}
 	if usageErr != nil {
 		blockers = append(blockers, aggregate.ResetScheduleBlocker{Code: "usage_unavailable"})
 	}
@@ -250,6 +260,13 @@ func (a *CodexResetApp) readResetRecommendation(ctx context.Context, updateHisto
 				}
 			}
 		}
+		if sharedRedeemed != nil {
+			for _, credit := range creditReads[index].inventory.Credits {
+				if credit.Status == codexprov.ResetCreditRedeemed {
+					sharedRedeemed[account.AccountKey] = append(sharedRedeemed[account.AccountKey], credit)
+				}
+			}
+		}
 		input.Accounts = append(input.Accounts, accountInput)
 	}
 	input.Workloads = aggregate.ObservedResetWorkloads(input.Accounts)
@@ -261,7 +278,7 @@ func (a *CodexResetApp) readResetRecommendation(ctx context.Context, updateHisto
 			blockers = append(blockers, aggregate.ResetScheduleBlocker{Code: "reserve_unavailable"})
 		}
 	}
-	return codexResetRecommendationInputs{portfolio: input, reserve: policy, blockers: blockers}, nil
+	return codexResetRecommendationInputs{estimates: estimates, portfolio: input, reserve: policy, blockers: blockers, redeemed: sharedRedeemed}, nil
 }
 
 func (a *CodexResetApp) AnnouncedResetAt(ctx context.Context, now time.Time) time.Time {
@@ -294,7 +311,7 @@ func (inputs codexResetRecommendationInputs) recommend(constraints *aggregate.Re
 }
 
 func (a *CodexResetApp) PrepareUse(ctx context.Context, reference, explicitCreditID string) (CodexResetUsePlan, error) {
-	return a.prepareUse(ctx, reference, explicitCreditID, true)
+	return a.prepareUse(ctx, reference, explicitCreditID, a.SharedPlanning == nil && a.SharedReset == nil)
 }
 
 func (a *CodexResetApp) prepareUse(ctx context.Context, reference, explicitCreditID string, withRecommendation bool) (CodexResetUsePlan, error) {
@@ -342,6 +359,12 @@ func (a *CodexResetApp) prepareUse(ctx context.Context, reference, explicitCredi
 }
 
 func (a *CodexResetApp) ExecuteUse(ctx context.Context, plan CodexResetUsePlan) (CodexResetUseResult, error) {
+	if a.SharedReset != nil && a.SharedPlanning != nil {
+		if err := a.SharedPlanning.Refresh(ctx, a, false); err != nil {
+			return CodexResetUseResult{}, err
+		}
+	}
+	plan.sharedManual = true
 	if a.Schedule == nil {
 		return a.executeUse(ctx, plan, false)
 	}
@@ -391,11 +414,35 @@ func (a *CodexResetApp) executeUse(ctx context.Context, plan CodexResetUsePlan, 
 	if selection.Credit.ID != plan.Credit.ID {
 		return CodexResetUseResult{}, resetAppError("credit_not_found", errors.New("reset credit selection changed"))
 	}
-	attempt, err := a.Attempts.Ensure(account.AccountKey, selection.Credit.ID, a.now())
-	if err != nil {
-		return CodexResetUseResult{}, resetAppError("consume_failed", err)
+	var consumed codexprov.ConsumeResetResult
+	var sharedPending *codexprov.ResetAttempt
+	eventID := codexprov.ResetIdempotencyKey(account.AccountKey, selection.Credit.ID)
+	if a.SharedReset != nil {
+		if plan.account.AccountID != account.AccountID {
+			return CodexResetUseResult{}, resetAppError("account_reference_invalid", errors.New("shared reset account identity changed"))
+		}
+		consumed, sharedPending, err = a.consumeSharedReset(ctx, plan, account, selection)
+		if err != nil {
+			return CodexResetUseResult{}, err
+		}
+		eventID = sharedPending.Shared.RequestID
+	} else {
+		if selection.Attempt != nil && selection.Attempt.Shared != nil {
+			return CodexResetUseResult{}, resetAppError("consume_indeterminate", errors.New("shared reset requires its original coordinator"))
+		}
+		if a.BeginLocalResetAuthority != nil {
+			release, err := a.BeginLocalResetAuthority()
+			if err != nil || release == nil {
+				return CodexResetUseResult{}, resetAppError("shared_claim_unavailable", err)
+			}
+			defer release()
+		}
+		attempt, attemptErr := a.Attempts.Ensure(account.AccountKey, selection.Credit.ID, a.now())
+		if attemptErr != nil {
+			return CodexResetUseResult{}, resetAppError("consume_failed", attemptErr)
+		}
+		consumed, err = callResetConsume(ctx, a.Backend, account, selection.Credit.ID, attempt.IdempotencyKey)
 	}
-	consumed, err := callResetConsume(ctx, a.Backend, account, selection.Credit.ID, attempt.IdempotencyKey)
 	if err != nil {
 		reference := account.Email
 		if reference == "" {
@@ -407,26 +454,31 @@ func (a *CodexResetApp) executeUse(ctx context.Context, plan CodexResetUsePlan, 
 		AccountID: account.AccountID, Email: account.Email, CreditID: selection.Credit.ID,
 		Outcome: consumed.Outcome, WindowsReset: consumed.WindowsReset,
 	}
-	switch consumed.Outcome {
-	case codexprov.ConsumeReset, codexprov.ConsumeAlreadyRedeemed:
-		if !retainAttempt {
-			a.finishResetAttempt(&result, account, selection.Credit.ID)
-		}
-		a.refreshAfterReset(ctx, &result, account, plan.CurrentWindows)
-		if a.AfterReset != nil {
-			if err := callResetRouting(ctx, a.AfterReset, account.AccountKey, codexprov.ResetIdempotencyKey(account.AccountKey, selection.Credit.ID)); err != nil {
-				result.Warnings = append(result.Warnings, CodexResetWarning{Code: "redistribution_failed"})
-			}
-		}
-		return result, nil
-	case codexprov.ConsumeNothingToReset, codexprov.ConsumeNoCredit:
-		if !retainAttempt {
-			a.finishResetAttempt(&result, account, selection.Credit.ID)
-		}
-		return result, nil
-	default:
+
+	refilled := consumed.Outcome == codexprov.ConsumeReset || consumed.Outcome == codexprov.ConsumeAlreadyRedeemed
+	if !refilled && consumed.Outcome != codexprov.ConsumeNothingToReset && consumed.Outcome != codexprov.ConsumeNoCredit {
 		return CodexResetUseResult{}, resetAppError("consume_indeterminate", errors.New("unknown reset consume outcome"))
 	}
+	if sharedPending == nil && !retainAttempt {
+		a.finishResetAttempt(&result, account, selection.Credit.ID)
+	}
+	if refilled {
+		a.refreshAfterReset(ctx, &result, account, plan.CurrentWindows)
+	}
+	if sharedPending != nil {
+		if err := a.completeSharedReset(ctx, *sharedPending, result); err != nil {
+			return result, err
+		}
+		if !retainAttempt {
+			a.finishResetAttempt(&result, account, selection.Credit.ID)
+		}
+	}
+	if a.AfterReset != nil && refilled {
+		if err := callResetRouting(ctx, a.AfterReset, account.AccountKey, eventID); err != nil {
+			result.Warnings = append(result.Warnings, CodexResetWarning{Code: "redistribution_failed"})
+		}
+	}
+	return result, nil
 }
 
 func callResetRouting(ctx context.Context, notify func(context.Context, codexprov.AccountKey, string) error, account codexprov.AccountKey, eventID string) (err error) {

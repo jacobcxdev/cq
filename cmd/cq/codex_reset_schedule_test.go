@@ -255,3 +255,34 @@ func TestAdaptiveScheduleStatusIncludesCurrentDecision(t *testing.T) {
 		t.Errorf("human status lost the required pace and its deadline: %s", f.out)
 	}
 }
+
+func TestSharedScheduleStatusDoesNotAdvertiseStaleExecutionDates(t *testing.T) {
+	f := newCodexResetCLIFixture(nil)
+	now := f.deps.App.Clock.Now()
+	start, next, due := now.Add(-time.Minute), now, now.Add(time.Hour)
+	f.deps.App.Schedule = codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	f.deps.ExecutorStatus = func(context.Context) proxy.CodexResetSchedulerStatus {
+		return proxy.CodexResetSchedulerStatus{Running: true, State: "running"}
+	}
+	_, err := f.deps.App.Schedule.Update(t.Context(), func(s *codex.ResetAutomationState) error {
+		s.Enabled, s.Mode, s.PlanValid = true, codex.ResetAutomationAdaptive, true
+		s.LastReplanAt, s.NextReplanAt = &start, &next
+		s.SharedPlan = &quota.SharedResetPlanStatus{Revision: 19, Owner: "mac", AsOf: start, ExpiresAt: next}
+		s.Entries = []codex.ResetAutomationEntry{
+			{ID: "flexible", AccountKey: "a", CreditID: "credit", At: &due, State: codex.ResetAutomationPending},
+			{ID: "pinned", AccountKey: "a", CreditID: "pin", At: &due, Pinned: true, State: codex.ResetAutomationPending},
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runCodexResetScheduleStatus(t.Context(), true, f.deps); err != nil {
+		t.Fatal(err)
+	}
+	var wire codexAutomationJSON
+	if err := json.Unmarshal(f.out.Bytes(), &wire); err != nil || wire.PlanValid || len(wire.Entries) != 2 ||
+		wire.Entries[0].At != nil || wire.Entries[1].At == nil || wire.SharedPlan.State != "stale" {
+		t.Fatalf("stale status must keep explicit pin and demote flexible date: %s, %v", f.out, err)
+	}
+}

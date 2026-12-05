@@ -217,3 +217,26 @@ func TestCodexWeeklyDecisionPublishedToEveryAccountEvenWithoutDatedCredit(t *tes
 		t.Fatalf("stale decision remained: %+v", got)
 	}
 }
+
+func TestPausedSharedPreviewReportsDecisionWithoutQueuedCredit(t *testing.T) {
+	now := time.Unix(10_000, 0).UTC()
+	until := now.Add(time.Hour)
+	store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	_, err := store.Update(t.Context(), func(s *codex.ResetAutomationState) error {
+		s.Mode = codex.ResetAutomationAdaptive
+		s.SharedPlan = &quota.SharedResetPlanStatus{Preview: true, Revision: 82, Owner: "mac", AsOf: now, ExpiresAt: now.Add(time.Minute)}
+		s.WeeklyPlan = &quota.WeeklyPlan{Revision: s.Revision + 1, AsOf: now, Until: until, Accounts: []string{"account"}}
+		s.Entries = []codex.ResetAutomationEntry{{ID: "old", AccountKey: "account", CreditID: "old", State: codex.ResetAutomationPending, At: &until}}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := codexResetForecastFrom(t.Context(), now, time.Time{}, store, func(context.Context) proxy.CodexResetSchedulerStatus {
+		t.Fatal("display-only preview requested executor authority")
+		return proxy.CodexResetSchedulerStatus{}
+	})
+	if p := got["account"]; p.WeeklyPlan == nil || p.WeeklyPlan.Revision != 82 || len(p.ScheduledAtUnix) != 0 {
+		t.Fatalf("expected shared preview with coordinator revision and no queued credit: %+v", p)
+	}
+}
