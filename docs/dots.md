@@ -38,6 +38,12 @@ CQ refreshes existing Start Menu and taskbar shortcuts when it adopts a new
 ChatGPT package and after a CQ upgrade. The shortcut keeps the same taskbar
 identity and points to the installed CQ executable.
 
+After a Windows MSI upgrade, CQ's refresh task also checks the adapter in an
+open CQ-managed ChatGPT session. If the adapter is from the previous build and
+ChatGPT is idle, CQ closes it gracefully and reopens it through the updated
+launcher. Active chats, unsent drafts, and unconfirmed app state defer the
+handoff until a later refresh.
+
 The launcher sets `OPENAI_BASE_URL` to CQ's configured local proxy, normally
 `http://127.0.0.1:19280`. The app and its child Codex app-server inherit this
 endpoint and use the native OpenAI provider with the existing sign-in. CQ acts

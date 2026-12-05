@@ -60,7 +60,7 @@ func resumeDesktopAfterUpdate(ctx context.Context, settings *Settings, exitedAt 
 				return err
 			}
 			if target.PID != 0 && ctx.Err() == nil {
-				if err := closeStoreUpdateProcess(target); err != nil {
+				if _, err := closeDesktopForUpdate(target, nil); err != nil {
 					return err
 				}
 				command := exec.Command(launcher, "codex", "dots", "launch", "--root", filepath.Dir(settings.RuntimeRoot))
@@ -135,40 +135,43 @@ func desktopChildProcess(arguments []string) bool {
 
 // Restart Manager identifies the registered process by PID and creation time.
 // Zero shutdown flags request the application's normal shutdown.
-func closeStoreUpdateProcess(target desktopRestartProcess) error {
+func closeDesktopForUpdate(target desktopRestartProcess, ready func() bool) (bool, error) {
 	handle, err := windowsOwnedProcess(int(target.PID), windows.SYNCHRONIZE)
 	if err != nil {
-		return fmt.Errorf("open ChatGPT update process: %w", err)
+		return false, fmt.Errorf("open ChatGPT update process: %w", err)
 	}
 	defer windows.CloseHandle(handle)
 	var start, exit, kernel, user windows.Filetime
 	if err := windows.GetProcessTimes(handle, &start, &exit, &kernel, &user); err != nil || start != target.Start {
-		return errors.New("ChatGPT update process identity changed")
+		return false, errors.New("ChatGPT update process identity changed")
 	}
 	var session uint32
 	var key [33]uint16
 	status, _, _ := desktopRestartStart.Call(uintptr(unsafe.Pointer(&session)), 0, uintptr(unsafe.Pointer(&key[0])))
 	if status != 0 {
-		return fmt.Errorf("start ChatGPT update handoff: %w", windows.Errno(status))
+		return false, fmt.Errorf("start ChatGPT update handoff: %w", windows.Errno(status))
 	}
 	defer desktopRestartEnd.Call(uintptr(session))
 	status, _, _ = desktopRestartAdd.Call(uintptr(session), 0, 0, 1, uintptr(unsafe.Pointer(&target)), 0, 0)
 	if status != 0 {
-		return fmt.Errorf("register ChatGPT update process: %w", windows.Errno(status))
+		return false, fmt.Errorf("register ChatGPT update process: %w", windows.Errno(status))
 	}
 	var needed, reason uint32
 	count := uint32(1)
 	var process desktopRestartProcessInfo
 	status, _, _ = desktopRestartList.Call(uintptr(session), uintptr(unsafe.Pointer(&needed)), uintptr(unsafe.Pointer(&count)), uintptr(unsafe.Pointer(&process)), uintptr(unsafe.Pointer(&reason)))
 	if status != 0 || count != 1 || reason != 0 || process.Process != target {
-		return errors.New("ChatGPT update handoff does not identify one closable process")
+		return false, errors.New("ChatGPT update handoff does not identify one closable process")
+	}
+	if ready != nil && !ready() {
+		return false, nil
 	}
 	status, _, _ = desktopRestartClose.Call(uintptr(session), 0, 0)
 	if status != 0 {
-		return fmt.Errorf("request graceful ChatGPT update shutdown: %w", windows.Errno(status))
+		return false, fmt.Errorf("request graceful ChatGPT update shutdown: %w", windows.Errno(status))
 	}
 	if status, err := windows.WaitForSingleObject(handle, 5000); err != nil || status != windows.WAIT_OBJECT_0 {
-		return errors.New("ChatGPT update process has not exited")
+		return false, errors.New("ChatGPT update process has not exited")
 	}
-	return nil
+	return true, nil
 }

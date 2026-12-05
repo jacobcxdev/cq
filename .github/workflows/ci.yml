@@ -404,7 +404,7 @@ jobs:
           $currentMSI = Join-Path $packages "cq_${version}_windows_${architecture}.msi"
           .\.github\scripts\build-windows-msi.ps1 -Executable (Join-Path $previousRoot "cq.exe") -Version 0.0.1 -Architecture $architecture -Output $previousMSI -Wix $wix
           .\.github\scripts\build-windows-msi.ps1 -Executable $currentExecutable -Version $version -Architecture $architecture -Output $currentMSI -Wix $wix
-          .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.0.1 -CurrentVersion $version
+          .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.0.1 -CurrentVersion $version -VerifyDesktopCommit
 
           $legacyName = "cq_0.53.5_windows_${architecture}.msi"
           $legacyMSI = Join-Path $packages $legacyName
@@ -415,7 +415,7 @@ jobs:
           go build -ldflags "-H=windowsgui -s -w -X main.version=$version" -o $quietExecutable ./cmd/cq
           if ($LASTEXITCODE -ne 0) { throw "failed to build the quiet MSI service helper" }
           .\.github\scripts\build-windows-legacy-patch.ps1 -PreviousMSI $legacyMSI -Executable $quietExecutable -Architecture $architecture -Output $legacyPatch -Wix $wix
-          .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $legacyMSI -CurrentMSI $currentMSI -PreviousVersion 0.53.5 -CurrentVersion $version -LegacyPatch $legacyPatch -VerifyLegacyRollback
+          .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $legacyMSI -CurrentMSI $currentMSI -PreviousVersion 0.53.5 -CurrentVersion $version -LegacyPatch $legacyPatch -VerifyLegacyRollback -VerifyDesktopCommit
       # These tests create the user-local CQ root, which the MSI preflight needs absent.
       - name: Validate mapped Windows Dots helper recovery
         if: matrix.architecture == 'amd64'

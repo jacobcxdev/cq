@@ -37,7 +37,12 @@ var legacyMSIServiceLifecycleFactory = func(string) (*serviceLifecycle, error) {
 	return nil, fmt.Errorf("the legacy MSI service hook requires Windows")
 }
 
+var windowsMSICommitHook func() error
+
 func runService(args []string) error {
+	if windowsMSICommitHook != nil && len(args) == 1 && args[0] == "__package-committed" {
+		return windowsMSICommitHook()
+	}
 	command, err := parseServiceCommand(args)
 	if err != nil {
 		return err
@@ -95,10 +100,16 @@ func runServiceWithLifecycleInput(args []string, lifecycle *serviceLifecycle, ou
 	}
 	if command.Action != "status" && !command.InstallerLockHeld {
 		lock, err := lifecycle.MutationLocker.Acquire()
-		if command.Action == "install" && command.Owner == installstate.OwnerHomebrew && lifecycle.RuntimeArtifacts != nil && errors.Is(err, installer.ErrInstallationInProgress) {
-			// A previous candidate's bounded activation may hold this lock.
-			// Let it release before the newer package supersedes that candidate.
-			lockWait, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		var lockBudget time.Duration
+		switch {
+		case command.Action == "install" && command.Owner == installstate.OwnerHomebrew && lifecycle.RuntimeArtifacts != nil:
+			lockBudget = 30 * time.Second
+		case command.Action == "uninstall" && command.Owner == installstate.OwnerWinGet:
+			// Keep the proxy serving while a committed Desktop handoff finishes.
+			lockBudget = 40 * time.Second
+		}
+		if lockBudget > 0 && errors.Is(err, installer.ErrInstallationInProgress) {
+			lockWait, cancel := context.WithTimeout(context.Background(), lockBudget)
 			defer cancel()
 			wait := lifecycle.Wait
 			if wait == nil {

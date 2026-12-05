@@ -223,15 +223,19 @@ func (locker *serviceCommandErrorLocker) Acquire() (installer.InstallLock, error
 	return nil, locker.err
 }
 
-func TestHomebrewInstallLockWaitIsBoundedAndSelective(t *testing.T) {
-	for _, scenario := range []string{"persistent contention", "permission error", "other owner", "no retained runtimes", "other action"} {
+func TestPackageInstallerLockWaitIsBoundedAndSelective(t *testing.T) {
+	for _, scenario := range []string{"persistent contention", "Windows upgrade contention", "permission error", "other owner", "no retained runtimes", "other action"} {
 		t.Run(scenario, func(t *testing.T) {
 			lifecycle, platform, _ := newServiceHarness(t)
 			locker := &serviceCommandErrorLocker{err: installer.ErrInstallationInProgress}
 			lifecycle.MutationLocker = locker
 			lifecycle.RuntimeArtifacts = serviceUpgradeArtifacts{}
 			args := []string{"install", "--owner=homebrew"}
+			budget := 30 * time.Second
 			switch scenario {
+			case "Windows upgrade contention":
+				args = []string{"uninstall", "--owner=winget"}
+				budget = 40 * time.Second
 			case "permission error":
 				locker.err = os.ErrPermission
 			case "other owner":
@@ -245,14 +249,14 @@ func TestHomebrewInstallLockWaitIsBoundedAndSelective(t *testing.T) {
 			lifecycle.Wait = func(ctx context.Context, interval time.Duration) error {
 				waits++
 				deadline, bounded := ctx.Deadline()
-				if !bounded || time.Until(deadline) > 30*time.Second || time.Until(deadline) <= 0 || interval != 100*time.Millisecond {
+				if !bounded || time.Until(deadline) > budget || time.Until(deadline) < budget-time.Second || interval != 100*time.Millisecond {
 					t.Fatalf("unexpected lock wait bound: deadline=%v interval=%s", deadline, interval)
 				}
 				return context.DeadlineExceeded
 			}
 			err := runServiceWithLifecycle(args, lifecycle, io.Discard)
 			wantWaits := 0
-			if scenario == "persistent contention" {
+			if scenario == "persistent contention" || scenario == "Windows upgrade contention" {
 				wantWaits = 1
 				if !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("persistent contention lacked deadline: %v", err)

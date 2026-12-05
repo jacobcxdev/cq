@@ -60,6 +60,8 @@
         Condition="NOT Installed" Value="&quot;[#CQExe]&quot; service install --owner=winget" />
     <SetProperty Id="UninstallCQServices" Before="UninstallCQServices" Sequence="execute"
         Condition="Installed AND REMOVE~=&quot;ALL&quot;" Value="&quot;[#CQExe]&quot; service uninstall --owner=winget" />
+    <SetProperty Id="RefreshCQDesktop" Before="RefreshCQDesktop" Sequence="execute"
+        Condition="NOT Installed AND WIX_UPGRADE_DETECTED" Value="&quot;[#CQExe]&quot; service __package-committed" />
 
     <CustomAction
         Id="RollbackCQServices"
@@ -82,6 +84,13 @@
         Execute="deferred"
         Impersonate="yes"
         Return="check" />
+    <CustomAction
+        Id="RefreshCQDesktop"
+        BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+        DllEntry="WixQuietExec"
+        Execute="commit"
+        Impersonate="yes"
+        Return="ignore" />
 
     <InstallExecuteSequence>
       <Custom
@@ -96,6 +105,10 @@
           Action="InstallCQServices"
           After="RollbackCQServices"
           Condition="NOT Installed" />
+      <Custom
+          Action="RefreshCQDesktop"
+          After="InstallCQServices"
+          Condition="NOT Installed AND WIX_UPGRADE_DETECTED" />
     </InstallExecuteSequence>
   </Package>
 </Wix>
