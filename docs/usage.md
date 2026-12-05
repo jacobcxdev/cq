@@ -213,6 +213,10 @@ executor heartbeat, upcoming resets, credit expiry, and redemption history.
 A routing refresh warning can accompany a successful redemption. Use `--json`
 for full credit IDs and machine-readable warning codes.
 
+For two CQ installations sharing accounts and reset credits, use the opt-in
+[self-hosted shared schedule](shared-resets.md). Both devices read the same
+plan and coordinate claims through your private instance.
+
 The main Codex report shows the pace for a named event, such as a free weekly
 refill or an expiring credit. With one account, the advice appears beneath
 its weekly row. When continuing at the current burn rate would require a

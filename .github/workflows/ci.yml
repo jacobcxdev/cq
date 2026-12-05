@@ -293,6 +293,14 @@ jobs:
 
       - run: go build ./...
       - run: go vet ./...
+      - uses: actions/setup-node@v6
+        if: matrix.architecture == 'amd64'
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Test shared reset coordinator
+        if: matrix.architecture == 'amd64'
+        run: node --test coordinator/*.test.mjs
       - name: Validate WinGet contributor agreement automation
         run: bash .github/scripts/test-ensure-winget-cla.sh
       - run: bash .github/scripts/test-verified-commit.sh

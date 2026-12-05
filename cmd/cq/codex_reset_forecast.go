@@ -15,7 +15,7 @@ func loadCodexResetForecast(ctx context.Context, now, announced time.Time) map[s
 	if err != nil {
 		return nil
 	}
-	return codexResetForecastFrom(ctx, now, announced, deps.App.Schedule, deps.ExecutorStatus)
+	return codexResetForecastFrom(ctx, now, announced, reportResetSchedule(deps), deps.ExecutorStatus)
 }
 
 func codexResetForecastFrom(
@@ -27,6 +27,9 @@ func codexResetForecastFrom(
 	state, err := store.Load()
 	if err != nil {
 		return nil
+	}
+	if state.SharedPlan != nil && announced.IsZero() {
+		announced = state.AnnouncedResetAt
 	}
 	state = state.WithAnnouncedReset(now, announced)
 
@@ -55,6 +58,14 @@ func codexResetForecastFrom(
 	}
 
 	if !state.Enabled {
+		if preview := sharedResetPreview(state, now, announced); preview != nil {
+			for _, key := range preview.Accounts {
+				forecast := forecasts[key]
+				forecast.WeeklyPlan = preview
+				forecast.SharedWeeklyPlan = true
+				forecasts[key] = forecast
+			}
+		}
 		return forecasts
 	}
 	adaptiveReady := state.FreshAdaptivePlan(now)
@@ -73,7 +84,7 @@ func codexResetForecastFrom(
 		upcoming[key] = append(upcoming[key], entry.At.Unix())
 	}
 
-	plan := state.FreshWeeklyPlan(now, announced)
+	plan := sharedReportRevision(state.FreshWeeklyPlan(now, announced), state.SharedPlan)
 	if len(upcoming) == 0 && plan == nil {
 		return forecasts
 	}
@@ -85,6 +96,7 @@ func codexResetForecastFrom(
 		for _, key := range plan.Accounts {
 			forecast := forecasts[key]
 			forecast.WeeklyPlan = plan
+			forecast.SharedWeeklyPlan = state.SharedPlan != nil
 			forecasts[key] = forecast
 		}
 	}
@@ -95,4 +107,39 @@ func codexResetForecastFrom(
 		forecasts[key] = forecast
 	}
 	return forecasts
+}
+
+// A mirror has its own local transaction counter. Report the coordinator's
+// revision only after the existing mirror freshness guards have passed.
+func sharedReportRevision(plan *quota.WeeklyPlan, shared *quota.SharedResetPlanStatus) *quota.WeeklyPlan {
+	if plan == nil || shared == nil {
+		return plan
+	}
+	view := *plan
+	view.Revision = shared.Revision
+	return &view
+}
+
+func sharedResetPreview(state codex.ResetAutomationState, now, announced time.Time) *quota.WeeklyPlan {
+	shared, plan := state.SharedPlan, state.WeeklyPlan
+	if shared == nil || !shared.Preview || shared.At(now).State != "current" || plan == nil ||
+		plan.Revision != state.Revision || !plan.AsOf.Equal(shared.AsOf) || !plan.Until.After(now) ||
+		!plan.GlobalResetAt.Equal(announced) {
+		return nil
+	}
+	// Previews can show pace but carry no queued credit or routing authority.
+	view := *plan
+	view.CreditAt, view.CreditExpiry, view.PinnedCreditAt = time.Time{}, time.Time{}, time.Time{}
+	view.CreditID, view.CreditAccount, view.PinnedCreditID, view.PinnedCreditAccount = "", "", "", ""
+	view.PriorityAccount, view.RoutePriorities = "", nil
+	view.PriorityUntil, view.PriorityResetAt = time.Time{}, time.Time{}
+	view.CreditPaceTargets, view.NextPace = nil, nil
+	return sharedReportRevision(&view, shared)
+}
+
+func reportResetSchedule(deps codexResetsDependencies) *codex.ResetAutomationStore {
+	if deps.ReportSchedule != nil {
+		return deps.ReportSchedule
+	}
+	return deps.App.Schedule
 }

@@ -88,6 +88,9 @@ func runNeed(ctx context.Context, cmd NeedCmd, jsonOutput bool) error {
 		if err != nil {
 			return err
 		}
+		if deps.SharedMode {
+			return errors.New("temporary workload hints require a local reset plan")
+		}
 		if err := deps.App.ClearDemandHint(ctx); err != nil {
 			return err
 		}
@@ -114,6 +117,9 @@ func runNeed(ctx context.Context, cmd NeedCmd, jsonOutput bool) error {
 		return err
 	}
 	return withCodexResetsDependencies(ctx, func(deps codexResetsDependencies) error {
+		if deps.SharedMode {
+			return errors.New("temporary workload hints require a local reset plan")
+		}
 		hint, err := deps.App.SetDemandHint(ctx, multiple, duration)
 		if err != nil {
 			return err

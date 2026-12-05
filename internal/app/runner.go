@@ -16,14 +16,15 @@ import (
 )
 
 type Runner struct {
-	Clock               Clock
-	Cache               Cache   // nil = no caching
-	History             History // nil = cold-start, no burn-rate smoothing
-	Services            map[provider.ID]provider.Services
-	Renderer            Renderer
-	SharedBudgets       []SharedBudgetCheck
-	CodexResetForecast  func(context.Context, time.Time, time.Time) map[string]quota.BankedResetForecast
-	CodexAnnouncedReset func(context.Context, time.Time) time.Time
+	Clock                  Clock
+	Cache                  Cache   // nil = no caching
+	History                History // nil = cold-start, no burn-rate smoothing
+	Services               map[provider.ID]provider.Services
+	Renderer               Renderer
+	SharedBudgets          []SharedBudgetCheck
+	CodexSharedResetStatus func(time.Time) *quota.SharedResetPlanStatus
+	CodexResetForecast     func(context.Context, time.Time, time.Time) map[string]quota.BankedResetForecast
+	CodexAnnouncedReset    func(context.Context, time.Time) time.Time
 }
 
 type SharedBudgetCheck struct {
@@ -150,6 +151,14 @@ func (r *Runner) BuildReport(ctx context.Context, req RunRequest) (Report, error
 			workload, err := source.ReadWorkloadSummary(now)
 			if err == nil {
 				report.LocalWorkload = workload
+			}
+		}
+	}
+	if r.CodexSharedResetStatus != nil && len(fetched[provider.Codex]) != 0 {
+		status := r.CodexSharedResetStatus(now)
+		for i := range report.Providers {
+			if report.Providers[i].ID == provider.Codex {
+				report.Providers[i].SharedResetPlan = status
 			}
 		}
 	}

@@ -127,6 +127,8 @@ var commandDispatcherCoverageOnly = []commandDispatcherCoverage{
 	{commandDispatcherKey{"proxy.go", "runProxy", "args[1]"}, []string{"invalidate"}},
 	{commandDispatcherKey{"proxy_endpoint_maintenance.go", "isReadOnlyLegacyEndpointInspectCommand", "args[0]"}, []string{"proxy"}},
 	{commandDispatcherKey{"proxy_endpoint_maintenance.go", "isReadOnlyLegacyEndpointInspectCommand", "args[1]"}, []string{"endpoint"}},
+	{commandDispatcherKey{"shared_resets_cli.go", "changeSharedResetPolicy", "command"}, []string{"allow", "enable", "hold", "pause", "pin", "release-hold"}},
+	{commandDispatcherKey{"shared_resets_cli.go", "runSharedResetCommand", "command"}, []string{"accounts", "activate", "enable", "import-local", "leave", "pause", "status"}},
 }
 
 func TestREADMEListsEveryPublicCommandPath(t *testing.T) {

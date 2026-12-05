@@ -32,6 +32,14 @@ jobs:
       - run: go build ./...
       - run: go vet ./...
       - run: go test -race -count=1 ./...
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Test shared reset coordinator
+        run: node --test coordinator/*.test.mjs
+
       - run: bash .github/scripts/test-release-source.sh
       - run: bash .github/scripts/test-prepare-native-ci-release.sh
       - run: bash .github/scripts/test-native-sign-ci.sh

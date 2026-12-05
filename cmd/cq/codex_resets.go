@@ -26,6 +26,8 @@ import (
 )
 
 type codexResetsDependencies struct {
+	ReportSchedule *codexprov.ResetAutomationStore
+	SharedMode     bool
 	ExecutorStatus func(context.Context) proxy.CodexResetSchedulerStatus
 	App            *app.CodexResetApp
 	In             io.Reader
@@ -109,8 +111,10 @@ func newCodexResetsDependencies(ctx context.Context) (codexResetsDependencies, f
 		return fail(err)
 	}
 
+	cfg, cfgErr := loadSharedResetConfig(roots)
 	return codexResetsDependencies{
-		App: service, In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr, ExecutorStatus: codexResetExecutorStatus,
+		SharedMode: cfgErr != nil || cfg != nil && cfg.Mode == sharedResetActive,
+		App:        service, In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr, ExecutorStatus: codexResetExecutorStatus,
 	}, closeDependencies, nil
 }
 
@@ -140,14 +144,18 @@ func newCodexResetService(fs fsutil.DurableFileSystem, control *codexprov.Creden
 		},
 		Credits: codexprov.ResetCreditClient{HTTP: httpClient}, Now: time.Now,
 	}
-	return &app.CodexResetApp{
+	service := &app.CodexResetApp{
 		AnnouncedReset: localCodexResetAnnouncementSource(fs, roots.Cache),
 		Reserve: func(_ context.Context, snapshot codexprov.ResetAccountSnapshot, usage []quota.Result, now time.Time) (quota.ReservePolicy, error) {
 			return readCodexResetReserve(fs, filepath.Join(roots.State, "codex-reserve.json"), snapshot, usage, now)
 		},
 		Schedule:   codexprov.NewResetAutomationStore(fs, filepath.Join(roots.State, "codex-reset-schedule.json")),
 		AfterReset: notifyProxyCodexReset, Backend: backend, Usage: codexprov.New(httpClient), History: historyStore, Attempts: attempts, Cache: quotaCache, Clock: systemClock{},
-	}, nil
+	}
+	if err := bindSharedResetRuntime(service, fs, roots, control); err != nil {
+		fmt.Fprintln(os.Stderr, "cq: shared reset coordination unavailable")
+	}
+	return service, nil
 }
 
 func runCodexResetsList(ctx context.Context, cmd CodexResetsListCmd, jsonOutput bool, deps codexResetsDependencies) error {
