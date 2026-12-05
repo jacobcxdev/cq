@@ -117,7 +117,11 @@ authenticated. Fixture cleanup closes the adapter and its tunnels.
 The validator discovers the installed client's recommended model through
 `model/list`, records its concrete ID and fixes that selection across direct and
 proxied traffic. Discovery uses an isolated profile and fails if it cannot find
-an unambiguous visible default. Synthetic checks use their reviewed fixtures;
+an unambiguous visible default. If the default has capacity issues, set
+`CQ_CODEX_LIVE_MODEL` to an explicit visible model from the installed client
+catalogue and rerun the whole validator. The same model must serve each live
+check, including both sides of the latency comparison. The validator prints
+the model used. Synthetic checks use their reviewed fixtures;
 they do not establish real model availability. Changing the source, client or
 other material validation inputs invalidates evidence that depends on them.
 

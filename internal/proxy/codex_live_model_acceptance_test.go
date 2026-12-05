@@ -160,7 +160,8 @@ func discoverCodexLiveAcceptanceModel() (codexLiveAcceptanceModelSelection, erro
 	if err != nil {
 		return selection, err
 	}
-	selection.model, err = decodeCodexLiveAcceptanceDefaultModel(response)
+	requestedModel := os.Getenv("CQ_CODEX_LIVE_MODEL")
+	selection.model, err = decodeCodexLiveAcceptanceModel(response, requestedModel)
 	if err != nil {
 		return selection, err
 	}
@@ -168,11 +169,15 @@ func discoverCodexLiveAcceptanceModel() (codexLiveAcceptanceModelSelection, erro
 	if err != nil {
 		return selection, err
 	}
-	fmt.Fprintf(os.Stderr, "Codex live acceptance model: %s (native recommended default; fixed for this run)\n", selection.model)
+	source := "native recommended default"
+	if requestedModel != "" {
+		source = "explicit visible native model"
+	}
+	fmt.Fprintf(os.Stderr, "Codex live acceptance model: %s (%s; fixed for this run)\n", selection.model, source)
 	return selection, nil
 }
 
-func decodeCodexLiveAcceptanceDefaultModel(body json.RawMessage) (string, error) {
+func decodeCodexLiveAcceptanceModel(body json.RawMessage, requested string) (string, error) {
 	var response struct {
 		Data []struct {
 			Model     string `json:"model"`
@@ -181,20 +186,20 @@ func decodeCodexLiveAcceptanceDefaultModel(body json.RawMessage) (string, error)
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
-		return "", errors.New("decode live Codex default model")
+		return "", errors.New("decode live Codex model list")
 	}
 	selected := ""
 	for _, model := range response.Data {
-		if !model.IsDefault {
+		if (requested == "" && !model.IsDefault) || (requested != "" && model.Model != requested) {
 			continue
 		}
 		if selected != "" || model.Hidden || model.Model == "" || strings.TrimSpace(model.Model) != model.Model {
-			return "", errors.New("live Codex default model is invalid or ambiguous")
+			return "", errors.New("live Codex model selection is invalid or ambiguous")
 		}
 		selected = model.Model
 	}
 	if selected == "" {
-		return "", errors.New("live Codex default model is unavailable")
+		return "", errors.New("selected live Codex model is unavailable")
 	}
 	return selected, nil
 }
@@ -215,7 +220,7 @@ func TestCodexLiveAcceptanceDefaultModel(t *testing.T) {
 		{name: "invalid response", body: `{"data":`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			model, err := decodeCodexLiveAcceptanceDefaultModel(json.RawMessage(test.body))
+			model, err := decodeCodexLiveAcceptanceModel(json.RawMessage(test.body), "")
 			if test.want == "" {
 				if err == nil {
 					t.Fatalf("selected %q from invalid catalogue", model)
@@ -224,6 +229,24 @@ func TestCodexLiveAcceptanceDefaultModel(t *testing.T) {
 			}
 			if err != nil || model != test.want {
 				t.Fatalf("selected model = %q, %v; want %q", model, err, test.want)
+			}
+		})
+	}
+}
+
+func TestCodexLiveAcceptanceExplicitModel(t *testing.T) {
+	for _, fixture := range []struct {
+		name, model, body, want string
+	}{
+		{"visible alternate", "gpt-alt", `{"data":[{"model":"gpt-default","isDefault":true},{"model":"gpt-alt"}]}`, "gpt-alt"},
+		{"unknown alternate", "gpt-missing", `{"data":[{"model":"gpt-default","isDefault":true}]}`, ""},
+		{"hidden alternate", "gpt-alt", `{"data":[{"model":"gpt-alt","hidden":true}]}`, ""},
+		{"duplicate alternate", "gpt-alt", `{"data":[{"model":"gpt-alt"},{"model":"gpt-alt"}]}`, ""},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			got, err := decodeCodexLiveAcceptanceModel(json.RawMessage(fixture.body), fixture.model)
+			if got != fixture.want || (err == nil) != (fixture.want != "") {
+				t.Fatalf("model = %q, error = %v, want %q", got, err, fixture.want)
 			}
 		})
 	}
