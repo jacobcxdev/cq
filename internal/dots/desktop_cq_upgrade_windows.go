@@ -214,11 +214,9 @@ func closeIdleWindowsDesktopForCQUpgrade(ctx context.Context, settings *Settings
 		}
 		return true
 	})
-	if pending != nil && saveErr == nil && (errors.Is(err, windows.ERROR_CANCELLED) || errors.Is(err, windows.ERROR_ACCESS_DENIED)) {
-		exited, checkErr := pending.exited()
-		if checkErr == nil && !exited {
-			saveErr = save(nil)
-		}
+	if pending != nil && saveErr == nil && (errors.Is(err, windows.ERROR_CANCELLED) ||
+		errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_FAIL_NOACTION_REBOOT)) {
+		saveErr = save(nil)
 	}
 	return closed, errors.Join(err, saveErr)
 }
