@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/httputil"
+	"github.com/jacobcxdev/cq/internal/provider/zai/zcode"
 	"github.com/jacobcxdev/cq/internal/quota"
 )
 
@@ -92,6 +93,36 @@ func TestFetchErrorsDoNotExposeCredentials(t *testing.T) {
 				t.Fatal("credential leaked through quota error")
 			}
 		})
+	}
+}
+
+func TestFetchRejectedZCodeCredentialPromptsBrowserSignIn(t *testing.T) {
+	p := NewAccounts(doerFunc(func(r *http.Request) (*http.Response, error) {
+		response := &http.Response{StatusCode: http.StatusOK}
+		var body string
+		switch r.URL.Path {
+		case "/api/biz/customer/getCustomerInfo":
+			body = `{"code":0,"data":{"organizations":[{"organizationId":"org","projects":[{"projectId":"project","projectType":1}]}]}}`
+		case "/api/biz/v1/organization/org/projects/project/api_keys":
+			body = `{"code":0,"data":[{"apiKey":"key-id","name":"zcode-api-key"}]}`
+		case "/api/biz/v1/organization/org/projects/project/api_keys/key-id/access_tokens":
+			body = `{"code":0,"data":{"accessToken":"test-project-token","tokenType":"Bearer","expiresIn":600,"expiresAt":253402300000}}`
+		case "/api/monitor/usage/quota/limit":
+			response.StatusCode = http.StatusUnauthorized
+		default:
+			return nil, errors.New("unexpected Z.ai request")
+		}
+		response.Body = io.NopCloser(strings.NewReader(body))
+		return response, nil
+	}), func() ([]Account, error) {
+		return []Account{{ID: "browser", Transport: "zcode", OAuth: &zcode.LoginSession{UserID: "user", BusinessJWT: "test-business-token"}}}, nil
+	})
+	results, err := p.Fetch(t.Context(), time.Now())
+	if err != nil || len(results) != 1 || results[0].Error == nil {
+		t.Fatalf("Fetch results/error = %+v/%v, want one usage error", results, err)
+	}
+	if got := results[0].Error; got.Code != "auth_expired" || got.HTTPStatus != http.StatusUnauthorized || got.SignInCommand != "cq zai login" {
+		t.Fatalf("usage error = %+v, want browser sign-in and HTTP status", got)
 	}
 }
 

@@ -167,21 +167,8 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeek
 	plan := resultPlanLabel(r, id)
 
 	if !r.IsUsable() {
-		errMsg := "error"
-		if r.Error != nil && r.Error.Message != "" {
-			errMsg = r.Error.Message
-			if r.Error.HTTPStatus > 0 {
-				errMsg = fmt.Sprintf("%s %d", errMsg, r.Error.HTTPStatus)
-			}
-		} else if r.Error != nil && r.Error.Code != "" {
-			errMsg = strings.ReplaceAll(r.Error.Code, "_", " ")
-			if r.Error.HTTPStatus > 0 {
-				errMsg = fmt.Sprintf("%s %d", errMsg, r.Error.HTTPStatus)
-			}
-		}
-
 		header := ttyAccountHeader(boldRedStyle.Render(icon), status, displayName, plan, r.Email)
-		header += " " + brightBlackStyle.Render("\u00b7") + " " + boldRedStyle.Render(errMsg)
+		header += " " + brightBlackStyle.Render("\u00b7") + " " + boldRedStyle.Render(usageErrorMessage(id, r.Error))
 		return header, nil
 	}
 
@@ -194,20 +181,8 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeek
 	header := ttyAccountHeader(iconStyle.Render(icon), status, displayName, plan, r.Email)
 
 	if r.CacheAge > 0 && r.Error != nil {
-		errMsg := "error"
-		if r.Error.Message != "" {
-			errMsg = r.Error.Message
-			if r.Error.HTTPStatus > 0 {
-				errMsg = fmt.Sprintf("%s %d", errMsg, r.Error.HTTPStatus)
-			}
-		} else if r.Error.Code != "" {
-			errMsg = strings.ReplaceAll(r.Error.Code, "_", " ")
-			if r.Error.HTTPStatus > 0 {
-				errMsg = fmt.Sprintf("%s %d", errMsg, r.Error.HTTPStatus)
-			}
-		}
 		header += " " + brightBlackStyle.Render("\u00b7") + " " +
-			boldRedStyle.Render(errMsg) + " " +
+			boldRedStyle.Render(usageErrorMessage(id, r.Error)) + " " +
 			dimStyle.Render(fmt.Sprintf("\u2014 using cache from %s ago", fmtDuration(r.CacheAge)))
 	}
 
@@ -346,7 +321,7 @@ func buildSharedBudgetBlock(subscription quota.SharedBudgetReport, nowEpoch int6
 	}
 	header := ttyAccountHeader(iconStyle.Render(subscription.Icon), extraCreditsStatus(subscription.ExtraUsage), subscription.ProviderName, subscription.Plan, subscription.Email)
 	if len(rows) == 0 {
-		header += " " + brightBlackStyle.Render("\u00b7") + " " + dimStyle.Render("Allowance unavailable")
+		header += " " + brightBlackStyle.Render("\u00b7") + " " + dimStyle.Render("allowance unavailable — check account access")
 	}
 	return header, rows
 }
