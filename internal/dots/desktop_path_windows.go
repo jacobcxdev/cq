@@ -7,10 +7,6 @@ import (
 	"path/filepath"
 )
 
-func prepareDesktopComputerUseGuidance(s *Settings) error {
-	return removeDesktopComputerUseGuidanceLine(filepath.Dir(s.SystemAuth))
-}
-
 func currentDesktopAppPath(s *Settings) (string, error) {
 	if s == nil {
 		return "", errors.New("Dots settings unavailable")

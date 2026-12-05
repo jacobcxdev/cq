@@ -94,11 +94,6 @@ func ensureDesktopExecutable(s *Settings, source string) (string, error) {
 // RunDesktopLaunch starts Dots before activating the installed native app.
 // Independent recovery survives a failed or cancelled CLI startup.
 func RunDesktopLaunch(ctx context.Context, s *Settings, c Controller) error {
-	if s != nil && s.IntegrationMode == "native" {
-		if err := prepareDesktopComputerUseGuidance(s); err != nil && c.Stderr != nil {
-			fmt.Fprintln(c.Stderr, "cq: could not update Windows Computer Use guidance:", err)
-		}
-	}
 	return runDesktopLaunch(ctx, s, c, desktopDefaults())
 }
 
