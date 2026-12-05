@@ -1233,6 +1233,56 @@ func TestFetchManagedRefreshUsesReplannedRevision(t *testing.T) {
 	}
 }
 
+func TestFetchRejectedManagedCredentialPromptsSignInWhenRefreshCannotRecover(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	identity := AccountIdentity{AccountID: "account-1", UserID: "user-1", Email: "one@example.test"}
+	ref := CandidateRef{AccountKey: "logical-1", CandidateID: "managed-1"}
+	for _, test := range []struct {
+		name         string
+		refreshErr   error
+		wantRequests int
+	}{
+		{name: "refresh fails", refreshErr: errors.New("Codex refresh mutation authority unavailable"), wantRequests: 1},
+		{name: "refreshed credential also rejected", wantRequests: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			authority := &providerCredentialAuthority{
+				inventories: []Inventory{providerInventory(identity, providerRefreshEligibleCandidate(ref, "revision-1", now.Add(time.Hour)))},
+				resolveExact: func(int, PlannedCandidate) (CredentialMaterial, error) {
+					return testCredentialMaterial(identity, "rejected-credential"), nil
+				},
+			}
+			broker := &providerRefreshBroker{refresh: func(CandidateRef, Revision) (RefreshResult, error) {
+				if test.refreshErr != nil {
+					return RefreshResult{}, test.refreshErr
+				}
+				return RefreshResult{Ref: ref, Revision: "revision-2", Material: testCredentialMaterial(identity, "refreshed-credential")}, nil
+			}}
+			requestCalls := 0
+			p := &Provider{
+				client: providerDoerFunc(func(*http.Request) (*http.Response, error) {
+					requestCalls++
+					return providerUsageResponse(http.StatusUnauthorized), nil
+				}),
+				fs: newFakeFS(), inventory: authority, secrets: authority, refreshBroker: broker,
+			}
+
+			results, err := p.Fetch(t.Context(), now)
+			if err != nil || len(results) != 1 || results[0].Error == nil {
+				t.Fatalf("Fetch results/error = %+v/%v, want one authentication error", results, err)
+			}
+			failure := results[0].Error
+			if failure.Code != "auth_expired" || failure.HTTPStatus != http.StatusUnauthorized || failure.Message != "sign in again with cq codex login" || failure.SignInCommand != "cq codex login" {
+				t.Fatalf("authentication error = %+v, want 401 auth_expired with sign-in guidance", failure)
+			}
+			refreshCalls, _, _ := broker.snapshot()
+			if refreshCalls != 1 || requestCalls != test.wantRequests {
+				t.Fatalf("refresh/usage calls = %d/%d, want 1/%d", refreshCalls, requestCalls, test.wantRequests)
+			}
+		})
+	}
+}
+
 func TestFetchManagedRefreshStrongIdentityMismatchFailsBeforeDispatch(t *testing.T) {
 	identity := AccountIdentity{AccountID: "account-1", UserID: "user-1", Email: "one@example.test"}
 	ref := CandidateRef{AccountKey: "logical-1", CandidateID: "managed-1"}

@@ -22,6 +22,8 @@ const (
 	credentialInventoryDegradedMessage    = "Codex credential inventory degraded"
 	credentialOwnerRefreshRequiredMessage = "access expired — credential owner must refresh"
 	cqRefreshRequiredMessage              = "access expired — CQ refresh required"
+	cqSignInCommand                       = "cq codex login"
+	cqSignInAgainMessage                  = "sign in again with " + cqSignInCommand
 	credentialRejectedMessage             = "credential rejected by provider"
 )
 
@@ -190,6 +192,7 @@ func (p *Provider) fetchLogicalAccount(ctx context.Context, logical LogicalAccou
 			refreshable = append(refreshable, PlanCandidate(logical, candidate))
 			if !hasProviderRejection {
 				last = authExpiredResult(logical.Identity, cqRefreshRequiredMessage, 0)
+				last.Error.SignInCommand = cqSignInCommand
 			}
 			continue
 		case CandidateUnavailable:
@@ -240,7 +243,8 @@ func (p *Provider) fetchLogicalAccount(ctx context.Context, logical LogicalAccou
 		hasProviderRejection = true
 		if candidate.Source == SourceManaged && candidate.CQAuthored && candidate.RefreshEligible {
 			refreshable = append(refreshable, planned)
-			last.Error.Message = cqRefreshRequiredMessage
+			last.Error.Message = cqSignInAgainMessage
+			last.Error.SignInCommand = cqSignInCommand
 		}
 	}
 	if broker == nil {
@@ -277,6 +281,8 @@ func (p *Provider) fetchLogicalAccount(ctx context.Context, logical LogicalAccou
 		if last.Error == nil || last.Error.Code != "auth_expired" {
 			return last
 		}
+		last.Error.Message = cqSignInAgainMessage
+		last.Error.SignInCommand = cqSignInCommand
 	}
 	if inventoryDegraded {
 		return credentialInventoryDegradedResult(logical.Identity, logical.Active)

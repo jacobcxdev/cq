@@ -294,6 +294,43 @@ func TestBuildTTYModel_ErrorResult(t *testing.T) {
 	}
 }
 
+func TestBuildTTYModelUsageErrorsShowStateAndRecovery(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		provider      provider.ID
+		code          string
+		status        int
+		signInCommand string
+		cached        bool
+		want          string
+	}{
+		{name: "CQ-managed Codex login", provider: provider.Codex, code: "auth_expired", status: 401, signInCommand: "cq codex login", want: "sign in again with cq codex login"},
+		{name: "unknown usage", provider: provider.Codex, code: "usage_unverified", want: "usage unknown — run cq check codex --refresh"},
+		{name: "external Codex login", provider: provider.Codex, code: "auth_expired", status: 401, want: "sign-in required — sign in again where you added this account"},
+		{name: "Gemini login", provider: provider.Gemini, code: "auth_expired", status: 401, want: "sign-in required — sign in again to Antigravity"},
+		{name: "missing Grok login", provider: provider.Grok, code: "not_configured", want: "account not configured — run cq grok login"},
+		{name: "Z.ai rejected key", provider: provider.ZAI, code: "auth_expired", status: 403, want: "API key rejected — replace the configured key"},
+		{name: "rate limit with cached usage", provider: provider.Claude, code: "api_error", status: 429, cached: true, want: "usage check rate limited — retry later — using cache from 1m ago"},
+		{name: "unexpected error", provider: provider.Codex, code: "fetch_error", want: "usage unavailable — run cq check codex --refresh"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result := quota.ErrorResult(test.code, "raw diagnostic", test.status)
+			result.Error.SignInCommand = test.signInCommand
+			if test.cached {
+				result.Status = quota.StatusOK
+				result.CacheAge = 60
+				result.Windows = map[quota.WindowName]quota.Window{quota.Window7Day: {RemainingPct: 50, ResetAtUnix: 4600}}
+			}
+			model := BuildTTYModel(app.Report{Providers: []app.ProviderReport{{
+				ID: test.provider, Results: []quota.Result{result},
+			}}}, time.Unix(1000, 0))
+			if header := stripANSI(model.Sections[0].Header); !strings.HasSuffix(header, "· "+test.want) {
+				t.Fatalf("header = %q, want suffix %q", header, test.want)
+			}
+		})
+	}
+}
+
 func TestBuildTTYModel_WithAggregate(t *testing.T) {
 	now := time.Unix(1000, 0)
 	report := app.Report{

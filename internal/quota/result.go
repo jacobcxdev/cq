@@ -3,9 +3,10 @@ package quota
 import "time"
 
 type ErrorInfo struct {
-	Code       string `json:"code"`
-	Message    string `json:"message,omitempty"`
-	HTTPStatus int    `json:"http_status,omitempty"`
+	Code          string `json:"code"`
+	Message       string `json:"message,omitempty"`
+	HTTPStatus    int    `json:"http_status,omitempty"`
+	SignInCommand string `json:"-"`
 }
 
 type Window struct {

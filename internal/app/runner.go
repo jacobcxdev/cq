@@ -276,7 +276,8 @@ func (r *Runner) enrichCachedWithDiscovered(ctx context.Context, id provider.ID,
 		}
 		// No usable cached row and no provider contact — keep the account visible
 		// without claiming that its credentials expired.
-		row := quota.ErrorResult("usage_unverified", "usage not available in cache", 0)
+		message := fmt.Sprintf("usage unknown — run cq check %s --refresh to check now", id)
+		row := quota.ErrorResult("usage_unverified", message, 0)
 		row.AccountID = acct.AccountID
 		row.Email = acct.Email
 		row.Active = acct.Active

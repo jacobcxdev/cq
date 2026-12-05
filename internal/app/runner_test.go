@@ -488,8 +488,8 @@ func TestRunnerUsesCacheAndMarksUncachedDiscoveredAccountUsageUnverified(t *test
 	if results[1].Error == nil || results[1].Error.Code != "usage_unverified" {
 		t.Fatalf("results[1].Error = %+v, want usage_unverified", results[1].Error)
 	}
-	if results[1].Error.Message != "usage not available in cache" {
-		t.Fatalf("results[1].Error.Message = %q, want cache explanation", results[1].Error.Message)
+	if want := "usage unknown — run cq check codex --refresh to check now"; results[1].Error.Message != want {
+		t.Fatalf("results[1].Error.Message = %q, want %q", results[1].Error.Message, want)
 	}
 	if results[1].Email != "uncached@example.com" {
 		t.Fatalf("results[1].Email = %q, want uncached@example.com", results[1].Email)
@@ -542,8 +542,8 @@ func TestRunnerUsesCacheAndMarksUncachedDiscoveredClaudeAccountUsageUnverified(t
 	if results[1].Error == nil || results[1].Error.Code != "usage_unverified" {
 		t.Fatalf("results[1].Error = %+v, want usage_unverified", results[1].Error)
 	}
-	if results[1].Error.Message != "usage not available in cache" {
-		t.Fatalf("results[1].Error.Message = %q, want cache explanation", results[1].Error.Message)
+	if want := "usage unknown — run cq check claude --refresh to check now"; results[1].Error.Message != want {
+		t.Fatalf("results[1].Error.Message = %q, want %q", results[1].Error.Message, want)
 	}
 	if results[1].Email != "uncached@example.com" {
 		t.Fatalf("results[1].Email = %q, want uncached@example.com", results[1].Email)
@@ -587,8 +587,8 @@ func TestRunnerUsesCacheAndMarksUncachedDiscoveredGeminiAccountUsageUnverified(t
 	if results[0].Error == nil || results[0].Error.Code != "usage_unverified" {
 		t.Fatalf("results[0].Error = %+v, want usage_unverified", results[0].Error)
 	}
-	if results[0].Error.Message != "usage not available in cache" {
-		t.Fatalf("results[0].Error.Message = %q, want cache explanation", results[0].Error.Message)
+	if want := "usage unknown — run cq check gemini --refresh to check now"; results[0].Error.Message != want {
+		t.Fatalf("results[0].Error.Message = %q, want %q", results[0].Error.Message, want)
 	}
 	if results[0].Email != "gemini@example.com" {
 		t.Fatalf("results[0].Email = %q, want gemini@example.com", results[0].Email)
