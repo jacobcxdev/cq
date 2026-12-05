@@ -15,6 +15,8 @@ type SharedResetPlanStatus struct {
 
 func (s SharedResetPlanStatus) At(now time.Time) SharedResetPlanStatus {
 	switch {
+	case s.State == "roster_mismatch":
+		return s
 	case s.Revision == 0:
 		s.State = "waiting"
 	case s.AsOf.IsZero() || now.Before(s.AsOf) || !now.Before(s.ExpiresAt):

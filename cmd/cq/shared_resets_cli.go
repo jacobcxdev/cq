@@ -248,6 +248,9 @@ func runSharedResetCommand(ctx context.Context, command string, cmd sharedResetC
 		return nil
 	}
 	if command == "activate" {
+		if shared.State.RosterMismatch {
+			return errors.New("shared reset planning requires identical accounts on every device")
+		}
 		if cfg.Mode != sharedResetActive && shared.State.Policy.Enabled {
 			return errors.New("pause shared execution before enrolling this device into execution")
 		}
@@ -413,6 +416,9 @@ func renderSharedResetHumanStatus(out io.Writer, mode, device string, state *res
 	if state.Retired {
 		fmt.Fprintln(out, "Coordinator retired")
 	}
+	if state.RosterMismatch {
+		fmt.Fprintln(out, codexResetScheduleExplanation("account_roster_mismatch"))
+	}
 	if plan := state.Plan; plan != nil {
 		var decision struct {
 			AsOf time.Time `json:"as_of"`
@@ -435,6 +441,8 @@ func renderSharedResetHumanStatus(out io.Writer, mode, device string, state *res
 		switch {
 		case member.Revoked:
 			status = "revoked"
+		case member.RosterMismatch:
+			status = "local accounts differ from enrolment"
 		case member.Active:
 			status = "cutover acknowledged"
 		}

@@ -93,6 +93,23 @@ function roster(state) {
   return [...new Set(Object.values(state.devices).filter(d => !d.revoked).flatMap(d => d.accounts))].sort()
 }
 
+function sameAccounts(first, second) {
+  return first.length === second.length && first.every(account => second.includes(account))
+}
+
+function rosterMismatch(state, accounts = roster(state)) {
+  return Object.values(state.devices).some(device => !device.revoked &&
+    (device.roster_mismatch || !sameAccounts(device.accounts, accounts)))
+}
+
+function checkEnrolmentRoster(state, accounts) {
+  const enrolled = roster(state)
+  if (enrolled.length && (!sameAccounts(accounts, enrolled) ||
+      Object.values(state.devices).some(device => !device.revoked && !sameAccounts(device.accounts, enrolled)))) {
+    conflict('account_roster_mismatch')
+  }
+}
+
 function applyRosterChange(state, previous) {
   const current = roster(state)
   if (current.length === previous.length && current.every((account, index) => account === previous[index])) return
@@ -124,19 +141,20 @@ function effectiveETag(state, now) {
     if (c.state === 'reserved') boundaries.push(c.expires_at)
     if (c.completed_at) boundaries.push(c.completed_at + 86400)
   }
-  return '"' + state.version + '-' + boundaries.filter(at => at > 0 && at <= now).length + '"'
+  return '"' + state.version + '-' + boundaries.filter(at => at > 0 && at <= now).length + (rosterMismatch(state) ? '-roster' : '') + '"'
 }
 
 function view(state, now, id) {
   const accounts = roster(state)
+  const roster_mismatch = rosterMismatch(state, accounts)
   return {
     now, device: id, instance_id: state.instance_id, retired: state.retired === true, policy: state.policy, accounts,
-    lease: state.lease, plan: state.plan, hint: state.hint || null,
+    lease: state.lease, plan: roster_mismatch ? null : state.plan, hint: state.hint || null, roster_mismatch,
     observation_generation: state.observation_generation,
     observations: accounts.map(account => state.observations[account]).filter(Boolean).map(o => activeObservation(state, o, now)),
     claims: Object.values(state.claims).filter(claim => isActive(claim, now) || claim.completed_at > now - 86400),
-    devices: Object.values(state.devices).map(({ id, accounts, preferred, last_seen, revoked, active, can_edit_policy }) =>
-      ({ id, accounts, preferred, last_seen, revoked, active, can_edit_policy }))
+    devices: Object.values(state.devices).map(({ id, accounts, preferred, last_seen, revoked, active, can_edit_policy, roster_mismatch }) =>
+      ({ id, accounts, preferred, last_seen, revoked, active, can_edit_policy, roster_mismatch }))
   }
 }
 
@@ -372,12 +390,19 @@ function storeObservations(state, device, body, now) {
   if (!Number.isSafeInteger(body.sequence) || body.sequence <= 0 ||
       !Array.isArray(body.accounts) || body.accounts.length > maxObservations) bad('invalid_observation_batch')
   const records = body.accounts.map(record => observation(record, now))
+  const status = body.roster_status
+  if (status !== undefined && status !== 'matched' && status !== 'mismatch' || status === 'mismatch' && records.length) bad('invalid_roster_status')
   if (new Set(records.map(r => r.account)).size !== records.length) bad('duplicate_account')
   if (records.some(r => !device.accounts.includes(r.account))) forbidden()
-  const encoded = JSON.stringify(records)
+  const encoded = JSON.stringify(status ? [status, records] : records)
   if (body.sequence < device.sequence || body.sequence === device.sequence && encoded !== device.last_batch) conflict('stale_observations')
   if (body.sequence === device.sequence) return false
   let material = false
+  if (status && !!device.roster_mismatch !== (status === 'mismatch')) {
+    device.roster_mismatch = status === 'mismatch'
+    state.plan = null
+    material = true
+  }
   device.reserves ||= {}
   for (const record of records) {
     const oldReserve = device.reserves[record.account]
@@ -684,17 +709,17 @@ function setPolicy(state, body) {
 }
 
 function enrolment(state, body, now, code, hash) {
-  if (!validDeviceName(body.device) || !opaqueIDs(body.accounts) || (body.preferred !== undefined && typeof body.preferred !== 'boolean')) bad('invalid_device')
+  if (!validDeviceName(body.device) || !opaqueIDs(body.accounts) || !body.accounts.length ||
+      (body.preferred !== undefined && typeof body.preferred !== 'boolean')) bad('invalid_device')
   for (const [key, pending] of Object.entries(state.enrolments)) {
     if (pending.expires_at <= now || pending.device === body.device) delete state.enrolments[key]
   }
   if (Object.keys(state.enrolments).length >= maxDevices || !state.devices[body.device] && Object.keys(state.devices).length >= maxDevices) conflict('device_limit')
-  const existing = new Set(roster(state))
-  for (const account of body.accounts) existing.add(account)
-  if (existing.size > maxObservations) conflict('portfolio_account_limit')
+  const accounts = [...new Set(body.accounts)]
+  checkEnrolmentRoster(state, accounts)
   if (state.devices[body.device] && !state.devices[body.device].revoked) conflict('device_exists')
   state.enrolments[hash] = {
-    device: body.device, accounts: [...new Set(body.accounts)], preferred: body.preferred === true, can_edit_policy: body.can_edit_policy === true,
+    device: body.device, accounts, preferred: body.preferred === true, can_edit_policy: body.can_edit_policy === true,
     expires_at: now + enrolmentLifetime
   }
   return { code, expires_at: now + enrolmentLifetime }
@@ -727,6 +752,8 @@ export function createCoordinator({ operator, now, transact }) {
         if (['activate', 'observations', 'lease', 'plan', 'reserve', 'arm', 'hint'].includes(op) && !device) forbidden()
         if (device && !isAdmin && request.headers.get('CQ-Reset-Instance') !== state.instance_id) conflict('coordinator_instance_mismatch')
         if (state.retired && !['state', 'retire', 'revoke', 'complete'].includes(op)) conflict('coordinator_retired')
+        if ((['activate', 'lease', 'plan', 'reserve', 'arm'].includes(op) || op === 'policy' && body.enabled === true ||
+            op === 'hint' && body.hint !== null) && rosterMismatch(state)) conflict('account_roster_mismatch')
         let data = null, changed = expireReserves(state, timestamp) || !initial
         switch (op) {
           case 'state': break
@@ -737,6 +764,7 @@ export function createCoordinator({ operator, now, transact }) {
           case 'enrol': {
             const invite = state.enrolments[codeHash]
             if (!invite || invite.expires_at <= timestamp) conflict('enrolment_unavailable')
+            checkEnrolmentRoster(state, invite.accounts)
             if (Object.values(state.devices).some(d => equalDigest(d.token_hash, enrolHash))) conflict('device_token_in_use')
             delete state.enrolments[codeHash]
             const accountsBefore = roster(state)

@@ -359,6 +359,11 @@ func (a *CodexResetApp) prepareUse(ctx context.Context, reference, explicitCredi
 }
 
 func (a *CodexResetApp) ExecuteUse(ctx context.Context, plan CodexResetUsePlan) (CodexResetUseResult, error) {
+	if a.SharedReset != nil && a.SharedPlanning != nil {
+		if err := a.SharedPlanning.Refresh(ctx, a, false); err != nil {
+			return CodexResetUseResult{}, err
+		}
+	}
 	plan.sharedManual = true
 	if a.Schedule == nil {
 		return a.executeUse(ctx, plan, false)

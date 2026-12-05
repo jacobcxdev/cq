@@ -42,6 +42,9 @@ func (h SharedDemandHints) ClearDemandHint(ctx context.Context) error {
 }
 
 func captureSharedDemandHint(state resetcoord.State, multiple float64, duration time.Duration) (*quota.DemandHint, error) {
+	if state.RosterMismatch {
+		return nil, errSharedRosterMismatch
+	}
 	now := time.Unix(state.Now, 0).UTC()
 	hint := &quota.DemandHint{
 		Start: now, Until: now.Add(duration), Multiplier: multiple,

@@ -20,15 +20,16 @@ import (
 )
 
 type sharedProjection struct {
-	revision uint64
-	owner    string
-	enabled  bool
-	valid    bool
-	expires  time.Time
-	plan     *quota.WeeklyPlan
-	nextPace *quota.ResetPacePhase
-	hint     *quota.DemandHint
-	entries  []codex.ResetAutomationEntry
+	revision  uint64
+	owner     string
+	enabled   bool
+	valid     bool
+	expires   time.Time
+	plan      *quota.WeeklyPlan
+	nextPace  *quota.ResetPacePhase
+	hint      *quota.DemandHint
+	planError string
+	entries   []codex.ResetAutomationEntry
 }
 
 func applySharedProjection(state *codex.ResetAutomationState, view sharedProjection) {
@@ -49,11 +50,14 @@ func applySharedProjection(state *codex.ResetAutomationState, view sharedProject
 	state.Entries = entries
 	state.DemandHint = view.hint
 	state.PlanValid = view.enabled && view.valid && view.plan != nil
-	state.PlanError = ""
+	state.PlanError = view.planError
 	state.WeeklyPlan, state.NextPace = nil, nil
 	state.LastReplanAt = nil
 	state.NextReplanAt = resetTimePointer(view.expires)
 	state.SharedPlan = &quota.SharedResetPlanStatus{Revision: view.revision, Owner: view.owner, ExpiresAt: view.expires, Preview: !view.enabled}
+	if view.planError == "account_roster_mismatch" {
+		state.SharedPlan.State = "roster_mismatch"
+	}
 	if view.plan == nil {
 		return
 	}
@@ -67,6 +71,8 @@ func applySharedProjection(state *codex.ResetAutomationState, view sharedProject
 }
 
 const sharedObservationLifetime = 5 * time.Minute
+
+var errSharedRosterMismatch = errors.New("shared reset planning requires identical accounts on every device")
 
 type sharedCreditPlan struct {
 	plan        *quota.WeeklyPlan
@@ -83,6 +89,9 @@ type sharedPlanningContext struct {
 // buildSharedCredits uses one observation per physical account. Duplicate
 // observations cannot add supply.
 func buildSharedCredits(state resetcoord.State, now time.Time, replay *sharedPlanningContext) (sharedCreditPlan, error) {
+	if state.RosterMismatch {
+		return sharedCreditPlan{}, errSharedRosterMismatch
+	}
 	input := aggregate.ResetScheduleInput{Now: now, AdaptivePace: true,
 		GlobalResetAt: sharedAnnouncedReset(state, now)}
 	constraints := &aggregate.ResetScheduleConstraints{}
@@ -490,8 +499,18 @@ func (p *CodexSharedPlanning) Refresh(ctx context.Context, app *CodexResetApp, f
 		return err
 	}
 	ids, err := p.resolve(ctx)
-	if err != nil {
+	if err != nil && !errors.Is(err, resetcoord.ErrNoVerifiedIdentity) {
 		return err
+	}
+	localMismatch := !ids.MatchesRoster(state.Accounts)
+	state, reportErr := p.reportRoster(ctx, state, localMismatch, now)
+	if localMismatch {
+		return errors.Join(reportErr, errSharedRosterMismatch, updateSharedProjection(ctx, store, initial, sharedProjection{
+			enabled: state.Policy.Enabled, planError: "account_roster_mismatch",
+		}))
+	}
+	if reportErr != nil {
+		return reportErr
 	}
 	observed := p.lastObserve.IsZero() || now.Sub(p.lastObserve) >= sharedObserveInterval ||
 		(force && !sharedPlanCurrent(state, now))
@@ -516,9 +535,7 @@ func (p *CodexSharedPlanning) Refresh(ctx context.Context, app *CodexResetApp, f
 				}
 			}
 			if len(report) > 0 {
-				sequence := uint64(now.UnixMicro())
-				p.sequence = max(p.sequence+1, sequence)
-				state, err = p.client.Observe(ctx, resetcoord.ObserveRequest{Sequence: p.sequence, Accounts: report})
+				state, err = p.client.Observe(ctx, resetcoord.ObserveRequest{Sequence: p.nextObservationSequence(now), Accounts: report})
 				if err != nil {
 					return err
 				}
@@ -529,9 +546,14 @@ func (p *CodexSharedPlanning) Refresh(ctx context.Context, app *CodexResetApp, f
 				}
 			}
 			p.lastObserve = now
-		} else if !sharedPlanCurrent(state, now) {
+		} else if !state.RosterMismatch && !sharedPlanCurrent(state, now) {
 			return inputErr
 		}
+	}
+	if state.RosterMismatch {
+		return errors.Join(errSharedRosterMismatch, updateSharedProjection(ctx, store, initial, sharedProjection{
+			enabled: state.Policy.Enabled, planError: "account_roster_mismatch",
+		}))
 	}
 
 	// The preferred device renews its term. The alternate acquires only
@@ -581,10 +603,41 @@ func (p *CodexSharedPlanning) Refresh(ctx context.Context, app *CodexResetApp, f
 	if err != nil {
 		return err
 	}
+	return updateSharedProjection(ctx, store, initial, view)
+}
+
+func (p *CodexSharedPlanning) reportRoster(ctx context.Context, state resetcoord.State, mismatch bool, now time.Time) (resetcoord.State, error) {
+	reported := slices.ContainsFunc(state.Devices, func(device resetcoord.Device) bool {
+		return device.ID == state.Device && device.RosterMismatch
+	})
+	if mismatch == reported {
+		return state, nil
+	}
+	status := "matched"
+	if mismatch {
+		status = "mismatch"
+	}
+	updated, err := p.client.Observe(ctx, resetcoord.ObserveRequest{
+		Sequence: p.nextObservationSequence(now), Accounts: []resetcoord.Observation{}, RosterStatus: status,
+	})
+	if err != nil {
+		return state, err
+	}
+	p.accept(updated)
+	p.lastObserve = time.Time{}
+	return updated, nil
+}
+
+func (p *CodexSharedPlanning) nextObservationSequence(now time.Time) uint64 {
+	p.sequence = max(p.sequence+1, uint64(now.UnixMicro()))
+	return p.sequence
+}
+
+func updateSharedProjection(ctx context.Context, store *codex.ResetAutomationStore, initial codex.ResetAutomationState, view sharedProjection) error {
 	if sharedProjectionUnchanged(initial, view) {
 		return nil
 	}
-	_, err = store.Update(ctx, func(current *codex.ResetAutomationState) error {
+	_, err := store.Update(ctx, func(current *codex.ResetAutomationState) error {
 		if current.Revision != initial.Revision {
 			return errResetScheduleChanged
 		}
@@ -613,7 +666,7 @@ func (p *CodexSharedPlanning) accept(state resetcoord.State) {
 
 func sharedPlanCurrent(state resetcoord.State, now time.Time) bool {
 	plan := state.Plan
-	if plan == nil || plan.Revision == 0 || plan.PolicyRevision != state.Policy.Revision || plan.ObservationGeneration != state.ObservationGeneration ||
+	if state.RosterMismatch || plan == nil || plan.Revision == 0 || plan.PolicyRevision != state.Policy.Revision || plan.ObservationGeneration != state.ObservationGeneration ||
 		plan.ExpiresAt <= now.Unix() || (!state.Policy.Enabled && len(plan.Actions) > 0) {
 		return false
 	}
@@ -914,7 +967,7 @@ func sharedHintForLocal(hint *quota.DemandHint, ids *resetcoord.IdentityMap, now
 }
 
 func sharedProjectionUnchanged(state codex.ResetAutomationState, view sharedProjection) bool {
-	if !reflect.DeepEqual(state.DemandHint, view.hint) || !reflect.DeepEqual(state.NextPace, view.nextPace) ||
+	if state.PlanError != view.planError || !reflect.DeepEqual(state.DemandHint, view.hint) || !reflect.DeepEqual(state.NextPace, view.nextPace) ||
 		(state.WeeklyPlan != nil && view.plan != nil && (state.WeeklyPlan.ScopeInputs == nil) != (view.plan.ScopeInputs == nil)) ||
 		state.SharedPlan == nil || state.SharedPlan.Revision != view.revision || state.SharedPlan.Owner != view.owner ||
 		!state.SharedPlan.ExpiresAt.Equal(view.expires) || state.Enabled != view.enabled || state.PlanValid != (view.valid && view.enabled && view.plan != nil) ||

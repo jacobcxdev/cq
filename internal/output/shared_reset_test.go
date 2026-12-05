@@ -25,3 +25,10 @@ func TestSharedResetStatusDisplaysOwnerAndStaleness(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedResetStatusExplainsRosterMismatch(t *testing.T) {
+	status := quota.SharedResetPlanStatus{State: "roster_mismatch"}
+	if got := SharedResetStatusSummary(status, time.Unix(600, 0)); !strings.Contains(got, "identical accounts") {
+		t.Fatalf("unexpected status %q", got)
+	}
+}

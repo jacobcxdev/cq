@@ -9,10 +9,10 @@ const macToken = 'M'.repeat(42)
 const pcToken = 'P'.repeat(42)
 const operator = 'O'.repeat(42)
 
-function fixture() {
+function fixture(initial) {
   let time = 100000
-  let state
-  let instance
+  let state = structuredClone(initial)
+  let instance = state?.instance_id
   const make = () => createCoordinator({
     operator,
     now: () => time,
@@ -34,7 +34,7 @@ function fixture() {
     if (data?.instance_id && !instance) instance = data.instance_id
     return { status: response.status, etag: response.headers.get('ETag'), instance: response.headers.get('CQ-Reset-Instance'), data }
   }
-  return { call, advance: step => { time += step }, now: () => time, restart: () => { service = make() } }
+  return { call, advance: step => { time += step }, now: () => time, restart: () => { service = make() }, saved: () => structuredClone(state) }
 }
 
 async function addDevice(f, device, token, preferred = false, active = true) {
@@ -71,6 +71,69 @@ async function setUp() {
   const arm = (token, id, remaining = 0) => f.call('arm', token, { claim_id: id, reset_at: resetAt, observed_at: f.now(), remaining })
   return { ...f, reserve, arm, resetAt }
 }
+
+test('enrolment requires the same physical accounts, including for invitations issued before the first enrolment', async () => {
+  const f = fixture()
+  const macInvite = await f.call('enrolment', operator, { device: 'mac', accounts: [account, other] })
+  const pcInvite = await f.call('enrolment', operator, { device: 'pc', accounts: [account] })
+  assert.equal(macInvite.status, 200)
+  assert.equal(pcInvite.status, 200)
+  assert.equal((await f.call('enrol', '', { code: macInvite.data.code, token: macToken })).status, 200)
+  for (const response of [
+    await f.call('enrol', '', { code: pcInvite.data.code, token: pcToken }),
+    await f.call('enrolment', operator, { device: 'pc', accounts: [account, grant] })
+  ]) {
+    assert.equal(response.status, 409)
+    assert.equal(response.data.error, 'account_roster_mismatch')
+  }
+  const replacement = await f.call('enrolment', operator, { device: 'pc', accounts: [other, account] })
+  assert.equal(replacement.status, 200)
+  assert.equal((await f.call('enrol', '', { code: replacement.data.code, token: pcToken })).status, 200)
+  assert.deepEqual((await f.call('state', pcToken)).data.accounts, [account, other])
+})
+
+test('reported account drift suspends shared plans across devices and preserves an armed request', async () => {
+  for (const armed of [false, true]) {
+    const f = await setUp()
+    const claim = (await f.reserve(macToken)).data.claim
+    if (armed) assert.equal((await f.arm(macToken, claim.id)).status, 200)
+    const drift = { sequence: 1, accounts: [], roster_status: 'mismatch' }
+    const blocked = await f.call('observations', pcToken, drift)
+    assert.equal(blocked.status, 200)
+    assert.equal(blocked.data.roster_mismatch, true)
+    assert.equal(blocked.data.plan, null)
+    f.restart()
+    assert.equal((await f.call('state', macToken)).data.roster_mismatch, true)
+    assert.equal((await f.call('lease', macToken, {})).data.error, 'account_roster_mismatch')
+    assert.equal((await f.reserve(macToken, other)).data.error, 'account_roster_mismatch')
+    if (armed) {
+      assert.equal((await f.call('complete', macToken, { claim_id: claim.id, outcome: 'applied', reset_at: f.resetAt + 3600 })).status, 200)
+    } else {
+      assert.equal((await f.arm(macToken, claim.id)).data.error, 'account_roster_mismatch')
+    }
+    assert.equal((await f.call('observations', pcToken, { ...drift, roster_status: 'matched' })).status, 409)
+    const restored = await f.call('observations', pcToken, { ...drift, sequence: 2, roster_status: 'matched' })
+    assert.equal(restored.status, 200)
+    assert.equal(restored.data.roster_mismatch, false)
+    assert.equal(restored.data.plan, null)
+    assert.equal((await f.call('lease', macToken, {})).status, 200)
+  }
+})
+
+test('legacy mixed-roster state hides its old plan and still permits recovery', async () => {
+  const valid = await setUp()
+  const before = await valid.call('state', macToken)
+  const legacy = valid.saved()
+  legacy.devices.pc.accounts.push(other)
+  const f = fixture(legacy)
+  const blocked = await f.call('state', macToken, undefined, { 'If-None-Match': before.etag })
+  assert.equal(blocked.status, 200)
+  assert.equal(blocked.data.roster_mismatch, true)
+  assert.equal(blocked.data.plan, null)
+  assert.equal((await f.call('lease', macToken, {})).data.error, 'account_roster_mismatch')
+  assert.equal((await f.call('policy', operator, { revision: legacy.policy.revision, enabled: false })).status, 200)
+  assert.equal((await f.call('revoke', operator, { device: 'pc' })).data.roster_mismatch, false)
+})
 
 test('one reservation and one arm across competing devices and duplicate retries', async () => {
   const f = await setUp()
@@ -487,9 +550,8 @@ test('same-epoch fresh independent preflight can arm without publishing an obser
 
 test('overlapping device observations restrict route attribution and suppress device-local forecasts', async () => {
   const f = fixture()
-  assert.equal((await f.call('enrolment', operator, { device: 'placeholder', accounts: [account] })).status, 200)
   const inviteMac = await f.call('enrolment', operator, { device: 'mac', accounts: [account, other] })
-  const invitePC = await f.call('enrolment', operator, { device: 'pc', accounts: [account] })
+  const invitePC = await f.call('enrolment', operator, { device: 'pc', accounts: [account, other] })
   assert.equal((await f.call('enrol', '', { code: inviteMac.data.code, token: macToken })).status, 200)
   assert.equal((await f.call('enrol', '', { code: invitePC.data.code, token: pcToken })).status, 200)
   const reset_at = f.now() + 3600

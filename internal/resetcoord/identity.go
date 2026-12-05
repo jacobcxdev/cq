@@ -7,10 +7,13 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/jacobcxdev/cq/internal/provider/codex"
 )
+
+var ErrNoVerifiedIdentity = errors.New("reset coordination requires a verified workspace and user identity")
 
 // IdentityMap links a device's inventory keys to the physical identities
 // agreed by the portfolio. The key is shared by enrolled devices only.
@@ -18,6 +21,7 @@ type IdentityMap struct {
 	secret        []byte
 	localToShared map[codex.AccountKey]string
 	sharedToLocal map[string]codex.AccountKey
+	verifiedAll   bool
 }
 
 func NewIdentityMap(secret []byte, accounts []codex.LogicalAccount) (*IdentityMap, error) {
@@ -28,6 +32,7 @@ func NewIdentityMap(secret []byte, accounts []codex.LogicalAccount) (*IdentityMa
 		secret:        bytes.Clone(secret),
 		localToShared: make(map[codex.AccountKey]string),
 		sharedToLocal: make(map[string]codex.AccountKey),
+		verifiedAll:   true,
 	}
 	for _, a := range accounts {
 		workspace, user := a.Identity.AccountID, a.Identity.UserID
@@ -35,6 +40,7 @@ func NewIdentityMap(secret []byte, accounts []codex.LogicalAccount) (*IdentityMa
 		// when their provider identity is complete. Only the latter enters
 		// the canonical digest.
 		if a.Key == "" || !validIdentityPart(workspace) || !validIdentityPart(user) {
+			m.verifiedAll = false
 			continue
 		}
 		shared := m.digest("account", workspace, user)
@@ -48,9 +54,23 @@ func NewIdentityMap(secret []byte, accounts []codex.LogicalAccount) (*IdentityMa
 		m.sharedToLocal[shared] = a.Key
 	}
 	if len(m.localToShared) == 0 {
-		return nil, errors.New("reset coordination requires a verified workspace and user identity")
+		return nil, ErrNoVerifiedIdentity
 	}
 	return m, nil
+}
+
+// MatchesRoster requires the full local inventory, including accounts that
+// could otherwise be silently excluded because their physical identity is unknown.
+func (m *IdentityMap) MatchesRoster(accounts []string) bool {
+	if m == nil || !m.verifiedAll || len(accounts) != len(m.sharedToLocal) {
+		return false
+	}
+	for key := range m.sharedToLocal {
+		if !slices.Contains(accounts, key) {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *IdentityMap) Account(local codex.AccountKey) (string, bool) {

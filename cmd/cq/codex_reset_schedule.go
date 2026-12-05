@@ -527,6 +527,8 @@ func codexResetEntryStatus(entry codex.ResetAutomationEntry) string {
 
 func codexResetScheduleExplanation(code string) string {
 	switch code {
+	case "account_roster_mismatch":
+		return "Shared reset planning requires identical accounts on every device"
 	case "recommendation_incomplete":
 		return "Waiting for fresh quota and credit inventory"
 	case "attempts_unavailable":

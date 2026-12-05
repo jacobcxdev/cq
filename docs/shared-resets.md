@@ -42,9 +42,10 @@ and [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/config
 On each device, run `cq codex resets shared accounts` and enter the shared
 identity key when prompted. Compare the resulting account identifiers across the
 devices. Accounts with the same underlying provider identity and quota scope
-should agree. One device can have fewer accounts. If expected matches differ,
-verify the identity key and sign-in on each device before enrolling. Never
-substitute an account label or email for an opaque identifier.
+should agree. Every device must have the same complete account set. If one
+device has an extra or missing account, align the local account lists before
+enrolling. Verify the identity key and sign-in on each device if the identifiers
+differ. Use the opaque identifiers from CQ in each invitation.
 
 From a trusted terminal, create an invitation for each device. Set the preferred
 planner and policy editor when inviting the device that will usually administer
@@ -113,9 +114,16 @@ historical burn, and the accounts eligible for its workload. CQ chooses one
 measurement for each physical quota window. For overlapping observations it
 uses the common eligible accounts and avoids applying one device’s calibrated
 traffic forecast to both. Raw traffic, model history, and provider credentials
-stay on the device. A device that can serve only part of the portfolio keeps
-the published priority order for its own accounts. Its main display limits the
-pace forecast to the evidence available for that pool.
+stay on the device. Independent pools such as Codex Cyber still have their own
+routing eligibility and display scope.
+
+If a device gains or loses a local account, CQ reports the mismatch on its
+next check and suspends shared planning and new credit claims on all enrolled
+devices. An already armed claim remains exclusive and can be reconciled.
+Restore the enrolled account set on that device to resume shared planning.
+To change the portfolio itself, pause and reconcile shared execution, follow
+the handoff procedure below, and enrol the new matching set. Ordinary quota
+and local routing remain available while shared planning is blocked.
 
 Use `cq need` on either device to set or clear the portfolio’s workload hint.
 The hint retains the captured rates and its original expiry when the planner

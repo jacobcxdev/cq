@@ -42,6 +42,10 @@ func TestIdentityMapMatchesPhysicalAccountAcrossDevices(t *testing.T) {
 	if _, ok := mac.Account("weak"); ok {
 		t.Fatal("workspace-only identity must not participate in redemption")
 	}
+	if !pc.MatchesRoster([]string{a}) || pc.MatchesRoster([]string{a, other}) || pc.MatchesRoster([]string{other}) ||
+		mac.MatchesRoster([]string{a, other}) {
+		t.Fatal("roster check must require exactly the verified physical accounts and reject unverified local accounts")
+	}
 	firstGrant, err := mac.Grant("mac-managed", "campaign")
 	secondGrant, pcErr := pc.Grant("pc-external", "campaign")
 	otherGrant, otherErr := mac.Grant("mac-other", "campaign")

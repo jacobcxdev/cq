@@ -10,6 +10,7 @@ import (
 
 type State struct {
 	Hint                  *quota.DemandHint `json:"hint"`
+	RosterMismatch        bool              `json:"roster_mismatch,omitempty"`
 	Retired               bool              `json:"retired"`
 	InstanceID            string            `json:"instance_id"`
 	Now                   int64             `json:"now"`
@@ -25,13 +26,14 @@ type State struct {
 }
 
 type Device struct {
-	Active        bool     `json:"active"`
-	CanEditPolicy bool     `json:"can_edit_policy,omitempty"`
-	ID            string   `json:"id"`
-	Accounts      []string `json:"accounts"`
-	Preferred     bool     `json:"preferred"`
-	LastSeen      int64    `json:"last_seen"`
-	Revoked       bool     `json:"revoked"`
+	Active         bool     `json:"active"`
+	RosterMismatch bool     `json:"roster_mismatch,omitempty"`
+	CanEditPolicy  bool     `json:"can_edit_policy,omitempty"`
+	ID             string   `json:"id"`
+	Accounts       []string `json:"accounts"`
+	Preferred      bool     `json:"preferred"`
+	LastSeen       int64    `json:"last_seen"`
+	Revoked        bool     `json:"revoked"`
 }
 
 type HintRequest struct {
@@ -106,8 +108,9 @@ type Grant struct {
 }
 
 type ObserveRequest struct {
-	Sequence uint64        `json:"sequence"`
-	Accounts []Observation `json:"accounts"`
+	Sequence     uint64        `json:"sequence"`
+	Accounts     []Observation `json:"accounts"`
+	RosterStatus string        `json:"roster_status,omitempty"`
 }
 
 type Action struct {

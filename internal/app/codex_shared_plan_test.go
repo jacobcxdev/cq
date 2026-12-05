@@ -464,13 +464,17 @@ func TestSingleDeviceSharedPlanningPreservesLocalTieBreakAndPrivatePoolInputs(t 
 type remoteObservationPlanner struct {
 	state   resetcoord.State
 	publish []resetcoord.PublishRequest
+	observe func(resetcoord.ObserveRequest) resetcoord.State
 }
 
 func (p *remoteObservationPlanner) Read(_ context.Context, _ string) (resetcoord.Snapshot, error) {
 	return resetcoord.Snapshot{State: p.state}, nil
 }
 
-func (*remoteObservationPlanner) Observe(context.Context, resetcoord.ObserveRequest) (resetcoord.State, error) {
+func (p *remoteObservationPlanner) Observe(_ context.Context, request resetcoord.ObserveRequest) (resetcoord.State, error) {
+	if p.observe != nil {
+		return p.observe(request), nil
+	}
 	return resetcoord.State{}, errors.New("unexpected local observation")
 }
 
@@ -487,6 +491,42 @@ func (p *remoteObservationPlanner) Publish(_ context.Context, plan resetcoord.Pu
 
 func (*remoteObservationPlanner) Complete(context.Context, resetcoord.CompleteRequest) (resetcoord.Claim, error) {
 	return resetcoord.Claim{}, errors.New("unexpected claim completion")
+}
+
+func TestSharedRefreshBlocksDifferentLocalRoster(t *testing.T) {
+	now := time.Unix(16000, 0).UTC()
+	secret := bytes.Repeat([]byte{6}, 32)
+	accounts := []codex.LogicalAccount{
+		{Key: "local", Identity: codex.AccountIdentity{AccountID: "workspace", UserID: "user"}},
+		{Key: "extra", Identity: codex.AccountIdentity{AccountID: "private", UserID: "user"}},
+	}
+	ids, err := resetcoord.NewIdentityMap(secret, accounts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := ids.Account("local")
+	state := resetcoord.State{Accounts: []string{key}, Device: "mac", Policy: resetcoord.Policy{Enabled: true},
+		Lease: &resetcoord.Lease{Device: "pc", Term: 1, ExpiresAt: now.Add(time.Minute).Unix()}}
+	var sent []resetcoord.ObserveRequest
+	client := &remoteObservationPlanner{state: state, observe: func(req resetcoord.ObserveRequest) resetcoord.State {
+		sent = append(sent, req)
+		return state
+	}}
+	store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "shared.json"))
+	planner := CodexSharedPlanning{View: store, client: client, lastObserve: now,
+		resolve: func(context.Context) (*resetcoord.IdentityMap, error) { return ids, nil }}
+	app := CodexResetApp{Schedule: store, Clock: resetTestClock{now: now}}
+	if err := planner.Refresh(t.Context(), &app, false); err == nil {
+		t.Fatal("extra local account was ignored by shared planning")
+	}
+	if len(sent) != 1 || sent[0].RosterStatus != "mismatch" || len(sent[0].Accounts) != 0 {
+		t.Fatalf("roster mismatch should be reported without exporting local accounts: %+v", sent)
+	}
+	mirror, err := store.Load()
+	if err != nil || mirror.PlanValid || mirror.PlanError != "account_roster_mismatch" ||
+		mirror.SharedPlan == nil || mirror.SharedPlan.At(now).State != "roster_mismatch" {
+		t.Fatalf("shared mirror did not explain the block: %+v, %v", mirror, err)
+	}
 }
 
 func TestSharedOwnerImmediatelyPublishesMaterialFollowerObservation(t *testing.T) {

@@ -14,6 +14,8 @@ func SharedResetStatusSummary(status quota.SharedResetPlanStatus, now time.Time)
 		title = "Shared reset preview"
 	}
 	switch status.At(now).State {
+	case "roster_mismatch":
+		return "Shared reset planning requires identical accounts on every device"
 	case "waiting":
 		return "Waiting for a shared reset plan"
 	case "stale":
