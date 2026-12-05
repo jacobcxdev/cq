@@ -39,8 +39,12 @@ var legacyMSIServiceLifecycleFactory = func(string) (*serviceLifecycle, error) {
 
 var windowsMSICommitHook func() error
 
+func isWindowsMSICommitCommand(args []string) bool {
+	return windowsMSICommitHook != nil && len(args) == 1 && args[0] == "__package-committed"
+}
+
 func runService(args []string) error {
-	if windowsMSICommitHook != nil && len(args) == 1 && args[0] == "__package-committed" {
+	if isWindowsMSICommitCommand(args) {
 		return windowsMSICommitHook()
 	}
 	command, err := parseServiceCommand(args)

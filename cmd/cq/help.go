@@ -961,6 +961,9 @@ func validateInterceptedLexicalGrammar(args []string) error {
 			return fmt.Errorf("unknown agent command: %s", args[1])
 		}
 	case "service":
+		if isWindowsMSICommitCommand(args[1:]) {
+			return nil
+		}
 		_, err := parseServiceCommand(args[1:])
 		return err
 	case "proxy":
