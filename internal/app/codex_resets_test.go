@@ -29,6 +29,7 @@ type recordingResetBackend struct {
 	consumeErr   error
 	consumePanic bool
 	consumeCalls int
+	consumeKey   string
 	consumeHook  func()
 }
 
@@ -43,8 +44,9 @@ func (b *recordingResetBackend) ListCredits(_ context.Context, account codexprov
 	return b.credits[account.AccountKey], b.creditErrors[account.AccountKey]
 }
 
-func (b *recordingResetBackend) Consume(context.Context, codexprov.ResetAccount, string, string) (codexprov.ConsumeResetResult, error) {
+func (b *recordingResetBackend) Consume(_ context.Context, _ codexprov.ResetAccount, _, key string) (codexprov.ConsumeResetResult, error) {
 	b.consumeCalls++
+	b.consumeKey = key
 	if b.consumePanic {
 		panic("consume panic")
 	}

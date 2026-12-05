@@ -286,6 +286,21 @@ cq codex resets schedule mode
 cq codex resets schedule remove
 cq codex resets schedule set
 cq codex resets schedule status
+cq codex resets shared accounts
+cq codex resets shared activate
+cq codex resets shared allow
+cq codex resets shared enable
+cq codex resets shared enrol
+cq codex resets shared hold
+cq codex resets shared import-local
+cq codex resets shared invite
+cq codex resets shared leave
+cq codex resets shared pause
+cq codex resets shared pin
+cq codex resets shared release-hold
+cq codex resets shared retire
+cq codex resets shared revoke
+cq codex resets shared status
 cq codex resets use
 cq codex switch
 cq codex validate

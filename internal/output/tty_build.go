@@ -66,6 +66,14 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 			section.Note = dimStyle.Render("  Announced global weekly reset in ~" +
 				fmtDuration(reset.At.Unix()-nowEpoch) + " · " + reset.Source)
 		}
+		if status := pr.SharedResetPlan; status != nil {
+			note := dimStyle.Render("  " + SharedResetStatusSummary(*status, now))
+			if section.Note != "" {
+				section.Note += "\n" + note
+			} else {
+				section.Note = note
+			}
+		}
 		if pr.Aggregate != nil && singleWeekly == nil {
 			section.AggHeader = buildAggHeader(pr.Aggregate)
 			section.AggRows = buildAggRows(pr.Aggregate.Windows, nowEpoch)

@@ -14,6 +14,12 @@ companion assets. The executable configuration is
 
 ## Release inputs and provenance
 
+Pushing a signed stable CQ tag also triggers the [coordinator deployment
+workflow](../.github/workflows/deploy-coordinator.yml) in `jacobcxdev/cq`. It
+deploys the Worker from that tag separately from the package workflow. See
+the [shared resets guide](shared-resets.md#deploy-the-coordinator) for GitHub
+environment setup, initial Worker secrets, and device enrolment.
+
 1. Inspect published stable releases, tags, drafts and other active release work
    before choosing a version. Advance exactly one semver component by one,
    resetting lower components: next patch, next minor or next major. Stop on

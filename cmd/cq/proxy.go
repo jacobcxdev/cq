@@ -1083,8 +1083,11 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		if err != nil {
 			return state, err
 		}
-		announcement := readCodexResetAnnouncement(fsys, roots.Cache)
-		return state.WithAnnouncedReset(time.Now(), announcement.ResetAt), nil
+		announcement := readCodexResetAnnouncement(fsys, roots.Cache).ResetAt
+		if state.SharedPlan != nil && announcement.IsZero() {
+			announcement = state.AnnouncedResetAt
+		}
+		return state.WithAnnouncedReset(time.Now(), announcement), nil
 	}
 	resetScheduler := proxy.NewCodexResetScheduler(resetService.StepSchedule, time.Now)
 	resetScheduler.LoadSchedule = codexReserve.Schedule

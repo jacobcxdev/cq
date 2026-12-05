@@ -25,11 +25,23 @@ const (
 )
 
 type ResetAttempt struct {
-	Version        int        `json:"version"`
-	AccountKey     AccountKey `json:"account_key"`
-	CreditID       string     `json:"credit_id"`
-	IdempotencyKey string     `json:"idempotency_key"`
-	StartedAt      time.Time  `json:"started_at"`
+	Version        int                 `json:"version"`
+	AccountKey     AccountKey          `json:"account_key"`
+	CreditID       string              `json:"credit_id"`
+	IdempotencyKey string              `json:"idempotency_key"`
+	StartedAt      time.Time           `json:"started_at"`
+	Shared         *ResetSharedAttempt `json:"shared,omitempty"`
+}
+
+// ResetSharedAttempt binds this device's journal to the coordinator's claim.
+// A persisted claim never carries authority to replay an upstream request.
+type ResetSharedAttempt struct {
+	ClaimID       string              `json:"claim_id"`
+	RequestID     string              `json:"request_id"`
+	AuthorityID   string              `json:"authority_id"`
+	BeforeResetAt time.Time           `json:"before_reset_at"`
+	Receipt       *ConsumeResetResult `json:"receipt,omitempty"`
+	WeeklyResetAt time.Time           `json:"weekly_reset_at,omitzero"`
 }
 
 type ResetAttemptStore struct {
@@ -135,6 +147,17 @@ func (s *ResetAttemptStore) Pending(account AccountKey) ([]ResetAttempt, error) 
 }
 
 func (s *ResetAttemptStore) Ensure(account AccountKey, creditID string, startedAt time.Time) (ResetAttempt, error) {
+	return s.ensure(account, creditID, startedAt, nil)
+}
+
+func (s *ResetAttemptStore) BeginShared(account AccountKey, creditID string, startedAt time.Time, claim ResetSharedAttempt) (ResetAttempt, error) {
+	if claim.ClaimID == "" || claim.RequestID == "" || claim.AuthorityID == "" || !claim.BeforeResetAt.After(startedAt) || claim.Receipt != nil {
+		return ResetAttempt{}, errors.New("invalid shared reset claim")
+	}
+	return s.ensure(account, creditID, startedAt, &claim)
+}
+
+func (s *ResetAttemptStore) ensure(account AccountKey, creditID string, startedAt time.Time, shared *ResetSharedAttempt) (ResetAttempt, error) {
 	if s == nil || s.FS == nil || account == "" || strings.TrimSpace(creditID) == "" || startedAt.IsZero() {
 		return ResetAttempt{}, errors.New("invalid reset attempt")
 	}
@@ -145,7 +168,7 @@ func (s *ResetAttemptStore) Ensure(account AccountKey, creditID string, startedA
 	}
 	attempt := ResetAttempt{
 		Version: resetAttemptVersion, AccountKey: account, CreditID: creditID,
-		IdempotencyKey: ResetIdempotencyKey(account, creditID), StartedAt: startedAt.UTC(),
+		IdempotencyKey: ResetIdempotencyKey(account, creditID), StartedAt: startedAt.UTC(), Shared: shared,
 	}
 	data, err := json.Marshal(attempt)
 	if err != nil {
@@ -155,6 +178,9 @@ func (s *ResetAttemptStore) Ensure(account AccountKey, creditID string, startedA
 	creator := s.FS.(fsutil.ExclusiveFileCreator)
 	file, err := creator.CreateExclusive(path, 0o600)
 	if errors.Is(err, os.ErrExist) {
+		if shared != nil {
+			return ResetAttempt{}, errors.New("reset attempt is already recorded")
+		}
 		return s.read(path, account, creditID)
 	}
 	if err != nil {
@@ -186,6 +212,59 @@ func (s *ResetAttemptStore) Ensure(account AccountKey, creditID string, startedA
 	}
 	created = false
 	return s.read(path, account, creditID)
+}
+
+// RecordSharedResult durably records an observed provider result before it is
+// reported to the coordinator. The result is safe to upload again after a lost
+// acknowledgement, whether or not the original process survives.
+func (s *ResetAttemptStore) RecordSharedResult(account AccountKey, creditID, claimID string, receipt ConsumeResetResult, weeklyResetAt time.Time) (ResetAttempt, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.validateDirectory(); err != nil {
+		return ResetAttempt{}, err
+	}
+	path := filepath.Join(s.Dir, resetAttemptFileName(account, creditID))
+	attempt, err := s.read(path, account, creditID)
+	if err != nil {
+		return ResetAttempt{}, err
+	}
+	if attempt.Shared == nil || claimID == "" || attempt.Shared.ClaimID != claimID ||
+		!validSharedResetReceipt(receipt) {
+		return ResetAttempt{}, errors.New("invalid shared reset result")
+	}
+	if prev := attempt.Shared.Receipt; prev != nil && *prev != receipt {
+		return ResetAttempt{}, errors.New("conflicting shared reset result")
+	}
+	attempt.Shared.Receipt = &receipt
+	if !weeklyResetAt.IsZero() {
+		if weeklyResetAt.Equal(attempt.Shared.BeforeResetAt) || !weeklyResetAt.After(attempt.StartedAt) {
+			return ResetAttempt{}, errors.New("shared reset epoch was not replaced")
+		}
+		if previous := attempt.Shared.WeeklyResetAt; !previous.IsZero() && !previous.Equal(weeklyResetAt) {
+			return ResetAttempt{}, errors.New("conflicting shared reset epoch")
+		}
+		attempt.Shared.WeeklyResetAt = weeklyResetAt.UTC()
+	}
+	data, err := json.Marshal(attempt)
+	if err != nil {
+		return ResetAttempt{}, err
+	}
+	if err := fsutil.SecureAtomicWrite(s.FS, path, data); err != nil {
+		return ResetAttempt{}, err
+	}
+	return attempt, nil
+}
+
+func validSharedResetReceipt(receipt ConsumeResetResult) bool {
+	if receipt.WindowsReset < 0 {
+		return false
+	}
+	switch receipt.Outcome {
+	case ConsumeReset, ConsumeAlreadyRedeemed, ConsumeNothingToReset, ConsumeNoCredit:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *ResetAttemptStore) Remove(account AccountKey, creditID string) error {
@@ -238,6 +317,11 @@ func (s *ResetAttemptStore) read(path string, expectedAccount AccountKey, expect
 	if attempt.Version != resetAttemptVersion || attempt.AccountKey == "" || attempt.CreditID == "" || attempt.StartedAt.IsZero() ||
 		attempt.IdempotencyKey != ResetIdempotencyKey(attempt.AccountKey, attempt.CreditID) {
 		return ResetAttempt{}, errors.New("invalid reset attempt record")
+	}
+	if shared := attempt.Shared; shared != nil && (shared.ClaimID == "" || shared.RequestID == "" || shared.AuthorityID == "" || !shared.BeforeResetAt.After(attempt.StartedAt) ||
+		(shared.Receipt != nil && !validSharedResetReceipt(*shared.Receipt)) ||
+		(shared.Receipt == nil && !shared.WeeklyResetAt.IsZero())) {
+		return ResetAttempt{}, errors.New("invalid shared reset attempt record")
 	}
 	if expectedAccount != "" && (attempt.AccountKey != expectedAccount || attempt.CreditID != expectedCredit) {
 		return ResetAttempt{}, errors.New("reset attempt identity mismatch")

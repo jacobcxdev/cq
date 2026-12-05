@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,9 +29,31 @@ func localCodexResetScheduleDependencies() (codexResetsDependencies, error) {
 		return codexResetsDependencies{}, err
 	}
 	fs := fsutil.OSFileSystem{}
+	store := codex.NewResetAutomationStore(fs, filepath.Join(roots.State, "codex-reset-schedule.json"))
+	cfg, cfgErr := loadSharedResetConfig(roots)
+	reportStore := store
+	if cfgErr != nil || cfg != nil {
+		reportStore = sharedResetSchedule(fs, roots)
+	}
+	var sharedHints needHintController
+	var hintErr error
+	if cfgErr != nil {
+		hintErr = cfgErr
+	} else if cfg != nil {
+		client, err := cfg.Client(nil)
+		if err != nil {
+			hintErr = err
+		} else {
+			sharedHints = app.SharedDemandHints{Client: client}
+		}
+	}
 	return codexResetsDependencies{
+		SharedHints:     sharedHints,
+		SharedHintError: hintErr,
+		ReportSchedule:  reportStore,
+		SharedMode:      cfgErr != nil || cfg != nil && cfg.Mode == sharedResetActive,
 		App: &app.CodexResetApp{
-			Schedule: codex.NewResetAutomationStore(fs, filepath.Join(roots.State, "codex-reset-schedule.json")),
+			Schedule: store,
 			Clock:    systemClock{}, AnnouncedReset: localCodexResetAnnouncementSource(fs, roots.Cache),
 		},
 		In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr, ExecutorStatus: codexResetExecutorStatus,
@@ -86,20 +109,21 @@ type codexWeeklyDecisionJSON struct {
 	RemainingAtRefill     float64                     `json:"remaining_at_refill_pct"`
 }
 type codexAutomationJSON struct {
-	WeeklyPlan     *codexWeeklyDecisionJSON    `json:"weekly_plan,omitempty"`
-	DemandHint     *quota.DemandHint           `json:"demand_hint,omitempty"`
-	Revision       uint64                      `json:"revision"`
-	Enabled        bool                        `json:"enabled"`
-	Mode           codex.ResetAutomationMode   `json:"mode"`
-	AutoEnrol      bool                        `json:"auto_enrol"`
-	PlanValid      bool                        `json:"plan_valid"`
-	PlanError      string                      `json:"plan_error,omitempty"`
-	LastReplanAt   *time.Time                  `json:"last_replan_at,omitempty"`
-	NextReplanAt   *time.Time                  `json:"next_replan_at,omitempty"`
-	NextPace       *quota.ResetPacePhase       `json:"next_pace,omitempty"`
-	Entries        []codexAutomationEntryJSON  `json:"entries"`
-	Executor       any                         `json:"executor,omitempty"`
-	AnnouncedReset *app.CodexResetAnnouncement `json:"announced_reset,omitempty"`
+	SharedPlan     *quota.SharedResetPlanStatus `json:"shared_reset_plan,omitempty"`
+	WeeklyPlan     *codexWeeklyDecisionJSON     `json:"weekly_plan,omitempty"`
+	DemandHint     *quota.DemandHint            `json:"demand_hint,omitempty"`
+	Revision       uint64                       `json:"revision"`
+	Enabled        bool                         `json:"enabled"`
+	Mode           codex.ResetAutomationMode    `json:"mode"`
+	AutoEnrol      bool                         `json:"auto_enrol"`
+	PlanValid      bool                         `json:"plan_valid"`
+	PlanError      string                       `json:"plan_error,omitempty"`
+	LastReplanAt   *time.Time                   `json:"last_replan_at,omitempty"`
+	NextReplanAt   *time.Time                   `json:"next_replan_at,omitempty"`
+	NextPace       *quota.ResetPacePhase        `json:"next_pace,omitempty"`
+	Entries        []codexAutomationEntryJSON   `json:"entries"`
+	Executor       any                          `json:"executor,omitempty"`
+	AnnouncedReset *app.CodexResetAnnouncement  `json:"announced_reset,omitempty"`
 }
 
 func publicCodexAutomation(state codex.ResetAutomationState) codexAutomationJSON {
@@ -181,6 +205,9 @@ func runCodexResetScheduleCommand(ctx context.Context, command string, cmd Codex
 	return runCodexResetScheduleChange(ctx, change, yes, jsonOutput, deps)
 }
 func runCodexResetScheduleChange(ctx context.Context, change app.CodexResetScheduleChange, yes, jsonOutput bool, deps codexResetsDependencies) error {
+	if deps.SharedMode || deps.App != nil && deps.App.SharedReset != nil {
+		return errors.New("shared reset policy is managed with cq codex resets shared")
+	}
 	if err := validateCodexResetsDependencies(deps); err != nil {
 		return err
 	}
@@ -248,7 +275,7 @@ func runCodexResetScheduleStatus(ctx context.Context, jsonOutput bool, deps code
 	if err := validateCodexResetsDependencies(deps); err != nil {
 		return err
 	}
-	state, err := deps.App.Schedule.Load()
+	state, err := reportResetSchedule(deps).Load()
 	if err != nil {
 		return err
 	}
@@ -261,11 +288,27 @@ func runCodexResetScheduleStatus(ctx context.Context, jsonOutput bool, deps code
 		now = deps.App.Clock.Now()
 	}
 	announced := deps.App.AnnouncedResetAt(ctx, now)
+	if state.SharedPlan != nil && announced.IsZero() {
+		announced = state.AnnouncedResetAt
+	}
 	state = state.WithAnnouncedReset(now, announced)
-	if executor.Running && executor.State == "running" && executor.LastError == "" {
-		state.WeeklyPlan = state.FreshWeeklyPlan(now, announced)
+	if preview := sharedResetPreview(state, now, announced); !state.Enabled && preview != nil {
+		state.WeeklyPlan = preview
+	} else if executor.Running && executor.State == "running" && executor.LastError == "" {
+		state.WeeklyPlan = sharedReportRevision(state.FreshWeeklyPlan(now, announced), state.SharedPlan)
 	} else {
 		state.WeeklyPlan = nil
+	}
+	if shared := state.SharedPlan; shared != nil && (shared.At(now).State != "current" || state.Enabled && state.WeeklyPlan == nil) {
+		state.PlanValid = false
+		state.NextPace = nil
+		state.Entries = slices.Clone(state.Entries)
+		for i := range state.Entries {
+			entry := &state.Entries[i]
+			if !entry.Pinned && !entry.Claimed() && !entry.Terminal() {
+				entry.At = nil
+			}
+		}
 	}
 	if state.NextPace != nil {
 		if !executor.Running || executor.LastError != "" || !state.FreshAdaptivePlan(now) || !state.NextPace.Until.After(now) {
@@ -274,6 +317,10 @@ func runCodexResetScheduleStatus(ctx context.Context, jsonOutput bool, deps code
 	}
 	if jsonOutput {
 		result := publicCodexAutomation(state)
+		if state.SharedPlan != nil {
+			status := state.SharedPlan.At(now)
+			result.SharedPlan = &status
+		}
 		if p := state.WeeklyPlan; p != nil {
 			result.WeeklyPlan = &codexWeeklyDecisionJSON{
 				CreditPaceFeasibility: p.CreditPaceFeasibility, RateKnown: p.RateKnown, ObservedRate: p.ObservedRate,
@@ -308,6 +355,13 @@ func renderCodexAutomation(w io.Writer, state codex.ResetAutomationState, execut
 		status = "Off"
 	}
 	fmt.Fprintf(&out, "Codex reset schedule · %s · %s\n", mode, status)
+	if state.SharedPlan != nil {
+		fmt.Fprintln(&out, "  "+output.SharedResetStatusSummary(*state.SharedPlan, now))
+		if !state.Enabled && state.WeeklyPlan != nil {
+			summary := output.WeeklyPlanSummary(state.WeeklyPlan, now.Unix())
+			fmt.Fprintln(&out, "  "+strings.ReplaceAll(summary, "\n", "\n  "))
+		}
+	}
 	renderCodexResetAnnouncement(&out, announced)
 	if executor != nil {
 		fmt.Fprintf(&out, "  Executor %s\n", strings.ReplaceAll(executor.State, "_", " "))
@@ -316,7 +370,9 @@ func renderCodexAutomation(w io.Writer, state codex.ResetAutomationState, execut
 		}
 	}
 	if state.Enabled && state.Mode == codex.ResetAutomationAdaptive {
-		if state.AutoEnrol {
+		if state.SharedPlan != nil {
+			fmt.Fprintln(&out, "  Policy is managed with cq codex resets shared.")
+		} else if state.AutoEnrol {
 			fmt.Fprintln(&out, "  New credits are picked up automatically.")
 		} else {
 			fmt.Fprintln(&out, "  New credits require approval. To allow auto-enrolment, run cq codex resets schedule mode adaptive.")
@@ -471,6 +527,8 @@ func codexResetEntryStatus(entry codex.ResetAutomationEntry) string {
 
 func codexResetScheduleExplanation(code string) string {
 	switch code {
+	case "account_roster_mismatch":
+		return "Shared reset planning requires identical accounts on every device"
 	case "recommendation_incomplete":
 		return "Waiting for fresh quota and credit inventory"
 	case "attempts_unavailable":

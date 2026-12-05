@@ -59,3 +59,25 @@ func TestWeeklyReportRefreshesContradictedRunway(t *testing.T) {
 		}
 	})
 }
+
+func TestSharedWeeklyPlanReusesOnlyMatchingCachedBalance(t *testing.T) {
+	start := time.Unix(50_000, 0).UTC()
+	reset := start.Add(48 * time.Hour)
+	row := codexForecastAccount("a", 30, reset.Unix())
+	plan := weeklyPlanForResults([]quota.Result{row}, start)
+	plan.Revision, plan.CreditID = 17, "credit"
+	plan.CreditAt = start.Add(36 * time.Hour)
+	row.CacheAge = 2
+	row.BankedResets = &quota.BankedResetForecast{WeeklyPlan: plan, SharedWeeklyPlan: true}
+	copy := ReconcileWeeklyObservations([]quota.Result{row}, start.Add(3*time.Second))
+	if copy[0].BankedResets.WeeklyPlan == nil {
+		t.Fatal("matching cached balance hid authenticated shared forecast")
+	}
+	w := row.Windows[quota.Window7Day]
+	w.RemainingPct = 0
+	row.Windows[quota.Window7Day] = w
+	copy = ReconcileWeeklyObservations([]quota.Result{row}, start.Add(3*time.Second))
+	if copy[0].BankedResets.WeeklyPlan != nil {
+		t.Fatal("contradictory cached balance retained shared advice")
+	}
+}

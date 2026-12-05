@@ -213,6 +213,10 @@ executor heartbeat, upcoming resets, credit expiry, and redemption history.
 A routing refresh warning can accompany a successful redemption. Use `--json`
 for full credit IDs and machine-readable warning codes.
 
+For two CQ installations sharing accounts and reset credits, use the opt-in
+[self-hosted shared schedule](shared-resets.md). Both devices read the same
+plan and coordinate claims through your private instance.
+
 The main Codex report shows the pace for a named event, such as a free weekly
 refill or an expiring credit. With one account, the advice appears beneath
 its weekly row. When continuing at the current burn rate would require a
@@ -243,9 +247,10 @@ recommended rate for that interval with the burn measured now. For example,
 a batch might call for 150% of current burn for two hours, then 75% until the
 refill. When CQ cannot form a percentage, it shows weighted quota points per
 hour. A hint updates the forecast even when reset automation is paused.
-Setting one requires a recent weekly burn
-measurement for each account. The hint expires automatically, and
-`cq need clear` resumes the ordinary forecast immediately.
+Setting one requires a recent weekly burn measurement for each account. The
+hint expires automatically, and `cq need clear` resumes the ordinary forecast.
+With shared resets, set or clear the hint from any enrolled device. The
+shared plan follows that hint across devices until it expires or is cleared.
 
 CQ also uses explicit future global reset announcements from
 [Codex Resets](https://codex-resets.com) to forecast a free weekly refill
