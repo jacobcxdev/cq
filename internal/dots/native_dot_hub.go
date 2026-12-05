@@ -16,6 +16,7 @@ const (
 	dotHubArchive33106 = "5609ffc31be92c3fea3193bec625386595bdb74b84c48916c096d6ebe191c578"
 	dotHubArchive33981 = "b6a93f6112445258f41c4b1b629bf8af689b76f89d9541e104f5060d70c8a2a1"
 	dotHubArchive5083  = "7b5175d7932e26f8fca91fb0b25bc85e424304ce368c8ce21a68b1be2c174b28"
+	dotHubArchive5006  = "8b134f495f406732c14870888991317c06739df93534d17987a3dc7b5521901f"
 	dotHubArchive6357  = "c524092e7df40f372081771fe2afe1b2fdf4920c6df014c5432b4517a5330ba0"
 )
 
@@ -30,7 +31,11 @@ func teamDotHubSupported(s *Settings) bool {
 		(runtime.GOOS == "windows" && ((s.AppVersion == "26.1120.5083.0" &&
 			s.AppBuild == "5083" && s.ModuleAsset == "348410.477a16d4d9.js" && s.ASARSHA256 == dotHubArchive5083) ||
 			(s.AppVersion == "26.1120.6357.0" && s.AppBuild == "6357" &&
-				s.ModuleAsset == "348410.f0081c7d18.js" && s.ASARSHA256 == dotHubArchive6357)))
+				s.ModuleAsset == "348410.f0081c7d18.js" && s.ASARSHA256 == dotHubArchive6357) ||
+			(s.AppVersion == "26.1123.13983.0" && s.AppBuild == "13983" &&
+				s.ModuleAsset == "348410.edd33fd3e8.js" && s.ASARSHA256 == dotHubArchive33106) ||
+			(s.AppVersion == "26.1201.5006.0" && s.AppBuild == "5006" &&
+				s.ModuleAsset == "348410.814aad19a5.js" && s.ASARSHA256 == dotHubArchive5006)))
 }
 
 func nativeDotHubSupported(s *Settings) bool {
@@ -50,7 +55,7 @@ func enableNativeDotHub(ctx context.Context, s *Settings, e NativeEvaluator) boo
 	}
 	sort.Strings(profiles)
 	reachabilityExport := "bb"
-	if s.AppBuild == "33981" {
+	if s.AppBuild == "5006" || s.AppBuild == "33981" {
 		reachabilityExport = "Jm"
 	}
 	expression := strings.NewReplacer(

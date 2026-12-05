@@ -34,6 +34,14 @@ func TestNativeDotHubPinsAndTeamModes(t *testing.T) {
 		s.AppVersion, s.AppBuild = "26.1120.6357.0", "6357"
 		s.ModuleAsset, s.ASARSHA256 = "348410.f0081c7d18.js", windows6357Hash
 	}
+	windows13983 := func(s *Settings) {
+		s.AppVersion, s.AppBuild = "26.1123.13983.0", "13983"
+		s.ModuleAsset, s.ASARSHA256 = "348410.edd33fd3e8.js", mac33106Hash
+	}
+	windows5006 := func(s *Settings) {
+		s.AppVersion, s.AppBuild = "26.1201.5006.0", "5006"
+		s.ModuleAsset, s.ASARSHA256 = "348410.814aad19a5.js", "8b134f495f406732c14870888991317c06739df93534d17987a3dc7b5521901f"
+	}
 	for _, test := range []struct {
 		name            string
 		edit            func(*Settings)
@@ -43,6 +51,12 @@ func TestNativeDotHubPinsAndTeamModes(t *testing.T) {
 		{"qualified Windows build 6357", windows6357, runtime.GOOS == "windows", true},
 		{"Windows build 6357 with old archive", func(s *Settings) { windows6357(s); s.ASARSHA256 = windowsHash }, false, false},
 		{"Windows build 6357 with old entry asset", func(s *Settings) { windows6357(s); s.ModuleAsset = base.ModuleAsset }, false, false},
+		{"qualified Windows build 13983", windows13983, runtime.GOOS == "windows", true},
+		{"Windows build 13983 with old archive", func(s *Settings) { windows13983(s); s.ASARSHA256 = windows6357Hash }, false, false},
+		{"Windows build 13983 with old entry asset", func(s *Settings) { windows13983(s); s.ModuleAsset = base.ModuleAsset }, false, false},
+		{"qualified Windows build 5006", windows5006, runtime.GOOS == "windows", true},
+		{"Windows build 5006 with old archive", func(s *Settings) { windows5006(s); s.ASARSHA256 = windows6357Hash }, false, false},
+		{"Windows build 5006 with old entry asset", func(s *Settings) { windows5006(s); s.ModuleAsset = base.ModuleAsset }, false, false},
 		{"unqualified Windows hash", func(s *Settings) { s.ASARSHA256 = strings.Repeat("0", 64) }, false, false},
 		{"unqualified Windows build", func(s *Settings) { s.AppBuild = "5084" }, false, false},
 		{"unqualified Windows version", func(s *Settings) { s.AppVersion = "26.1121.5083.0" }, false, false},
@@ -68,8 +82,8 @@ func TestNativeDotHubPinsAndTeamModes(t *testing.T) {
 				if !strings.Contains(expression, "const teamHub = "+strconv.FormatBool(test.team)+";") {
 					t.Fatalf("wrong Team Hub mode for %s", test.name)
 				}
-				if cfg.AppBuild == "33981" && !strings.Contains(expression, `hub["Jm"]`) {
-					t.Fatal("build 33981 needs its renamed reachability export")
+				if (cfg.AppBuild == "5006" || cfg.AppBuild == "33981") && !strings.Contains(expression, `hub["Jm"]`) {
+					t.Fatalf("build %s needs its renamed reachability export", cfg.AppBuild)
 				}
 				return []any{map[string]any{"enabled": true}}, nil
 			})
@@ -90,7 +104,7 @@ func TestNativeDotHubRendererOverride(t *testing.T) {
 			testNativeDotHubRendererOverride(t, node, teamHub, "bb")
 		})
 	}
-	t.Run("build 33981 reachability", func(t *testing.T) {
+	t.Run("renamed reachability export", func(t *testing.T) {
 		testNativeDotHubRendererOverride(t, node, true, "Jm")
 	})
 }
