@@ -72,6 +72,24 @@ func TestCacheRoundTripPreservesExactRemainingPercentage(t *testing.T) {
 	}
 }
 
+func TestCacheRetainsSignInCommandOnFallbackUsage(t *testing.T) {
+	c, err := New(fsutil.NewMemFS(), "/cache", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := quota.Result{Status: quota.StatusOK, Error: &quota.ErrorInfo{Code: "auth_expired", HTTPStatus: 401, SignInCommand: "cq codex login"}}
+	if err := c.Put(t.Context(), string(provider.Codex), []quota.Result{result}); err != nil {
+		t.Fatal(err)
+	}
+	cached, ok, err := c.Get(t.Context(), string(provider.Codex))
+	if err != nil || !ok || len(cached) != 1 || cached[0].Error == nil {
+		t.Fatalf("cache lookup = %+v, %t, %v", cached, ok, err)
+	}
+	if got := cached[0].Error; got.SignInCommand != "cq codex login" || got.HTTPStatus != 401 {
+		t.Fatalf("cached error = %+v, want managed sign-in command and HTTP status", got)
+	}
+}
+
 func TestCacheExpiry(t *testing.T) {
 	c, _ := New(fsutil.NewMemFS(), "/cache", 1*time.Second)
 	ctx := context.Background()

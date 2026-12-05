@@ -321,7 +321,7 @@ func buildSharedBudgetBlock(subscription quota.SharedBudgetReport, nowEpoch int6
 	}
 	header := ttyAccountHeader(iconStyle.Render(subscription.Icon), extraCreditsStatus(subscription.ExtraUsage), subscription.ProviderName, subscription.Plan, subscription.Email)
 	if len(rows) == 0 {
-		header += " " + brightBlackStyle.Render("\u00b7") + " " + dimStyle.Render("allowance unavailable — "+usageRefreshAction(provider.ID(subscription.ProviderID)))
+		header += " " + brightBlackStyle.Render("\u00b7") + " " + dimStyle.Render("allowance unavailable — check account access")
 	}
 	return header, rows
 }

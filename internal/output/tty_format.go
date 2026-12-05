@@ -46,6 +46,8 @@ func usageErrorMessage(id provider.ID, failure *quota.ErrorInfo) string {
 	switch {
 	case failure.HTTPStatus == http.StatusTooManyRequests:
 		return "usage check rate limited — retry later"
+	case failure.HTTPStatus == http.StatusUnauthorized:
+		return "sign-in required — " + usageSignInAction(id)
 	case failure.HTTPStatus == http.StatusForbidden:
 		return "usage access denied — check account permissions"
 	case failure.HTTPStatus >= http.StatusInternalServerError:
@@ -57,7 +59,7 @@ func usageErrorMessage(id provider.ID, failure *quota.ErrorInfo) string {
 
 func usageRefreshAction(id provider.ID) string {
 	switch id {
-	case provider.Claude, provider.Codex, provider.Gemini, provider.Grok, provider.ZAI, "opencode-go":
+	case provider.Claude, provider.Codex, provider.Gemini, provider.Grok, provider.ZAI:
 		return fmt.Sprintf("run cq check %s --refresh", id)
 	default:
 		return "run cq check --refresh"

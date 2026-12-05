@@ -121,6 +121,11 @@ func (p *Provider) fetchAccount(ctx context.Context, account Account, active boo
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		if account.OAuth != nil {
+			result := quota.ErrorResult("auth_expired", "Z.ai browser login rejected", resp.StatusCode)
+			result.Error.SignInCommand = "cq zai login"
+			return result
+		}
 		return quota.ErrorResult("auth_expired", "Z.ai API key rejected", resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {

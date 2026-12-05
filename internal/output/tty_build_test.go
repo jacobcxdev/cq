@@ -308,6 +308,7 @@ func TestBuildTTYModelUsageErrorsShowStateAndRecovery(t *testing.T) {
 		{name: "unknown usage", provider: provider.Codex, code: "usage_unverified", want: "usage unknown — run cq check codex --refresh"},
 		{name: "external Codex login", provider: provider.Codex, code: "auth_expired", status: 401, want: "sign-in required — sign in again where you added this account"},
 		{name: "Gemini login", provider: provider.Gemini, code: "auth_expired", status: 401, want: "sign-in required — sign in again to Antigravity"},
+		{name: "Claude usage 401", provider: provider.Claude, code: "api_error", status: 401, want: "sign-in required — run cq claude login"},
 		{name: "missing Grok login", provider: provider.Grok, code: "not_configured", want: "account not configured — run cq grok login"},
 		{name: "Z.ai rejected key", provider: provider.ZAI, code: "auth_expired", status: 403, want: "API key rejected — replace the configured key"},
 		{name: "rate limit with cached usage", provider: provider.Claude, code: "api_error", status: 429, cached: true, want: "usage check rate limited — retry later — using cache from 1m ago"},

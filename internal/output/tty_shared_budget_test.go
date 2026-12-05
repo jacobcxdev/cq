@@ -91,7 +91,7 @@ func TestSharedBudgetTTYAlignment(t *testing.T) {
 	if got, want := column(unavailable.Header, "Another"), column(codex.Header, "Codex"); got != want {
 		t.Errorf("wide icon shifted provider name to cell %d, want %d", got, want)
 	}
-	if got := stripANSI(unavailable.Header); !strings.HasSuffix(got, "Another Standard · allowance unavailable — run cq check --refresh") || strings.Contains(got, "󰗤") || len(unavailable.WindowRows) != 0 {
+	if got := stripANSI(unavailable.Header); !strings.HasSuffix(got, "Another Standard · allowance unavailable — check account access") || strings.Contains(got, "󰗤") || len(unavailable.WindowRows) != 0 {
 		t.Errorf("unexpected unavailable section: %#v", unavailable)
 	}
 	if shared.AggHeader != "" || shared.ProxyHeader != "" || len(shared.WindowRows) != 3 {

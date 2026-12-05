@@ -1240,14 +1240,21 @@ func TestFetchRejectedManagedCredentialPromptsSignInWhenRefreshCannotRecover(t *
 	for _, test := range []struct {
 		name         string
 		refreshErr   error
+		external     bool
 		wantRequests int
 	}{
 		{name: "refresh fails", refreshErr: errors.New("Codex refresh mutation authority unavailable"), wantRequests: 1},
+		{name: "both credential sources rejected", refreshErr: ErrRefreshUnavailable, external: true, wantRequests: 2},
 		{name: "refreshed credential also rejected", wantRequests: 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			candidates := []CredentialCandidate{providerRefreshEligibleCandidate(ref, "revision-1", now.Add(time.Hour))}
+			if test.external {
+				externalRef := CandidateRef{AccountKey: ref.AccountKey, CandidateID: "external-1"}
+				candidates = append(candidates, providerCandidate(externalRef, "external-revision", SourceExternal, now.Add(time.Hour)))
+			}
 			authority := &providerCredentialAuthority{
-				inventories: []Inventory{providerInventory(identity, providerRefreshEligibleCandidate(ref, "revision-1", now.Add(time.Hour)))},
+				inventories: []Inventory{providerInventory(identity, candidates...)},
 				resolveExact: func(int, PlannedCandidate) (CredentialMaterial, error) {
 					return testCredentialMaterial(identity, "rejected-credential"), nil
 				},

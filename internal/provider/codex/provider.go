@@ -183,6 +183,7 @@ func (p *Provider) fetchLogicalAccount(ctx context.Context, logical LogicalAccou
 	}
 	candidates := ResolveCandidate(logical, "", now)
 	last := noTokenResult(logical)
+	var managedRejection quota.Result
 	hasProviderRejection := false
 	inventoryDegraded := false
 	refreshable := make([]PlannedCandidate, 0, len(candidates))
@@ -245,7 +246,11 @@ func (p *Provider) fetchLogicalAccount(ctx context.Context, logical LogicalAccou
 			refreshable = append(refreshable, planned)
 			last.Error.Message = cqSignInAgainMessage
 			last.Error.SignInCommand = cqSignInCommand
+			managedRejection = last
 		}
+	}
+	if managedRejection.Error != nil {
+		last = managedRejection
 	}
 	if broker == nil {
 		if inventoryDegraded {
