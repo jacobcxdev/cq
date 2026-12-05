@@ -15,6 +15,8 @@ param(
 
     [switch]$VerifyLegacyRollback,
 
+    [switch]$VerifyDesktopCommit,
+
     [ValidateRange(1024, 65535)]
     [int]$Port = 19280
 )
@@ -456,6 +458,9 @@ try {
             New-RollbackFixture -Source $CurrentMSI -Destination $rollbackMSI
             Invoke-MSI -Action install -Path $rollbackMSI -Log $rollbackLog -ExpectedExitCodes 1603
             Assert-PatchedLegacyUninstall -Log $rollbackLog
+            if ($VerifyDesktopCommit -and (Select-String -LiteralPath $rollbackLog -Pattern 'CustomActionSchedule\(Action=RefreshCQDesktop,ActionType=1601,' -Quiet)) {
+                throw "rolled-back MSI attempted the CQ Desktop commit action"
+            }
             if (-not (Select-String -LiteralPath $rollbackLog -Pattern 'CQ validation requested installer rollback' -Quiet) -or
                 -not (Select-String -LiteralPath $rollbackLog -Pattern 'CustomActionSchedule\(Action=RollbackLegacyCQServices,ActionType=1282,' -Quiet)) {
                 Select-String -LiteralPath $rollbackLog -Pattern 'CQValidationForceRollback|RollbackLegacyCQServices' | Select-Object -Last 30 | ForEach-Object { Write-Host $_.Line }
@@ -473,6 +478,9 @@ try {
 
     $upgradeLog = Join-Path $temporaryRoot "upgrade-current.log"
     Invoke-MSI -Action install -Path $CurrentMSI -Log $upgradeLog
+    if ($VerifyDesktopCommit -and -not (Select-String -LiteralPath $upgradeLog -Pattern 'CustomActionSchedule\(Action=RefreshCQDesktop,ActionType=1601,.*service package-committed' -Quiet)) {
+        throw "upgrade did not execute the CQ Desktop commit action"
+    }
     if ($legacyMigration) {
         Assert-PatchedLegacyUninstall -Log $upgradeLog
         $installerKey = Get-Item -LiteralPath "HKCU:\Software\jacobcxdev\CQ\Installer"

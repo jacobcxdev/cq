@@ -28,7 +28,7 @@ func TestAdoptDesktopRuntimeAfterUpgrade(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var calls []string
-			err := adoptDesktopRuntimeAfterUpgrade(context.Background(), tt.current,
+			adopted, err := adoptDesktopRuntimeAfterUpgrade(context.Background(), tt.current,
 				func(context.Context) (bool, error) {
 					calls = append(calls, "stop")
 					return tt.stopped, tt.stopErr
@@ -47,6 +47,9 @@ func TestAdoptDesktopRuntimeAfterUpgrade(t *testing.T) {
 			}
 			if !errors.Is(err, wantErr) {
 				t.Fatalf("error = %v, want %v", err, wantErr)
+			}
+			if wantAdopted := tt.current || tt.stopped && wantErr == nil; adopted != wantAdopted {
+				t.Fatalf("adopted = %v, want %v", adopted, wantAdopted)
 			}
 		})
 	}
@@ -67,40 +70,42 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync(0, 'utf8');
 
-async function check({ draft = false, threads = [], cursor = null, probeFailed = false, quit = true, expected }) {
+async function check({ draft = false, draftDuringProbe = false, threads = [], cursor = null, probeFailed = false, host = 'local', expected }) {
   const listeners = new Set();
-  let quits = 0;
   const window = {
     addEventListener: (_, listener) => listeners.add(listener),
     removeEventListener: (_, listener) => listeners.delete(listener),
     electronBridge: {
+      getSharedObjectSnapshotValue: () => ({ id: host }),
       sendMessageFromView: async ({ type, request }) => {
-        if (type === 'quit-app') { quits++; return; }
+        assert.equal(type, 'mcp-request');
         let result;
         if (request.method === 'thread/loaded/list') result = { data: threads.map((_, i) => String(i)), nextCursor: cursor };
-        if (request.method === 'thread/read') result = { thread: { status: { type: threads[Number(request.params.threadId)] } } };
+        if (request.method === 'thread/read') {
+          result = { thread: { status: { type: threads[Number(request.params.threadId)] } } };
+          if (draftDuringProbe) draft = true;
+        }
         const response = probeFailed ? { id: request.id, error: {} } : { id: request.id, result };
         for (const listener of listeners) listener({ data: { type: 'mcp-response', message: response } });
       }
     }
   };
   const document = { querySelectorAll: () => draft ? [{ textContent: 'unsent' }] : [] };
-  const value = await vm.runInNewContext(source.replaceAll('CQ_UPGRADE_QUIT', String(quit)), {
+  const value = await vm.runInNewContext(source, {
     window, document, crypto: require('node:crypto').webcrypto, setTimeout, clearTimeout,
   });
   assert.equal(value, expected);
-  if (quit && expected) await new Promise(resolve => setTimeout(resolve, 650));
-  assert.equal(quits, quit && expected ? 1 : 0);
   assert.equal(listeners.size, 0);
 }
 (async () => {
   await check({ threads: ['idle'], expected: true });
-  await check({ threads: ['idle'], quit: false, expected: true });
   await check({ threads: ['idle', 'active'], expected: false });
   await check({ threads: ['notLoaded'], expected: false });
   await check({ cursor: 'more', expected: false });
   await check({ probeFailed: true, expected: false });
   await check({ draft: true, expected: false });
+  await check({ threads: ['idle'], draftDuringProbe: true, expected: false });
+  await check({ host: 'remote', expected: false });
 })().catch(error => { console.error(error); process.exitCode = 1; });
 `
 	command := exec.Command(node, "-e", program)

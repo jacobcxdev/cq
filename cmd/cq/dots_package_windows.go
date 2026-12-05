@@ -13,65 +13,116 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/dots"
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/installer"
 	"github.com/jacobcxdev/cq/internal/installstate"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
 func init() {
-	reconcileRefreshRuntimeFn = reconcileWindowsRefreshRuntime
+	windowsMSICommitHook = commitWindowsDesktopUpgrade
+	reconcileRefreshRuntimeFn = func(ctx context.Context, _ func() error) error {
+		if err := reconcileWindowsDesktopUpgrade(ctx); err != nil {
+			fmt.Fprintf(os.Stderr, "cq: adopt Windows Desktop upgrade: %v\n", err)
+		}
+		return nil
+	}
 }
 
-func reconcileWindowsRefreshRuntime(ctx context.Context, _ func() error) error {
-	roots, err := userdirs.Default()
+const desktopUpgradeMarker = "cq-upgrade.digest"
+
+func commitWindowsDesktopUpgrade() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	var scheduler *windowsTaskServicePlatform
+	err := withWindowsDesktopInstallation(ctx, func(root string, lifecycle *serviceLifecycle, record installstate.Record) error {
+		platform, ok := lifecycle.Platform.(*windowsTaskServicePlatform)
+		if !ok {
+			return errors.New("Windows task scheduler unavailable")
+		}
+		path := filepath.Join(root, desktopUpgradeMarker)
+		if err := fsutil.SecureAtomicWrite(fsutil.OSFileSystem{}, path, []byte(record.BinaryDigest)); err != nil {
+			return err
+		}
+		scheduler = platform
+		return nil
+	})
+	if err != nil || scheduler == nil {
+		return err
+	}
+	return scheduler.runTask(ctx, windowsRefreshTaskPath)
+}
+
+func reconcileWindowsDesktopUpgrade(ctx context.Context) error {
+	return withWindowsDesktopInstallation(ctx, func(root string, lifecycle *serviceLifecycle, record installstate.Record) error {
+		marker := filepath.Join(root, desktopUpgradeMarker)
+		digest, err := fsutil.ReadSecureFile(fsutil.OSFileSystem{}, marker, 64)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil || string(digest) != record.BinaryDigest {
+			return err
+		}
+		status, err := lifecycle.Status(ctx)
+		if err != nil || !status.proxyHealthyFor(record.Executable) {
+			return err
+		}
+		baseURL, err := defaultDotsRunner().baseURL()
+		if err != nil {
+			return err
+		}
+		controller := dots.Controller{
+			Root: root, Executable: record.Executable, BaseURL: baseURL,
+			Stdout: os.Stdout, Stderr: os.Stderr,
+		}
+		adopted, err := controller.ReconcileWindowsDesktopUpgrade(ctx, record.BinaryDigest)
+		if err != nil || !adopted {
+			return err
+		}
+		return os.Remove(marker)
+	})
+}
+
+func withWindowsDesktopInstallation(ctx context.Context, run func(string, *serviceLifecycle, installstate.Record) error) error {
+	root, err := dotsDefaultRoot("")
 	if err != nil {
 		return err
 	}
-	root := filepath.Join(roots.State, "dots")
-	if _, err := os.Lstat(filepath.Join(root, "settings.json")); errors.Is(err, os.ErrNotExist) {
+	if _, err = os.Lstat(filepath.Join(root, "settings.json")); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	store := installstate.Store{FS: fsutil.OSFileSystem{}, Roots: roots}
-	record, err := store.Load()
-	// The scheduler can run Refresh before the MSI service hook saves its receipt.
-	receiptCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	for errors.Is(err, installstate.ErrNotInstalled) {
-		if waitForServicePoll(receiptCtx, 100*time.Millisecond) != nil {
-			return nil
-		}
-		record, err = store.Load()
+	lifecycle, err := serviceLifecycleFactory("")
+	if err != nil {
+		return err
+	}
+	lock, err := lifecycle.MutationLocker.Acquire()
+	if errors.Is(err, installer.ErrInstallationInProgress) {
+		return nil
 	}
 	if err != nil {
 		return err
 	}
-	executable, err := os.Executable()
+	defer lock.Close()
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	record, err := lifecycle.Store.Load()
+	if errors.Is(err, installstate.ErrNotInstalled) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	if record.Owner != installstate.OwnerWinGet || record.Version != version ||
-		!strings.EqualFold(filepath.Clean(executable), record.Executable) {
+		!sameServiceExecutable(lifecycle.Executable, record.Executable) {
 		return nil
 	}
-	digest, err := installstate.DigestFile(executable)
-	if err != nil {
+	digest, err := installstate.DigestFile(lifecycle.Executable)
+	if err != nil || digest != record.BinaryDigest {
 		return err
 	}
-	if digest != record.BinaryDigest {
-		return nil
-	}
-	lifecycle, err := serviceLifecycleFactory(executable)
-	if err != nil {
-		return err
-	}
-	status, err := lifecycle.Status(ctx)
-	if err != nil || !status.Proxy.Healthy {
-		return err
-	}
-	return dots.ReconcileWindowsDesktopUpgrade(ctx, root, record.BinaryDigest, func(ctx context.Context) error {
-		return defaultDotsRunner().launch(ctx, root, os.Stdout, os.Stderr)
-	})
+	return run(root, lifecycle, record)
 }
 
 func dotsDefaultRoot(string) (string, error) {

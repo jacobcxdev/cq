@@ -37,7 +37,12 @@ var legacyMSIServiceLifecycleFactory = func(string) (*serviceLifecycle, error) {
 	return nil, fmt.Errorf("the legacy MSI service hook requires Windows")
 }
 
+var windowsMSICommitHook func() error
+
 func runService(args []string) error {
+	if windowsMSICommitHook != nil && len(args) == 1 && args[0] == "package-committed" {
+		return windowsMSICommitHook()
+	}
 	command, err := parseServiceCommand(args)
 	if err != nil {
 		return err

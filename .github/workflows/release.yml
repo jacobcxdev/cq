@@ -631,11 +631,11 @@ jobs:
           if ([version]$version -gt [version]"0.53.5") {
             $previousMSI = Join-Path $root "cq_0.53.5_windows_${architecture}.msi"
             $legacyPatch = Join-Path $root "cq_0.53.5_windows_${architecture}_quiet-upgrade.msp"
-            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.53.5 -CurrentVersion $version -LegacyPatch $legacyPatch -VerifyLegacyRollback
+            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.53.5 -CurrentVersion $version -LegacyPatch $legacyPatch -VerifyLegacyRollback -VerifyDesktopCommit
           }
           else {
             $previousMSI = Join-Path $root "cq_0.0.1_windows_${architecture}.msi"
-            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.0.1 -CurrentVersion $version
+            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.0.1 -CurrentVersion $version -VerifyDesktopCommit
           }
 
   linux-install:
@@ -984,11 +984,11 @@ jobs:
           if ([version]$version -gt [version]"0.53.5") {
             $previousMSI = Join-Path $validationRoot "cq_0.53.5_windows_${architecture}.msi"
             $legacyPatch = Join-Path $publicRoot "cq_0.53.5_windows_${architecture}_quiet-upgrade.msp"
-            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.53.5 -CurrentVersion $version -LegacyPatch $legacyPatch
+            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.53.5 -CurrentVersion $version -LegacyPatch $legacyPatch -VerifyDesktopCommit
           }
           else {
             $previousMSI = Join-Path $validationRoot "cq_0.0.1_windows_${architecture}.msi"
-            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.0.1 -CurrentVersion $version
+            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.0.1 -CurrentVersion $version -VerifyDesktopCommit
           }
 
   scoop-deployed:

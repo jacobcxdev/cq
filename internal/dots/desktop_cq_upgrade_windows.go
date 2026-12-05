@@ -9,8 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -21,64 +19,66 @@ var desktopCQUpgradeScript string
 
 // ReconcileWindowsDesktopUpgrade adopts the installed CQ executable in an
 // already-open, idle Desktop owned by this Dots installation.
-func ReconcileWindowsDesktopUpgrade(ctx context.Context, root, installedDigest string, launch func(context.Context) error) error {
-	controller := Controller{Root: root}
-	if _, err := os.Lstat(filepath.Join(root, "settings.json")); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	settings, err := controller.settings()
-	if err != nil || settings.IntegrationMode != "native" {
-		return err
-	}
-	lock, err := acquireDotsLock(filepath.Join(settings.RuntimeRoot, "desktop-cq-upgrade.lock"))
+func (c Controller) ReconcileWindowsDesktopUpgrade(ctx context.Context, installedDigest string) (bool, error) {
+	settings, err := c.settings()
 	if err != nil {
-		return err
+		return false, err
 	}
-	defer lock.Close()
+	if settings.IntegrationMode != "native" {
+		return true, nil
+	}
 	path := helperExecutable(settings)
 	fsys, err := dotsFileSystem(path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	staged, err := fsys.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return true, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := windowsValidatePrivateFile(path); err != nil {
-		return err
+		return false, err
 	}
 	if staged.Size() < 1 || staged.Size() > 512<<20 {
-		return errors.New("invalid staged Dots executable size")
+		return false, errors.New("invalid staged Dots executable size")
 	}
 	digest, err := hex.DecodeString(installedDigest)
 	if err != nil || len(digest) != sha256.Size {
-		return errors.New("invalid installed CQ executable digest")
+		return false, errors.New("invalid installed CQ executable digest")
 	}
 	directory, err := fsys.OpenSecureDirectory(settings.RuntimeRoot)
 	if err != nil {
-		return err
+		return false, err
 	}
+	defer directory.Close()
 	current, err := stagedExecutableMatches(fsys, directory, path, staged, digest)
-	if err = errors.Join(err, directory.Close()); err != nil {
-		return err
+	if err != nil {
+		return false, err
 	}
 	return adoptDesktopRuntimeAfterUpgrade(ctx, current, func(ctx context.Context) (bool, error) {
-		pin, err := controller.registeredAppPin()
+		lock, err := OperationLock(ctx, c.Root, time.Second)
+		if err != nil {
+			return false, err
+		}
+		defer lock.Close()
+		pin, err := c.registeredAppPin()
 		if err != nil || !dotsSamePath(pin.AppPath, settings.AppPath) {
-			// Store updates have their own handoff. Keep the running session
-			// when the registered package cannot be qualified for this build.
+			// Store updates have their own handoff.
 			return false, nil
 		}
-		return stopIdleWindowsDesktopForCQUpgrade(ctx, settings)
-	}, launch)
+		return closeIdleWindowsDesktopForCQUpgrade(ctx, settings, func() bool {
+			current, err := stagedExecutableMatches(fsys, directory, path, staged, digest)
+			return err == nil && !current
+		})
+	}, func(ctx context.Context) error {
+		return RunDesktopLaunch(ctx, settings, c)
+	})
 }
 
-func stopIdleWindowsDesktopForCQUpgrade(ctx context.Context, settings *Settings) (bool, error) {
+func closeIdleWindowsDesktopForCQUpgrade(ctx context.Context, settings *Settings, stillStale func() bool) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	pid, err := nativeProcessPID(ctx, settings, 0)
@@ -91,26 +91,17 @@ func stopIdleWindowsDesktopForCQUpgrade(ctx context.Context, settings *Settings)
 		return false, nil
 	}
 	defer windows.CloseHandle(process)
-
-	values, err := NewNativeEvaluator(settings).EvaluateAll(ctx, strings.ReplaceAll(desktopCQUpgradeScript, "CQ_UPGRADE_QUIT", "false"))
-	if err != nil || len(values) == 0 {
-		return false, nil
-	}
-	for _, value := range values {
-		if value != true {
-			return false, nil
-		}
-	}
-	response, err := nativeRequest(ctx, settings, map[string]any{
-		"operation": "evaluate", "app_pid": pid,
-		"expression": strings.ReplaceAll(desktopCQUpgradeScript, "CQ_UPGRADE_QUIT", "true"),
-	})
-	if err != nil || response["value"] != true {
-		return false, nil
-	}
-	status, err := windows.WaitForSingleObject(process, 10000)
-	if err != nil {
+	var started, exited, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(process, &started, &exited, &kernel, &user); err != nil {
 		return false, err
 	}
-	return status == windows.WAIT_OBJECT_0, nil
+
+	return closeDesktopForUpdate(desktopRestartProcess{PID: uint32(pid), Start: started}, func() bool {
+		currentPID, err := nativeProcessPID(ctx, settings, 0)
+		if err != nil || currentPID != pid || !stillStale() {
+			return false
+		}
+		values, err := NewNativeEvaluator(settings).EvaluateAll(ctx, desktopCQUpgradeScript)
+		return err == nil && len(values) == 1 && values[0] == true && ctx.Err() == nil
+	})
 }
