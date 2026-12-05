@@ -61,7 +61,7 @@
     <SetProperty Id="UninstallCQServices" Before="UninstallCQServices" Sequence="execute"
         Condition="Installed AND REMOVE~=&quot;ALL&quot;" Value="&quot;[#CQExe]&quot; service uninstall --owner=winget" />
     <SetProperty Id="RefreshCQDesktop" Before="RefreshCQDesktop" Sequence="execute"
-        Condition="NOT Installed AND WIX_UPGRADE_DETECTED" Value="&quot;[#CQExe]&quot; service package-committed" />
+        Condition="NOT Installed AND WIX_UPGRADE_DETECTED" Value="&quot;[#CQExe]&quot; service __package-committed" />
 
     <CustomAction
         Id="RollbackCQServices"

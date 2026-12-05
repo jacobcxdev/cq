@@ -478,7 +478,7 @@ try {
 
     $upgradeLog = Join-Path $temporaryRoot "upgrade-current.log"
     Invoke-MSI -Action install -Path $CurrentMSI -Log $upgradeLog
-    if ($VerifyDesktopCommit -and -not (Select-String -LiteralPath $upgradeLog -Pattern 'CustomActionSchedule\(Action=RefreshCQDesktop,ActionType=1601,.*service package-committed' -Quiet)) {
+    if ($VerifyDesktopCommit -and -not (Select-String -LiteralPath $upgradeLog -Pattern 'CustomActionSchedule\(Action=RefreshCQDesktop,ActionType=1601,.*service __package-committed' -Quiet)) {
         throw "upgrade did not execute the CQ Desktop commit action"
     }
     if ($legacyMigration) {

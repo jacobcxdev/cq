@@ -165,7 +165,7 @@ func TestWindowsMSIPackageOwnsCompleteLifecycle(t *testing.T) {
 		`Value="[INSTALLFOLDER]"`,
 		`Value="&quot;[#CQExe]&quot; service install --owner=winget"`,
 		`Value="&quot;[#CQExe]&quot; service uninstall --owner=winget"`,
-		`Value="&quot;[#CQExe]&quot; service package-committed"`,
+		`Value="&quot;[#CQExe]&quot; service __package-committed"`,
 		`BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"`,
 		`Execute="rollback"`,
 		`Execute="commit"`,
