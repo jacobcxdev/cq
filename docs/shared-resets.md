@@ -10,6 +10,18 @@ policy, revisions, and claim outcomes.
 
 ## Deploy the coordinator
 
+The `jacobcxdev/cq` release tags also trigger the [coordinator deployment
+workflow](../.github/workflows/deploy-coordinator.yml). It verifies the signed
+stable tag against reviewed `main`, tests the coordinator, and deploys to
+Cloudflare. To set it up, restrict the `cq-coordinator-production` GitHub
+environment to release tags and set its `CLOUDFLARE_ACCOUNT_ID` variable and
+`CLOUDFLARE_API_TOKEN` secret. Use a Cloudflare deployment token scoped to the
+target account. Keep `CQ_OPERATOR_TOKEN` in the Worker secrets. The first
+deployment needs that secret before devices can enrol. Rerun a failed job from
+the same current release tag after correcting its configuration.
+
+### Manual deployment
+
 Use the [Worker deployment template](../coordinator/wrangler.toml) in a checkout
 matching your CQ release. Choose a Worker name in the template and authenticate
 Wrangler to your Cloudflare account. Deploy, then supply the operator credential

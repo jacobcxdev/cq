@@ -25,6 +25,24 @@ git tag -s v1.0.1 -m release
 mkdir "$root/bin"
 cat >"$root/bin/gh" <<'SH'
 #!/usr/bin/env bash
+if [[ "$*" == 'api repos/release-test/repository/git/ref/tags/'* ]]; then
+  tag=${2##*/}
+  object=$(git rev-parse "refs/tags/$tag^{tag}" 2>/dev/null) || object=''
+  if [[ -n "$object" ]]; then
+    jq -n --arg sha "$object" '{object:{type:"tag",sha:$sha}}'
+  else
+    jq -n --arg sha "$(git rev-parse "refs/tags/$tag^{commit}")" '{object:{type:"commit",sha:$sha}}'
+  fi
+  exit
+fi
+if [[ "$*" == 'api repos/release-test/repository/git/tags/'* ]]; then
+  object=${2##*/}
+  tag=$(git cat-file tag "$object" | sed -n 's/^tag //p' | head -1)
+  commit=${COORDINATOR_TAG_COMMIT:-$(git rev-parse "$object^{commit}")}
+  jq -n --arg tag "$tag" --arg commit "$commit" --argjson verified "${COORDINATOR_TAG_VERIFIED:-true}" \
+    '{tag:$tag,verification:{verified:$verified},object:{type:"commit",sha:$commit}}'
+  exit
+fi
 [[ "$*" == *'release list --repo release-test/repository --exclude-drafts --exclude-pre-releases'* ]] || exit 1
 printf '%s\n' "${PUBLISHED_VERSION:?}"
 SH
@@ -33,7 +51,8 @@ export PATH="$root/bin:$PATH" GITHUB_REPOSITORY=release-test/repository PUBLISHE
 
 expect() {
   local expected=$1 ref=$2
-  if GITHUB_REF="$ref" bash "$validator" >"$root/result" 2>&1; then
+  shift 2
+  if GITHUB_REF="$ref" bash "$validator" "$@" >"$root/result" 2>&1; then
     actual=pass
   else
     actual=fail
@@ -51,12 +70,21 @@ expect fail refs/heads/main
 expect fail refs/tags/v1.0.1-rc
 expect fail refs/tags/v9.9.9
 
+# The coordinator requires a verified annotated release tag. It can retry
+# the same current release after publication, while an older release stays fenced.
+expect pass refs/tags/v1.0.1 --coordinator
+COORDINATOR_TAG_VERIFIED=false expect fail refs/tags/v1.0.1 --coordinator
+COORDINATOR_TAG_COMMIT="$base" expect fail refs/tags/v1.0.1 --coordinator
+PUBLISHED_VERSION=1.0.1 expect pass refs/tags/v1.0.1 --coordinator
+PUBLISHED_VERSION=1.0.2 expect fail refs/tags/v1.0.1 --coordinator
+
 # Only the next patch, minor or major may follow the highest public release.
 for version in 1.0.2 1.1.0 2.0.0 1.1.1 1.2.0 3.0.0 0.9.9; do
   git tag "v$version"
 done
 expect fail refs/tags/v1.0.2
 expect pass refs/tags/v1.1.0
+expect fail refs/tags/v1.1.0 --coordinator
 expect pass refs/tags/v2.0.0
 expect fail refs/tags/v1.1.1
 expect fail refs/tags/v1.2.0

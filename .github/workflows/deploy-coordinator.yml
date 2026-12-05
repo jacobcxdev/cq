@@ -1,0 +1,69 @@
+name: Deploy CQ coordinator
+run-name: Deploy CQ coordinator ${{ github.ref_name }}
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cq-coordinator-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'jacobcxdev/cq' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the signed stable release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/validate-release-source.sh --coordinator
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Test the coordinator
+        run: node --test coordinator/*.test.mjs
+
+  deploy:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: cq-coordinator-production
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Recheck the release before deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/validate-release-source.sh --coordinator
+      - name: Deploy the Worker in place
+        working-directory: coordinator
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ ]] || {
+            echo 'Configure CLOUDFLARE_ACCOUNT_ID in cq-coordinator-production' >&2
+            exit 1
+          }
+          : "${CLOUDFLARE_API_TOKEN:?Configure CLOUDFLARE_API_TOKEN in cq-coordinator-production}"
+          npx --yes wrangler@4.171.0 deploy --message "CQ $GITHUB_REF_NAME ($GITHUB_SHA)"
