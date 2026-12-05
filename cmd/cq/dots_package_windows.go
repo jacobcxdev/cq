@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -28,7 +29,20 @@ func init() {
 	}
 }
 
-const desktopUpgradeMarker = "cq-upgrade.digest"
+const desktopUpgradeMarker = "cq-upgrade.json"
+
+type windowsDesktopUpgrade struct {
+	Digest  string                      `json:"digest"`
+	Pending *dots.WindowsDesktopHandoff `json:"pending,omitempty"`
+}
+
+func saveWindowsDesktopUpgrade(path string, upgrade windowsDesktopUpgrade) error {
+	data, err := json.Marshal(upgrade)
+	if err != nil {
+		return err
+	}
+	return fsutil.SecureAtomicWrite(fsutil.OSFileSystem{}, path, data)
+}
 
 func commitWindowsDesktopUpgrade() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -40,7 +54,7 @@ func commitWindowsDesktopUpgrade() error {
 			return errors.New("Windows task scheduler unavailable")
 		}
 		path := filepath.Join(root, desktopUpgradeMarker)
-		if err := fsutil.SecureAtomicWrite(fsutil.OSFileSystem{}, path, []byte(record.BinaryDigest)); err != nil {
+		if err := saveWindowsDesktopUpgrade(path, windowsDesktopUpgrade{Digest: record.BinaryDigest}); err != nil {
 			return err
 		}
 		scheduler = platform
@@ -55,12 +69,19 @@ func commitWindowsDesktopUpgrade() error {
 func reconcileWindowsDesktopUpgrade(ctx context.Context) error {
 	return withWindowsDesktopInstallation(ctx, func(root string, lifecycle *serviceLifecycle, record installstate.Record) error {
 		marker := filepath.Join(root, desktopUpgradeMarker)
-		digest, err := fsutil.ReadSecureFile(fsutil.OSFileSystem{}, marker, 64)
+		data, err := fsutil.ReadSecureFile(fsutil.OSFileSystem{}, marker, 1024)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		if err != nil || string(digest) != record.BinaryDigest {
+		if err != nil {
 			return err
+		}
+		var upgrade windowsDesktopUpgrade
+		if err := json.Unmarshal(data, &upgrade); err != nil {
+			return err
+		}
+		if upgrade.Digest != record.BinaryDigest {
+			return nil
 		}
 		status, err := lifecycle.Status(ctx)
 		if err != nil || !status.proxyHealthyFor(record.Executable) {
@@ -74,7 +95,10 @@ func reconcileWindowsDesktopUpgrade(ctx context.Context) error {
 			Root: root, Executable: record.Executable, BaseURL: baseURL,
 			Stdout: os.Stdout, Stderr: os.Stderr,
 		}
-		adopted, err := controller.ReconcileWindowsDesktopUpgrade(ctx, record.BinaryDigest)
+		adopted, err := controller.ReconcileWindowsDesktopUpgrade(ctx, record.BinaryDigest, upgrade.Pending, func(handoff dots.WindowsDesktopHandoff) error {
+			upgrade.Pending = &handoff
+			return saveWindowsDesktopUpgrade(marker, upgrade)
+		})
 		if err != nil || !adopted {
 			return err
 		}

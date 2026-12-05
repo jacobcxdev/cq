@@ -100,10 +100,16 @@ func runServiceWithLifecycleInput(args []string, lifecycle *serviceLifecycle, ou
 	}
 	if command.Action != "status" && !command.InstallerLockHeld {
 		lock, err := lifecycle.MutationLocker.Acquire()
-		if command.Action == "install" && command.Owner == installstate.OwnerHomebrew && lifecycle.RuntimeArtifacts != nil && errors.Is(err, installer.ErrInstallationInProgress) {
-			// A previous candidate's bounded activation may hold this lock.
-			// Let it release before the newer package supersedes that candidate.
-			lockWait, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		var lockBudget time.Duration
+		switch {
+		case command.Action == "install" && command.Owner == installstate.OwnerHomebrew && lifecycle.RuntimeArtifacts != nil:
+			lockBudget = 30 * time.Second
+		case command.Action == "uninstall" && command.Owner == installstate.OwnerWinGet:
+			// Keep the proxy serving while a committed Desktop handoff finishes.
+			lockBudget = 3 * time.Minute
+		}
+		if lockBudget > 0 && errors.Is(err, installer.ErrInstallationInProgress) {
+			lockWait, cancel := context.WithTimeout(context.Background(), lockBudget)
 			defer cancel()
 			wait := lifecycle.Wait
 			if wait == nil {

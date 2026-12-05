@@ -70,7 +70,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync(0, 'utf8');
 
-async function check({ draft = false, draftDuringProbe = false, threads = [], cursor = null, probeFailed = false, host = 'local', expected }) {
+async function check({ draft = false, draftDuringProbe = false, activityDuringProbe = false, threads = [], cursor = null, probeFailed = false, host = 'local', expected }) {
   const listeners = new Set();
   const window = {
     addEventListener: (_, listener) => listeners.add(listener),
@@ -81,9 +81,12 @@ async function check({ draft = false, draftDuringProbe = false, threads = [], cu
         assert.equal(type, 'mcp-request');
         let result;
         if (request.method === 'thread/loaded/list') result = { data: threads.map((_, i) => String(i)), nextCursor: cursor };
-        if (request.method === 'thread/read') {
-          result = { thread: { status: { type: threads[Number(request.params.threadId)] } } };
+        if (request.method === 'thread/list') {
+          result = { data: threads.map((status, i) => ({ id: String(i), status: { type: status } })) };
           if (draftDuringProbe) draft = true;
+          if (activityDuringProbe) {
+            for (const listener of listeners) listener({ data: { type: 'mcp-notification', hostId: 'local', message: { method: 'turn/started' } } });
+          }
         }
         const response = probeFailed ? { id: request.id, error: {} } : { id: request.id, result };
         for (const listener of listeners) listener({ data: { type: 'mcp-response', message: response } });
@@ -105,6 +108,7 @@ async function check({ draft = false, draftDuringProbe = false, threads = [], cu
   await check({ probeFailed: true, expected: false });
   await check({ draft: true, expected: false });
   await check({ threads: ['idle'], draftDuringProbe: true, expected: false });
+  await check({ threads: ['idle', 'idle'], activityDuringProbe: true, expected: false });
   await check({ host: 'remote', expected: false });
 })().catch(error => { console.error(error); process.exitCode = 1; });
 `

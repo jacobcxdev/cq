@@ -31,10 +31,30 @@
     }
   }
 
-  const loaded = await read('thread/loaded/list', { limit: 32 });
-  if (!Array.isArray(loaded?.data) || loaded.nextCursor || loaded.data.length > 32 ||
-      loaded.data.some(id => typeof id !== 'string' || !id)) return false;
-  const threads = await Promise.all(loaded.data.map(threadId =>
-    read('thread/read', { threadId, includeTurns: false })));
-  return threads.every(value => value?.thread?.status?.type === 'idle') && !hasDraft();
+  const loadedIDs = async () => {
+    const loaded = await read('thread/loaded/list', { limit: 32 });
+    if (!Array.isArray(loaded?.data) || loaded.nextCursor || loaded.data.length > 32 ||
+        loaded.data.some(id => typeof id !== 'string' || !id)) return null;
+    return new Set(loaded.data);
+  };
+
+  let workChanged = false;
+  const observeWork = ({ data }) => {
+    if (data?.type === 'mcp-notification' && (!data.hostId || data.hostId === host) &&
+        ['turn/started', 'thread/started', 'thread/status/changed'].includes(data.message?.method)) workChanged = true;
+  };
+  window.addEventListener('message', observeWork);
+  try {
+    const before = await loadedIDs();
+    if (!before) return false;
+    // One list response supplies the status of all loaded chats together.
+    const snapshot = await read('thread/list', { limit: 100 });
+    if (!Array.isArray(snapshot?.data) || snapshot.data.some(row => row?.status?.type === 'active')) return false;
+    const statuses = new Map(snapshot.data.map(row => [row?.id, row?.status?.type]));
+    const after = await loadedIDs();
+    return after?.size === before.size && [...before].every(id => after.has(id) && statuses.get(id) === 'idle') &&
+      !workChanged && !hasDraft();
+  } finally {
+    window.removeEventListener('message', observeWork);
+  }
 })()
