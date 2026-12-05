@@ -55,7 +55,7 @@
   const store = scope.node.store;
   const binding = scope.node.cachedBindings.get(gate);
   const marker = Symbol.for(teamHub ? 'cq.dot-hub.30607.v1' : 'cq.dot-hub.29803.v1');
-  const reachable = () => profiles.every(profile => scope.get(hub.bb, profile.id) === true);
+  const reachable = () => profiles.every(profile => scope.get(hub[CQ_DOT_REACHABILITY_EXPORT], profile.id) === true);
   if (binding?.[marker]) return {enabled: enabled === true && reachable()};
   if (!binding || enabled !== false || store.get(binding) !== false ||
       'init' in binding || 'write' in binding || !Object.isExtensible(binding)) return {enabled: false};
