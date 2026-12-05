@@ -98,15 +98,30 @@ func windowsAppIdentityAt(root string) (windowsAppIdentity, error) {
 		return windowsAppIdentity{}, errors.New("Windows Dots desktop entry point missing or ambiguous")
 	}
 	executable := filepath.Join(root, "app", "ChatGPT.exe")
-	archive := filepath.Join(root, "app", "resources", "app.asar")
-	for _, path := range []string{executable, archive} {
+	mainArchive := filepath.Join(root, "app", "resources", "app.asar")
+	for _, path := range []string{executable, mainArchive} {
 		info, err := os.Lstat(path)
 		if err != nil || !info.Mode().IsRegular() {
-			return windowsAppIdentity{}, errors.New("Windows Dots package executable or renderer unavailable")
+			return windowsAppIdentity{}, errors.New("Windows Dots package executable or main archive unavailable")
 		}
+	}
+	archive, err := windowsRendererArchive(root)
+	if err != nil {
+		return windowsAppIdentity{}, err
 	}
 	parts := strings.Split(manifest.Identity.Version, ".")
 	return windowsAppIdentity{version: manifest.Identity.Version, build: parts[2], executable: executable, archive: archive, logo: logo}, nil
+}
+
+func windowsRendererArchive(root string) (string, error) {
+	archive, err := rendererArchiveAt(filepath.Join(root, "app", "resources"))
+	if err != nil {
+		return "", fmt.Errorf("resolve Windows Dots renderer: %w", err)
+	}
+	if err := winpackage.CheckPath(archive); err != nil {
+		return "", fmt.Errorf("validate Windows Dots renderer path: %w", err)
+	}
+	return archive, nil
 }
 
 // QualifyWindowsApp pins the installed MSIX renderer by digest and discovers

@@ -84,6 +84,28 @@ func TestCodexTerminatingWSBrokerSurfacesStatuslessCyberPolicy(t *testing.T) {
 	}
 }
 
+func TestCodexWSResponseWriterSurfacesStatuslessInvalidRequest(t *testing.T) {
+	t.Parallel()
+	for _, detail := range []string{
+		`{"type":"invalid_request_error","message":"The request was rejected."}`,
+		`{"type":"invalid_request_error","code":"misalignment_policy_violation","message":"The request was rejected.","param":null}`,
+	} {
+		t.Run(detail, func(t *testing.T) {
+			t.Parallel()
+			downstream := &codexWSBrokerConnStub{}
+			broker := &codexTerminatingWSBroker{config: codexTerminatingWSBrokerConfig{ResponseIdleTimeout: time.Second}}
+			frame := []byte(`{"type":"error","response_id":"response-a","sequence_number":9,"error":` + detail + `}`)
+			if err := broker.writeResponseMessage(t.Context(), downstream, websocket.TextMessage, frame, CodexSSEError); err != nil {
+				t.Fatal(err)
+			}
+			want := `{"response":{"error":` + detail + `,"id":"response-a","status":"failed"},"sequence_number":9,"type":"response.failed"}`
+			if got := downstream.writtenPayloads(); !reflect.DeepEqual(got, [][]byte{[]byte(want)}) {
+				t.Fatalf("downstream frames = %q, want %s", got, want)
+			}
+		})
+	}
+}
+
 func TestCodexWSResponseWriterPreservesOtherFrames(t *testing.T) {
 	t.Parallel()
 	for _, frame := range []string{
@@ -93,6 +115,9 @@ func TestCodexWSResponseWriterPreservesOtherFrames(t *testing.T) {
 		`{"type":"error","status":400,"status_code":403,"error":{"code":"cyber_policy"}}`,
 		`{"type":"error","error":{"code":"usage_limit_reached","message":"exhausted"}}`,
 		`{"type":"error","error":{"code":"previous_response_not_found"}}`,
+		`{"type":"error","error":{"type":"invalid_request_error","code":"previous_response_not_found"}}`,
+		`{"type":"error","error":{"type":"invalid_request_error","code":"websocket_connection_limit_reached"}}`,
+		`{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"denied"}}`,
 		`{"type":"error","status":500,"error":{"code":"server_error","message":"retry"}}`,
 		`{"type":"response.failed","response":{"error":{"code":"cyber_policy"}}}`,
 		`{"type":"error","error":{"code":42}}`,

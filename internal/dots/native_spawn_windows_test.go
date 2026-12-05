@@ -6,13 +6,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/winpackage"
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsNativeSpawnChild(t *testing.T) {
@@ -142,6 +147,35 @@ func TestWindowsNativeSpawnRejectsDebugFlagAndMissingExecutable(t *testing.T) {
 	}
 }
 
+func TestWindowsPackagedSpawnRejectedUnpackagedImage(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	var pipes [2]windows.Handle
+	process := windows.CurrentProcess()
+	for i := range pipes {
+		if err := windows.DuplicateHandle(process, windows.Handle(null.Fd()), process, &pipes[i], 0, true, windows.DUPLICATE_SAME_ACCESS); err != nil {
+			t.Fatal(err)
+		}
+		defer windows.CloseHandle(pipes[i])
+	}
+	app, err := startWindowsPackagedApp(executable, "OpenAI.Codex_1.2.3.4_x64__2p2nqsd0c76g0", []string{executable}, os.Environ(), [3]*os.File{null, null, null}, pipes[0], pipes[1])
+	if app != nil {
+		_ = app.Kill()
+		_, _ = app.Wait()
+		t.Fatal("unpackaged executable was resumed")
+	}
+	if !errors.Is(err, windows.APPMODEL_ERROR_NO_PACKAGE) {
+		t.Fatalf("unexpected unpackaged launch error: %v", err)
+	}
+}
+
 // This opt-in test runs only on a fresh hosted runner. It does not read or
 // modify a developer's Desktop profile, credentials or existing process.
 func TestWindowsNativePipeInstalledApp(t *testing.T) {
@@ -172,6 +206,24 @@ func TestWindowsNativePipeInstalledApp(t *testing.T) {
 			t.Fatal("official Desktop is already running in the runner session")
 		}
 	}
+	testWindowsNativePackagedPipe(t, pin, executable)
+}
+
+// This opt-in probe uses separate, empty Desktop and Codex directories and
+// blocks outbound traffic through Chromium. It never attaches to the live app.
+func TestWindowsNativePipeIsolatedRegisteredPackage(t *testing.T) {
+	if os.Getenv("CQ_DOTS_WINDOWS_ISOLATED_PACKAGE") != "1" {
+		t.Skip("set CQ_DOTS_WINDOWS_ISOLATED_PACKAGE=1 for isolated signed-package qualification")
+	}
+	pin, executable, err := ResolveRegisteredWindowsApp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	testWindowsNativePackagedPipe(t, pin, executable)
+}
+
+func testWindowsNativePackagedPipe(t *testing.T, pin Settings, executable string) {
+	t.Helper()
 	isolated := t.TempDir()
 	codexHome := filepath.Join(isolated, "codex-home")
 	userData := filepath.Join(isolated, "electron-data")
@@ -194,11 +246,20 @@ func TestWindowsNativePipeInstalledApp(t *testing.T) {
 	defer childWrite.Close()
 	env := setEnvironment(os.Environ(), "CODEX_HOME", codexHome)
 	env = setEnvironment(env, "CODEX_ELECTRON_USER_DATA_PATH", userData)
-	app, err := startNativeApp(executable, []string{"--user-data-dir=" + userData, "--cq-dots-runtime=" + isolated}, env, childRead, childWrite)
+	env = setEnvironment(env, "CODEX_SPARKLE_ENABLED", "false")
+	app, err := startNativeApp(executable, []string{"--user-data-dir=" + userData, "--cq-dots-runtime=" + isolated, "--disable-background-networking", "--proxy-server=http://127.0.0.1:1"}, env, childRead, childWrite)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = app.Kill(); _, _ = app.Wait() }()
+	process, err := windowsOwnedProcess(app.Pid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(process)
+	if err := winpackage.CheckCodexProcessPackage(process, filepath.Base(pin.AppPath)); err != nil {
+		t.Fatalf("official Windows Desktop lost Store package identity: %v", err)
+	}
 	_ = childRead.Close()
 	_ = childWrite.Close()
 	pipe := newNativePipe(parentRead, parentWrite)
@@ -207,8 +268,12 @@ func TestWindowsNativePipeInstalledApp(t *testing.T) {
 	if _, err := pipe.call(ctx, "Browser.getVersion", nil, ""); err != nil {
 		t.Fatalf("official Windows Desktop CDP pipe did not answer: %v", err)
 	}
+	parent, err := dotsParentPID(ctx, app.Pid)
+	if err != nil || parent != os.Getpid() {
+		t.Fatalf("official Windows Desktop was not started as a child of the broker: %d, %v", parent, err)
+	}
 	_, runningArgs, err := dotsProcessArguments(ctx, app.Pid)
-	if err != nil || len(runningArgs) < 3 || !strings.EqualFold(runningArgs[0], executable) || !nativeDebugFlagsMatch(runningArgs[len(runningArgs)-2:]) {
+	if err != nil || len(runningArgs) < 3 || !strings.EqualFold(runningArgs[0], executable) || !slices.Contains(runningArgs, "--cq-dots-runtime="+isolated) || !nativeDebugFlagsMatch(runningArgs[len(runningArgs)-2:]) {
 		t.Fatalf("official Windows Desktop CDP process identity unavailable: %v", err)
 	}
 	for {

@@ -20,7 +20,31 @@ var (
 	packageAPI       = windows.NewLazySystemDLL("kernel32.dll")
 	packagesByFamily = packageAPI.NewProc("GetPackagesByPackageFamily")
 	packagePath      = packageAPI.NewProc("GetPackagePathByFullName")
+	processPackage   = packageAPI.NewProc("GetPackageFullName")
 )
+
+// CodexDesktopAlias selects the alias in the official package's per-user
+// directory, independent of the user's global app execution alias setting.
+func CodexDesktopAlias() (string, error) {
+	local, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
+	if err != nil {
+		return "", fmt.Errorf("locate registered ChatGPT execution alias: %w", err)
+	}
+	return filepath.Join(local, "Microsoft", "WindowsApps", codexFamily, "chatgpt-desktop.exe"), nil
+}
+
+func CheckCodexProcessPackage(process windows.Handle, expected string) error {
+	var buffer [256]uint16
+	length := uint32(len(buffer))
+	status, _, _ := processPackage.Call(uintptr(process), uintptr(unsafe.Pointer(&length)), uintptr(unsafe.Pointer(&buffer[0])))
+	if status != 0 {
+		return fmt.Errorf("query launched ChatGPT package: %w", syscall.Errno(status))
+	}
+	if !strings.EqualFold(windows.UTF16ToString(buffer[:]), expected) {
+		return errors.New("launched ChatGPT package differs from the qualified version")
+	}
+	return nil
+}
 
 func OfficialCodexPackage(full string) bool {
 	parts := strings.Split(full, "_")

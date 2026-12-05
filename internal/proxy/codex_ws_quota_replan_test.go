@@ -228,6 +228,58 @@ func TestCodexTerminatingWSBrokerDoesNotReplanAuthenticatedQuotaAfterAdmission(t
 	}
 }
 
+func TestCodexTerminatingWSBrokerReplaysPreAdmissionOverload(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		funded  bool
+		cooling bool
+	}{
+		{name: "confirmed alternative", funded: true},
+		{name: "unconfirmed alternative"},
+		{name: "alternative still cooling", funded: true, cooling: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, _, factory, ctx := codexWSQuotaReplanFixture(t)
+			factory.Capacity = NewCodexCapacityLedger(factory.Now, time.Hour)
+			restoreTestCodexQuota(factory.Capacity, "account-a", factory.Now())
+			if test.funded {
+				restoreTestCodexQuota(factory.Capacity, "account-b", factory.Now())
+			}
+			if test.cooling {
+				factory.Capacity.observeRouteOverload(RouteChoice{AccountKey: "account-b", EffectiveModel: "gpt-5.6-sol"}, time.Time{})
+			}
+			rejection := []byte(`{"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"Selected model is at capacity"}}`)
+			created := []byte(`{"type":"response.created","response":{"id":"replacement"}}`)
+			completed := []byte(`{"type":"response.completed","response":{"id":"replacement","end_turn":true}}`)
+			original := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{{messageType: websocket.TextMessage, payload: rejection}}}
+			replacement := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{
+				{messageType: websocket.TextMessage, payload: created},
+				{messageType: websocket.TextMessage, payload: completed},
+			}}
+			dialer := &codexWSBrokerDialerStub{connections: map[codex.AccountKey][]websocketRelayConn{
+				"account-a": {original}, "account-b": {replacement},
+			}}
+			request := codexTerminatingWSFrame("turn-b", "")
+			downstream := codexWSQuotaReplanServe(t, ctx, factory, dialer, request)
+			if len(downstream.controlWrites) != 0 {
+				t.Fatal("pre-admission overload closed the client socket")
+			}
+			writes := downstream.writtenPayloads()
+			if !test.funded || test.cooling {
+				if !reflect.DeepEqual(dialer.accounts, []codex.AccountKey{"account-a"}) || len(writes) != 1 || !bytes.Contains(writes[0], []byte("server_is_overloaded")) {
+					t.Fatalf("terminal overload accounts = %v, downstream frames = %q", dialer.accounts, writes)
+				}
+				return
+			}
+			if !reflect.DeepEqual(dialer.accounts, []codex.AccountKey{"account-a", "account-b"}) ||
+				!reflect.DeepEqual(writes, [][]byte{created, completed}) ||
+				!reflect.DeepEqual(replacement.writtenPayloads(), [][]byte{request}) {
+				t.Fatalf("transparent replay accounts = %v, downstream frames = %q, replacement writes = %q", dialer.accounts, writes, replacement.writtenPayloads())
+			}
+		})
+	}
+}
+
 func TestCodexTerminatingWSBrokerResynchronisesAdmittedOverload(t *testing.T) {
 	for _, test := range []struct {
 		name    string

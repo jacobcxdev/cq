@@ -92,6 +92,8 @@ func projectCodexUpstreamErrorCode(value string) string {
 	switch value {
 	case "access_denied", "permission_denied", "token_expired", "invalid_api_key", "invalid_token", "account_deactivated", "invalid_workspace_selected", "access_program_not_enabled", "unsupported_country_region_territory", "rate_limit_exceeded", "usage_limit_reached", "insufficient_quota", "content_policy_violation", "policy_violation", "model_not_found", "cyber_policy", "server_error", "server_is_overloaded":
 		return value
+	case "context_length_exceeded", "misalignment_policy_violation":
+		return value
 	default:
 		return ""
 	}

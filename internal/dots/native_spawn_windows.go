@@ -4,19 +4,24 @@ package dots
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
+	"unsafe"
 
+	"github.com/jacobcxdev/cq/internal/winpackage"
 	"golang.org/x/sys/windows"
 )
 
 func nativeAppExecutable(s *Settings) string { return filepath.Join(s.AppPath, "app", "ChatGPT.exe") }
 func nativeAppCheck(s *Settings) error       { return CheckWindowsApp(s) }
 func nativeAppArchive(s *Settings) (string, error) {
-	return filepath.Join(s.AppPath, "app", "resources", "app.asar"), nil
+	return windowsRendererArchive(s.AppPath)
 }
 func nativePipeLaunchArgs(args []string) []string {
 	return append([]string(nil), args...)
@@ -66,9 +71,109 @@ func startNativeApp(executable string, args, env []string, input, output *os.Fil
 		return nil, err
 	}
 	defer null.Close()
+	fullName := filepath.Base(filepath.Dir(filepath.Dir(executable)))
+	if winpackage.OfficialCodexPackage(fullName) {
+		alias, err := winpackage.CodexDesktopAlias()
+		if err != nil {
+			return nil, err
+		}
+		return startWindowsPackagedApp(alias, fullName, arguments, env, [3]*os.File{null, os.Stdout, os.Stderr}, childInput, childOutput)
+	}
 	return os.StartProcess(executable, arguments, &os.ProcAttr{
 		Env:   env,
 		Files: []*os.File{null, os.Stdout, os.Stderr},
 		Sys:   &syscall.SysProcAttr{AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(childInput), syscall.Handle(childOutput)}},
 	})
+}
+
+// Windows grants Store identity when it resolves the registered execution
+// alias, including when CreateProcess inherits a handle list. Validate the
+// exact image and package on the suspended child before it can use those pipes.
+func startWindowsPackagedApp(alias, fullName string, arguments, env []string, std [3]*os.File, input, output windows.Handle) (*os.Process, error) {
+	application, err := windows.UTF16PtrFromString(alias)
+	if err != nil {
+		return nil, err
+	}
+	command, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(arguments))
+	if err != nil {
+		return nil, err
+	}
+	block, err := windowsLaunchEnvironment(env)
+	if err != nil {
+		return nil, err
+	}
+	handles := [...]windows.Handle{0, 0, 0, input, output}
+	parent := windows.CurrentProcess()
+	for i, file := range std {
+		if err := windows.DuplicateHandle(parent, windows.Handle(file.Fd()), parent, &handles[i], 0, true, windows.DUPLICATE_SAME_ACCESS); err != nil {
+			return nil, err
+		}
+		defer windows.CloseHandle(handles[i])
+	}
+	list, err := windows.NewProcThreadAttributeList(1)
+	if err != nil {
+		return nil, err
+	}
+	defer list.Delete()
+	if err := list.Update(windows.PROC_THREAD_ATTRIBUTE_HANDLE_LIST, unsafe.Pointer(&handles[0]), unsafe.Sizeof(handles)); err != nil {
+		return nil, err
+	}
+	var startup windows.StartupInfoEx
+	startup.Cb = uint32(unsafe.Sizeof(startup))
+	startup.Flags = windows.STARTF_USESTDHANDLES
+	startup.StdInput, startup.StdOutput, startup.StdErr = handles[0], handles[1], handles[2]
+	startup.ProcThreadAttributeList = list.List()
+	var info windows.ProcessInformation
+	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_SUSPENDED)
+	err = windows.CreateProcess(application, command, nil, nil, true, flags, &block[0], nil, &startup.StartupInfo, &info)
+	runtime.KeepAlive(handles)
+	if err != nil {
+		return nil, fmt.Errorf("launch registered ChatGPT execution alias: %w", err)
+	}
+	defer windows.CloseHandle(info.Process)
+	defer windows.CloseHandle(info.Thread)
+	started := false
+	defer func() {
+		if !started {
+			_ = windows.TerminateProcess(info.Process, 1)
+		}
+	}()
+	image, err := windowsProcessImage(info.Process)
+	if err != nil || !dotsSamePath(image, arguments[0]) {
+		return nil, errors.New("registered ChatGPT alias resolved to a different executable")
+	}
+	if err := winpackage.CheckCodexProcessPackage(info.Process, fullName); err != nil {
+		return nil, err
+	}
+	app, err := os.FindProcess(int(info.ProcessId))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := windows.ResumeThread(info.Thread); err != nil {
+		_ = app.Release()
+		return nil, err
+	}
+	started = true
+	return app, nil
+}
+
+func windowsLaunchEnvironment(env []string) ([]uint16, error) {
+	if len(env) == 0 {
+		return []uint16{0, 0}, nil
+	}
+	env = slices.Clone(env)
+	slices.SortStableFunc(env, func(left, right string) int {
+		leftName, _, _ := strings.Cut(left, "=")
+		rightName, _, _ := strings.Cut(right, "=")
+		return strings.Compare(strings.ToUpper(leftName), strings.ToUpper(rightName))
+	})
+	var block []uint16
+	for _, entry := range env {
+		encoded, err := windows.UTF16FromString(entry)
+		if err != nil {
+			return nil, errors.New("invalid Windows Desktop launch environment")
+		}
+		block = append(block, encoded...)
+	}
+	return append(block, 0), nil
 }

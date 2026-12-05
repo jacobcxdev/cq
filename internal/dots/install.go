@@ -81,9 +81,12 @@ func nativeArchiveDigest(path string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-// Newer macOS bundles package the renderer separately from the main process.
 func bundledRendererArchive(app string) (string, error) {
-	resources := filepath.Join(app, "Contents", "Resources")
+	return rendererArchiveAt(filepath.Join(app, "Contents", "Resources"))
+}
+
+// Newer packages ship the renderer separately from the main process.
+func rendererArchiveAt(resources string) (string, error) {
 	separate := filepath.Join(resources, "webview.asar")
 	info, err := os.Lstat(separate)
 	if os.IsNotExist(err) {
