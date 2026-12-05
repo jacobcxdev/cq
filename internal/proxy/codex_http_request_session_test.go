@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 )
@@ -1720,11 +1721,12 @@ type codexHTTPSessionOutcome struct {
 }
 
 type codexHTTPSessionDispatcher struct {
-	t        *testing.T
-	outcomes []codexHTTPSessionOutcome
-	calls    int
-	events   *[]string
-	wantBody []byte
+	t                      *testing.T
+	outcomes               []codexHTTPSessionOutcome
+	calls                  int
+	events                 *[]string
+	wantBody               []byte
+	beforePreDispatchError func()
 }
 
 type codexHTTPSessionRefresher struct {
@@ -1734,12 +1736,16 @@ type codexHTTPSessionRefresher struct {
 	revision     codex.Revision
 	err          error
 	calls        int
+	beforeReturn func()
 }
 
 func (refresher *codexHTTPSessionRefresher) RefreshReference(_ context.Context, ref codex.CandidateRef, revision codex.Revision) (codex.CandidateRef, codex.Revision, error) {
 	refresher.calls++
 	if ref != refresher.wantRef || revision != refresher.wantRevision {
 		return codex.CandidateRef{}, "", errors.New("unexpected refresh input")
+	}
+	if refresher.beforeReturn != nil {
+		refresher.beforeReturn()
 	}
 	return refresher.ref, refresher.revision, refresher.err
 }
@@ -1758,6 +1764,9 @@ func (dispatcher *codexHTTPSessionDispatcher) DispatchFrozen(
 	outcome := dispatcher.outcomes[dispatcher.calls]
 	dispatcher.calls++
 	if outcome.preDispatchErr != nil {
+		if dispatcher.beforePreDispatchError != nil {
+			dispatcher.beforePreDispatchError()
+		}
 		return nil, attempt, false, outcome.preDispatchErr
 	}
 	body, err := request.GetBody()
@@ -1994,6 +2003,62 @@ func TestCodexHTTPRequestSessionReserveBeforeDispatchFailsOver(t *testing.T) {
 	}
 	if _, err := lifecycle.Drain(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCodexHTTPRequestSessionCancellationReleasesPreparedLease(t *testing.T) {
+	for _, stage := range []string{"reserve", "refresh"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			choice := codexHTTPSessionChoice("account-a")
+			attempt := codexHTTPSessionAttempt("account-a", "candidate-a", "revision-a", 1)
+			plan := CodexFrozenDispatchPlan{status: CodexRoutePlanReady, accounts: []CodexFrozenDispatchAccount{
+				{choice: choice},
+				{choice: codexHTTPSessionChoice("account-b"), attempts: []CandidateAttempt{codexHTTPSessionAttempt("account-b", "candidate-b", "revision-b", 1)}},
+			}}
+			frozen, _ := newCodexHTTPSessionFrozenRequest(t, choice)
+			dispatcher := &codexHTTPSessionDispatcher{t: t}
+			session := &CodexHTTPRequestSession{Executor: dispatcher, Capacity: NewCodexCapacityLedger(nil, 0)}
+			slots := []CodexLeaseAttemptSlotPlan{
+				{AccountKey: "account-a", CandidateID: "candidate-a", Kind: CodexAttemptSlotDirect},
+				{AccountKey: "account-b", CandidateID: "candidate-b", Kind: CodexAttemptSlotDirect},
+			}
+			if stage == "reserve" {
+				plan.accounts[0].attempts = []CandidateAttempt{attempt}
+				dispatcher.beforePreDispatchError = cancel
+				dispatcher.outcomes = []codexHTTPSessionOutcome{{preDispatchErr: &codexReserveLimitError{CachedUsageLimitError: &CachedUsageLimitError{}}}}
+			} else {
+				plan.accounts[0].refreshAttempt = &attempt
+				slots[0].Kind = CodexAttemptSlotEligibleManagedRefresh
+				session.Refresher = &codexHTTPSessionRefresher{
+					wantRef: attempt.Candidate, wantRevision: attempt.Revision,
+					err: codex.ErrRefreshUnavailable, beforeReturn: cancel,
+				}
+			}
+			coordinator, _, _ := openCodexLeaseRuntimeTestCoordinator(t)
+			runtimeLease := newCodexLeaseRuntimeTest(t, coordinator)
+			handle, err := runtimeLease.BeginRequest(codexLeaseRuntimeTestPlan("cancelled-pre-dispatch", slots))
+			if err != nil {
+				t.Fatal(err)
+			}
+			template, err := http.NewRequest(http.MethodPost, "https://example.invalid/responses", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := session.Do(ctx, template, plan, frozen, NewCodexHTTPRequestLifecycle(handle)); !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancelled request returned %v", err)
+			}
+
+			successor := codexLeaseRuntimeTestPlan("after-cancelled-pre-dispatch", slots)
+			waitCtx, stop := context.WithTimeout(context.Background(), time.Second)
+			defer stop()
+			release, err := runtimeLease.AcquireRequestPlanningContext(waitCtx, successor.Key, successor.Accounts, successor.Authority)
+			if err != nil {
+				t.Fatalf("successor remained blocked by cancelled, undispatched request: %v", err)
+			}
+			release()
+		})
 	}
 }
 

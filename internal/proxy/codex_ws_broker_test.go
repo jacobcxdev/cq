@@ -1942,6 +1942,66 @@ func TestCodexTerminatingWSBrokerRoutesTurnWithoutPrewarmAdoption(t *testing.T) 
 	}
 }
 
+func TestCodexTerminatingWSBrokerCancellationReleasesUnsubmittedLease(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"credits check", "local reserve during dial", "credential refresh"} {
+		t.Run(name, func(t *testing.T) {
+			coordinator, _, _ := openCodexLeaseRuntimeTestCoordinator(t)
+			runtimeLease := newCodexLeaseRuntimeTest(t, coordinator)
+			planner := codexHTTPRequestPlanTestFactory(runtimeLease)
+			planner.Routes = coordinator
+			planner.TransportKind = "websocket"
+			planner.Authority = CodexLeaseAuthorityPolicy{ModeEpoch: 9, Authoritative: true}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			dialer := &codexWSExtraCreditsDialerStub{codexWSBrokerDialerStub: &codexWSBrokerDialerStub{}}
+			config := codexTerminatingWSBrokerConfig{
+				Plans: planner, Upstream: dialer, UpstreamURL: "wss://example.invalid/responses", DownstreamGeneration: 41,
+			}
+			var wantDials int
+			switch name {
+			case "credits check":
+				dialer.guard = &CodexExtraCreditsGuard{
+					Policy: extraCreditsBypassPolicy{"account": false},
+					Usage: extraCreditsBypassUsage(func(ctx context.Context, _ codex.AccountKey) (codex.UsageObservation, error) {
+						cancel()
+						return codex.UsageObservation{}, ctx.Err()
+					}),
+				}
+			case "local reserve during dial":
+				wantDials = 1
+				dialer.onDial = cancel
+				dialer.outcomes = map[codex.AccountKey][]codexWSBrokerDialOutcome{"account": {{
+					err: &codexReserveLimitError{CachedUsageLimitError: &CachedUsageLimitError{}}, skipDispatch: true,
+				}}}
+			case "credential refresh":
+				account := frozenDispatchTestLogicalAccount("account", frozenDispatchCandidate("account", "candidate", "revision", codex.SourceManaged, true, planner.Now().Add(-time.Hour)))
+				planner.Inventory = &codexHTTPRequestPlanTestInventory{inventory: codex.Inventory{Accounts: []codex.LogicalAccount{account}}}
+				config.Refresher = codexWSRefreshReferenceFunc(func(ctx context.Context, _ codex.CandidateRef, _ codex.Revision) (codex.CandidateRef, codex.Revision, error) {
+					cancel()
+					return codex.CandidateRef{}, "", ctx.Err()
+				})
+			}
+			broker, err := newCodexTerminatingWSBroker(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			downstream := newCodexWSBrokerBurstConn(frozenRequestBody("gpt-5", CodexRequestTurn, "predecessor"))
+			if err := broker.Serve(ctx, downstream); !errors.Is(err, context.Canceled) {
+				t.Fatalf("broker error = %v, want context cancellation", err)
+			}
+			if len(dialer.accounts) != wantDials {
+				t.Fatalf("upstream dials = %v, want %d", dialer.accounts, wantDials)
+			}
+			successor := LeaseKey{Lane: LaneKey{Session: "session", Thread: "thread", Namespace: CodexResponsesNamespace}, Turn: "successor"}
+			if available, reason, err := runtimeLease.requestPlanningAvailable(successor, []codex.AccountKey{"account"}, planner.Authority); err != nil || !available {
+				t.Fatalf("successor planning available = %t, reason = %q, err = %v", available, reason, err)
+			}
+		})
+	}
+}
+
 func TestCodexTerminatingWSBrokerRoutesSuccessorAfterAbandonedPredecessor(t *testing.T) {
 	t.Parallel()
 
@@ -4278,6 +4338,21 @@ type codexWSBrokerDialerStub struct {
 	onDial      func()
 	accounts    []codex.AccountKey
 	attempts    []CandidateAttempt
+}
+
+type codexWSExtraCreditsDialerStub struct {
+	*codexWSBrokerDialerStub
+	guard *CodexExtraCreditsGuard
+}
+
+func (dialer *codexWSExtraCreditsDialerStub) extraCreditsDispatchError(ctx context.Context, choice RouteChoice) error {
+	return dialer.guard.Check(ctx, choice)
+}
+
+type codexWSRefreshReferenceFunc func(context.Context, codex.CandidateRef, codex.Revision) (codex.CandidateRef, codex.Revision, error)
+
+func (f codexWSRefreshReferenceFunc) RefreshReference(ctx context.Context, ref codex.CandidateRef, revision codex.Revision) (codex.CandidateRef, codex.Revision, error) {
+	return f(ctx, ref, revision)
 }
 
 type codexWSBrokerDialOutcome struct {

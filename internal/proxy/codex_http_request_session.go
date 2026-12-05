@@ -534,7 +534,7 @@ accountsLoop:
 				}
 				next, unavailableErr := codexHTTPRequestRecordAccountUnavailable(ctx, result.Lifecycle, replacementSlot, false)
 				if unavailableErr != nil {
-					return session.finishIndeterminate(ctx, result, errors.Join(refreshErr, unavailableErr))
+					return session.abandonPrepared(ctx, result, errors.Join(refreshErr, unavailableErr))
 				}
 				result.Lifecycle = next
 				if hasReplacement {
@@ -616,7 +616,7 @@ accountsLoop:
 						// exhaustion. Preserve the temporary account-unavailable lifecycle.
 						next, unavailableErr := result.Lifecycle.RecordAccountUnavailableContext(ctx, replacementSlot)
 						if unavailableErr != nil {
-							return session.finishIndeterminate(ctx, result, errors.Join(err, unavailableErr))
+							return session.abandonPrepared(ctx, result, errors.Join(err, unavailableErr))
 						}
 						result.Lifecycle = next
 						if hasReplacement {

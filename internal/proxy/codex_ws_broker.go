@@ -1111,7 +1111,7 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 			if pending.portable && accountIndex+1 < len(accounts) {
 				replacementSlot, err = codexWSReplacementSlot(prepared.leaseHandle, accounts[accountIndex+1].Choice().AccountKey)
 				if err != nil {
-					return err
+					return codexWSAbandonPreparedHandle(ctx, prepared.leaseHandle, err)
 				}
 			}
 			finishTrace := beginCodexTraceLeaseTransition(ctx, "account_unavailable", prepared.leaseHandle)
@@ -1121,7 +1121,7 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 				prepared.leaseHandle = next
 			}
 			if unavailableErr != nil {
-				return errors.Join(refreshErr, unavailableErr)
+				return codexWSAbandonPreparedHandle(ctx, prepared.leaseHandle, errors.Join(refreshErr, unavailableErr))
 			}
 			if replacementSlot != 0 {
 				accountIndex++
@@ -1158,11 +1158,14 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		if errors.As(dial.err, &reserveLimit) {
 			now := time.Now()
 			startWSWorkload(ctx, now, requestFrame, accounts[accountIndex:]).finish(now, "blocked")
-			if !pending.portable {
+			finishLocalRejection := func(cause error) error {
 				if dial.lifecycle != nil {
-					return errors.Join(dial.err, dial.lifecycle.FinishRejected(dial.lifecycle.upstreamGeneration))
+					return errors.Join(cause, dial.lifecycle.FinishRejected(dial.lifecycle.upstreamGeneration))
 				}
-				return codexWSAbandonPreparedHandle(ctx, prepared.leaseHandle, dial.err)
+				return codexWSAbandonPreparedHandle(ctx, prepared.leaseHandle, cause)
+			}
+			if !pending.portable {
+				return finishLocalRejection(dial.err)
 			}
 			if dial.lifecycle != nil {
 				prepared.leaseHandle = dial.lifecycle.handle
@@ -1171,12 +1174,14 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 			if accountIndex+1 < len(accounts) {
 				replacementSlot, err = codexWSReplacementSlot(prepared.leaseHandle, accounts[accountIndex+1].Choice().AccountKey)
 				if err != nil {
-					return codexWSAbandonPreparedHandle(ctx, prepared.leaseHandle, err)
+					return finishLocalRejection(err)
 				}
 			}
+			finishTrace := beginCodexTraceLeaseTransition(ctx, "account_unavailable", prepared.leaseHandle)
 			next, unavailableErr := prepared.leaseHandle.RecordAccountUnavailableContext(ctx, replacementSlot)
+			finishTrace(next, unavailableErr)
 			if unavailableErr != nil {
-				return errors.Join(dial.err, unavailableErr)
+				return finishLocalRejection(errors.Join(dial.err, unavailableErr))
 			}
 			prepared.leaseHandle = next
 			closeCodexWSActiveUpstream(active)
