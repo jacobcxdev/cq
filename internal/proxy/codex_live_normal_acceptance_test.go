@@ -339,11 +339,16 @@ func codexLiveAcceptanceModelSnapshot(authPath, model string) (modelregistry.Sna
 	return modelregistry.Snapshot{}, errors.New("live Codex model is unavailable")
 }
 
+var errLiveModelCacheMissing = errors.New("live Codex model cache is unavailable")
+
 func readCodexLiveAcceptanceModelCache(authPath string) ([]byte, error) {
 	cachePath := filepath.Join(filepath.Dir(authPath), "models_cache.json")
 	before, err := os.Lstat(cachePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errLiveModelCacheMissing
+	}
 	if err != nil || before.Mode()&os.ModeSymlink != 0 || !before.Mode().IsRegular() {
-		return nil, errors.New("live Codex model cache is unavailable")
+		return nil, errors.New("live Codex model cache is invalid")
 	}
 	file, err := os.Open(cachePath)
 	if err != nil {

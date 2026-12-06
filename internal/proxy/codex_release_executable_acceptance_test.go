@@ -33,9 +33,8 @@ import (
 )
 
 const (
-	codexReleaseExecutableAcceptanceEnvironment       = "CQ_RUN_CODEX_RELEASE_EXECUTABLE_ACCEPTANCE"
-	codexReleaseExecutableNormalClientAuthEnvironment = "CQ_CODEX_RELEASE_NORMAL_CLIENT_AUTH_FILE"
-	codexReleaseExecutableRoutingAccountEnvironment   = "CQ_CODEX_LIVE_ROUTING_ACCOUNT_ID"
+	codexReleaseExecutableAcceptanceEnvironment     = "CQ_RUN_CODEX_RELEASE_EXECUTABLE_ACCEPTANCE"
+	codexReleaseExecutableRoutingAccountEnvironment = "CQ_CODEX_LIVE_ROUTING_ACCOUNT_ID"
 )
 
 func codexReleaseExecutableNormalClientAuthPath() string {
