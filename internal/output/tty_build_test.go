@@ -100,6 +100,14 @@ func TestTTYShowsBankedCreditsInlineWithWeeklyPace(t *testing.T) {
 	}
 
 	report.Providers[0].SharedResetPlan.Shadow = false
+	oldProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI)
+	t.Cleanup(func() { lipgloss.SetColorProfile(oldProfile) })
+	pendingNote := BuildTTYModel(report, now).Sections[0].WindowRows[0].Note
+	if !strings.Contains(pendingNote, yellowStyle.Render("⚠ Shared plan pending")) {
+		t.Fatalf("expected a yellow pending-plan warning, got %q", pendingNote)
+	}
+
 	report.Providers[0].SharedResetPlan.Revision = 949
 	report.Providers[0].SharedResetPlan.ExpiresAt = now
 	note = stripANSI(BuildTTYModel(report, now).Sections[0].WindowRows[0].Note)
@@ -135,7 +143,7 @@ func TestTTYShowsEarlierCreditDateWhilePaceUpdates(t *testing.T) {
 	}
 	report.Providers[0].Aggregate = &app.AggregateReport{ProviderID: provider.Codex, Windows: windows}
 	model := BuildTTYModel(report, now)
-	if note := stripANSI(model.Sections[0].WindowRows[0].Note); !strings.Contains(note, "updating") || !strings.Contains(note, "󱢏     ~2h") {
+	if note := stripANSI(model.Sections[0].WindowRows[0].Note); !strings.Contains(note, "󰚰") || !strings.Contains(note, "󱢏     ~2h") {
 		t.Fatalf("account note = %q", note)
 	}
 
@@ -166,6 +174,10 @@ func TestBuildAggRowsShowsAdviceThroughNextRefill(t *testing.T) {
 }
 
 func TestTTYAnnouncedResetUsesInlineClockAndPaceWithoutCredits(t *testing.T) {
+	oldProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI)
+	t.Cleanup(func() { lipgloss.SetColorProfile(oldProfile) })
+
 	now := time.Date(2026, 12, 1, 19, 0, 0, 0, time.UTC)
 	at := now.Add(5 * time.Hour)
 	target := 180
@@ -198,6 +210,11 @@ func TestTTYAnnouncedResetUsesInlineClockAndPaceWithoutCredits(t *testing.T) {
 		!strings.Contains(display, "󰦖      1h") ||
 		strings.Contains(display, "codex-resets.com") || strings.Contains(display, "󰖅") {
 		t.Fatalf("unexpected forecast:\n%s", display)
+	}
+	if strings.Count(out.String(), redStyle.Render("     ~5h")) != 2 ||
+		strings.Count(out.String(), dimStyle.Render("     ~5h")) != 2 ||
+		!strings.Contains(out.String(), yellowStyle.Render("󰓅    180%")) {
+		t.Fatalf("missing announced reset or burn-harder colour:\n%q", out.String())
 	}
 }
 

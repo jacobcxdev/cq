@@ -252,14 +252,11 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeek
 					}
 				}
 				if warning == "" && p.CreditPaceFeasibility == quota.CreditPaceWindowLimited {
-					warning = "⚠ 5h window limits pace"
+					warning = redStyle.Render("⚠ 5h window limits pace")
 				}
 			}
 			if warning != "" {
 				notes = append(notes, warning)
-			}
-			for i := range notes {
-				notes[i] = dimStyle.Render(notes[i])
 			}
 			row.Note = strings.Join(notes, "\n")
 		}
@@ -303,7 +300,8 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeek
 				globalAt = forecast.GlobalResetAtUnix
 			}
 			if globalAt > nowEpoch {
-				row.Reset = rc.Render(codexTTYField(codexGlobalIcon, "~"+fmtDuration(globalAt-nowEpoch)))
+				style := resetStyle(w.RemainingPct, globalAt, nowEpoch, periodS)
+				row.Reset = style.Render(codexTTYField(codexGlobalIcon, "~"+fmtDuration(globalAt-nowEpoch)))
 			}
 		}
 

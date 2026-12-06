@@ -6,9 +6,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/jacobcxdev/cq/internal/app"
 	"github.com/jacobcxdev/cq/internal/provider"
 	"github.com/jacobcxdev/cq/internal/quota"
+	"github.com/muesli/termenv"
 )
 
 func TestTTYCodexWeeklyAlignsAccountAndPoolForecast(t *testing.T) {
@@ -23,6 +25,7 @@ func TestTTYCodexWeeklyAlignsAccountAndPoolForecast(t *testing.T) {
 				quota.Window7Day: {RemainingPct: 48, ResetAtUnix: at(48).Unix()},
 			}, BankedResets: &quota.BankedResetForecast{
 				ScheduledAtUnix: []int64{at(45).Unix(), at(46).Unix()},
+				NextResetPinned: true,
 				CreditInventory: &quota.ResetCreditInventorySummary{Count: &accountCount, NextExpiry: at(48)},
 			}},
 			{Status: quota.StatusOK, AccountKey: "b", Windows: map[quota.WindowName]quota.Window{
@@ -43,11 +46,41 @@ func TestTTYCodexWeeklyAlignsAccountAndPoolForecast(t *testing.T) {
 			NextCreditExpiry: at(72),
 		},
 	}}}
+	oldProfile := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(oldProfile) })
+	lipgloss.SetColorProfile(termenv.Ascii)
+	var plain bytes.Buffer
+	if err := writeTTY(&plain, BuildTTYModel(report, now)); err != nil {
+		t.Fatal(err)
+	}
+	lipgloss.SetColorProfile(termenv.ANSI)
 	var rendered bytes.Buffer
 	if err := writeTTY(&rendered, BuildTTYModel(report, now)); err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.Split(stripANSI(rendered.String()), "\n")
+	if got := stripANSI(rendered.String()); got != plain.String() {
+		t.Fatal("colour changed visible output")
+	}
+	for _, field := range []struct {
+		style lipgloss.Style
+		text  string
+	}{
+		{redStyle, "󰾆     75%"},
+		{dimStyle, ""},
+		{greenStyle, "󰖅       2"},
+		{greenStyle, "󰖅       4"},
+		{yellowStyle, "      1%"},
+		{greenStyle, "󱢏  1d 21h"},
+		{yellowStyle, "󱢏     ~1d"},
+		{greenStyle, "󰅕     +1h"},
+		{dimStyle, "󰻢      2d"},
+		{dimStyle, "󰻢      3d"},
+	} {
+		if want := field.style.Render(field.text); !strings.Contains(rendered.String(), want) {
+			t.Errorf("missing coloured field %q", want)
+		}
+	}
+	lines := strings.Split(plain.String(), "\n")
 	find := func(fragment string) string {
 		t.Helper()
 		for _, line := range lines {
