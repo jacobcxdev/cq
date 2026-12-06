@@ -116,7 +116,7 @@ func TestTTYShowsBankedCreditsInlineWithWeeklyPace(t *testing.T) {
 	}
 }
 
-func TestTTYShowsEarlierCreditDateWhilePaceUpdates(t *testing.T) {
+func TestTTYShowsEarlierCreditAsAnEstimateWithoutActivity(t *testing.T) {
 	now := time.Unix(50_000, 0).UTC()
 	reset := now.Add(48 * time.Hour)
 	advisory := now.Add(2 * time.Hour)
@@ -143,7 +143,7 @@ func TestTTYShowsEarlierCreditDateWhilePaceUpdates(t *testing.T) {
 	}
 	report.Providers[0].Aggregate = &app.AggregateReport{ProviderID: provider.Codex, Windows: windows}
 	model := BuildTTYModel(report, now)
-	if note := stripANSI(model.Sections[0].WindowRows[0].Note); !strings.Contains(note, "󰚰") || !strings.Contains(note, "󱢏     ~2h") {
+	if note := stripANSI(model.Sections[0].WindowRows[0].Note); strings.Contains(note, "󰚰") || !strings.Contains(note, "󱢏     ~2h") {
 		t.Fatalf("account note = %q", note)
 	}
 
@@ -182,7 +182,7 @@ func TestTTYAnnouncedResetUsesInlineClockAndPaceWithoutCredits(t *testing.T) {
 	at := now.Add(5 * time.Hour)
 	target := 180
 	windows := map[quota.WindowName]quota.AggregateResult{
-		quota.Window7Day: {AnnouncedResetAtUnix: at.Unix(), NextRefillAtUnix: at.Unix(), PaceAdvice: quota.PaceBurnHarder, PaceTargetPct: &target},
+		quota.Window7Day: {RemainingPct: 20, AnnouncedResetAtUnix: at.Unix(), NextRefillAtUnix: at.Unix(), PaceAdvice: quota.PaceBurnHarder, PaceTargetPct: &target},
 	}
 	report := app.Report{Providers: []app.ProviderReport{{
 		ID:             provider.Codex,
@@ -211,8 +211,7 @@ func TestTTYAnnouncedResetUsesInlineClockAndPaceWithoutCredits(t *testing.T) {
 		strings.Contains(display, "codex-resets.com") || strings.Contains(display, "󰖅") {
 		t.Fatalf("unexpected forecast:\n%s", display)
 	}
-	if strings.Count(out.String(), redStyle.Render("     ~5h")) != 2 ||
-		strings.Count(out.String(), dimStyle.Render("     ~5h")) != 2 ||
+	if strings.Count(out.String(), redStyle.Render("     ~5h")) != 4 ||
 		!strings.Contains(out.String(), yellowStyle.Render("󰓅    180%")) {
 		t.Fatalf("missing announced reset or burn-harder colour:\n%q", out.String())
 	}

@@ -70,11 +70,12 @@ func TestTTYCodexWeeklyAlignsAccountAndPoolForecast(t *testing.T) {
 		{greenStyle, "󰖅       2"},
 		{greenStyle, "󰖅       4"},
 		{yellowStyle, "      1%"},
-		{greenStyle, "󱢏  1d 21h"},
-		{yellowStyle, "󱢏     ~1d"},
-		{greenStyle, "󰅕     +1h"},
-		{dimStyle, "󰻢      2d"},
-		{dimStyle, "󰻢      3d"},
+		{yellowStyle, "󱢏  1d 21h"},
+		{redStyle, "󱢏     ~1d"},
+		{yellowStyle, "󰅕     +1h"},
+		{yellowStyle, "󰻢      2d"},
+		{yellowStyle, "󰻢      3d"},
+		{redStyle, "󰦖      6h"},
 	} {
 		if want := field.style.Render(field.text); !strings.Contains(rendered.String(), want) {
 			t.Errorf("missing coloured field %q", want)
@@ -122,6 +123,46 @@ func TestTTYCodexWeeklyAlignsAccountAndPoolForecast(t *testing.T) {
 	fieldAt(timeline, resetColumn, "󱢏  1d 21h")
 	fieldAt(timeline, runoutColumn, "󰻢      2d")
 	fieldAt(find("󰻢      3d"), resetColumn, "󰻢      3d")
+}
+
+func TestCodexWeeklyCountdownUrgency(t *testing.T) {
+	now := time.Unix(50_000, 0).UTC()
+	oldProfile := lipgloss.ColorProfile()
+	t.Cleanup(func() { lipgloss.SetColorProfile(oldProfile) })
+	lipgloss.SetColorProfile(termenv.ANSI)
+	for _, tt := range []struct {
+		duration time.Duration
+		style    lipgloss.Style
+	}{
+		{6 * 24 * time.Hour, greenStyle},
+		{2 * 24 * time.Hour, yellowStyle},
+		{27 * time.Minute, redStyle},
+	} {
+		t.Run(tt.duration.String(), func(t *testing.T) {
+			at := now.Add(tt.duration)
+			forecast := &quota.BankedResetForecast{EarlierScheduledAtUnix: []int64{at.Unix()}}
+			credits := &quota.ResetCreditInventorySummary{NextExpiry: at}
+			value := fmtDuration(int64(tt.duration.Seconds()))
+			check := func(rendered, icon, text string, style lipgloss.Style) {
+				t.Helper()
+				if want := style.Render(codexTTYField(icon, text)); !strings.Contains(rendered, want) {
+					t.Errorf("missing %q in %q", want, rendered)
+				}
+			}
+			notes := strings.Join(codexAccountNotes(forecast, "a", credits, now.Unix()), "\n")
+			check(notes, codexScheduledIcon, "~"+value, tt.style)
+			check(notes, codexExpiryIcon, value, tt.style)
+			row := buildCodexWeeklyAggregate(quota.AggregateResult{
+				RemainingPct: 5, NextNaturalRefillAtUnix: at.Unix(),
+			}, now.Unix(), codexTTYContext{credits: credits})
+			check(row.Note, codexExpiryIcon, value, tt.style)
+			check(row.Reset, resetIcon, value, tt.style)
+			blocked := buildCodexWeeklyAggregate(quota.AggregateResult{
+				NextNaturalRefillAtUnix: at.Unix(),
+			}, now.Unix(), codexTTYContext{})
+			check(blocked.Reset, resetIcon, value, boldRedStyle)
+		})
+	}
 }
 
 func TestCodexGaugeUsesForecastRatioWithinEachSeverity(t *testing.T) {

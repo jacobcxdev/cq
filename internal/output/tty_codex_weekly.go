@@ -19,7 +19,6 @@ const (
 	codexExpiryIcon    = "\U000F0EE2"
 	codexGlobalIcon    = "\uF06B"
 	codexPhaseIcon     = "\U000F11FC"
-	codexUpdatingIcon  = "\U000F06B0"
 	codexPinnedIcon    = "\uEBA0"
 	codexWasteIcon     = "\uEFC7"
 )
@@ -89,6 +88,11 @@ func codexClockField(icon string, at, now int64) string {
 	return codexTTYField(icon, fmtDuration(at-now))
 }
 
+func codexDeadlineStyle(at, now int64) lipgloss.Style {
+	// These clocks describe time. Bold red is reserved for exhausted quota.
+	return resetStyle(100, at, now, periodSeconds(quota.Window7Day))
+}
+
 func codexAccountNotes(forecast *quota.BankedResetForecast, key string, credits *quota.ResetCreditInventorySummary, now int64) []string {
 	var rows []string
 	var note codexWeekNote
@@ -97,7 +101,7 @@ func codexAccountNotes(forecast *quota.BankedResetForecast, key string, credits 
 			note.pace = codexCreditField(*credits.Count)
 		}
 		if credits.NextExpiry.Unix() > now {
-			note.runout = dimStyle.Render(codexClockField(codexExpiryIcon, credits.NextExpiry.Unix(), now))
+			note.runout = codexDeadlineStyle(credits.NextExpiry.Unix(), now).Render(codexClockField(codexExpiryIcon, credits.NextExpiry.Unix(), now))
 		}
 	}
 	if forecast != nil {
@@ -108,18 +112,17 @@ func codexAccountNotes(forecast *quota.BankedResetForecast, key string, credits 
 		}
 		if len(scheduled) > 0 {
 			value := fmtDuration(scheduled[0] - now)
-			style := greenStyle
 			switch {
 			case forecast.NextResetPinned || forecast.PreviousWeeklyPlan != nil ||
 				(forecast.WeeklyPlan != nil && forecast.WeeklyPlan.PinnedCreditAccount == key &&
 					forecast.WeeklyPlan.PinnedCreditAt.Unix() == scheduled[0]):
 				note.label = dimStyle.Render(codexPinnedIcon)
 			case forecast.WeeklyPlan != nil && scheduled[0] > now:
-				value, style = "~"+value, yellowStyle
+				value = "~" + value
 			}
-			note.reset = style.Render(codexTTYField(codexScheduledIcon, value))
+			note.reset = codexDeadlineStyle(scheduled[0], now).Render(codexTTYField(codexScheduledIcon, value))
 			if len(scheduled) > 1 {
-				note.gap = style.Render(codexTTYField(codexIntervalIcon, "+"+fmtDuration(scheduled[1]-scheduled[0])))
+				note.gap = codexDeadlineStyle(scheduled[1], now).Render(codexTTYField(codexIntervalIcon, "+"+fmtDuration(scheduled[1]-scheduled[0])))
 			}
 		}
 	}
@@ -129,11 +132,10 @@ func codexAccountNotes(forecast *quota.BankedResetForecast, key string, credits 
 	if forecast != nil && len(forecast.EarlierScheduledAtUnix) > 0 {
 		earlier := forecast.EarlierScheduledAtUnix
 		note = codexWeekNote{
-			label: yellowStyle.Render(codexUpdatingIcon),
-			reset: dimStyle.Render(codexTTYField(codexScheduledIcon, "~"+fmtDuration(earlier[0]-now))),
+			reset: codexDeadlineStyle(earlier[0], now).Render(codexTTYField(codexScheduledIcon, "~"+fmtDuration(earlier[0]-now))),
 		}
 		if len(earlier) > 1 {
-			note.gap = dimStyle.Render(codexTTYField(codexIntervalIcon, "+"+fmtDuration(earlier[1]-earlier[0])))
+			note.gap = codexDeadlineStyle(earlier[1], now).Render(codexTTYField(codexIntervalIcon, "+"+fmtDuration(earlier[1]-earlier[0])))
 		}
 		rows = append(rows, note.render())
 	}
@@ -247,7 +249,7 @@ func buildCodexWeeklyAggregate(a quota.AggregateResult, now int64, view codexTTY
 	if globalAt <= now && a.WeeklyPlan != nil {
 		globalAt = a.WeeklyPlan.GlobalResetAt.Unix()
 	}
-	if forecast := a.AnnouncedResetForecast; globalAt > now && forecast != nil && a.WeeklyPlan == nil {
+	if forecast := a.AnnouncedResetForecast; globalAt > now && forecast != nil && (a.WeeklyPlan == nil || a.WeeklyPlan.LimitedScope) {
 		a.GapStartS, a.GapDurationS = forecast.GapStartS, forecast.GapDurationS
 		a.GaugePos, a.GaugeRatio, a.GaugeOverride = forecast.GaugePos, forecast.GaugeRatio, forecast.GaugeOverride
 		a.WastedPct, a.WasteDeadlineS = forecast.RemainingAtResetPct, globalAt-now
@@ -264,11 +266,15 @@ func buildCodexWeeklyAggregate(a quota.AggregateResult, now int64, view codexTTY
 	if icon == codexGlobalIcon {
 		clock = codexTTYField(icon, "~"+fmtDuration(refill-now))
 	}
+	clockStyle := dimStyle
+	if refill > 0 {
+		clockStyle = resetStyle(a.RemainingPct, refill, now, periodSeconds(quota.Window7Day))
+	}
 	row := TTYWindowRow{
 		Label: windowLabel(string(quota.Window7Day)),
 		Bar:   renderBar(a.RemainingPct, barForce, a.ExpectedPct),
 		Pct:   windowPercentage(style, fmt.Sprintf("%d%%", a.RemainingPct)),
-		Reset: dimStyle.Render(clock),
+		Reset: clockStyle.Render(clock),
 	}
 	hasGap := a.GapDurationS > 0 || a.GapStartS > 0
 	shownWaste := -1
@@ -304,11 +310,10 @@ func buildCodexWeeklyAggregate(a quota.AggregateResult, now int64, view codexTTY
 	}
 	if next, conditional := nextWeeklyCredit(a, now); next > 0 && next >= now && (next != refill || conditional) {
 		value := fmtDuration(next - now)
-		style := greenStyle
 		if conditional {
-			value, style = "~"+value, yellowStyle
+			value = "~" + value
 		}
-		note.runout = style.Render(codexTTYField(codexScheduledIcon, value))
+		note.runout = codexDeadlineStyle(next, now).Render(codexTTYField(codexScheduledIcon, value))
 	}
 	inventory, warning := view.creditStatus(now)
 	var expiry time.Time
@@ -341,7 +346,7 @@ func buildCodexWeeklyAggregate(a quota.AggregateResult, now int64, view codexTTY
 	if expiry.Unix() > now || warning != "" {
 		next := codexWeekNote{label: warning}
 		if expiry.Unix() > now {
-			next.reset = dimStyle.Render(codexClockField(codexExpiryIcon, expiry.Unix(), now))
+			next.reset = codexDeadlineStyle(expiry.Unix(), now).Render(codexClockField(codexExpiryIcon, expiry.Unix(), now))
 		}
 		notes = append(notes, next.render())
 	}
