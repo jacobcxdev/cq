@@ -234,8 +234,13 @@ func ReconcileWeeklyObservations(results []quota.Result, now time.Time) []quota.
 			// this allowance. Only projected flexible uses depend on its burn.
 			if f.WeeklyPlan.ResetAt[rows[i].AccountKey].Unix() == rows[i].Windows[quota.Window7Day].ResetAtUnix {
 				for _, unix := range f.ScheduledAtUnix {
-					if unix >= now.Unix() && weeklyPinID(f.WeeklyPlan, rows[i].AccountKey, time.Unix(unix, 0)) != "" {
+					if unix < now.Unix() {
+						continue
+					}
+					if weeklyPinID(f.WeeklyPlan, rows[i].AccountKey, time.Unix(unix, 0)) != "" {
 						next.ScheduledAtUnix = append(next.ScheduledAtUnix, unix)
+					} else {
+						next.EarlierScheduledAtUnix = append(next.EarlierScheduledAtUnix, unix)
 					}
 				}
 			}
@@ -281,15 +286,34 @@ func applyWeeklyDecision(result *quota.AggregateResult, plan *quota.WeeklyPlan, 
 	}
 	if plan.LimitedScope {
 		result.GaugePos, result.GaugeOverride = -1, ""
+		result.GaugeRatio = 0
 		result.RemainingAtNextResetPct = nil
+		result.NextRefillWastePct, result.NextRefillWasteAtUnix = nil, 0
 		result.AnnouncedResetForecast = nil
 		result.WastedPct, result.WasteDeadlineS = 0, 0
 		return
 	}
+	if waste := plan.RefillWaste; waste != nil && waste.At.Unix() > now {
+		// A pinned credit can replace this window earlier. A projected
+		// flexible credit is separate from the free allowance forecast.
+		earlierPin := result.NextRefillWasteAtUnix > now &&
+			result.NextRefillWasteAtUnix == plan.PinnedCreditAt.Unix() &&
+			result.NextRefillWasteAtUnix < waste.At.Unix()
+		if !earlierPin {
+			percent := waste.Percent
+			result.NextRefillWastePct, result.NextRefillWasteAtUnix = &percent, waste.At.Unix()
+		}
+	}
 	if plan.TargetPct != nil && *plan.TargetPct > 0 {
-		result.GaugePos = posFromRho(100 / float64(*plan.TargetPct))
+		result.GaugeRatio = 100 / float64(*plan.TargetPct)
+		result.GaugePos = posFromRho(result.GaugeRatio)
+		if plan.RateKnown && plan.ObservedRate > 0 && len(plan.PaceTargets) != 0 && plan.PaceTargets[0].Rate > 0 {
+			// Phased plans already carry the exact target and denominator.
+			// Use them for the wider marker while preserving the old bucket.
+			result.GaugeRatio = plan.ObservedRate / plan.PaceTargets[0].Rate
+		}
 	} else if plan.Advice == quota.PaceKeep {
-		result.GaugePos = 3
+		result.GaugePos, result.GaugeRatio = 3, 1
 	}
 	result.GaugeOverride = ""
 	if result.GapDurationS > 0 && float64(result.GapStartS) < imminentThresholdFor(quota.Window7Day) {
@@ -299,6 +323,7 @@ func applyWeeklyDecision(result *quota.AggregateResult, plan *quota.WeeklyPlan, 
 
 func computeWindow(winName quota.WindowName, periodS int64, accounts []acctInfo, nowEpoch int64, providerID string, burnRates history.BurnRates, globalResetAt int64) (quota.AggregateResult, bool) {
 	var sumRemaining, sumExpected, sumWeight float64
+	var nextNaturalRefill int64
 	// Burndown: weighted remaining capacity / weighted selected burn rate.
 	var burnNum, burnDen float64
 	var sustainAccounts []acctInfo
@@ -309,6 +334,10 @@ func computeWindow(winName quota.WindowName, periodS int64, accounts []acctInfo,
 		w, ok := a.result.Windows[winName]
 		if !ok {
 			continue
+		}
+		if winName == quota.Window7Day && w.ResetAtUnix > nowEpoch &&
+			(nextNaturalRefill == 0 || w.ResetAtUnix < nextNaturalRefill) {
+			nextNaturalRefill = w.ResetAtUnix
 		}
 		if w.ResetAtUnix <= 0 && periodS > 0 {
 			w.ResetAtUnix = quota.DefaultResetEpoch(periodS, nowEpoch)
@@ -371,9 +400,10 @@ func computeWindow(winName quota.WindowName, periodS int64, accounts []acctInfo,
 	aggRemaining := int(math.Round(sumRemaining / sumWeight))
 	aggExpected := int(math.Round(sumExpected / sumWeight))
 	result := quota.AggregateResult{
-		RemainingPct: aggRemaining,
-		ExpectedPct:  aggExpected,
-		PaceDiff:     aggRemaining - aggExpected,
+		RemainingPct:            aggRemaining,
+		ExpectedPct:             aggExpected,
+		PaceDiff:                aggRemaining - aggExpected,
+		NextNaturalRefillAtUnix: nextNaturalRefill,
 	}
 
 	if burnDen > 0 {
@@ -387,6 +417,7 @@ func computeWindow(winName quota.WindowName, periodS int64, accounts []acctInfo,
 
 	gi := computeGaugeInfo(accounts, winName, periodS, nowEpoch, providerID, burnRates)
 	result.GaugePos = gi.Pos
+	result.GaugeRatio = gi.Ratio
 	result.GaugeOverride = gi.Override
 	if gi.GapStart >= 0 {
 		result.GapStartS = int64(math.Round(gi.GapStart))

@@ -280,7 +280,7 @@ func TestQuotaPlanningAgreement(t *testing.T) {
 			w := r.Providers[0].Aggregate.Windows[quota.Window7Day]
 			if p := w.WeeklyPlan; p == nil || p.PriorityAccount != "z-smaller" || p.Advice != quota.PaceKeep ||
 				p.Event != "credit_expiry" || !p.Until.Equal(f.deps.App.Clock.Now().Add(48*time.Hour)) || p.Shortfall != 0 ||
-				p.ObservedRate*(24*time.Hour).Seconds() != 48 || !strings.Contains(tty, "Keep pace until credit expiry") {
+				p.ObservedRate*(24*time.Hour).Seconds() != 48 || !strings.Contains(tty, "󰾅       —") || !strings.Contains(tty, "󰻢      2d") {
 				t.Fatalf("want smaller drain first: plan=%+v, TTY %s", p, tty)
 			}
 			if got := f.choose(t, worker, f.backend.snapshot.Inventory, ""); got != "z-smaller" {
@@ -335,7 +335,7 @@ func TestQuotaPlanningAgreement(t *testing.T) {
 			r, tty := f.report(t, worker, nil)
 			p := r.Providers[0].Aggregate.Windows[quota.Window7Day].WeeklyPlan
 			if p == nil || math.Abs(p.Shortfall-10) > 1e-9 || p.TargetPct == nil || *p.TargetPct != 113 || p.Advice != quota.PaceBurnHarder ||
-				p.Event != "credit_expiry" || !strings.Contains(tty, "113%") || !strings.Contains(tty, "10.0 weighted quota points short") {
+				p.Event != "credit_expiry" || !strings.Contains(tty, "113%") || !strings.Contains(tty, "󰻢      2d") {
 				t.Fatalf("want 10-unit shortfall, 113%%, got %+v, TTY %s", p, tty)
 			}
 		})
@@ -513,7 +513,7 @@ func testAgreementAnnounced(t *testing.T) {
 			t.Fatalf("global weekly advice missing: %s", tty)
 		}
 		w := r.Providers[0].Aggregate.Windows[quota.Window7Day]
-		if p := w.WeeklyPlan; p == nil || p.Event != "global_weekly" || !p.Until.Equal(announced) || (!p.CreditAt.IsZero() && p.CreditAt.Before(announced)) || !strings.Contains(strings.ToLower(tty), "global") {
+		if p := w.WeeklyPlan; p == nil || p.Event != "global_weekly" || !p.Until.Equal(announced) || (!p.CreditAt.IsZero() && p.CreditAt.Before(announced)) || !strings.Contains(tty, "    ~12h") {
 			t.Fatalf("surviving grant must wait for global reset: %+v, %s", p, tty)
 		}
 		if p := w.WeeklyPlan; p.Revision <= revision {

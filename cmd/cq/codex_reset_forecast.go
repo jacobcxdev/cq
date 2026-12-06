@@ -70,6 +70,8 @@ func codexResetForecastFrom(
 	}
 	adaptiveReady := state.FreshAdaptivePlan(now)
 	upcoming := make(map[string][]int64)
+	pinned := make(map[string]int64)
+	expiries := make(map[string]time.Time)
 	for _, entry := range state.Entries {
 		if entry.State != codex.ResetAutomationPending || entry.At == nil || entry.At.Before(now) ||
 			unresolved[entry.AccountKey] ||
@@ -82,6 +84,12 @@ func codexResetForecastFrom(
 		}
 		key := string(entry.AccountKey)
 		upcoming[key] = append(upcoming[key], entry.At.Unix())
+		if entry.Pinned && (pinned[key] == 0 || entry.At.Unix() < pinned[key]) {
+			pinned[key] = entry.At.Unix()
+		}
+		if expiry := expiries[key]; entry.ExpiresAt != nil && (expiry.IsZero() || entry.ExpiresAt.Before(expiry)) {
+			expiries[key] = *entry.ExpiresAt
+		}
 	}
 
 	plan := sharedReportRevision(state.FreshWeeklyPlan(now, announced), state.SharedPlan)
@@ -104,6 +112,10 @@ func codexResetForecastFrom(
 		slices.Sort(scheduled)
 		forecast := forecasts[key]
 		forecast.ScheduledAtUnix = slices.Compact(scheduled)
+		forecast.NextResetPinned = pinned[key] == scheduled[0]
+		if expiry := expiries[key]; !expiry.IsZero() {
+			forecast.CreditInventory = &quota.ResetCreditInventorySummary{NextExpiry: expiry}
+		}
 		forecasts[key] = forecast
 	}
 	return forecasts
@@ -138,7 +150,7 @@ func sharedResetPreview(state codex.ResetAutomationState, now, announced time.Ti
 }
 
 func reportResetSchedule(deps codexResetsDependencies) *codex.ResetAutomationStore {
-	if deps.ReportSchedule != nil {
+	if deps.SharedMode && deps.ReportSchedule != nil {
 		return deps.ReportSchedule
 	}
 	return deps.App.Schedule

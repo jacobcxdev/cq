@@ -42,9 +42,110 @@ func TestBuildTTYModelShowsScheduledRefillsWithObservedBalanceAndPace(t *testing
 		!strings.Contains(stripANSI(row.PaceDiff), "-17") || !strings.Contains(stripANSI(row.Burndown), "9h") {
 		t.Fatalf("wrong observed or forecast fields: %+v", row)
 	}
-	if stripANSI(row.Note) != "Scheduled reset in 20h, then 1d 2h later" ||
-		stripANSI(model.Sections[0].AggRows[0].Note) != "Forecast includes 2 scheduled resets · next in 20h · no gap projected" {
+	if !strings.Contains(stripANSI(row.Note), "󱢏     20h  󰅕  +1d 2h") ||
+		stripANSI(model.Sections[0].AggRows[0].Reset) != "󰦖     20h" {
 		t.Fatalf("missing forecast explanation: %+v", model.Sections[0])
+	}
+}
+
+func TestTTYShowsBankedCreditsInlineWithWeeklyPace(t *testing.T) {
+	now := time.Unix(50_000, 0).UTC()
+	next := now.Add(84 * time.Minute)
+	target, count := 97, 4
+	plan := &quota.WeeklyPlan{
+		AsOf: now, Until: next, PinnedCreditAt: next,
+		Advice: quota.PaceSlowDown, TargetPct: &target,
+		FreeGapAt: now.Add(82 * time.Minute), FreeGapDuration: 2 * time.Minute,
+	}
+	windows := map[quota.WindowName]quota.AggregateResult{quota.Window7Day: {
+		RemainingPct: 10, GaugePos: 2, GapStartS: 82 * 60, GapDurationS: 120,
+		WeeklyPlan: plan, ScheduledResetCount: 1, NextScheduledResetAtUnix: next.Unix(),
+	}}
+	report := app.Report{Providers: []app.ProviderReport{{
+		ID:        provider.Codex,
+		Results:   []quota.Result{{Status: quota.StatusOK}, {Status: quota.StatusOK}},
+		Aggregate: &app.AggregateReport{ProviderID: provider.Codex, Windows: windows},
+		ProxyPools: []app.ProxyPoolReport{{
+			Name: "Cyber", Aggregate: &app.AggregateReport{Windows: windows},
+		}},
+		SharedResetPlan: &quota.SharedResetPlanStatus{
+			Shadow: true, Revision: 948, Owner: "mac", AsOf: now,
+			ExpiresAt: now.Add(time.Minute), BankedCredits: &count, NextCreditExpiry: now.Add(48 * time.Hour),
+		},
+	}}}
+	var out bytes.Buffer
+	if err := writeTTY(&out, BuildTTYModel(report, now)); err != nil {
+		t.Fatal(err)
+	}
+	display := stripANSI(out.String())
+	const want = "󰾆     97%  󰖅       4"
+	if !strings.Contains(display, want) || strings.Count(display, "󰖅       4") != 1 || strings.Contains(display, "1 scheduled") ||
+		strings.Contains(display, "At current burn") || strings.Contains(display, "Shared resets observing") {
+		t.Fatalf("expected one aligned credit and pace line for Codex:\n%s", display)
+	}
+
+	// A held credit still counts before there is an executable date.
+	report.Providers[0].Results = []quota.Result{{
+		Status:  quota.StatusOK,
+		Windows: map[quota.WindowName]quota.Window{quota.Window7Day: {ResetAtUnix: next.Unix()}},
+	}}
+	report.Providers[0].ProxyPools = nil
+	report.Providers[0].SharedResetPlan.Revision = 0
+	count = 1
+	plan.PinnedCreditAt = time.Time{}
+	windows[quota.Window7Day] = quota.AggregateResult{WeeklyPlan: plan}
+	note := stripANSI(BuildTTYModel(report, now).Sections[0].WindowRows[0].Note)
+	if !strings.Contains(note, "󰖅       1") || strings.Contains(note, "󱢏") {
+		t.Fatalf("expected the held credit inline without a countdown, got %q", note)
+	}
+
+	report.Providers[0].SharedResetPlan.Shadow = false
+	report.Providers[0].SharedResetPlan.Revision = 949
+	report.Providers[0].SharedResetPlan.ExpiresAt = now
+	note = stripANSI(BuildTTYModel(report, now).Sections[0].WindowRows[0].Note)
+	if !strings.HasSuffix(note, "⚠ Shared plan stale") || strings.Contains(note, "󰖅       1") {
+		t.Fatalf("expected a stale-plan warning without a stale credit count, got %q", note)
+	}
+}
+
+func TestTTYShowsEarlierCreditDateWhilePaceUpdates(t *testing.T) {
+	now := time.Unix(50_000, 0).UTC()
+	reset := now.Add(48 * time.Hour)
+	advisory := now.Add(2 * time.Hour)
+	row := quota.Result{
+		AccountKey: "a", Status: quota.StatusOK, Plan: "pro", RateLimitTier: "codex_pro_20x",
+		Windows: map[quota.WindowName]quota.Window{quota.Window7Day: {RemainingPct: 10, ResetAtUnix: reset.Unix()}},
+		BankedResets: &quota.BankedResetForecast{
+			WeeklyPlan: &quota.WeeklyPlan{
+				AsOf: now.Add(-time.Minute), Until: reset, Accounts: []string{"a"}, ResetAt: map[string]time.Time{"a": reset},
+				Expected: map[string][]quota.WeeklyBalancePoint{"a": {{At: now.Add(-time.Minute), Remaining: 20}}},
+			},
+			ScheduledAtUnix: []int64{advisory.Unix()},
+		},
+	}
+	report := app.Report{Providers: []app.ProviderReport{{ID: provider.Codex}}}
+	report.Providers[0].Results = aggregate.ReconcileWeeklyObservations([]quota.Result{row}, now)
+	forecast := report.Providers[0].Results[0].BankedResets
+	if forecast.WeeklyPlan != nil || len(forecast.ScheduledAtUnix) != 0 {
+		t.Fatal("stale credit leaked into the current runway")
+	}
+	windows, _ := aggregate.Compute(report.Providers[0].Results, now.Unix(), "codex", nil)
+	if windows[quota.Window7Day].WeeklyPlan == nil {
+		t.Fatal("fixture must have single-account pace advice")
+	}
+	report.Providers[0].Aggregate = &app.AggregateReport{ProviderID: provider.Codex, Windows: windows}
+	model := BuildTTYModel(report, now)
+	if note := stripANSI(model.Sections[0].WindowRows[0].Note); !strings.Contains(note, "updating") || !strings.Contains(note, "󱢏     ~2h") {
+		t.Fatalf("account note = %q", note)
+	}
+
+	changed := row.Windows[quota.Window7Day]
+	changed.ResetAtUnix = reset.Add(time.Hour).Unix()
+	row.Windows[quota.Window7Day] = changed
+	report.Providers[0].Results = aggregate.ReconcileWeeklyObservations([]quota.Result{row}, now)
+	model = BuildTTYModel(report, now)
+	if note := stripANSI(model.Sections[0].WindowRows[0].Note); strings.Contains(note, "󱢏") {
+		t.Fatalf("previous weekly window still has a reset countdown: %q", note)
 	}
 }
 
@@ -56,32 +157,46 @@ func TestBuildAggRowsShowsAdviceThroughNextRefill(t *testing.T) {
 			ScheduledResetCount: 2, NextScheduledResetAtUnix: 4 * 3600,
 			PaceAdvice: quota.PaceBurnHarder, PaceTargetPct: &target, RemainingAtNextResetPct: &leftover,
 		},
-	}, 0)
-	if note := stripANSI(rows[0].Note); note != "Burn harder to 105% of current burn until refill in 4h · 9% otherwise unused" ||
+	}, 0, &codexTTYContext{})
+	if note := stripANSI(rows[0].Note); !strings.Contains(note, "󰓅    105%") || !strings.Contains(note, "      9%") ||
+		stripANSI(rows[0].Reset) != "󰦖      4h" || strings.Contains(note, "󰖅") ||
 		!strings.Contains(stripANSI(rows[0].Burndown), "1d") {
 		t.Fatalf("missing pre-refill advice or separate later gap: %+v", rows[0])
 	}
 }
 
-func TestTTYAnnouncedResetHasAttributionAndPaceWithoutCredits(t *testing.T) {
+func TestTTYAnnouncedResetUsesInlineClockAndPaceWithoutCredits(t *testing.T) {
 	now := time.Date(2026, 12, 1, 19, 0, 0, 0, time.UTC)
 	at := now.Add(5 * time.Hour)
 	target := 180
+	windows := map[quota.WindowName]quota.AggregateResult{
+		quota.Window7Day: {AnnouncedResetAtUnix: at.Unix(), NextRefillAtUnix: at.Unix(), PaceAdvice: quota.PaceBurnHarder, PaceTargetPct: &target},
+	}
 	report := app.Report{Providers: []app.ProviderReport{{
 		ID:             provider.Codex,
 		AnnouncedReset: &app.CodexResetAnnouncement{At: at, Source: "https://codex-resets.com"},
-		Aggregate: &app.AggregateReport{ProviderID: provider.Codex, Windows: map[quota.WindowName]quota.AggregateResult{
-			quota.Window7Day: {AnnouncedResetAtUnix: at.Unix(), NextRefillAtUnix: at.Unix(), PaceAdvice: quota.PaceBurnHarder, PaceTargetPct: &target},
-		}},
+		Results: []quota.Result{
+			{Status: quota.StatusOK, Windows: map[quota.WindowName]quota.Window{
+				quota.Window7Day:  {RemainingPct: 20, ResetAtUnix: at.Add(-time.Hour).Unix()},
+				quota.Window5Hour: {RemainingPct: 40, ResetAtUnix: now.Add(time.Hour).Unix()},
+			}},
+			{Status: quota.StatusOK, Windows: map[quota.WindowName]quota.Window{
+				quota.Window7Day: {RemainingPct: 20, ResetAtUnix: at.Add(24 * time.Hour).Unix()},
+			}},
+		},
+		Aggregate: &app.AggregateReport{ProviderID: provider.Codex, Windows: windows},
+		ProxyPools: []app.ProxyPoolReport{{Name: "Cyber", Aggregate: &app.AggregateReport{
+			ProviderID: provider.Codex, Windows: windows,
+		}}},
 	}}}
 	var out bytes.Buffer
 	if err := writeTTY(&out, BuildTTYModel(report, now)); err != nil {
 		t.Fatal(err)
 	}
 	display := stripANSI(out.String())
-	if !strings.Contains(display, "Announced global weekly reset in ~5h · https://codex-resets.com") ||
-		!strings.Contains(display, "Burn harder to 180% of current burn until refill in 5h") ||
-		strings.Contains(display, "scheduled reset") {
+	if strings.Count(display, "     ~5h") != 4 || !strings.Contains(display, "󰓅    180%") ||
+		!strings.Contains(display, "󰦖      1h") ||
+		strings.Contains(display, "codex-resets.com") || strings.Contains(display, "󰖅") {
 		t.Fatalf("unexpected forecast:\n%s", display)
 	}
 }
@@ -94,8 +209,8 @@ func TestTTYWeeklyForecastUsesAnnouncedHorizonWithEarlierCredit(t *testing.T) {
 		advice string
 		gap    bool
 	}{
-		{"later gap", 22, "Burn harder", false},
-		{"gap before reset", 60, "Slow down", true},
+		{"later gap", 22, "󰓅", false},
+		{"gap before reset", 60, "󰾆", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			at := now.Add(time.Duration(tt.hours) * time.Hour)
@@ -112,17 +227,17 @@ func TestTTYWeeklyForecastUsesAnnouncedHorizonWithEarlierCredit(t *testing.T) {
 			if weekly.NextRefillAtUnix != credit || weekly.GapStartS <= 0 || (weekly.GapStartS < at.Unix()-now.Unix()) != tt.gap {
 				t.Fatalf("fixture needs an earlier credit and a long-range gap: %+v", weekly)
 			}
-			row := buildAggRows(windows, now.Unix())[0]
+			row := buildAggRows(windows, now.Unix(), &codexTTYContext{})[0]
 			note := stripANSI(row.Note)
-			if !strings.Contains(note, tt.advice) || !strings.Contains(note, "until global reset in ~"+fmtDuration(at.Unix()-now.Unix())) {
+			if !strings.Contains(note, tt.advice) || stripANSI(row.Reset) != codexTTYField("", "~"+fmtDuration(at.Unix()-now.Unix())) {
 				t.Fatalf("pace doesn't explain the announced reset: %q", note)
 			}
 			if tt.gap {
 				const gapStart = "1d 19h"
-				if !strings.Contains(stripANSI(row.Burndown), gapStart) || !strings.Contains(stripANSI(row.PaceDiff), "17h") || strings.Contains(note, "otherwise unused") {
+				if !strings.Contains(stripANSI(row.Burndown), gapStart) || !strings.Contains(stripANSI(row.PaceDiff), "17h") || strings.Contains(note, "") {
 					t.Fatalf("pre-reset gap was hidden: %+v", row)
 				}
-			} else if !strings.Contains(stripANSI(row.Burndown), "22h") || !strings.Contains(stripANSI(row.PaceDiff), "53%") || !strings.Contains(note, "53% otherwise unused") {
+			} else if !strings.Contains(stripANSI(row.Burndown), "22h") || !strings.Contains(stripANSI(row.PaceDiff), "53%") || strings.Contains(note, "53%") {
 				t.Fatalf("future gap was shown in place of unused quota at the reset: %+v", row)
 			}
 		})
@@ -550,7 +665,7 @@ func TestBuildAggRows_UnderburnWithImminentOverrideKeepsUnderburn(t *testing.T) 
 			WastedPct:      42,
 			WasteDeadlineS: 7200, // 2h
 		},
-	}, 0)
+	}, 0, &codexTTYContext{})
 
 	if len(rows) != 1 {
 		t.Fatalf("expected 1 aggregate row, got %d", len(rows))
@@ -574,11 +689,11 @@ func TestBuildAggRows_UnderburnWithImminentOverrideKeepsUnderburn(t *testing.T) 
 		t.Errorf("underburn override: Burndown should contain deadline 2h, got %q", dry)
 	}
 
-	// The warning glyph must appear in the Reset slot (override indicator).
-	reset := rows[0].Reset
+	// The warning glyph must appear beside the moved gauge.
+	reset := rows[0].Note
 	// fa-warning U+F071 is the override glyph; it must be present.
 	if !strings.Contains(reset, "\U0000F071") {
-		t.Errorf("underburn override: Reset slot should contain warning glyph \\uF071, got %q", reset)
+		t.Errorf("underburn override: Gauge should contain warning glyph \\uF071, got %q", reset)
 	}
 }
 
@@ -589,7 +704,7 @@ func TestBuildAggRows_OverburnWithoutGapUsesEmDash(t *testing.T) {
 			ExpectedPct:  80,
 			GaugePos:     0,
 		},
-	}, 0)
+	}, 0, &codexTTYContext{})
 
 	if len(rows) != 1 {
 		t.Fatalf("expected 1 aggregate row, got %d", len(rows))
@@ -621,7 +736,7 @@ func TestBuildAggRows_OverburnImmediateGapRendersNowAndDuration(t *testing.T) {
 			GapStartS:    0,
 			GapDurationS: 3600,
 		},
-	}, 0)
+	}, 0, &codexTTYContext{})
 
 	if len(rows) != 1 {
 		t.Fatalf("expected 1 aggregate row, got %d", len(rows))

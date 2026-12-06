@@ -10,6 +10,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/history"
 	"github.com/jacobcxdev/cq/internal/provider"
+	codexprov "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/quota"
 )
 
@@ -172,6 +173,78 @@ func TestRunnerBankedResetForecastRespectsPoolMembershipAndObservedQuota(t *test
 		got.ProxyPools[0].Aggregate.Windows[quota.Window7Day].ScheduledResetCount != 0 ||
 		got.ProxyPools[1].Aggregate.Windows[quota.Window7Day].ScheduledResetCount != 1 {
 		t.Fatalf("forecast reached the wrong pool: %+v", got.ProxyPools)
+	}
+}
+
+func TestRunnerDisplaysOnlyKnownCreditInventory(t *testing.T) {
+	now := time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)
+	results := []quota.Result{
+		{AccountKey: "account-a", Status: quota.StatusOK},
+		{AccountKey: "account-b", Status: quota.StatusOK},
+	}
+	hist := &captureHistory{}
+	count := 2
+	expiry := now.Add(3 * time.Hour)
+	known := map[codexprov.AccountKey]*quota.ResetCreditInventorySummary{
+		"account-a": {Count: &count, NextExpiry: expiry, ObservedAt: now},
+	}
+	runner := &Runner{
+		Clock: fixedClock(now), History: hist,
+		Services: map[provider.ID]provider.Services{provider.Codex: {Usage: &mockProvider{results: results}}},
+		CodexResetCreditInventory: func(key codexprov.AccountKey, _ time.Time) *quota.ResetCreditInventorySummary {
+			return known[key]
+		},
+	}
+	req := RunRequest{Providers: []provider.ID{provider.Codex}}
+	report, err := runner.BuildReport(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := report.Providers[0]
+	if p.CodexResetCreditInventory == nil || p.CodexResetCreditInventory.Count != nil || !p.CodexResetCreditInventory.NextExpiry.Equal(expiry) {
+		t.Fatalf("partial inventory was reported as a verified total: %+v", p.CodexResetCreditInventory)
+	}
+	if p.Results[0].BankedResets == nil || p.Results[0].BankedResets.CreditInventory != known["account-a"] ||
+		p.Results[1].BankedResets != nil || results[0].BankedResets != nil || hist.results["codex"][0].BankedResets != nil {
+		t.Fatalf("credit display altered the observed usage or included unknown data: %+v", p.Results)
+	}
+	zero := 0
+	known["account-b"] = &quota.ResetCreditInventorySummary{Count: &zero, ObservedAt: now}
+	report, err = runner.BuildReport(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := report.Providers[0].CodexResetCreditInventory
+	if total == nil || total.Count == nil || *total.Count != 2 || !total.NextExpiry.Equal(expiry) {
+		t.Fatalf("complete inventory total = %+v", total)
+	}
+	delete(known, "account-b")
+	remote := quota.ResetCreditInventorySummary{Count: &count, NextExpiry: expiry, ObservedAt: now}
+	runner.CodexSharedResetStatus = func(time.Time) *quota.SharedResetPlanStatus {
+		return &quota.SharedResetPlanStatus{BankedCredits: &count, NextCreditExpiry: expiry,
+			AccountCreditInventory: map[string]quota.ResetCreditInventorySummary{"account-b": remote}}
+	}
+	report, err = runner.BuildReport(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = report.Providers[0]
+	total = p.CodexResetCreditInventory
+	if p.Results[1].BankedResets == nil || p.Results[1].BankedResets.CreditInventory == nil ||
+		total == nil || total.Count == nil || *total.Count != 4 {
+		t.Fatalf("follower omitted fresh coordinator inventory: %+v", p)
+	}
+	runner.CodexResetForecast = func(context.Context, time.Time, time.Time) map[string]quota.BankedResetForecast {
+		return map[string]quota.BankedResetForecast{"account-b": {LastRedeemedAtUnix: now.Unix()}}
+	}
+	report, err = runner.BuildReport(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = report.Providers[0]
+	if p.Results[1].BankedResets == nil || p.Results[1].BankedResets.CreditInventory != nil ||
+		p.CodexResetCreditInventory == nil || p.CodexResetCreditInventory.Count != nil || p.SharedResetPlan.BankedCredits != nil {
+		t.Fatalf("follower reported inventory from before a confirmed local redemption: %+v", p)
 	}
 }
 

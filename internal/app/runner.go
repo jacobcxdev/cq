@@ -16,15 +16,16 @@ import (
 )
 
 type Runner struct {
-	Clock                  Clock
-	Cache                  Cache   // nil = no caching
-	History                History // nil = cold-start, no burn-rate smoothing
-	Services               map[provider.ID]provider.Services
-	Renderer               Renderer
-	SharedBudgets          []SharedBudgetCheck
-	CodexSharedResetStatus func(time.Time) *quota.SharedResetPlanStatus
-	CodexResetForecast     func(context.Context, time.Time, time.Time) map[string]quota.BankedResetForecast
-	CodexAnnouncedReset    func(context.Context, time.Time) time.Time
+	Clock                     Clock
+	Cache                     Cache   // nil = no caching
+	History                   History // nil = cold-start, no burn-rate smoothing
+	Services                  map[provider.ID]provider.Services
+	Renderer                  Renderer
+	SharedBudgets             []SharedBudgetCheck
+	CodexSharedResetStatus    func(time.Time) *quota.SharedResetPlanStatus
+	CodexResetForecast        func(context.Context, time.Time, time.Time) map[string]quota.BankedResetForecast
+	CodexResetCreditInventory func(codexprov.AccountKey, time.Time) *quota.ResetCreditInventorySummary
+	CodexAnnouncedReset       func(context.Context, time.Time) time.Time
 }
 
 type SharedBudgetCheck struct {
@@ -107,6 +108,7 @@ func (r *Runner) BuildReport(ctx context.Context, req RunRequest) (Report, error
 
 	attachRecentBurnRates(fetched, estimates)
 	var announced time.Time
+	var forecasts map[string]quota.BankedResetForecast
 	if results := fetched[provider.Codex]; len(results) > 0 {
 		if r.CodexAnnouncedReset != nil {
 			announced = r.CodexAnnouncedReset(ctx, now)
@@ -114,7 +116,6 @@ func (r *Runner) BuildReport(ctx context.Context, req RunRequest) (Report, error
 				announced = time.Time{}
 			}
 		}
-		var forecasts map[string]quota.BankedResetForecast
 		if r.CodexResetForecast != nil {
 			forecasts = r.CodexResetForecast(ctx, now, announced)
 		}
@@ -154,25 +155,92 @@ func (r *Runner) BuildReport(ctx context.Context, req RunRequest) (Report, error
 			}
 		}
 	}
-	if r.CodexSharedResetStatus != nil && len(fetched[provider.Codex]) != 0 {
-		status := r.CodexSharedResetStatus(now)
+	if len(fetched[provider.Codex]) != 0 {
 		for i := range report.Providers {
-			if report.Providers[i].ID == provider.Codex {
-				report.Providers[i].SharedResetPlan = status
+			pr := &report.Providers[i]
+			if pr.ID != provider.Codex {
+				continue
 			}
-		}
-	}
-	if announced.After(now) {
-		for i := range report.Providers {
-			if report.Providers[i].ID == provider.Codex {
-				report.Providers[i].AnnouncedReset = &CodexResetAnnouncement{At: announced, Source: codexprov.ResetAnnouncementSourceURL}
-				break
+			if r.CodexSharedResetStatus != nil {
+				pr.SharedResetPlan = r.CodexSharedResetStatus(now)
 			}
+			if announced.After(now) {
+				pr.AnnouncedReset = &CodexResetAnnouncement{At: announced, Source: codexprov.ResetAnnouncementSourceURL}
+			}
+			attachCodexResetCreditInventory(pr, now, forecasts, r.CodexResetCreditInventory)
+			break
 		}
 	}
 	report.SharedBudgetSubscriptions = sharedBudgets
 	report.SharedBudgetAggregates = aggregateSharedBudgets(sharedBudgets, now.Unix())
 	return report, nil
+}
+
+func attachCodexResetCreditInventory(pr *ProviderReport, now time.Time, forecasts map[string]quota.BankedResetForecast, lookup func(codexprov.AccountKey, time.Time) *quota.ResetCreditInventorySummary) {
+	var total int
+	var next time.Time
+	complete := len(pr.Results) != 0
+	staleSharedInventory := false
+	seen := make(map[string]bool, len(pr.Results))
+	var sharedInventory map[string]quota.ResetCreditInventorySummary
+	if pr.SharedResetPlan != nil && pr.SharedResetPlan.State != "roster_mismatch" {
+		sharedInventory = pr.SharedResetPlan.AccountCreditInventory
+	}
+	if lookup != nil || len(sharedInventory) != 0 {
+		pr.Results = slices.Clone(pr.Results)
+	}
+	for i := range pr.Results {
+		r := &pr.Results[i]
+		var forecast quota.BankedResetForecast
+		if r.BankedResets != nil {
+			forecast = *r.BankedResets
+		}
+		lastRedeemed := max(forecast.LastRedeemedAtUnix, forecasts[r.AccountKey].LastRedeemedAtUnix)
+		var latest *quota.ResetCreditInventorySummary
+		if r.AccountKey != "" && lookup != nil {
+			latest = lookup(codexprov.AccountKey(r.AccountKey), now)
+		}
+		if latest != nil && lastRedeemed != 0 && latest.ObservedAt.Unix() <= lastRedeemed {
+			latest = nil
+		}
+		if shared, found := sharedInventory[r.AccountKey]; found {
+			if shared.ObservedAt.Unix() <= lastRedeemed {
+				staleSharedInventory = true
+			} else if shared.Fresh(now) && (latest == nil || shared.ObservedAt.After(latest.ObservedAt)) {
+				latest = &shared
+			}
+		}
+		if latest != nil {
+			forecast.CreditInventory = latest
+			r.BankedResets = &forecast
+		}
+		if r.AccountKey != "" && seen[r.AccountKey] {
+			continue
+		}
+		seen[r.AccountKey] = true
+		known := forecast.CreditInventory
+		if r.AccountKey == "" || known == nil || known.Count == nil {
+			complete = false
+		} else {
+			total += *known.Count
+		}
+		if known != nil && known.NextExpiry.After(now) && (next.IsZero() || known.NextExpiry.Before(next)) {
+			next = known.NextExpiry
+		}
+	}
+	if staleSharedInventory {
+		updated := *pr.SharedResetPlan
+		updated.AccountCreditInventory = nil
+		updated.BankedCredits = nil
+		updated.NextCreditExpiry = time.Time{}
+		pr.SharedResetPlan = &updated
+	}
+	if complete || !next.IsZero() {
+		pr.CodexResetCreditInventory = &quota.ResetCreditInventorySummary{NextExpiry: next}
+		if complete {
+			pr.CodexResetCreditInventory.Count = &total
+		}
+	}
 }
 
 func (r *Runner) fetchOne(ctx context.Context, now time.Time, refresh bool, id provider.ID) []quota.Result {

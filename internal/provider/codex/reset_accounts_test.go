@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/provider"
 )
 
@@ -258,6 +259,48 @@ func TestResetBackendConsumeUsesExactCredential(t *testing.T) {
 	}
 	if len(resolver.plans) != 1 || resolver.plans[0].Ref.CandidateID != "candidate-a" {
 		t.Fatalf("plans = %+v", resolver.plans)
+	}
+}
+
+func TestResetBackendCreditDisplayUsesExistingReadsAndInvalidatesOnConsume(t *testing.T) {
+	now := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
+	cache := ResetCreditDisplayCache{FS: fsutil.OSFileSystem{}, Dir: t.TempDir()}
+	var requests []string
+	backend := ResetBackend{
+		Inventory:     &staticResetInventory{inventory: resetAccountInventory()},
+		Resolver:      &recordingResetResolver{material: resetResolvedMaterial("acct-a", "user-a")},
+		CreditDisplay: &cache, Now: func() time.Time { return now },
+		Credits: ResetCreditClient{HTTP: resetDoerFunc(func(req *http.Request) (*http.Response, error) {
+			requests = append(requests, req.Method)
+			if req.Method == http.MethodGet {
+				return resetJSONResponse(http.StatusOK, `{"available_count":1,"credits":[{"id":"credit-1","reset_type":"codex_rate_limits","status":"available","granted_at":"2026-08-30T10:00:00Z","expires_at":"2026-08-30T14:00:00Z"}]}`), nil
+			}
+			if got := cache.Get("account-a", now); got != nil {
+				t.Fatalf("credit inventory remained visible during the redemption: %+v", got)
+			}
+			return resetJSONResponse(http.StatusOK, `{"code":"reset","windows_reset":2}`), nil
+		})},
+	}
+	snapshot, err := backend.Snapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := snapshot.Accounts[0]
+	if _, err := backend.ListCredits(t.Context(), account); err != nil {
+		t.Fatal(err)
+	}
+	if got := cache.Get(account.AccountKey, now); got == nil || got.Count == nil || *got.Count != 1 || !got.NextExpiry.Equal(now.Add(2*time.Hour)) {
+		t.Fatalf("inventory observation = %+v", got)
+	}
+	now = now.Add(time.Second)
+	if _, err := backend.Consume(t.Context(), account, "credit-1", "request-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := cache.Get(account.AccountKey, now); got != nil {
+		t.Fatalf("read before redemption remained visible: %+v", got)
+	}
+	if want := []string{http.MethodGet, http.MethodPost}; !reflect.DeepEqual(requests, want) {
+		t.Fatalf("requests = %v, want %v", requests, want)
 	}
 }
 

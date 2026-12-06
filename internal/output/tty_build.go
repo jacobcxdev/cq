@@ -23,6 +23,7 @@ var icons = map[provider.ID]string{
 }
 
 const windowNoteIndent = "           "
+const resetIcon = "\U000F0996"
 
 // BuildTTYModel converts a Report into a structured TTYModel ready for rendering.
 // It is a pure function — no I/O. The returned model contains pre-styled strings.
@@ -39,13 +40,22 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 	for _, pr := range report.Providers {
 		section := TTYSection{}
 		isFirst := true
-		var singleWeekly *quota.WeeklyPlan
+		var codexView, codexPool *codexTTYContext
+		if pr.ID == provider.Codex {
+			codexView = &codexTTYContext{
+				globalAt: codexAnnouncement(pr, nowEpoch), credits: pr.CodexResetCreditInventory, shared: pr.SharedResetPlan,
+			}
+			codexPool = &codexTTYContext{globalAt: codexView.globalAt}
+		}
+		var singleWeekly *quota.AggregateResult
 		if pr.ID == provider.Codex && len(pr.Results) == 1 && pr.Aggregate != nil {
-			singleWeekly = pr.Aggregate.Windows[quota.Window7Day].WeeklyPlan
+			if weekly := pr.Aggregate.Windows[quota.Window7Day]; weekly.WeeklyPlan != nil {
+				singleWeekly = &weekly
+			}
 		}
 
 		for _, result := range accountDisplayOrder(pr, nowEpoch) {
-			header, rows := buildResultBlock(result, pr.ID, nowEpoch, singleWeekly)
+			header, rows := buildResultBlock(result, pr.ID, nowEpoch, singleWeekly, codexView)
 			if section.Header == "" {
 				section.Header = header
 				section.WindowRows = rows
@@ -62,33 +72,21 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 			}
 		}
 
-		if reset := pr.AnnouncedReset; reset != nil && reset.At.After(now) {
-			section.Note = dimStyle.Render("  Announced global weekly reset in ~" +
-				fmtDuration(reset.At.Unix()-nowEpoch) + " · " + reset.Source)
-		}
-		if status := pr.SharedResetPlan; status != nil {
-			note := dimStyle.Render("  " + SharedResetStatusSummary(*status, now))
-			if section.Note != "" {
-				section.Note += "\n" + note
-			} else {
-				section.Note = note
-			}
-		}
 		if pr.Aggregate != nil && singleWeekly == nil {
 			section.AggHeader = buildAggHeader(pr.Aggregate)
-			section.AggRows = buildAggRows(pr.Aggregate.Windows, nowEpoch)
+			section.AggRows = buildAggRows(pr.Aggregate.Windows, nowEpoch, codexView)
 		}
 		if pr.ProxyEligibility != nil && pr.ProxyEligibility.ExcludedCount > 0 {
 			section.ProxyHeader = buildProxyEligibilityHeader(pr.ID, pr.ProxyEligibility)
 			if pr.ProxyEligibility.Aggregate != nil {
-				section.ProxyRows = buildAggRows(pr.ProxyEligibility.Aggregate.Windows, nowEpoch)
+				section.ProxyRows = buildAggRows(pr.ProxyEligibility.Aggregate.Windows, nowEpoch, codexPool)
 			}
 		}
 		for i := range pr.ProxyPools {
 			pool := &pr.ProxyPools[i]
 			block := TTYProxyBlock{Header: buildProxyPoolHeader(pr.ID, pool)}
 			if pool.Aggregate != nil {
-				block.Rows = buildAggRows(pool.Aggregate.Windows, nowEpoch)
+				block.Rows = buildAggRows(pool.Aggregate.Windows, nowEpoch, codexPool)
 			}
 			section.ProxyPools = append(section.ProxyPools, block)
 		}
@@ -157,7 +155,7 @@ func ttyAccountHeader(icon, status, name, plan, email string) string {
 }
 
 // buildResultBlock builds the header and window rows for a single quota.Result.
-func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeekly *quota.WeeklyPlan) (string, []TTYWindowRow) {
+func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeekly *quota.AggregateResult, view *codexTTYContext) (string, []TTYWindowRow) {
 	displayName := providerDisplayName(id)
 	icon := providerIcon(id)
 	status := ""
@@ -195,7 +193,6 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeek
 	keys := orderedWindowKeys(r.Windows)
 	rows := make([]TTYWindowRow, 0, len(keys))
 	currentBucket := ""
-	showedSchedule := false
 	forecast := r.BankedResets.WithWeeklyUsage(r.Windows[quota.Window7Day], nowEpoch)
 	for _, winName := range keys {
 		bucket := quota.WindowBucket(winName)
@@ -220,26 +217,51 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeek
 				pacePeriod, paceReset = next-start, next
 				burnPeriod = w.ResetAtUnix - start
 			}
-			if scheduled := forecast.ScheduledAtUnix; !showedSchedule && len(scheduled) > 0 && singleWeekly == nil {
-				prefix := "Scheduled reset in "
-				if forecast.PreviousWeeklyPlan != nil {
-					prefix = "Pinned credit in "
-				} else if forecast.WeeklyPlan != nil {
-					prefix = "Projected credit use in "
-				}
-				note := prefix + fmtDuration(scheduled[0]-nowEpoch)
-				if len(scheduled) > 1 {
-					note += ", then " + fmtDuration(scheduled[1]-scheduled[0]) + " later"
-				}
-				if len(scheduled) > 2 {
-					note += fmt.Sprintf(" (+%d more)", len(scheduled)-2)
-				}
-				row.Note = dimStyle.Render(note)
-				showedSchedule = true
-			}
 		}
-		if singleWeekly != nil && winName == quota.Window7Day {
-			row.Note = dimStyle.Render(WeeklyPlanSummary(singleWeekly, nowEpoch))
+		if id == provider.Codex && winName == quota.Window7Day {
+			var credits *quota.ResetCreditInventorySummary
+			if r.BankedResets != nil {
+				credits = r.BankedResets.CreditInventory
+			}
+			var warning string
+			var globalAt int64
+			if singleWeekly != nil && view != nil {
+				total, status := view.creditStatus(nowEpoch)
+				warning = status
+				globalAt = view.globalAt
+				if credits == nil {
+					credits = total
+				}
+			}
+			notes := codexAccountNotes(forecast, r.AccountKey, credits, nowEpoch)
+			if singleWeekly != nil {
+				p := singleWeekly.WeeklyPlan
+				if !p.LimitedScope && p.CreditPaceFeasibility != quota.CreditPaceWindowLimited {
+					refill, _ := codexWeeklyClock(*singleWeekly, globalAt, nowEpoch)
+					waste := codexRefillWaste(*singleWeekly, refill, -1)
+					note := codexWeekNote{pace: codexPaceField(p.Advice, p.TargetPct)}
+					phase := codexPhaseNote(p, nowEpoch, waste)
+					if phase == "" {
+						note.gap = waste
+					}
+					if line := note.render(); line != "" {
+						notes = append(notes, line)
+					}
+					if phase != "" {
+						notes = append(notes, phase)
+					}
+				}
+				if warning == "" && p.CreditPaceFeasibility == quota.CreditPaceWindowLimited {
+					warning = "⚠ 5h window limits pace"
+				}
+			}
+			if warning != "" {
+				notes = append(notes, warning)
+			}
+			for i := range notes {
+				notes[i] = dimStyle.Render(notes[i])
+			}
+			row.Note = strings.Join(notes, "\n")
 		}
 
 		var pace int
@@ -248,8 +270,8 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeek
 			pace = calcPace(pacePeriod, paceReset, nowEpoch)
 			hasPace = true
 		}
-		if singleWeekly != nil && winName == quota.Window7Day && singleWeekly.DriftPct != nil {
-			pace = w.RemainingPct - *singleWeekly.DriftPct
+		if singleWeekly != nil && winName == quota.Window7Day && singleWeekly.WeeklyPlan.DriftPct != nil {
+			pace = w.RemainingPct - *singleWeekly.WeeklyPlan.DriftPct
 			hasPace = true
 		}
 		pacePtr := -1
@@ -272,14 +294,30 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeek
 			}
 		}
 		row.Reset = windowReset(rc, w.ResetAtUnix, nowEpoch)
+		if id == provider.Codex && winName == quota.Window7Day {
+			var globalAt int64
+			if view != nil {
+				globalAt = view.globalAt
+			}
+			if globalAt <= nowEpoch && forecast != nil {
+				globalAt = forecast.GlobalResetAtUnix
+			}
+			if globalAt > nowEpoch {
+				row.Reset = rc.Render(codexTTYField(codexGlobalIcon, "~"+fmtDuration(globalAt-nowEpoch)))
+			}
+		}
 
+		driftIcon := "\U000F04C5"
+		if id == provider.Codex {
+			driftIcon = codexDriftIcon
+		}
 		if hasPace {
 			diff := w.RemainingPct - pace
 			dc := diffStyle(diff)
 			if isExhausted {
 				dc = dimStyle
 			}
-			row.PaceDiff = dc.Render(fmt.Sprintf("\U000F04C5 %+7d", diff))
+			row.PaceDiff = dc.Render(fmt.Sprintf("%s %+7d", driftIcon, diff))
 
 			burn := ""
 			if periodS > 0 && w.ResetAtUnix > 0 {
@@ -293,7 +331,7 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeek
 				row.Burndown = dc.Render(fmt.Sprintf("\U000F0152 %7s", "\u2014"))
 			}
 		} else {
-			row.PaceDiff = dimStyle.Render(fmt.Sprintf("\U000F04C5 %7s", "\u2014"))
+			row.PaceDiff = dimStyle.Render(codexTTYField(driftIcon, "—"))
 			row.Burndown = dimStyle.Render(fmt.Sprintf("\U000F0152 %7s", "\u2014"))
 		}
 
@@ -366,7 +404,7 @@ func windowLabel(name string) string {
 }
 
 func windowPercentage(style lipgloss.Style, percentage string) string {
-	return style.Render(fmt.Sprintf("\U000F0A9F %4s", percentage))
+	return " " + style.Render(fmt.Sprintf("\U000F0A9F %7s", percentage))
 }
 
 func windowReset(style lipgloss.Style, resetAt, now int64) string {
@@ -376,7 +414,7 @@ func windowReset(style lipgloss.Style, resetAt, now int64) string {
 	} else {
 		style = dimStyle
 	}
-	return style.Render(fmt.Sprintf("\U000F0996 %7s", remaining))
+	return style.Render(resetIcon + fmt.Sprintf(" %7s", remaining))
 }
 
 func extraCreditsStatus(credits *quota.ExtraCredits) string {
@@ -437,7 +475,7 @@ func buildProxyHeader(id provider.ID, label string, eligibility *app.ProxyEligib
 }
 
 // buildAggRows builds window rows for aggregate data.
-func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch int64) []TTYWindowRow {
+func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch int64, codex *codexTTYContext) []TTYWindowRow {
 	orderedKeys := orderedAggWindowKeys(windows)
 	rows := make([]TTYWindowRow, 0, len(orderedKeys))
 	currentBucket := ""
@@ -451,6 +489,10 @@ func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch i
 		}
 
 		a := windows[winName]
+		if codex != nil && winName == quota.Window7Day {
+			rows = append(rows, buildCodexWeeklyAggregate(a, nowEpoch, *codex))
+			continue
+		}
 		globalReset := ""
 		if forecast := a.AnnouncedResetForecast; a.WeeklyPlan == nil && forecast != nil && a.AnnouncedResetAtUnix > nowEpoch {
 			deadline := a.AnnouncedResetAtUnix - nowEpoch
@@ -473,7 +515,7 @@ func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch i
 		if a.RemainingPct <= 0 {
 			pc = dimStyle
 		}
-		row.Pct = pc.Render(fmt.Sprintf("\U000F0A9F %3d%%", a.RemainingPct))
+		row.Pct = windowPercentage(pc, fmt.Sprintf("%d%%", a.RemainingPct))
 
 		// Sustainability gauge (replaces reset time slot). GaugeOverride only
 		// controls the warning glyph; GaugePos still selects the natural gauge
@@ -519,10 +561,9 @@ func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch i
 			row.PaceDiff = gc.Render(fmt.Sprintf("\U000F012C %7s", "\u2014"))
 			row.Burndown = gc.Render(fmt.Sprintf("\U000F0152 %7s", "\u2014"))
 		}
-		if a.WeeklyPlan != nil {
-			row.Note = dimStyle.Render(WeeklyPlanSummary(a.WeeklyPlan, nowEpoch))
-		} else if globalReset != "" && a.PaceAdvice != "" {
-			row.Note = dimStyle.Render(resetPaceNote(a, globalReset, globalReset))
+		var note string
+		if globalReset != "" && a.PaceAdvice != "" {
+			note = resetPaceNote(a, globalReset, globalReset)
 		} else if a.ScheduledResetCount > 0 || a.NextRefillAtUnix > nowEpoch {
 			nextRefill := a.NextRefillAtUnix
 			if nextRefill == 0 {
@@ -530,22 +571,22 @@ func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch i
 			}
 			next := fmtDuration(nextRefill - nowEpoch)
 			if a.PaceAdvice != "" {
-				row.Note = dimStyle.Render(resetPaceNote(a, "refill in "+next, "next in "+next))
+				note = resetPaceNote(a, "refill in "+next, "next in "+next)
 			} else if a.ScheduledResetCount > 0 {
 				resetLabel := "scheduled reset"
 				if a.ScheduledResetCount > 1 {
 					resetLabel += "s"
 				}
-				note := fmt.Sprintf("Forecast includes %d %s · next in %s", a.ScheduledResetCount, resetLabel, fmtDuration(a.NextScheduledResetAtUnix-nowEpoch))
+				note = fmt.Sprintf("Forecast includes %d %s · next in %s", a.ScheduledResetCount, resetLabel, fmtDuration(a.NextScheduledResetAtUnix-nowEpoch))
 				if a.GapDurationS == 0 && a.GaugePos >= 3 {
 					note += " · no gap projected"
 				}
-				row.Note = dimStyle.Render(note)
 			}
 		}
-		if a.LegacyResetForecast && row.Note != "" {
-			row.Note = dimStyle.Render("Earlier schedule estimate · ") + row.Note
+		if a.LegacyResetForecast && note != "" {
+			note = "Earlier schedule estimate · " + note
 		}
+		row.Note = dimStyle.Render(note)
 
 		rows = append(rows, row)
 	}
@@ -620,15 +661,11 @@ func WeeklyPlanSummary(plan *quota.WeeklyPlan, now int64) string {
 	if len(plan.PaceTargets) > 1 {
 		lines[0] = action + " for " + duration(plan.PaceTargets[0].Until)
 		for i, target := range plan.PaceTargets[1:] {
-			rate := fmt.Sprintf("%.3g weighted points/hour", target.Rate*time.Hour.Seconds())
-			if target.Percent != nil {
-				rate = fmt.Sprintf("%d%% of current burn", *target.Percent)
-			}
 			end := " for " + fmtDuration(int64(target.Until.Sub(target.From)/time.Second))
 			if i+2 == len(plan.PaceTargets) {
 				end = " until " + event
 			}
-			lines = append(lines, "Then run at "+rate+end)
+			lines = append(lines, "Then run at "+weeklyTargetRate(target)+end)
 		}
 	}
 	if !plan.PinnedCreditAt.IsZero() {
@@ -671,17 +708,20 @@ func WeeklyPlanSummary(plan *quota.WeeklyPlan, now int64) string {
 		lines = append(lines, fmt.Sprintf("%s, %.1f weighted quota points short %s", demand, plan.Shortfall, deadline))
 	}
 	for _, target := range plan.CreditPaceTargets {
-		rate := fmt.Sprintf("%.3g weighted points/hour", target.Rate*time.Hour.Seconds())
-		if target.Percent != nil {
-			rate = fmt.Sprintf("%d%% of current burn", *target.Percent)
-		}
-		lines = append(lines, fmt.Sprintf("If the credit is used, run at %s from %s for %s", rate, duration(target.From), fmtDuration(int64(target.Until.Sub(target.From)/time.Second))))
+		lines = append(lines, fmt.Sprintf("If the credit is used, run at %s from %s for %s", weeklyTargetRate(target), duration(target.From), fmtDuration(int64(target.Until.Sub(target.From)/time.Second))))
 	}
 	if phase := plan.NextPace; phase != nil && phase.From.Unix() > now && phase.Until.After(phase.From) {
 		lines = append(lines, fmt.Sprintf("In %s, run at %d%% of current burn for %s",
 			duration(phase.From), phase.Percent, fmtDuration(int64(phase.Until.Sub(phase.From)/time.Second))))
 	}
 	return strings.Join(lines, "\n")
+}
+
+func weeklyTargetRate(target quota.WeeklyPaceTarget) string {
+	if target.Percent != nil {
+		return fmt.Sprintf("%d%% of current burn", *target.Percent)
+	}
+	return fmt.Sprintf("%.3g weighted points/hour", target.Rate*time.Hour.Seconds())
 }
 
 func resetPaceNote(a quota.AggregateResult, deadline, neededDeadline string) string {
@@ -692,6 +732,9 @@ func resetPaceNote(a quota.AggregateResult, deadline, neededDeadline string) str
 	case quota.PaceSlowDown:
 		pace = "Slow down"
 	case quota.PaceNeedsRefill:
+		if neededDeadline == "" {
+			return "Refill needed"
+		}
 		return "Refill needed · " + neededDeadline
 	default:
 		pace = "Keep pace"
@@ -699,7 +742,10 @@ func resetPaceNote(a quota.AggregateResult, deadline, neededDeadline string) str
 	if a.PaceTargetPct != nil {
 		pace += fmt.Sprintf(" to %d%% of current burn", *a.PaceTargetPct)
 	}
-	note := pace + " until " + deadline
+	note := pace
+	if deadline != "" {
+		note += " until " + deadline
+	}
 	if a.RemainingAtNextResetPct != nil && *a.RemainingAtNextResetPct > 0 {
 		note += fmt.Sprintf(" · %d%% otherwise unused", *a.RemainingAtNextResetPct)
 	}
@@ -721,9 +767,6 @@ func measuredSepWidth(model TTYModel) int {
 	maxW := 0
 	for _, sec := range model.Sections {
 		if w := visibleWidth(sec.Header); w > maxW {
-			maxW = w
-		}
-		if w := visibleWidth(sec.Note); w > maxW {
 			maxW = w
 		}
 		for _, row := range sec.WindowRows {

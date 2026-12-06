@@ -25,12 +25,13 @@ type ResetAccountSnapshot struct {
 }
 
 type ResetBackend struct {
-	Inventory CredentialInventory
-	Resolver  ExactSecretResolver
-	Refresh   CredentialRefreshBroker
-	Aliases   func() (AccountAliasIndex, error)
-	Credits   ResetCreditClient
-	Now       func() time.Time
+	Inventory     CredentialInventory
+	Resolver      ExactSecretResolver
+	Refresh       CredentialRefreshBroker
+	Aliases       func() (AccountAliasIndex, error)
+	Credits       ResetCreditClient
+	CreditDisplay *ResetCreditDisplayCache
+	Now           func() time.Time
 }
 
 func ProjectVisibleAccounts(inventory Inventory, now time.Time) []ResetAccount {
@@ -69,15 +70,18 @@ func (b *ResetBackend) Snapshot(ctx context.Context) (ResetAccountSnapshot, erro
 			return ResetAccountSnapshot{}, err
 		}
 	}
-	now := time.Now()
-	if b.Now != nil {
-		now = b.Now()
-	}
 	return ResetAccountSnapshot{
 		Inventory: inventory,
 		Aliases:   aliases,
-		Accounts:  ProjectVisibleAccounts(inventory, now),
+		Accounts:  ProjectVisibleAccounts(inventory, b.now()),
 	}, nil
+}
+
+func (b *ResetBackend) now() time.Time {
+	if b.Now != nil {
+		return b.Now()
+	}
+	return time.Now()
 }
 
 func (s ResetAccountSnapshot) ResolveReference(reference string) (ResetAccount, error) {
@@ -94,6 +98,20 @@ func (s ResetAccountSnapshot) ResolveReference(reference string) (ResetAccount, 
 }
 
 func (b *ResetBackend) ListCredits(ctx context.Context, account ResetAccount) (ResetCreditInventory, error) {
+	if b == nil || b.CreditDisplay == nil {
+		return b.listCredits(ctx, account)
+	}
+	at := b.now()
+	inventory, err := b.listCredits(ctx, account)
+	if err != nil {
+		b.CreditDisplay.observe(account.AccountKey, at, nil)
+	} else {
+		b.CreditDisplay.observe(account.AccountKey, at, &inventory)
+	}
+	return inventory, err
+}
+
+func (b *ResetBackend) listCredits(ctx context.Context, account ResetAccount) (ResetCreditInventory, error) {
 	material, account, err := b.resolve(ctx, account)
 	if err != nil {
 		return ResetCreditInventory{}, err
@@ -113,6 +131,11 @@ func (b *ResetBackend) Consume(ctx context.Context, account ResetAccount, credit
 	material, account, err := b.resolve(ctx, account)
 	if err != nil {
 		return ConsumeResetResult{}, err
+	}
+	if b.CreditDisplay != nil {
+		key := account.AccountKey
+		b.CreditDisplay.observe(key, b.now(), nil)
+		defer func() { b.CreditDisplay.observe(key, b.now(), nil) }()
 	}
 	result, err := b.Credits.Consume(ctx, material, creditID, requestID)
 	if err == nil || !resetAuthenticationFailure(err) || !account.refreshable {

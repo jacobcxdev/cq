@@ -36,14 +36,36 @@ type ExtraCredits struct {
 // BankedResetForecast describes confirmed and planned Codex refills separately
 // from upstream quota. Scheduled timestamps are ordered and conditional.
 type BankedResetForecast struct {
-	SharedWeeklyPlan bool        `json:"-"`
-	DemandHint       *DemandHint `json:"-"`
+	SharedWeeklyPlan bool                         `json:"-"`
+	DemandHint       *DemandHint                  `json:"-"`
+	CreditInventory  *ResetCreditInventorySummary `json:"-"`
+	NextResetPinned  bool                         `json:"-"`
 	// WeeklyPlan is a shared portfolio projection rendered once at its matching scope.
 	WeeklyPlan         *WeeklyPlan `json:"-"`
 	PreviousWeeklyPlan *WeeklyPlan `json:"-"` // Retained for drift after a newer observation invalidates the forecast.
 	LastRedeemedAtUnix int64       `json:"last_redeemed_at_unix,omitempty"`
 	ScheduledAtUnix    []int64     `json:"scheduled_at_unix,omitempty"`
-	GlobalResetAtUnix  int64       `json:"announced_reset_at_unix,omitempty"`
+	// Earlier dates describe the last plan while quota evidence is changing.
+	// They never supply capacity to the current forecast.
+	EarlierScheduledAtUnix []int64 `json:"earlier_scheduled_at_unix,omitempty"`
+	GlobalResetAtUnix      int64   `json:"announced_reset_at_unix,omitempty"`
+}
+
+// ResetCreditInventorySummary is display evidence only. A nil Count means only
+// a known expiry may be shown. A nil summary means neither value is known.
+type ResetCreditInventorySummary struct {
+	Count      *int      `json:"count,omitempty"`
+	NextExpiry time.Time `json:"next_expiry,omitzero"`
+	ObservedAt time.Time `json:"observed_at,omitzero"`
+}
+
+const ResetCreditDisplayLifetime = 5 * time.Minute
+
+// Fresh checks whether a display observation still owns its count. Once
+// the first grant expires, a summary alone cannot recompute that count.
+func (s ResetCreditInventorySummary) Fresh(now time.Time) bool {
+	return !s.ObservedAt.IsZero() && !s.ObservedAt.After(now) && now.Before(s.ObservedAt.Add(ResetCreditDisplayLifetime)) &&
+		(s.NextExpiry.IsZero() || s.NextExpiry.After(now))
 }
 
 // UpcomingAnnouncedReset bounds announcements to the weekly planning window.
@@ -68,11 +90,12 @@ func (f *BankedResetForecast) WithWeeklyUsage(weekly Window, now int64) *BankedR
 		(remaining < 100 || weekly.BurnRate(int64(PeriodFor(Window7Day).Seconds()), now) > 0) {
 		return f
 	}
-	if f.LastRedeemedAtUnix == 0 && f.GlobalResetAtUnix <= now && f.WeeklyPlan == nil && f.DemandHint == nil {
+	if f.LastRedeemedAtUnix == 0 && f.GlobalResetAtUnix <= now && f.WeeklyPlan == nil && f.DemandHint == nil && f.CreditInventory == nil {
 		return nil
 	}
 	clone := *f
 	clone.ScheduledAtUnix = nil
+	clone.NextResetPinned = false
 	return &clone
 }
 

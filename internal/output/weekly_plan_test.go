@@ -79,17 +79,17 @@ func TestWeeklyCreditPaceFeasibility(t *testing.T) {
 				t.Errorf("JSON missing %q feasibility: %s", tc.status, machine.String())
 			}
 			note := stripANSI(terminal.String())
-			if present := strings.Contains(note, "Pace required to meet credit deadline · feasibility unverified"); present != (tc.status == "unverified") {
-				t.Errorf("TTY uncertainty = %t, want %s; %s", present, tc.status, note)
+			if strings.Contains(note, "feasibility unverified") {
+				t.Errorf("main display repeated feasibility metadata: %s", note)
 			}
-			if present := strings.Contains(note, "No feasible pace for this credit deadline · short quota window"); present != (tc.status == "window_limited") {
+			if present := strings.Contains(note, "⚠ 5h window limits pace"); present != (tc.status == "window_limited") {
 				t.Errorf("TTY short-window limit = %t, want %s; %s", present, tc.status, note)
 			}
 			if tc.status == "window_limited" && (p.TargetPct != nil || len(p.PaceTargets) > 0) {
 				t.Errorf("impossible credit target: %+v", p)
 			}
-			if tc.source == aggregate.ResetRateCycleAverage && (strings.Contains(note, "% of current burn") || !strings.Contains(note, "weighted points/hour")) {
-				t.Errorf("expected absolute rate with unknown denominator; %s", note)
+			if tc.source == aggregate.ResetRateCycleAverage && (strings.Contains(note, "󰓅") || strings.Contains(note, "weighted points/hour")) {
+				t.Errorf("expected blank relative pace with unknown denominator; %s", note)
 			}
 		})
 	}
@@ -124,7 +124,7 @@ func TestMainRenderersDistinguishCreditFromFreeRefill(t *testing.T) {
 		t.Fatal(err)
 	}
 	tty := stripANSI(terminal.String())
-	for _, text := range []string{"75% of current burn", "weekly refill in 2d", "At current burn", "credit", "1d 12h"} {
+	for _, text := range []string{"󰾆     75%", "󰦖      2d", "󱢏 ~1d 12h"} {
 		if !strings.Contains(tty, text) {
 			t.Errorf("missing %q in %s", text, tty)
 		}
@@ -187,8 +187,8 @@ func TestAccountRowLabelsProjectedCreditUse(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	r := quota.Result{AccountKey: "a", Status: quota.StatusOK, Plan: "pro", Windows: map[quota.WindowName]quota.Window{quota.Window7Day: {RemainingPct: 18, ResetAtUnix: now.Add(48 * time.Hour).Unix()}},
 		BankedResets: &quota.BankedResetForecast{ScheduledAtUnix: []int64{now.Add(24 * time.Hour).Unix()}, WeeklyPlan: &quota.WeeklyPlan{Accounts: []string{"a", "b"}}}}
-	_, rows := buildResultBlock(r, provider.Codex, now.Unix(), nil)
-	if note := stripANSI(rows[0].Note); note != "Projected credit use in 1d" {
+	_, rows := buildResultBlock(r, provider.Codex, now.Unix(), nil, nil)
+	if note := stripANSI(rows[0].Note); !strings.Contains(note, "󱢏     ~1d") {
 		t.Errorf("unexpected note %q", note)
 	}
 }

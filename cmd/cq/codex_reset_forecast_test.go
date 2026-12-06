@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/app"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/proxy"
@@ -51,7 +52,7 @@ func TestCodexResetForecastSelectsProspectiveRefills(t *testing.T) {
 		return proxy.CodexResetSchedulerStatus{Running: true, State: "running", CheckedAt: now}
 	})
 	want := map[string]quota.BankedResetForecast{
-		"key-a":     {ScheduledAtUnix: []int64{first.Unix(), second.Unix()}},
+		"key-a":     {ScheduledAtUnix: []int64{first.Unix(), second.Unix()}, CreditInventory: &quota.ResetCreditInventorySummary{NextExpiry: expiresAfterSecond}},
 		"other-key": {ScheduledAtUnix: []int64{now.Unix()}},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -150,7 +151,7 @@ func TestCodexResetForecastRequiresFreshAdaptivePlanExceptPins(t *testing.T) {
 			got := codexResetForecastFrom(context.Background(), now, time.Time{}, store, func(context.Context) proxy.CodexResetSchedulerStatus {
 				return proxy.CodexResetSchedulerStatus{Running: true, State: "running", CheckedAt: now}
 			})
-			want := map[string]quota.BankedResetForecast{"pinned-key": {ScheduledAtUnix: []int64{pin.Unix()}}}
+			want := map[string]quota.BankedResetForecast{"pinned-key": {ScheduledAtUnix: []int64{pin.Unix()}, NextResetPinned: true}}
 			if test.wantUnpinned {
 				want["adaptive-key"] = quota.BankedResetForecast{ScheduledAtUnix: []int64{at.Unix()}}
 			}
@@ -238,5 +239,33 @@ func TestPausedSharedPreviewReportsDecisionWithoutQueuedCredit(t *testing.T) {
 	})
 	if p := got["account"]; p.WeeklyPlan == nil || p.WeeklyPlan.Revision != 82 || len(p.ScheduledAtUnix) != 0 {
 		t.Fatalf("expected shared preview with coordinator revision and no queued credit: %+v", p)
+	}
+}
+
+func TestShadowResetReportKeepsLocalScheduledCredit(t *testing.T) {
+	now := time.Unix(10_000, 0).UTC()
+	at := now.Add(time.Hour)
+	root := filepath.Join(t.TempDir(), "state")
+	local := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(root, "local.json"))
+	shared := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(root, "shared.json"))
+	if _, err := local.Update(t.Context(), func(state *codex.ResetAutomationState) error {
+		state.Enabled = true
+		state.Entries = []codex.ResetAutomationEntry{{ID: "entry", AccountKey: "account", CreditID: "credit", State: codex.ResetAutomationPending, At: &at}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deps := codexResetsDependencies{App: &app.CodexResetApp{Schedule: local}, ReportSchedule: shared}
+	running := func(context.Context) proxy.CodexResetSchedulerStatus {
+		return proxy.CodexResetSchedulerStatus{Running: true, State: "running"}
+	}
+	got := codexResetForecastFrom(t.Context(), now, time.Time{}, reportResetSchedule(deps), running)
+	if !reflect.DeepEqual(got["account"].ScheduledAtUnix, []int64{at.Unix()}) {
+		t.Fatalf("shadow enrolment hid the local scheduled reset: %+v", got)
+	}
+	deps.SharedMode = true
+	got = codexResetForecastFrom(t.Context(), now, time.Time{}, reportResetSchedule(deps), running)
+	if len(got) != 0 {
+		t.Fatalf("shared authority redisplayed a local credit: %+v", got)
 	}
 }

@@ -16,17 +16,21 @@ func renderSustainGauge(pos int, dim bool) string {
 }
 
 func renderSustainGaugeWithStyle(pos int, dim bool, markerStyle lipgloss.Style, useMarkerStyle bool) string {
+	style := gaugeStyle(pos)
+	if dim {
+		style = dimStyle
+	} else if useMarkerStyle {
+		style = markerStyle
+	}
+	return renderSustainTrack(gaugeWidth, pos, style)
+}
+
+func renderSustainTrack(width, pos int, markerStyle lipgloss.Style) string {
 	var b strings.Builder
-	b.Grow(gaugeWidth * 12)
-	for i := 0; i < gaugeWidth; i++ {
-		if pos >= 0 && pos < gaugeWidth && i == pos {
-			style := gaugeStyle(pos)
-			if dim {
-				style = dimStyle
-			} else if useMarkerStyle {
-				style = markerStyle
-			}
-			b.WriteString(style.Render("\u2502"))
+	b.Grow(width * 12)
+	for i := 0; i < width; i++ {
+		if i == pos {
+			b.WriteString(markerStyle.Render("\u2502"))
 		} else {
 			b.WriteString(dimStyle.Render("\u2500"))
 		}

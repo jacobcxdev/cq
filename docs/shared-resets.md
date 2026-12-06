@@ -81,7 +81,13 @@ mode. Run `cq codex resets shared status` on each and compare the reported
 revision, planner, age, and visible accounts. Verify the scoped advice in the
 main display. The coordinator starts with redemption disabled. Shadow mode
 allows you to check the shared view while your existing local schedule still
-owns redemption.
+owns redemption. The main display and schedule status show that local schedule
+while the device observes the shared coordinator. On the weekly quota row,
+`󰦖` shows the next refill and `` marks an announced global reset. The rows
+below show `󰖅` for known banked credits, `󱢏` for planned resets, `󰅕` for
+time between resets, and `󰻢` for the earliest known credit expiry. A
+conditional reset time carries `~`. The pool gauge and burn recommendation
+sit below the weekly quota bar.
 
 ## Transfer execution to the coordinator
 
@@ -113,7 +119,11 @@ Local schedule commands after cutover may refer to retained local history.
 Use `cq codex resets shared status` to inspect the shared plan and claims,
 and `cq codex resets shared status --json` for revision and policy details.
 `cq`, `cq codex resets recommend`, and `cq codex resets schedule status` show
-the shared planning decision when it is current. To redeem manually while
+the shared planning decision when it is current, with account countdowns and
+pace for each scope with attributable demand. If a newer balance changes the
+forecast, account rows can show last planned dates while CQ replans. Those
+dates do not count towards the current runway. Use JSON output for plan revision
+numbers. To redeem manually while
 weekly allowance remains, explicitly pin the exact shared grant and wait until
 the pin is due. The shared claim path checks the provider and records the result.
 
