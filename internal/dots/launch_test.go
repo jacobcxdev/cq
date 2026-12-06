@@ -194,7 +194,7 @@ func TestPrepareLaunchPreservedNormalProfileTrustAndCQRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-	wantArgs := []string{"--cq-dots-runtime=" + s.RuntimeRoot, "--ignore-certificate-errors-spki-list=" + base64.StdEncoding.EncodeToString(digest[:]), "--proxy-server=http://127.0.0.1:32124", "--proxy-bypass-list=localhost;127.0.0.1"}
+	wantArgs := []string{"--cq-desktop-runtime=" + s.RuntimeRoot, "--ignore-certificate-errors-spki-list=" + base64.StdEncoding.EncodeToString(digest[:]), "--proxy-server=http://127.0.0.1:32124", "--proxy-bypass-list=localhost;127.0.0.1"}
 	if !slices.Equal(args, wantArgs) {
 		t.Fatalf("arguments %#v, want %#v", args, wantArgs)
 	}

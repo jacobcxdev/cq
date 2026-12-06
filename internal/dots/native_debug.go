@@ -176,11 +176,11 @@ func LaunchNativeBroker(ctx context.Context, s *Settings, executable string, arg
 		if strings.HasPrefix(arg, "--user-data-dir") {
 			return errors.New("native debugger requires the normal desktop profile")
 		}
-		if strings.HasPrefix(arg, "--cq-dots-runtime=") {
+		if isDesktopRuntimeMarker(arg) {
 			markers = append(markers, arg)
 		}
 	}
-	if !slices.Equal(markers, []string{"--cq-dots-runtime=" + s.RuntimeRoot}) {
+	if !desktopRuntimeMarkerMatches(markers, s.RuntimeRoot) {
 		return errors.New("native debugger runtime marker mismatch")
 	}
 	if err := ctx.Err(); err != nil {
@@ -277,7 +277,7 @@ func nativeBrokerMatches(s *Settings, uid int, args []string, cwd string) bool {
 	if uid != os.Getuid() || runtime.GOOS != "windows" && cwd != s.RuntimeRoot || len(args) == 0 {
 		return false
 	}
-	if dotsSamePath(args[0], helperExecutable(s)) {
+	if helperExecutableMatches(s, args[0]) {
 		return len(args) >= 4 && slices.Equal(args[1:4], []string{"__dots", "native-broker", filepath.Dir(s.RuntimeRoot)})
 	}
 	return len(args) >= 3 && pythonExecutables(s)[args[0]] && slices.Equal(args[1:3], []string{"-u", filepath.Join(s.RuntimeRoot, "native_debug.py")})
@@ -302,12 +302,12 @@ func nativeProcessPID(ctx context.Context, s *Settings, port int) (int, error) {
 			if strings.HasPrefix(arg, "--remote-debugging-") {
 				debug = append(debug, arg)
 			}
-			if strings.HasPrefix(arg, "--cq-dots-runtime=") {
+			if isDesktopRuntimeMarker(arg) {
 				markers = append(markers, arg)
 			}
 		}
 		if s.IntegrationMode == "native" {
-			if len(data) == 0 && nativeDebugFlagsMatch(debug) && slices.Equal(markers, []string{"--cq-dots-runtime=" + s.RuntimeRoot}) {
+			if len(data) == 0 && nativeDebugFlagsMatch(debug) && desktopRuntimeMarkerMatches(markers, s.RuntimeRoot) {
 				matches = append(matches, pid)
 			}
 		} else if slices.Equal(data, []string{"--user-data-dir=" + filepath.Join(s.RuntimeRoot, "user-data")}) && slices.Contains(debug, "--remote-debugging-port="+strconv.Itoa(port)) {

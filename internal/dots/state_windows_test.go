@@ -422,7 +422,7 @@ func TestWindowsDotsStagedHelperAndOperationLock(t *testing.T) {
 		}
 		windowsDotsTestACL(t, source, false)
 		staged, err := StageExecutable(source, runtimeRoot)
-		if err != nil || staged != filepath.Join(runtimeRoot, "cq-dots-runtime.exe") {
+		if err != nil || staged != filepath.Join(runtimeRoot, "cq-desktop-runtime.exe") {
 			t.Fatalf("stage Windows helper: %q, %v", staged, err)
 		}
 		data, err := os.ReadFile(staged)

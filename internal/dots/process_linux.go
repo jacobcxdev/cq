@@ -72,10 +72,13 @@ func dotsProcessArguments(ctx context.Context, pid int) (int, []string, error) {
 	for index, part := range parts {
 		args[index] = string(part)
 	}
-	if len(args) > 0 && (filepath.Base(args[0]) == "cq-dots-runtime" || filepath.Base(args[0]) == "ChatGPT") {
-		executable, err := os.Readlink(filepath.Join(root, "exe"))
-		if err != nil || !runtimeExecutableMatches(args, executable) {
-			return 0, nil, errors.New("Process executable differs from its arguments")
+	if len(args) > 0 {
+		switch filepath.Base(args[0]) {
+		case desktopRuntimeName, legacyDesktopRuntimeName, "ChatGPT":
+			executable, err := os.Readlink(filepath.Join(root, "exe"))
+			if err != nil || !runtimeExecutableMatches(args, executable) {
+				return 0, nil, errors.New("Process executable differs from its arguments")
+			}
 		}
 	}
 	return uid, args, nil

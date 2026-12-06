@@ -86,7 +86,7 @@ func TestWindowsDotsPrepareLaunchUsesPrivateRuntimeAndNativeProfile(t *testing.T
 	leaf := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 	for name, data := range map[string][]byte{
 		"port": []byte("32123"), "realtime-port": []byte("32124"), "leaf-cert.pem": leaf,
-		"cq-dots-runtime.exe": []byte("launcher fixture"),
+		"cq-desktop-runtime.exe": []byte("launcher fixture"),
 	} {
 		if err := launchWrite(filepath.Join(runtime, name), data, 0o600); err != nil {
 			t.Fatal(err)

@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -101,6 +103,24 @@ func TestSpotlightLauncherUsesGoHelperAndModernIconAssets(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "Library", "Preferences", "com.apple.dock.plist")); !os.IsNotExist(err) {
 		t.Fatal("installer touched Dock preferences")
+	}
+	if runtime.GOOS == "darwin" && os.Getenv("CQ_TEST_GUI_LAUNCHD") == "1" {
+		// Give the disposable bundle its own LaunchServices identity so the
+		// user's installed shortcut stays registered to the original app.
+		plist := filepath.Join(contents, "Info.plist")
+		fixtureID := "dev.jacobcx.cq.launcher-test." + strconv.Itoa(os.Getpid())
+		if err := os.WriteFile(plist, bytes.Replace(data, []byte(LauncherIdentifier), []byte(fixtureID), 1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		receipt := filepath.Join(home, "launcher-arguments.txt")
+		open := exec.CommandContext(t.Context(), "/usr/bin/open", "-g", "-n", "-W", "--stdout", receipt, filepath.Dir(contents))
+		if output, err := open.CombinedOutput(); err != nil {
+			t.Fatalf("open through LaunchServices: %v: %s", err, output)
+		}
+		got, err := os.ReadFile(receipt)
+		if err != nil || string(got) != want {
+			t.Fatalf("LaunchServices helper argv %q, %v; want %q", got, err, want)
+		}
 	}
 }
 

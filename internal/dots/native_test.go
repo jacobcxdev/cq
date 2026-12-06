@@ -586,7 +586,7 @@ func TestNativeBrokerIdentitySupportsExactLegacyBrokerDuringMigration(t *testing
 			t.Fatal("unqualified legacy process accepted")
 		}
 	}
-	goArgs := []string{filepath.Join(s.RuntimeRoot, "cq-dots-runtime"), "__dots", "native-broker", filepath.Dir(s.RuntimeRoot)}
+	goArgs := []string{filepath.Join(s.RuntimeRoot, "cq-desktop-runtime"), "__dots", "native-broker", filepath.Dir(s.RuntimeRoot)}
 	if !nativeBrokerMatches(s, os.Getuid(), goArgs, s.RuntimeRoot) {
 		t.Fatal("Go broker rejected")
 	}

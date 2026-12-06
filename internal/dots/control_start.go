@@ -335,7 +335,7 @@ func (c Controller) Start(ctx context.Context, preserveWatcher bool) (result map
 			return nil, err
 		}
 	}
-	_, err = SpawnHelper(s, helperExecutable(s), "native-broker", args, env)
+	err = spawnDesktopBroker(ctx, s, args, env)
 	if err != nil {
 		return nil, err
 	}

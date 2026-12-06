@@ -18,7 +18,7 @@ func TestDesktopUpdateReplacement(t *testing.T) {
 		{"ambiguous update", []string{attempt, attempt}, "26.1201.5006.0", false},
 		{"missing attempt ID", []string{"--codex-update-attempt="}, "26.1201.5006.0", false},
 		{"renderer subprocess", []string{attempt, "--type=renderer"}, "26.1201.5006.0", false},
-		{"already managed", []string{attempt, "--cq-dots-runtime=somewhere"}, "26.1201.5006.0", false},
+		{"already managed", []string{attempt, "--cq-desktop-runtime=somewhere"}, "26.1201.5006.0", false},
 		{"already owns a pipe", []string{attempt, "--remote-debugging-pipe"}, "26.1201.5006.0", false},
 		{"unrelated launch arguments", []string{attempt, "--profile-directory=secondary"}, "26.1201.5006.0", false},
 	} {

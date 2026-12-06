@@ -224,7 +224,7 @@ func TestStartPreservedAppOpenedDuringNewOwnerDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	helper := filepath.Join(s.RuntimeRoot, "cq-dots-runtime")
+	helper := filepath.Join(s.RuntimeRoot, "cq-desktop-runtime")
 	app := filepath.Join(s.AppPath, "Contents", "MacOS", "ChatGPT")
 	if err := os.MkdirAll(filepath.Dir(app), 0o700); err != nil {
 		t.Fatal(err)

@@ -67,7 +67,7 @@ func TestNormalAppIdentityUsesExactOwnedArguments(t *testing.T) {
 		want bool
 	}{
 		{"ordinary", os.Getuid(), []string{exe}, true},
-		{"native routed", os.Getuid(), []string{exe, "--cq-dots-runtime=" + s.RuntimeRoot, "--remote-debugging-pipe"}, true},
+		{"native routed", os.Getuid(), []string{exe, "--cq-desktop-runtime=" + s.RuntimeRoot, "--remote-debugging-pipe"}, true},
 		{"isolated equals", os.Getuid(), []string{exe, "--user-data-dir=/private/test"}, false},
 		{"isolated separate", os.Getuid(), []string{exe, "--user-data-dir", "/private/test"}, false},
 		{"other user", os.Getuid() + 1, []string{exe}, false},
@@ -86,7 +86,7 @@ func TestNormalAppIdentityUsesExactOwnedArguments(t *testing.T) {
 
 func TestRuntimeExecutableRejectsSpoofedArguments(t *testing.T) {
 	root := t.TempDir()
-	executable := filepath.Join(root, "cq-dots-runtime")
+	executable := filepath.Join(root, "cq-desktop-runtime")
 	for _, suffix := range []string{"", " (deleted)"} {
 		if !runtimeExecutableMatches([]string{executable}, executable+suffix) {
 			t.Fatal("staged executable rejected")
@@ -99,7 +99,7 @@ func TestRuntimeExecutableRejectsSpoofedArguments(t *testing.T) {
 
 func TestRuntimeProcessesRequireOwnerRoleRootAndDirectory(t *testing.T) {
 	s := processSettings(t)
-	exe := filepath.Join(s.RuntimeRoot, "cq-dots-runtime")
+	exe := filepath.Join(s.RuntimeRoot, "cq-desktop-runtime")
 	args := []string{exe, "__dots", "relay", filepath.Dir(s.RuntimeRoot)}
 	rows := map[int]fakeProcess{
 		42: {os.Getuid(), args, s.RuntimeRoot},
@@ -138,7 +138,7 @@ func TestRuntimeProcessesRetainLegacyWorkersWithoutPythonExecution(t *testing.T)
 
 func TestStopRuntimeNeverSignalsWhileNormalAppRuns(t *testing.T) {
 	s := processSettings(t)
-	rows := map[int]fakeProcess{42: {os.Getuid(), []string{filepath.Join(s.AppPath, "Contents", "MacOS", "ChatGPT")}, ""}, 43: {os.Getuid(), []string{filepath.Join(s.RuntimeRoot, "cq-dots-runtime"), "__dots", "native-broker", filepath.Dir(s.RuntimeRoot)}, s.RuntimeRoot}}
+	rows := map[int]fakeProcess{42: {os.Getuid(), []string{filepath.Join(s.AppPath, "Contents", "MacOS", "ChatGPT")}, ""}, 43: {os.Getuid(), []string{filepath.Join(s.RuntimeRoot, "cq-desktop-runtime"), "__dots", "native-broker", filepath.Dir(s.RuntimeRoot)}, s.RuntimeRoot}}
 	ops := fakeProcessOperations(rows)
 	signals := 0
 	ops.signal = func(int) error { signals++; return nil }
@@ -152,7 +152,7 @@ func TestStopRuntimeNeverSignalsWhileNormalAppRuns(t *testing.T) {
 
 func TestStopRuntimePreservesWatcherAndNeverEscalates(t *testing.T) {
 	s := processSettings(t)
-	exe := filepath.Join(s.RuntimeRoot, "cq-dots-runtime")
+	exe := filepath.Join(s.RuntimeRoot, "cq-desktop-runtime")
 	root := filepath.Dir(s.RuntimeRoot)
 	rows := map[int]fakeProcess{42: {os.Getuid(), []string{exe, "__dots", "relay", root}, s.RuntimeRoot}, 43: {os.Getuid(), []string{exe, "__dots", "account-watch", root}, s.RuntimeRoot}}
 	if err := stopRuntime(context.Background(), s, true, fakeProcessOperations(rows)); err != nil {
@@ -176,7 +176,7 @@ func TestStopRuntimePreservesWatcherAndNeverEscalates(t *testing.T) {
 
 func TestStopRuntimeRechecksNewNormalAppBeforeHelperSignal(t *testing.T) {
 	s := processSettings(t)
-	exe := filepath.Join(s.RuntimeRoot, "cq-dots-runtime")
+	exe := filepath.Join(s.RuntimeRoot, "cq-desktop-runtime")
 	rows := map[int]fakeProcess{43: {os.Getuid(), []string{exe, "__dots", "native-broker", filepath.Dir(s.RuntimeRoot)}, s.RuntimeRoot}}
 	ops := fakeProcessOperations(rows)
 	list := ops.list
@@ -262,7 +262,7 @@ func TestStageExecutableRejectedUnsafeDestination(t *testing.T) {
 	if err := os.WriteFile(source, []byte("executable"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	destination := filepath.Join(s.RuntimeRoot, "cq-dots-runtime")
+	destination := filepath.Join(s.RuntimeRoot, "cq-desktop-runtime")
 	if err := os.Symlink(source, destination); err != nil {
 		t.Fatal(err)
 	}
@@ -291,5 +291,70 @@ func TestProcessQueriesPreserveCancellationAndErrors(t *testing.T) {
 	ops.list = func(context.Context) ([]int, error) { return nil, failure }
 	if _, err := runtimeProcesses(context.Background(), s, ops); !errors.Is(err, failure) {
 		t.Fatalf("error %v", err)
+	}
+}
+
+func TestDesktopRuntimeUpgradePreservesThePreviousExecutable(t *testing.T) {
+	s := processSettings(t)
+	legacy := filepath.Join(s.RuntimeRoot, "cq-dots-runtime")
+	if err := os.WriteFile(legacy, []byte("previous runtime"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "cq")
+	if err := os.WriteFile(source, []byte("desktop runtime"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path, err := StageExecutable(source, s.RuntimeRoot)
+	if err != nil || path != filepath.Join(s.RuntimeRoot, "cq-desktop-runtime") {
+		t.Fatalf("staged %q, %v", path, err)
+	}
+	for file, want := range map[string]string{legacy: "previous runtime", path: "desktop runtime"} {
+		data, err := os.ReadFile(file)
+		if err != nil || string(data) != want {
+			t.Fatalf("read %s: %q, %v; want %q", filepath.Base(file), data, err, want)
+		}
+	}
+}
+
+func TestDesktopRuntimeUpgradeRecognizesBothProcessIdentities(t *testing.T) {
+	s := processSettings(t)
+	root := s.RuntimeRoot
+	legacy := filepath.Join(root, "cq-dots-runtime")
+	current := filepath.Join(root, "cq-desktop-runtime")
+	app := nativeAppExecutable(s)
+	oldMarker := "--cq-dots-runtime=" + root
+	newMarker := "--cq-desktop-runtime=" + root
+	if err := SaveJSON(filepath.Join(root, nativeStateName), map[string]int{"app_pid": 42}); err != nil {
+		t.Fatal(err)
+	}
+	rows := map[int]fakeProcess{
+		42: {os.Getuid(), []string{app, oldMarker, "--remote-debugging-pipe"}, ""},
+		43: {os.Getuid(), []string{legacy, "__dots", "native-broker", filepath.Dir(root)}, root},
+		44: {os.Getuid(), []string{current, "__dots", "realtime", filepath.Dir(root)}, root},
+		45: {os.Getuid(), []string{filepath.Join(root, "other", filepath.Base(legacy)), "__dots", "native-broker", filepath.Dir(root)}, root},
+	}
+	for _, marker := range []string{oldMarker, newMarker} {
+		rows[42].args[1] = marker
+		got, err := runtimeProcesses(context.Background(), s, fakeProcessOperations(rows))
+		if want := []RuntimeProcess{{42, "app"}, {43, "native-broker"}, {44, "realtime"}}; err != nil || !slices.Equal(got, want) {
+			t.Fatalf("owned processes %#v, %v; want %#v", got, err, want)
+		}
+	}
+	appArgs := append(rows[42].args, oldMarker)
+	if role := runtimeRole(s, 42, os.Getuid(), appArgs, "", nil); role != "" {
+		t.Fatalf("mixed runtime markers accepted as %q", role)
+	}
+	if err := stopRuntime(context.Background(), s, false, fakeProcessOperations(rows)); err == nil {
+		t.Fatal("upgrade interrupted the running desktop")
+	}
+	delete(rows, 42)
+	if err := stopRuntime(context.Background(), s, false, fakeProcessOperations(rows)); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[45].args == nil {
+		t.Fatalf("upgrade stopped unrelated processes or left owned workers: %#v", rows)
+	}
+	if runtimeExecutableMatches([]string{current}, "/usr/bin/python3") {
+		t.Fatal("spoofed desktop executable accepted")
 	}
 }
