@@ -108,7 +108,7 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 	}
 	result.GapStartS, result.GapDurationS, result.Burndown = 0, 0, 0
 	result.WastedPct, result.WasteDeadlineS = 0, 0
-	result.GaugePos, result.GaugeOverride = bankedForecastGauge(state, name, supply, projected)
+	result.GaugePos, result.GaugeRatio, result.GaugeOverride = bankedForecastGauge(state, name, supply, projected)
 	result.GapStartS, result.GapDurationS = projected.gapSeconds(state.now)
 	result.Burndown = result.GapStartS
 	if projected.replacedWeight > 0 && !projected.wasteAt.IsZero() {
@@ -118,6 +118,7 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 	if projected.nextResetWeight > 0 {
 		remaining := int(math.Round(projected.nextResetRemaining / projected.nextResetWeight))
 		result.RemainingAtNextResetPct = &remaining
+		result.NextRefillWastePct, result.NextRefillWasteAtUnix = &remaining, nextRefill
 		result.PaceAdvice, result.PaceTargetPct = bankedResetPaceAdvice(state, name, nextRefill, supply, projected)
 	}
 	if name == quota.Window7Day && announced > 0 {
@@ -126,13 +127,13 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 		beforeReset := simulateBankedResetForecast(phase, name, announced)
 		if beforeReset.nextResetWeight > 0 {
 			start, duration := beforeReset.gapSeconds(state.now)
-			pos, override := bankedForecastGauge(phase, name, supply, beforeReset)
+			pos, ratio, override := bankedForecastGauge(phase, name, supply, beforeReset)
 			advice, target := result.PaceAdvice, result.PaceTargetPct
 			if nextRefill != announced {
 				advice, target = bankedResetPaceAdvice(phase, name, announced, supply, beforeReset)
 			}
 			result.AnnouncedResetForecast = &quota.AnnouncedResetForecast{
-				GapStartS: start, GapDurationS: duration, GaugePos: pos, GaugeOverride: override,
+				GapStartS: start, GapDurationS: duration, GaugePos: pos, GaugeRatio: ratio, GaugeOverride: override,
 				RemainingAtResetPct: int(math.Round(beforeReset.nextResetRemaining / beforeReset.nextResetWeight)),
 				PaceAdvice:          advice, PaceTargetPct: target,
 			}
@@ -145,22 +146,23 @@ func applyBankedResetForecast(result *quota.AggregateResult, accounts []acctInfo
 	}
 }
 
-func bankedForecastGauge(state simulationState, name quota.WindowName, supply float64, p bankedResetProjection) (pos int, override string) {
+func bankedForecastGauge(state simulationState, name quota.WindowName, supply float64, p bankedResetProjection) (pos int, ratio float64, override string) {
 	pos = -1
 	if demand, forecastSupply := state.totalDemand[name], supply+p.refillSupply; demand > 0 && forecastSupply > 0 {
-		pos = posFromRho(demand * state.horizon.Sub(state.now).Seconds() / forecastSupply)
+		ratio = demand * state.horizon.Sub(state.now).Seconds() / forecastSupply
+		pos = posFromRho(ratio)
 	}
 	if p.gapStart.IsZero() {
 		if pos >= 0 {
 			pos = max(3, pos)
 		}
-		return pos, ""
+		return pos, ratio, ""
 	}
 	start, _ := p.gapSeconds(state.now)
 	if float64(start) < imminentThresholdFor(name) {
 		override = "imminent_block"
 	}
-	return max(0, min(2, pos)), override
+	return max(0, min(2, pos)), ratio, override
 }
 
 type bankedResetProjection struct {

@@ -315,6 +315,15 @@ func runCodexResetScheduleStatus(ctx context.Context, jsonOutput bool, deps code
 			state.NextPace = nil
 		}
 	}
+	// A shadow mirror can describe the coordinator, but it cannot replace
+	// the local executor's schedule, dates, or freshness checks.
+	if !deps.SharedMode && deps.ReportSchedule != nil {
+		if shadow, err := deps.ReportSchedule.Load(); err == nil && shadow.SharedPlan != nil {
+			status := shadow.SharedPlan.At(now)
+			status.Shadow = true
+			state.SharedPlan = &status
+		}
+	}
 	if jsonOutput {
 		result := publicCodexAutomation(state)
 		if state.SharedPlan != nil {
@@ -357,7 +366,7 @@ func renderCodexAutomation(w io.Writer, state codex.ResetAutomationState, execut
 	fmt.Fprintf(&out, "Codex reset schedule · %s · %s\n", mode, status)
 	if state.SharedPlan != nil {
 		fmt.Fprintln(&out, "  "+output.SharedResetStatusSummary(*state.SharedPlan, now))
-		if !state.Enabled && state.WeeklyPlan != nil {
+		if !state.Enabled && state.WeeklyPlan != nil && !state.SharedPlan.Shadow {
 			summary := output.WeeklyPlanSummary(state.WeeklyPlan, now.Unix())
 			fmt.Fprintln(&out, "  "+strings.ReplaceAll(summary, "\n", "\n  "))
 		}
@@ -370,7 +379,7 @@ func renderCodexAutomation(w io.Writer, state codex.ResetAutomationState, execut
 		}
 	}
 	if state.Enabled && state.Mode == codex.ResetAutomationAdaptive {
-		if state.SharedPlan != nil {
+		if state.SharedPlan != nil && !state.SharedPlan.Shadow {
 			fmt.Fprintln(&out, "  Policy is managed with cq codex resets shared.")
 		} else if state.AutoEnrol {
 			fmt.Fprintln(&out, "  New credits are picked up automatically.")

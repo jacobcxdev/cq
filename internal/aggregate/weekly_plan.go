@@ -14,9 +14,14 @@ type freeWeeklyProjection struct {
 	gapDuration time.Duration
 	remaining   float64
 	expected    map[string][]quota.WeeklyBalancePoint
+	refillWaste *quota.WeeklyRefillWaste
 }
 
 func projectFreeWeekly(initial simulationState, until time.Time, percent int, trajectory bool) freeWeeklyProjection {
+	return projectFreeWeeklyAtRefill(initial, until, percent, trajectory, time.Time{})
+}
+
+func projectFreeWeeklyAtRefill(initial simulationState, until time.Time, percent int, trajectory bool, refillAt time.Time) freeWeeklyProjection {
 	s := cloneSimulationState(initial)
 	// A flexible credit still determines which account receives work. Keeping
 	// its deadline in the free branch does not schedule a redemption.
@@ -70,6 +75,9 @@ func projectFreeWeekly(initial simulationState, until time.Time, percent int, tr
 			}
 		}
 		s = advanceSimulationTo(s, end)
+		if end.Equal(refillAt) && p.refillWaste == nil {
+			p.refillWaste = projectedFreeRefillWaste(s, refillAt)
+		}
 		if end.Equal(until) {
 			record()
 			break
@@ -89,6 +97,23 @@ func projectFreeWeekly(initial simulationState, until time.Time, percent int, tr
 		p.remaining = remaining / weight
 	}
 	return p
+}
+
+func projectedFreeRefillWaste(state simulationState, at time.Time) *quota.WeeklyRefillWaste {
+	var remaining, weight float64
+	for _, key := range sortedSimulationAccountKeys(state) {
+		account := state.accounts[key]
+		w, ok := account.windows[quota.Window7Day]
+		if !ok || (!at.Equal(state.globalResetAt) && !at.Equal(w.resetAt)) {
+			continue
+		}
+		remaining += account.multiplier * w.remaining
+		weight += account.multiplier
+	}
+	if weight == 0 {
+		return nil
+	}
+	return &quota.WeeklyRefillWaste{At: at, Percent: int(math.Round(remaining / weight))}
 }
 
 // A change to another account's window or an unrelated clock need not break
@@ -135,6 +160,7 @@ func decideWeekly(input ResetScheduleInput, state simulationState, schedule Rese
 	if !state.globalResetAt.IsZero() && !state.globalResetAt.After(plan.Until) {
 		plan.Until, plan.Event = state.globalResetAt, "global_weekly"
 	}
+	firstFreeRefill := plan.Until
 	creditAccount, deadline, required, shortfall := weeklyDeadlineAdvice(state)
 	// Another account's earlier free refill cannot add eligible work to
 	// a binding grant deadline. Show the rate needed for the commitment.
@@ -151,7 +177,7 @@ func decideWeekly(input ResetScheduleInput, state simulationState, schedule Rese
 			plan.Event = "natural_weekly"
 		}
 	}
-	base := projectFreeWeekly(state, plan.Until, 100, false)
+	base := projectFreeWeeklyAtRefill(state, plan.Until, 100, false, firstFreeRefill)
 	plan.FreeGapAt, plan.FreeGapDuration = base.gapAt, base.gapDuration
 	if base.gapAt.IsZero() && !creditHorizon {
 		// The near refill sets today's pace. It can still leave a gap in
@@ -219,6 +245,9 @@ func decideWeekly(input ResetScheduleInput, state simulationState, schedule Rese
 		}
 	} else if plan.RateKnown {
 		plan.Advice = quota.PaceKeep
+	}
+	if plan.RateKnown {
+		plan.RefillWaste = base.refillWaste
 	}
 	// A pin commits to a purchase even with quota left. A flexible purchase
 	// is necessary at its projected time only if demand would go unserved.

@@ -9,6 +9,7 @@ import (
 	"math"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -63,6 +64,32 @@ func TestSharedProjectionDropsOldActionsWhenDisabled(t *testing.T) {
 func sharedCreditsForTest(state resetcoord.State, now time.Time) (*quota.WeeklyPlan, []resetcoord.Action, error) {
 	outcome, err := buildSharedCredits(state, now, nil)
 	return outcome.plan, outcome.actions, err
+}
+
+func TestSharedBankedCreditsShowsHeldGrantsWhilePaused(t *testing.T) {
+	now := time.Unix(10_000, 0).UTC()
+	next := now.Add(24 * time.Hour)
+	a := resetcoord.Observation{Account: "a", ObservedAt: now.Unix(), Grants: []resetcoord.Grant{
+		{Grant: "held", ExpiresAt: next.Unix()},
+		{Grant: "spent", ExpiresAt: now.Add(time.Hour).Unix()},
+		{Grant: "expired", ExpiresAt: now.Unix()},
+	}}
+	state := resetcoord.State{
+		Accounts:     []string{"a", "b"},
+		Observations: []resetcoord.Observation{a, a, {Account: "b", ObservedAt: now.Unix(), Grants: []resetcoord.Grant{{Grant: "held", ExpiresAt: next.Add(time.Hour).Unix()}}}},
+		Policy:       resetcoord.Policy{Holds: []resetcoord.GrantRef{{Account: "a", Grant: "held"}}},
+		Claims:       []resetcoord.Claim{{Account: "a", Grant: "spent", Outcome: resetcoord.Applied}},
+	}
+	observed, count, expiry := sharedBankedCredits(state, now)
+	if count == nil || *count != 2 || !expiry.Equal(next) ||
+		observed["a"].Count == nil || *observed["a"].Count != 1 || !observed["a"].NextExpiry.Equal(next) {
+		t.Fatalf("banked credits = %v, earliest expiry = %s, observed = %+v", count, expiry, observed)
+	}
+	state.Observations[2].ObservedAt = now.Add(-6 * time.Minute).Unix()
+	observed, count, expiry = sharedBankedCredits(state, now)
+	if count != nil || !expiry.Equal(next) || len(observed) != 1 {
+		t.Fatalf("stale account became part of an exact total: %v, %s, %+v", count, expiry, observed)
+	}
 }
 
 func TestSharedPlanningUsesRosterAndConfirmedGrantIdentity(t *testing.T) {
@@ -355,6 +382,63 @@ func TestSharedPlanningMatchesSingleDeviceWithSameInputs(t *testing.T) {
 	}
 }
 
+func TestSharedReplayRecoversRefillWasteWithoutPublishingIt(t *testing.T) {
+	now := time.Unix(15_000, 0).UTC()
+	firstRefill := now.Add(6 * time.Hour)
+	ids, err := resetcoord.NewIdentityMap(bytes.Repeat([]byte{9}, 32), []codex.LogicalAccount{
+		{Key: "a", Identity: codex.AccountIdentity{AccountID: "workspace-a", UserID: "user"}},
+		{Key: "b", Identity: codex.AccountIdentity{AccountID: "workspace-b", UserID: "user"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := resetcoord.State{Device: "mac", Devices: []resetcoord.Device{{ID: "mac"}, {ID: "pc"}},
+		Policy: resetcoord.Policy{Enabled: true, AutoEnrol: true, Revision: 1}}
+	var local []aggregate.ResetScheduleAccountInput
+	for _, a := range []struct {
+		key         codex.AccountKey
+		remaining   float64
+		ratePerHour float64
+		reset       time.Time
+	}{
+		{"a", 4, 0.5, firstRefill},
+		{"b", 20, 1, now.Add(48 * time.Hour)},
+	} {
+		account, _ := ids.Account(a.key)
+		rate := a.ratePerHour / time.Hour.Seconds()
+		state.Accounts = append(state.Accounts, account)
+		state.Observations = append(state.Observations, resetcoord.Observation{
+			Account: account, Remaining: a.remaining, ObservedAt: now.Unix(), ResetAt: a.reset.Unix(),
+			Multiplier: 1, Windows: map[string]resetcoord.ObservedWindow{"7d": {
+				Remaining: a.remaining, ResetAt: a.reset.Unix(), BurnPctPerSecond: rate,
+				RateSource: "observed", EligibleAccounts: []string{account},
+			}},
+		})
+		local = append(local, aggregate.ResetScheduleAccountInput{
+			Key: string(a.key), Multiplier: 1, Windows: map[quota.WindowName]aggregate.ResetScheduleWindowInput{quota.Window7Day: {
+				RemainingPct: a.remaining, ResetAt: a.reset, Period: quota.PeriodFor(quota.Window7Day),
+				BurnPctPerS: rate, RateSource: aggregate.ResetRateObserved, EligibleAccounts: []string{string(a.key)},
+			}},
+		})
+	}
+	request, _, err := sharedPlanningDecision(state, ids, local, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(request.Decision, []byte("refill_waste")) {
+		t.Fatalf("private display evidence leaked onto the coordinator wire: %s", request.Decision)
+	}
+	request.PolicyRevision, request.ExpiresAt = state.Policy.Revision, now.Add(time.Minute).Unix()
+	state.Plan = &resetcoord.Plan{Revision: 11, Device: "mac", PublishRequest: request}
+	view, err := decodeSharedProjection(state, ids, local, codex.ResetAutomationState{}, now)
+	if err != nil || view.plan == nil || view.plan.RefillWaste == nil {
+		t.Fatalf("shared replay lost locally derived display evidence: %+v, %v", view.plan, err)
+	}
+	if got := view.plan.RefillWaste; got.Percent != 1 || !got.At.Equal(firstRefill) {
+		t.Fatalf("replayed waste = %+v, want 1%% at %s", got, firstRefill)
+	}
+}
+
 func TestSingleDeviceSharedPlanningPreservesLocalTieBreakAndPrivatePoolInputs(t *testing.T) {
 	now := time.Unix(15000, 0).UTC()
 	refill, expiry := now.Add(7*24*time.Hour), now.Add(4*time.Hour)
@@ -421,6 +505,62 @@ func TestSingleDeviceSharedPlanningPreservesLocalTieBreakAndPrivatePoolInputs(t 
 	if !reflect.DeepEqual(standalone.WeeklyPlan.ScopeInputs, shared.plan.ScopeInputs) {
 		t.Fatalf("single-device projection changed private scope: standalone=%+v shared=%+v", standalone.WeeklyPlan.ScopeInputs, shared.plan.ScopeInputs)
 	}
+
+	t.Run("two devices retain the published pool inputs", func(t *testing.T) {
+		multi := state
+		multi.Devices = []resetcoord.Device{{ID: "mac"}, {ID: "pc"}}
+		multi.Plan = nil
+		multi.Policy.Pins = []resetcoord.Pin{{GrantRef: resetcoord.GrantRef{Account: personA, Grant: state.Observations[0].Grants[0].Grant}, At: now.Add(2 * time.Hour).Unix()}}
+		request, _, err := sharedPlanningDecision(multi, ids, local, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.PolicyRevision, request.ExpiresAt = multi.Policy.Revision, now.Add(time.Minute).Unix()
+		multi.Plan = &resetcoord.Plan{Revision: 12, Device: "mac", PublishRequest: request}
+		view, err := decodeSharedProjection(multi, ids, local, codex.ResetAutomationState{}, now)
+		if err != nil || view.plan == nil || view.plan.ScopeInputs == nil {
+			t.Fatalf("two-device projection discarded pool inputs: %v", err)
+		}
+		scope := view.plan.ScopeInputs
+		if len(scope.Accounts) != 2 || scope.Accounts[0].Key != "b" || scope.Accounts[1].Key != "a" {
+			t.Fatalf("replay did not preserve shared order with local account keys: %+v", scope.Accounts)
+		}
+		if len(scope.Workloads) != 2 || len(scope.Actions) == 0 {
+			t.Fatalf("replay lost pool demand or credit timing: %+v", scope)
+		}
+		for _, action := range scope.Actions {
+			if (action.AccountKey != "a" && action.AccountKey != "b") || action.CreditID != "credit" {
+				t.Fatalf("scope contains a non-local action: %+v", action)
+			}
+		}
+		pool, _ := aggregate.Compute([]quota.Result{{
+			AccountKey: "a", Status: quota.StatusOK, Plan: "pro", RateLimitTier: "codex_pro_20x",
+			Windows:      map[quota.WindowName]quota.Window{quota.Window7Day: {RemainingPct: 10, ResetAtUnix: refill.Unix()}},
+			BankedResets: &quota.BankedResetForecast{WeeklyPlan: view.plan, SharedWeeklyPlan: true},
+		}}, now.Unix(), "codex", nil)
+		poolDecision := pool[quota.Window7Day].WeeklyPlan
+		if poolDecision == nil || poolDecision.LimitedScope || poolDecision.Advice == "" ||
+			!poolDecision.PinnedCreditAt.Equal(now.Add(2*time.Hour)) {
+			t.Fatalf("known pool did not retain scoped pace and credit timing: %+v", poolDecision)
+		}
+		// A same-generation heartbeat refreshes observation timestamps
+		// while the previous decision is still current.
+		multi.Observations = slices.Clone(multi.Observations)
+		later := now.Add(20 * time.Second)
+		for i := range multi.Observations {
+			multi.Observations[i].ObservedAt = later.Unix()
+		}
+		view, err = decodeSharedProjection(multi, ids, local, codex.ResetAutomationState{}, later)
+		if err != nil || view.plan == nil || view.plan.ScopeInputs == nil {
+			t.Fatalf("same-generation heartbeat hid pool inputs: %v", err)
+		}
+		// A mirror may replay only the published actions.
+		multi.Plan.Actions = nil
+		view, err = decodeSharedProjection(multi, ids, local, codex.ResetAutomationState{}, now)
+		if err != nil || view.plan == nil || view.plan.ScopeInputs != nil {
+			t.Fatalf("projection accepted a replay with unpublished actions: %v", err)
+		}
+	})
 
 	t.Run("expired publication still revalidates reserve order", func(t *testing.T) {
 		policy := quota.ReservePolicy{AccountKey: "a", Window: quota.Window7Day, Percent: 5}

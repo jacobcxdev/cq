@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -63,6 +64,41 @@ func TestWeeklyPlanPublicationMatchesCommittedSchedule(t *testing.T) {
 	}
 }
 
+func TestSharedCreditInventorySurvivesPrivatePublication(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state", "schedule.json")
+	store := NewResetAutomationStore(fsutil.OSFileSystem{}, path)
+	now := time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)
+	expiry := now.Add(time.Minute)
+	count := 3
+	const key = "private-routing-key"
+	if _, err := store.Update(t.Context(), func(s *ResetAutomationState) error {
+		s.SharedPlan = &quota.SharedResetPlanStatus{
+			BankedCredits: &count, NextCreditExpiry: expiry,
+			AccountCreditInventory: map[string]quota.ResetCreditInventorySummary{
+				key: {Count: &count, NextExpiry: expiry, ObservedAt: now},
+			},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Load()
+	if err != nil || s.SharedPlan == nil {
+		t.Fatalf("load shared mirror: %+v, %v", s, err)
+	}
+	got := s.SharedPlan.AccountCreditInventory[key]
+	if got.Count == nil || *got.Count != 3 || !got.NextExpiry.Equal(expiry) || !got.ObservedAt.Equal(now) {
+		t.Fatalf("display observation = %+v", got)
+	}
+	if stale := s.SharedPlan.At(expiry); stale.BankedCredits != nil || !stale.NextCreditExpiry.IsZero() {
+		t.Fatalf("expired shared inventory was treated as a verified total: %+v", stale)
+	}
+	public, err := json.Marshal(s.SharedPlan)
+	if err != nil || bytes.Contains(public, []byte(key)) {
+		t.Fatalf("public status exposed a private routing key, error = %v", err)
+	}
+}
+
 func TestWeeklyPlanAndHintSurviveInterruptedCommit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state", "schedule.json")
 	fs := &resetScheduleFaultFS{}
@@ -74,6 +110,7 @@ func TestWeeklyPlanAndHintSurviveInterruptedCommit(t *testing.T) {
 		s.LastReplanAt, s.NextReplanAt = &now, &next
 		s.WeeklyPlan = &quota.WeeklyPlan{AsOf: now, Until: now.Add(2 * time.Hour), Accounts: []string{"a"}, Revision: s.Revision + 1}
 		s.WeeklyPlan.ScopeInputs = &quota.WeeklyScopeInputs{Actions: []quota.WeeklyCreditAction{{AccountKey: "a", CreditID: "accepted", At: next}}}
+		s.WeeklyPlan.RefillWaste = &quota.WeeklyRefillWaste{At: next, Percent: 1}
 		s.DemandHint = &quota.DemandHint{Start: now, Until: next, Multiplier: 1, ReferenceRate: 6}
 		return nil
 	})
@@ -91,6 +128,7 @@ func TestWeeklyPlanAndHintSurviveInterruptedCommit(t *testing.T) {
 		s.DemandHint.Multiplier = 2
 		s.WeeklyPlan.Accounts[0] = "b"
 		s.WeeklyPlan.ScopeInputs.Actions[0].CreditID = "uncommitted"
+		s.WeeklyPlan.RefillWaste.Percent = 9
 		s.WeeklyPlan.Revision = s.Revision + 1
 		return nil
 	})
@@ -100,6 +138,9 @@ func TestWeeklyPlanAndHintSurviveInterruptedCommit(t *testing.T) {
 	s, err := NewResetAutomationStore(fsutil.OSFileSystem{}, path).Load()
 	if err != nil || s.FreshWeeklyPlan(now, time.Time{}) == nil || s.WeeklyPlan.Accounts[0] != "a" || s.WeeklyPlan.ScopeInputs == nil || s.WeeklyPlan.ScopeInputs.Actions[0].CreditID != "accepted" || s.DemandHint.Multiplier != 1 || !s.AutoEnrol {
 		t.Fatalf("initial decision did not survive failed commit: %+v, %v", s, err)
+	}
+	if waste := s.WeeklyPlan.RefillWaste; waste == nil || !waste.At.Equal(next) || waste.Percent != 1 {
+		t.Fatalf("initial refill waste did not survive failed commit: %+v", waste)
 	}
 	fs.beforeRename = nil
 	_, err = store.Update(context.Background(), func(s *ResetAutomationState) error {

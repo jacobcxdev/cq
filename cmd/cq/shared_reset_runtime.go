@@ -275,10 +275,11 @@ func loadSharedResetReportStatus(now time.Time) *quota.SharedResetPlanStatus {
 		return nil
 	}
 	state, err := sharedResetSchedule(fsutil.OSFileSystem{}, roots).Load()
-	if err != nil || state.SharedPlan == nil {
-		status := (quota.SharedResetPlanStatus{}).At(now)
-		return &status
+	status := quota.SharedResetPlanStatus{}
+	if err == nil && state.SharedPlan != nil {
+		status = *state.SharedPlan
 	}
-	status := state.SharedPlan.At(now)
+	status.Shadow = cfg != nil && cfg.Mode == sharedResetShadow
+	status = status.At(now)
 	return &status
 }

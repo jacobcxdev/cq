@@ -356,10 +356,9 @@ func (s *sharedResetAgreement) views(t *testing.T, f *agreementPortfolio, owner 
 		t.Fatal(err)
 	}
 	plan := main.Providers[0].Aggregate.Windows[quota.Window7Day].WeeklyPlan
-	text := output.SharedResetStatusSummary(*schedule.SharedPlan, now)
 	if plan == nil || plan.Revision != schedule.WeeklyPlan.Revision || plan.Advice != advice ||
-		plan.TargetPct == nil || *plan.TargetPct != target || !strings.Contains(tty.String(), text) ||
-		!strings.Contains(tty.String(), fmt.Sprintf("%d%% of current burn", target)) {
+		plan.TargetPct == nil || *plan.TargetPct != target || strings.Contains(tty.String(), "planned by") ||
+		!strings.Contains(tty.String(), fmt.Sprintf("%d%%", target)) {
 		t.Errorf("main and schedule disagree: schedule=%+v main=%+v and TTY %s", schedule.WeeklyPlan, plan, tty.String())
 	}
 	return schedule.WeeklyPlan.Revision

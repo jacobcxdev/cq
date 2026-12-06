@@ -66,6 +66,7 @@ func TestNeedCommandDispatchPersistsHintAndPreservesInvalidReplacement(t *testin
 	key := history.BurnRateKey{ProviderID: "codex", AccountKey: "acct-1", Window: "7d"}
 	fixture.deps.App.History = needTestHistory{staticCodexResetCLIHistory{estimates: history.RateEstimates{key: {Samples: 4, RecentRatePctPerS: &rate}}}}
 	codexResetsDependenciesFactory = func(context.Context) (codexResetsDependencies, func(), error) { return fixture.deps, func() {}, nil }
+	needLocalDependencies = func() (codexResetsDependencies, error) { return fixture.deps, nil }
 	run := func(args ...string) error {
 		cli, parsed, err := parseCodexResetCLI(t, args...)
 		if err != nil {
@@ -117,7 +118,6 @@ func TestNeedCommandDispatchPersistsHintAndPreservesInvalidReplacement(t *testin
 		}
 	}
 	fixture.out.Reset()
-	needLocalDependencies = func() (codexResetsDependencies, error) { return fixture.deps, nil }
 	codexResetsDependenciesFactory = func(context.Context) (codexResetsDependencies, func(), error) {
 		t.Fatal("clear consulted credential authority")
 		return codexResetsDependencies{}, nil, nil
@@ -150,7 +150,7 @@ func TestHintedPaceAgreementUsesMeasuredBurn(t *testing.T) {
 		}
 		report, tty := f.report(t, worker, nil)
 		p := report.Providers[0].Aggregate.Windows[quota.Window7Day].WeeklyPlan
-		if p == nil || p.Revision != s.WeeklyPlan.Revision || p.TargetPct == nil || *p.TargetPct != 150 || s.WeeklyPlan.TargetPct == nil || *s.WeeklyPlan.TargetPct != 150 || len(p.PaceTargets) != 2 || *p.PaceTargets[1].Percent != 75 || !strings.Contains(tty, "150% of current burn for 2h") || !strings.Contains(tty, "75% of current burn") {
+		if p == nil || p.Revision != s.WeeklyPlan.Revision || p.TargetPct == nil || *p.TargetPct != 150 || s.WeeklyPlan.TargetPct == nil || *s.WeeklyPlan.TargetPct != 150 || len(p.PaceTargets) != 2 || *p.PaceTargets[1].Percent != 75 || !strings.Contains(tty, "󰓅    150%") || !strings.Contains(tty, "󱇼  2h") || !strings.Contains(tty, "󰾆     75%") {
 			t.Fatalf("scheduler %+v, report %+v, TTY %s", s.WeeklyPlan, p, tty)
 		}
 	})

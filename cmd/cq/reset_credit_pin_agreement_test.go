@@ -30,7 +30,7 @@ func TestPinnedCreditIsScheduledWithoutBeingNeeded(t *testing.T) {
 	f.withWorker(t, func(worker *proxy.CodexResetScheduler) {
 		report, tty := f.report(t, worker, nil)
 		p := report.Providers[0].Aggregate.Windows[quota.Window7Day].WeeklyPlan
-		if p == nil || !p.CreditAt.IsZero() || !strings.Contains(tty, "Pinned credit in 6h") || strings.Contains(tty, "a credit would be needed in 6h") {
+		if p == nil || !p.CreditAt.IsZero() || !strings.Contains(tty, "󱢏      6h") || strings.Contains(tty, "󱢏     ~6h") {
 			t.Fatalf("early pin misreported as necessary at observed burn: %+v, %s", p, tty)
 		}
 		f.deps.ExecutorStatus = func(context.Context) proxy.CodexResetSchedulerStatus { return worker.Status() }

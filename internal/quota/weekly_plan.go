@@ -39,12 +39,20 @@ type WeeklyPlan struct {
 	Shortfall             float64                         `json:"shortfall_weighted_points,omitempty"`
 	ShortfallBy           time.Time                       `json:"shortfall_by,omitzero"`
 	RemainingAtRefill     float64                         `json:"remaining_at_refill_pct"`
+	RefillWaste           *WeeklyRefillWaste              `json:"-"`
 	NextPace              *ResetPacePhase                 `json:"next_pace,omitempty"`
 	Expected              map[string][]WeeklyBalancePoint `json:"expected,omitempty"`
 	DriftPct              *int                            `json:"drift_pct,omitempty"`
 	SustainedGapAt        time.Time                       `json:"sustained_current_burn_gap_at,omitzero"`
 	WorkloadUntil         time.Time                       `json:"workload_until,omitzero"`
 	HintUntil             time.Time                       `json:"hint_until,omitzero"`
+}
+
+// WeeklyRefillWaste reports the quota projected to be discarded on accounts
+// refilling at At. It measures the unadjusted workload forecast.
+type WeeklyRefillWaste struct {
+	At      time.Time `json:"at"`
+	Percent int       `json:"percent"`
 }
 
 // CreditPaceFeasibility qualifies a deadline when measured throughput cannot

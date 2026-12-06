@@ -150,6 +150,7 @@ func newCodexResetService(fs fsutil.DurableFileSystem, control *codexprov.Creden
 			return (codexprov.Registry{FS: fs, Home: store.Home}).AccountAliasIndex()
 		},
 		Credits: codexprov.ResetCreditClient{HTTP: httpClient}, Now: time.Now,
+		CreditDisplay: &codexprov.ResetCreditDisplayCache{FS: fs, Dir: roots.Cache},
 	}
 	service := &app.CodexResetApp{
 		AnnouncedReset: localCodexResetAnnouncementSource(fs, roots.Cache),
@@ -183,7 +184,7 @@ func runCodexResetsRecommend(ctx context.Context, jsonOutput bool, deps codexRes
 	if err := validateCodexResetsDependencies(deps); err != nil {
 		return err
 	}
-	if deps.SharedMode || deps.ReportSchedule != nil {
+	if deps.SharedMode {
 		return runCodexResetScheduleStatus(ctx, jsonOutput, deps)
 	}
 	schedule, recommendationErr := deps.App.Recommend(ctx)

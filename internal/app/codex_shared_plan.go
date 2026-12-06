@@ -20,16 +20,19 @@ import (
 )
 
 type sharedProjection struct {
-	revision  uint64
-	owner     string
-	enabled   bool
-	valid     bool
-	expires   time.Time
-	plan      *quota.WeeklyPlan
-	nextPace  *quota.ResetPacePhase
-	hint      *quota.DemandHint
-	planError string
-	entries   []codex.ResetAutomationEntry
+	revision               uint64
+	owner                  string
+	enabled                bool
+	valid                  bool
+	expires                time.Time
+	plan                   *quota.WeeklyPlan
+	nextPace               *quota.ResetPacePhase
+	hint                   *quota.DemandHint
+	planError              string
+	entries                []codex.ResetAutomationEntry
+	bankedCredits          *int
+	nextCreditExpiry       time.Time
+	accountCreditInventory map[string]quota.ResetCreditInventorySummary
 }
 
 func applySharedProjection(state *codex.ResetAutomationState, view sharedProjection) {
@@ -54,7 +57,8 @@ func applySharedProjection(state *codex.ResetAutomationState, view sharedProject
 	state.WeeklyPlan, state.NextPace = nil, nil
 	state.LastReplanAt = nil
 	state.NextReplanAt = resetTimePointer(view.expires)
-	state.SharedPlan = &quota.SharedResetPlanStatus{Revision: view.revision, Owner: view.owner, ExpiresAt: view.expires, Preview: !view.enabled}
+	state.SharedPlan = &quota.SharedResetPlanStatus{Revision: view.revision, Owner: view.owner, ExpiresAt: view.expires, Preview: !view.enabled,
+		BankedCredits: view.bankedCredits, NextCreditExpiry: view.nextCreditExpiry, AccountCreditInventory: view.accountCreditInventory}
 	if view.planError == "account_roster_mismatch" {
 		state.SharedPlan.State = "roster_mismatch"
 	}
@@ -805,8 +809,68 @@ func sharedObservations(input codexResetRecommendationInputs, ids *resetcoord.Id
 	return accounts
 }
 
+// Credit inventory is independent of which grants the policy can schedule.
+func sharedBankedCredits(state resetcoord.State, now time.Time) (map[string]quota.ResetCreditInventorySummary, *int, time.Time) {
+	spent := make(map[resetcoord.GrantRef]bool)
+	unresolved := make(map[string]bool)
+	for _, claim := range state.Claims {
+		if claim.Outcome == resetcoord.Applied {
+			spent[resetcoord.GrantRef{Account: claim.Account, Grant: claim.Grant}] = true
+		} else if claim.State == resetcoord.Armed || claim.State == resetcoord.ClaimIndeterminate {
+			unresolved[claim.Account] = true
+		}
+	}
+	accounts := make(map[string]quota.ResetCreditInventorySummary)
+	for _, observation := range state.Observations {
+		at := sharedResetTime(observation.ObservedAt)
+		if at.IsZero() || at.After(now) || !now.Before(at.Add(sharedObservationLifetime)) || observation.Grants == nil ||
+			unresolved[observation.Account] || !slices.Contains(state.Accounts, observation.Account) ||
+			!at.After(accounts[observation.Account].ObservedAt) {
+			continue
+		}
+		count := 0
+		var next time.Time
+		seen := make(map[string]bool, len(observation.Grants))
+		for _, grant := range observation.Grants {
+			ref := resetcoord.GrantRef{Account: observation.Account, Grant: grant.Grant}
+			expiry := sharedResetTime(grant.ExpiresAt)
+			if grant.Grant == "" || seen[grant.Grant] || spent[ref] || (!expiry.IsZero() && !expiry.After(now)) {
+				continue
+			}
+			seen[grant.Grant] = true
+			count++
+			if !expiry.IsZero() && (next.IsZero() || expiry.Before(next)) {
+				next = expiry
+			}
+		}
+		accounts[observation.Account] = quota.ResetCreditInventorySummary{Count: &count, NextExpiry: next, ObservedAt: at}
+	}
+	total := 0
+	var next time.Time
+	for _, account := range accounts {
+		total += *account.Count
+		if !account.NextExpiry.IsZero() && (next.IsZero() || account.NextExpiry.Before(next)) {
+			next = account.NextExpiry
+		}
+	}
+	if len(state.Accounts) == 0 || len(accounts) != len(state.Accounts) {
+		return accounts, nil, next
+	}
+	return accounts, &total, next
+}
+
 func decodeSharedProjection(state resetcoord.State, ids *resetcoord.IdentityMap, local []aggregate.ResetScheduleAccountInput, previous codex.ResetAutomationState, now time.Time) (sharedProjection, error) {
-	view := sharedProjection{enabled: state.Policy.Enabled, hint: sharedHintForLocal(state.Hint, ids, now)}
+	remote, banked, nextExpiry := sharedBankedCredits(state, now)
+	view := sharedProjection{enabled: state.Policy.Enabled, hint: sharedHintForLocal(state.Hint, ids, now),
+		bankedCredits: banked, nextCreditExpiry: nextExpiry}
+	if len(remote) != 0 {
+		view.accountCreditInventory = make(map[string]quota.ResetCreditInventorySummary, len(remote))
+		for account, observation := range remote {
+			if key, known := ids.LocalAccount(account); known {
+				view.accountCreditInventory[string(key)] = observation
+			}
+		}
+	}
 	grants := make(map[codex.AccountKey][]string, len(local))
 	identities := make(map[codex.AccountKey]aggregate.ResetScheduleAccountInput, len(local))
 	for _, entry := range previous.Entries {
@@ -856,11 +920,19 @@ func decodeSharedProjection(state resetcoord.State, ids *resetcoord.IdentityMap,
 		return view, err
 	}
 	view.nextPace = sharedPublishedNextPace(state.Plan)
+	// The current generation proves material observations match. Heartbeats
+	// can advance their timestamps without changing that generation.
+	replayState := state
+	replayState.Observations = slices.Clone(state.Observations)
+	for i := range replayState.Observations {
+		replayState.Observations[i].ObservedAt = min(replayState.Observations[i].ObservedAt, decision.AsOf.Unix())
+	}
 	if previous.SharedPlan != nil && previous.SharedPlan.Revision == state.Plan.Revision &&
 		previous.WeeklyPlan != nil && slices.Equal(previous.WeeklyPlan.Accounts, decision.Accounts) &&
 		previous.WeeklyPlan.ScopeInputs != nil {
 		decision.ScopeInputs = previous.WeeklyPlan.ScopeInputs
-	} else if localState, ok := sharedStateWithLocalKeys(state, ids, local, decision.AsOf); ok {
+		decision.RefillWaste = previous.WeeklyPlan.RefillWaste
+	} else if localState, ok := sharedStateWithLocalKeys(replayState, ids, local, decision.AsOf); ok {
 		predecessor := sharedPlanningContext{
 			continuePace: localState.Plan.ContinuePace, reserveNextAccount: localState.Plan.ReserveNextAccount,
 		}
@@ -870,9 +942,26 @@ func decodeSharedProjection(state resetcoord.State, ids *resetcoord.IdentityMap,
 			if encodeErr == nil && json.Unmarshal(wire, &rebuilt) == nil &&
 				json.Unmarshal(state.Plan.Decision, &published) == nil && reflect.DeepEqual(rebuilt, published) {
 				decision.ScopeInputs = localResult.plan.ScopeInputs
+				decision.RefillWaste = localResult.plan.RefillWaste
 			}
 		}
 	}
+	if decision.ScopeInputs == nil && !decision.LimitedScope {
+		predecessor := sharedPlanningContext{
+			continuePace: state.Plan.ContinuePace, reserveNextAccount: state.Plan.ReserveNextAccount,
+		}
+		if rebuilt, err := buildSharedCredits(replayState, decision.AsOf, &predecessor); err == nil &&
+			slices.Equal(rebuilt.actions, state.Plan.Actions) {
+			var candidate, published quota.WeeklyPlan
+			wire, encodeErr := resetcoord.EncodeCanonicalDecision(rebuilt.plan)
+			if encodeErr == nil && json.Unmarshal(wire, &candidate) == nil &&
+				json.Unmarshal(state.Plan.Decision, &published) == nil && reflect.DeepEqual(candidate, published) {
+				decision.ScopeInputs = localiseSharedScope(rebuilt.plan.ScopeInputs, ids, grants, decision.AsOf)
+				decision.RefillWaste = rebuilt.plan.RefillWaste
+			}
+		}
+	}
+
 	balances := state.Plan.Balances
 	if len(balances) == 0 && state.Plan.ObservationGeneration == state.ObservationGeneration {
 		balances = make(map[string]float64, len(state.Observations))
@@ -917,6 +1006,56 @@ func decodeSharedProjection(state resetcoord.State, ids *resetcoord.IdentityMap,
 	}
 	view.plan = decision
 	return view, nil
+}
+
+// Translate a fresh replay only after it matches the published decision and
+// actions. Preserve canonical ordering, which can differ from local ordering.
+func localiseSharedScope(scope *quota.WeeklyScopeInputs, ids *resetcoord.IdentityMap, grants map[codex.AccountKey][]string, now time.Time) *quota.WeeklyScopeInputs {
+	if scope == nil {
+		return nil
+	}
+	accounts := make(map[string]string, len(scope.Accounts))
+	for i := range scope.Accounts {
+		a := &scope.Accounts[i]
+		key, ok := ids.LocalAccount(a.Key)
+		if !ok {
+			return nil
+		}
+		accounts[a.Key], a.Key = string(key), string(key)
+		for j := range a.Credits {
+			credit := &a.Credits[j]
+			credit.ID, ok = ids.LocalGrant(key, credit.ID, grants[key])
+			if !ok {
+				return nil
+			}
+		}
+	}
+	for i := range scope.Actions {
+		action := &scope.Actions[i]
+		action.AccountKey = accounts[action.AccountKey]
+		key := codex.AccountKey(action.AccountKey)
+		credit, ok := ids.LocalGrant(key, action.CreditID, grants[key])
+		if !ok {
+			return nil
+		}
+		action.CreditID = credit
+	}
+	for i := range scope.Workloads {
+		work := &scope.Workloads[i]
+		work.AccountKey = accounts[work.AccountKey]
+		work.EligibleAccounts = slices.Clone(work.EligibleAccounts)
+		for j, key := range work.EligibleAccounts {
+			work.EligibleAccounts[j] = accounts[key]
+		}
+	}
+	scope.NextAccount = accounts[scope.NextAccount]
+	if scope.Hint.Active(now) {
+		scope.Hint = sharedHintForLocal(scope.Hint, ids, now)
+		if scope.Hint == nil {
+			return nil
+		}
+	}
+	return scope
 }
 
 // A mirror never retains remote routing aliases. Scope the forecast to accounts
@@ -970,13 +1109,31 @@ func sharedProjectionUnchanged(state codex.ResetAutomationState, view sharedProj
 	if state.PlanError != view.planError || !reflect.DeepEqual(state.DemandHint, view.hint) || !reflect.DeepEqual(state.NextPace, view.nextPace) ||
 		(state.WeeklyPlan != nil && view.plan != nil && (state.WeeklyPlan.ScopeInputs == nil) != (view.plan.ScopeInputs == nil)) ||
 		state.SharedPlan == nil || state.SharedPlan.Revision != view.revision || state.SharedPlan.Owner != view.owner ||
-		!state.SharedPlan.ExpiresAt.Equal(view.expires) || state.Enabled != view.enabled || state.PlanValid != (view.valid && view.enabled && view.plan != nil) ||
+		!state.SharedPlan.ExpiresAt.Equal(view.expires) || !reflect.DeepEqual(state.SharedPlan.BankedCredits, view.bankedCredits) ||
+		!state.SharedPlan.NextCreditExpiry.Equal(view.nextCreditExpiry) || state.Enabled != view.enabled || state.PlanValid != (view.valid && view.enabled && view.plan != nil) ||
 		(state.WeeklyPlan == nil) != (view.plan == nil) {
+		return false
+	}
+	if !sharedCreditInventoryUnchanged(state.SharedPlan.AccountCreditInventory, view.accountCreditInventory) {
 		return false
 	}
 	for _, proposed := range view.entries {
 		current := state.Entry(proposed.ID)
 		if current == nil || (proposed.Terminal() && !current.Terminal()) {
+			return false
+		}
+	}
+	return true
+}
+
+func sharedCreditInventoryUnchanged(stored, proposed map[string]quota.ResetCreditInventorySummary) bool {
+	if len(stored) != len(proposed) {
+		return false
+	}
+	for key, next := range proposed {
+		previous, known := stored[key]
+		if !known || !reflect.DeepEqual(previous.Count, next.Count) || !previous.NextExpiry.Equal(next.NextExpiry) ||
+			next.ObservedAt.Sub(previous.ObservedAt) >= sharedObservationLifetime/2 {
 			return false
 		}
 	}

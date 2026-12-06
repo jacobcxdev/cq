@@ -291,6 +291,17 @@ func TestRunCodexResetsRecommendIsPortfolioAdvisory(t *testing.T) {
 	}
 }
 
+func TestRunCodexResetsRecommendInShadowUsesLocalAdvisory(t *testing.T) {
+	fixture := newCodexResetCLIFixture(strings.NewReader("panic if read"))
+	fixture.deps.ReportSchedule = codexprov.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "shadow.json"))
+	if err := runCodexResetsRecommend(t.Context(), true, fixture.deps); err != nil {
+		t.Fatal(err)
+	}
+	if fixture.backend.consumeCalls != 0 || !bytes.Contains(fixture.out.Bytes(), []byte(`"complete":true`)) {
+		t.Fatalf("shadow recommendation did not use the local advisory: %s", fixture.out.String())
+	}
+}
+
 func TestRunCodexResetsRecommendRendersIncompleteBodyThenErrors(t *testing.T) {
 	fixture := newCodexResetCLIFixture(strings.NewReader(""))
 	fixture.backend.creditErrors["internal-account-key"] = errors.New("offline")

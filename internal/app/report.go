@@ -66,6 +66,8 @@ type ProviderReport struct {
 	ProxyPools       []ProxyPoolReport            `json:"proxy_pools,omitempty"`
 	SharedResetPlan  *quota.SharedResetPlanStatus `json:"shared_reset_plan,omitempty"`
 	AnnouncedReset   *CodexResetAnnouncement      `json:"announced_reset,omitempty"`
+	// CodexResetCreditInventory is presentation metadata for the visible roster.
+	CodexResetCreditInventory *quota.ResetCreditInventorySummary `json:"-"`
 
 	// DisplayAccountValues maps result indexes to known pool values. It is
 	// presentation metadata, not routing input or part of the JSON report.

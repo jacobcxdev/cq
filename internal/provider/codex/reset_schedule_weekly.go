@@ -12,13 +12,15 @@ import (
 // Older executables validate both the core schedule and its metadata with
 // DisallowUnknownFields. Preserve those wire formats for rolling upgrades.
 type weeklyPublication struct {
-	Scope        *quota.WeeklyScopeInputs     `json:"scope,omitempty"`
-	Revision     uint64                       `json:"revision"`
-	DocumentHash string                       `json:"document_sha256"`
-	Plan         *quota.WeeklyPlan            `json:"plan,omitempty"`
-	SharedPlan   *quota.SharedResetPlanStatus `json:"shared_plan,omitempty"`
-	Hint         *quota.DemandHint            `json:"hint,omitempty"`
-	HintOnly     bool                         `json:"hint_only,omitempty"`
+	Scope                 *quota.WeeklyScopeInputs                     `json:"scope,omitempty"`
+	RefillWaste           *quota.WeeklyRefillWaste                     `json:"refill_waste,omitempty"`
+	Revision              uint64                                       `json:"revision"`
+	DocumentHash          string                                       `json:"document_sha256"`
+	Plan                  *quota.WeeklyPlan                            `json:"plan,omitempty"`
+	SharedPlan            *quota.SharedResetPlanStatus                 `json:"shared_plan,omitempty"`
+	SharedCreditInventory map[string]quota.ResetCreditInventorySummary `json:"shared_credit_inventory,omitempty"`
+	Hint                  *quota.DemandHint                            `json:"hint,omitempty"`
+	HintOnly              bool                                         `json:"hint_only,omitempty"`
 }
 
 const maxWeeklyPublicationBytes = 1 << 20
@@ -50,6 +52,10 @@ func (s *ResetAutomationStore) loadWeeklyPublication(revision uint64, hash strin
 	}
 	if result.Plan != nil {
 		result.Plan.ScopeInputs = result.Scope
+		result.Plan.RefillWaste = result.RefillWaste
+	}
+	if result.SharedPlan != nil {
+		result.SharedPlan.AccountCreditInventory = result.SharedCreditInventory
 	}
 	return result
 }
@@ -58,6 +64,10 @@ func weeklyRecord(s ResetAutomationState, hash string) weeklyPublication {
 	r := weeklyPublication{Revision: s.Revision, DocumentHash: hash, Plan: s.WeeklyPlan, SharedPlan: s.SharedPlan, Hint: s.DemandHint, HintOnly: s.HintOnly}
 	if r.Plan != nil {
 		r.Scope = r.Plan.ScopeInputs
+		r.RefillWaste = r.Plan.RefillWaste
+	}
+	if r.SharedPlan != nil {
+		r.SharedCreditInventory = r.SharedPlan.AccountCreditInventory
 	}
 	return r
 }
@@ -79,6 +89,16 @@ func (s *ResetAutomationStore) saveWeeklyPublication(previous json.RawMessage, n
 			return err
 		}
 		publications := [2]weeklyPublication{prior, next}
+		for i, p := range publications {
+			if !oversize() || len(p.SharedCreditInventory) == 0 {
+				continue
+			}
+			publications[i].SharedCreditInventory = nil
+			records[i], err = json.Marshal(publications[i])
+			if err != nil {
+				return err
+			}
+		}
 		for i, p := range publications {
 			if !oversize() || p.Plan == nil || len(p.Plan.Expected) == 0 {
 				continue

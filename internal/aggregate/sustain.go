@@ -26,6 +26,7 @@ type interval struct {
 // GaugeInfo holds the computed gauge position and supporting data for display.
 type GaugeInfo struct {
 	Pos           int     // -1=unknown, 0-6
+	Ratio         float64 // demand/supply, zero if unavailable
 	GapStart      float64 // seconds until dry spot, -1 if no gap
 	GapDuration   float64 // duration of dry spot in seconds
 	WastedPct     float64 // projected waste as fraction (0-1)
@@ -230,6 +231,7 @@ func computeGaugeInfo(
 	rho := totalDemand / totalSupply
 	gi := GaugeInfo{
 		Pos:           posFromRho(rho),
+		Ratio:         rho,
 		GapStart:      -1,
 		WasteDeadline: -1,
 	}
