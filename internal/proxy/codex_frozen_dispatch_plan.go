@@ -63,6 +63,7 @@ type CodexFrozenDispatchPlan struct {
 	quotaRecoveryRetry                bool
 	quotaProbe                        bool
 	policyCandidates                  []CodexRoutePolicyCandidate
+	weeklyRefillAccounts              []codex.AccountKey
 	status                            CodexRoutePlanStatus
 	probe                             codexInstalledHTTPDispatchFacts
 }
@@ -179,7 +180,10 @@ func BuildCodexFrozenDispatchPlan(ctx context.Context, input CodexFrozenDispatch
 			exhausted = true
 		}
 		if exhausted {
-			return plan, &CachedUsageLimitError{RequestedModel: input.Requirements.RequestedModel}
+			return plan, &CachedUsageLimitError{
+				RequestedModel:       input.Requirements.RequestedModel,
+				weeklyRefillAccounts: codexRefillRouteAccounts(allCandidates, input.BoundAccountKey, nil),
+			}
 		}
 	}
 	if input.BoundAccountKey != "" {
@@ -252,6 +256,13 @@ func BuildCodexFrozenDispatchPlan(ctx context.Context, input CodexFrozenDispatch
 		return CodexFrozenDispatchPlan{status: CodexRoutePlanCanceled}, err
 	}
 	plan.accounts = accounts
+	if len(choices) != 0 {
+		bound := input.BoundAccountKey
+		if input.BoundAccountKey == "" && input.requireConfirmedQuotaProbe {
+			bound = choices[0].AccountKey
+		}
+		plan.weeklyRefillAccounts = codexRefillRouteAccounts(allCandidates, bound, &choices[0])
+	}
 	plan.probe = codexInstalledHTTPDispatchFactsForPolicy(candidates, policy, CodexRoutePolicyHints{
 		AffinityAccountKey: input.AffinityAccountKey,
 		DefaultAccountKey:  input.DefaultAccountKey,

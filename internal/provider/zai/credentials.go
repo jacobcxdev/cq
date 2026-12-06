@@ -71,6 +71,22 @@ func ReadAccounts(fsys fsutil.FileSystem, env func(string) string, configDir str
 	return usableAccounts(accounts), nil
 }
 
+// ReadSavedZCodeAccounts lists browser logins for offer discovery independent
+// of API key routing overrides. It does not read borrowed account sources.
+func ReadSavedZCodeAccounts(fsys fsutil.FileSystem, configDir string) ([]Account, error) {
+	accounts, err := readOwnedAccounts(fsys, func(string) string { return "" }, configDir)
+	if err != nil {
+		return nil, err
+	}
+	browserLogins := make([]Account, 0, len(accounts))
+	for _, account := range accounts {
+		if account.OAuth != nil {
+			browserLogins = append(browserLogins, account)
+		}
+	}
+	return browserLogins, nil
+}
+
 // ReadAPIKeyCandidates supplies local credentials only for exact ownership
 // verification. The result must not be used as an account or routing inventory.
 func ReadAPIKeyCandidates(fsys fsutil.FileSystem, env func(string) string, configDir string) ([]Account, error) {

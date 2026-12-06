@@ -132,7 +132,7 @@ func TestResetInventoryRejectsMalformedOrUnsuccessfulEnvelope(t *testing.T) {
 
 func TestResetUnknownExpiryRequiresExactSelection(t *testing.T) {
 	client := ResetClient{HTTP: doerFunc(func(*http.Request) (*http.Response, error) {
-		return resetResponse(200, `{"code":200,"success":true,"data":{"fiveHourResets":[{"recordId":"local-time","available":true,"expireTime":"2026-11-04 12:00:00"}]}}`), nil
+		return resetResponse(200, `{"code":200,"success":true,"data":{"fiveHourResets":[{"recordId":"missing-expiry","available":true}]}}`), nil
 	})}
 	inventory, err := client.List(context.Background(), "private-key", resetNow)
 	if err != nil {
@@ -141,7 +141,27 @@ func TestResetUnknownExpiryRequiresExactSelection(t *testing.T) {
 	if _, err := SelectResetCredit(inventory, "5h", "", resetNow); err == nil {
 		t.Fatal("unknown timezone used for automatic card priority")
 	}
-	if card, err := SelectResetCredit(inventory, "5h", "5h:local-time", resetNow); err != nil || card.ExpiresAt != nil {
+	if card, err := SelectResetCredit(inventory, "5h", "5h:missing-expiry", resetNow); err != nil || card.ExpiresAt != nil {
 		t.Fatal("exact selection lost vendor availability or invented timezone")
+	}
+}
+
+func TestResetInventoryUsesVendorTimezoneForUnzonedExpiry(t *testing.T) {
+	client := ResetClient{HTTP: doerFunc(func(*http.Request) (*http.Response, error) {
+		return resetResponse(200, `{"code":200,"success":true,"data":{"weekResets":[{"recordId":"card","available":true,"expireTime":"2026-12-27 23:59:59"}]}}`), nil
+	})}
+	expiry := time.Date(2026, 12, 27, 15, 59, 59, 0, time.UTC)
+	before := expiry.Add(-time.Second)
+	inventory, err := client.List(t.Context(), "fixture", before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err := SelectResetCredit(inventory, "7d", "", before)
+	if err != nil || card.ExpiresAt == nil || !card.ExpiresAt.Equal(expiry) {
+		t.Fatalf("card expiry = %v, err = %v, want %v", card.ExpiresAt, err, expiry)
+	}
+	inventory, err = client.List(t.Context(), "fixture", expiry)
+	if err != nil || len(inventory.Credits) != 1 || inventory.Credits[0].Available {
+		t.Fatalf("card remained available at expiry: %+v, %v", inventory, err)
 	}
 }

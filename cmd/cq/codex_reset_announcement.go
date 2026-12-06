@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/desktopnotify"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/httputil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
@@ -16,10 +18,12 @@ import (
 
 const codexResetAnnouncementRefresh = 2 * time.Minute
 const codexResetAnnouncementTimeout = 2 * time.Second
+const codexExecutedResetNotificationAge = 10 * time.Minute
 
 type codexResetAnnouncementCache struct {
-	CheckedAt time.Time `json:"checked_at"`
-	ResetAt   time.Time `json:"reset_at"`
+	CheckedAt time.Time                  `json:"checked_at"`
+	ResetAt   time.Time                  `json:"reset_at"`
+	Executed  *codex.ExecutedGlobalReset `json:"executed,omitempty"`
 }
 
 func (c codexResetAnnouncementCache) fresh(now time.Time) bool {
@@ -38,17 +42,47 @@ func readCodexResetAnnouncement(fs fsutil.FileSystem, cacheDir string) codexRese
 
 func codexResetAnnouncementSource(fs fsutil.FileSystem, cacheDir string, client codex.ResetAnnouncementClient) func(context.Context, time.Time) time.Time {
 	return func(ctx context.Context, now time.Time) time.Time {
-		cached := readCodexResetAnnouncement(fs, cacheDir)
-		if !cached.fresh(now) {
-			ctx, cancel := context.WithTimeout(ctx, codexResetAnnouncementTimeout)
-			defer cancel()
-			cached = refreshCodexResetAnnouncement(ctx, now, fs, cacheDir, client, cached)
-		}
+		cached := cachedCodexResetStatus(ctx, now, fs, cacheDir, client)
 		if quota.UpcomingAnnouncedReset(now, cached.ResetAt) {
 			return cached.ResetAt
 		}
 		return time.Time{}
 	}
+}
+
+func codexResetNotificationSource(fs fsutil.FileSystem, cacheDir string, client codex.ResetAnnouncementClient) func(context.Context, time.Time) []desktopnotify.Event {
+	return func(ctx context.Context, now time.Time) []desktopnotify.Event {
+		cached := cachedCodexResetStatus(ctx, now, fs, cacheDir, client)
+		var events []desktopnotify.Event
+		if quota.UpcomingAnnouncedReset(now, cached.ResetAt) {
+			events = append(events, desktopnotify.Event{
+				Kind:  desktopnotify.ResetAnnounced,
+				Key:   cached.ResetAt.UTC().Format(time.RFC3339Nano),
+				Title: "Codex global weekly reset announced",
+				Body:  fmt.Sprintf("A free weekly refill is expected around %s. %s", formatCodexResetDisplayTime(cached.ResetAt), codex.ResetAnnouncementSourceURL),
+			})
+		}
+		if executed := cached.Executed; executed != nil && executed.ID != "" && !executed.ReportedAt.After(now) &&
+			now.Sub(executed.ReportedAt) <= codexExecutedResetNotificationAge {
+			events = append(events, desktopnotify.Event{
+				Kind:  desktopnotify.FreeResetApplied,
+				Key:   executed.ID,
+				Title: "Codex global weekly reset applied",
+				Body:  fmt.Sprintf("A free weekly refill was confirmed at %s. %s", formatCodexResetDisplayTime(executed.ReportedAt), codex.ResetAnnouncementSourceURL),
+			})
+		}
+		return events
+	}
+}
+
+func cachedCodexResetStatus(ctx context.Context, now time.Time, fs fsutil.FileSystem, cacheDir string, client codex.ResetAnnouncementClient) codexResetAnnouncementCache {
+	cached := readCodexResetAnnouncement(fs, cacheDir)
+	if cached.fresh(now) {
+		return cached
+	}
+	ctx, cancel := context.WithTimeout(ctx, codexResetAnnouncementTimeout)
+	defer cancel()
+	return refreshCodexResetAnnouncement(ctx, now, fs, cacheDir, client, cached)
 }
 
 func refreshCodexResetAnnouncement(ctx context.Context, now time.Time, fs fsutil.FileSystem, cacheDir string, client codex.ResetAnnouncementClient, cached codexResetAnnouncementCache) codexResetAnnouncementCache {
@@ -76,9 +110,10 @@ func refreshCodexResetAnnouncement(ctx context.Context, now time.Time, fs fsutil
 			return cached
 		}
 	}
-	at, err := client.ScheduledGlobalReset(ctx)
+	status, err := client.GlobalResetStatus(ctx)
 	if err == nil {
-		cached.ResetAt = at
+		cached.ResetAt = status.ScheduledAt
+		cached.Executed = status.Executed
 	}
 	if lock != nil && ctx.Err() == nil {
 		cached.CheckedAt = now
@@ -89,7 +124,15 @@ func refreshCodexResetAnnouncement(ctx context.Context, now time.Time, fs fsutil
 }
 
 func localCodexResetAnnouncementSource(fs fsutil.FileSystem, cacheDir string) func(context.Context, time.Time) time.Time {
+	return codexResetAnnouncementSource(fs, cacheDir, localCodexResetAnnouncementClient())
+}
+
+func localCodexResetNotificationSource(fs fsutil.FileSystem, cacheDir string) func(context.Context, time.Time) []desktopnotify.Event {
+	return codexResetNotificationSource(fs, cacheDir, localCodexResetAnnouncementClient())
+}
+
+func localCodexResetAnnouncementClient() codex.ResetAnnouncementClient {
 	httpClient := httputil.NewClient(codexResetAnnouncementTimeout, version)
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return codexResetAnnouncementSource(fs, cacheDir, codex.ResetAnnouncementClient{HTTP: httpClient})
+	return codex.ResetAnnouncementClient{HTTP: httpClient}
 }

@@ -66,15 +66,13 @@ func TestTTYCodexWeeklyAlignsAccountAndPoolForecast(t *testing.T) {
 		text  string
 	}{
 		{redStyle, "󰾆     75%"},
-		{dimStyle, ""},
 		{greenStyle, "󰖅       2"},
 		{greenStyle, "󰖅       4"},
 		{yellowStyle, "      1%"},
-		{yellowStyle, "󱢏  1d 21h"},
+		{yellowStyle, "  1d 21h"},
 		{redStyle, "󱢏     ~1d"},
 		{yellowStyle, "󰅕     +1h"},
 		{yellowStyle, "󰻢      2d"},
-		{yellowStyle, "󰻢      3d"},
 		{redStyle, "󰦖      6h"},
 	} {
 		if want := field.style.Render(field.text); !strings.Contains(rendered.String(), want) {
@@ -120,9 +118,14 @@ func TestTTYCodexWeeklyAlignsAccountAndPoolForecast(t *testing.T) {
 	}
 	timeline := find("󰅕     +1h")
 	fieldAt(timeline, paceColumn, "󰖅       2")
-	fieldAt(timeline, resetColumn, "󱢏  1d 21h")
+	fieldAt(timeline, resetColumn, "  1d 21h")
+	if strings.Contains(timeline, "󱢏") || strings.Count(timeline, "") != 1 {
+		t.Errorf("pin must be the only reset icon: %q", timeline)
+	}
 	fieldAt(timeline, runoutColumn, "󰻢      2d")
-	fieldAt(find("󰻢      3d"), resetColumn, "󰻢      3d")
+	if strings.Contains(plain.String(), "󰻢      3d") {
+		t.Fatal("distant expiry added an aggregate row")
+	}
 }
 
 func TestCodexWeeklyCountdownUrgency(t *testing.T) {
@@ -131,12 +134,15 @@ func TestCodexWeeklyCountdownUrgency(t *testing.T) {
 	t.Cleanup(func() { lipgloss.SetColorProfile(oldProfile) })
 	lipgloss.SetColorProfile(termenv.ANSI)
 	for _, tt := range []struct {
-		duration time.Duration
-		style    lipgloss.Style
+		duration        time.Duration
+		style           lipgloss.Style
+		aggregateExpiry bool
 	}{
-		{6 * 24 * time.Hour, greenStyle},
-		{2 * 24 * time.Hour, yellowStyle},
-		{27 * time.Minute, redStyle},
+		{6 * 24 * time.Hour, greenStyle, false},
+		{2 * 24 * time.Hour, yellowStyle, false},
+		{24*time.Hour + time.Second, redStyle, false},
+		{24 * time.Hour, redStyle, true},
+		{27 * time.Minute, redStyle, true},
 	} {
 		t.Run(tt.duration.String(), func(t *testing.T) {
 			at := now.Add(tt.duration)
@@ -155,13 +161,58 @@ func TestCodexWeeklyCountdownUrgency(t *testing.T) {
 			row := buildCodexWeeklyAggregate(quota.AggregateResult{
 				RemainingPct: 5, NextNaturalRefillAtUnix: at.Unix(),
 			}, now.Unix(), codexTTYContext{credits: credits})
-			check(row.Note, codexExpiryIcon, value, tt.style)
+			if tt.aggregateExpiry {
+				check(row.Note, codexExpiryIcon, value, tt.style)
+			} else if strings.ContainsAny(row.Note, "\n"+codexExpiryIcon) {
+				t.Errorf("distant aggregate expiry added a row: %q", row.Note)
+			}
 			check(row.Reset, resetIcon, value, tt.style)
 			blocked := buildCodexWeeklyAggregate(quota.AggregateResult{
 				NextNaturalRefillAtUnix: at.Unix(),
 			}, now.Unix(), codexTTYContext{})
 			check(blocked.Reset, resetIcon, value, boldRedStyle)
 		})
+	}
+}
+
+func TestCodexWeeklyLeavesMissingOptionalCellsBlank(t *testing.T) {
+	now := time.Unix(50_000, 0).UTC()
+	for _, gauge := range []int{-1, 4} {
+		row := buildCodexWeeklyAggregate(quota.AggregateResult{RemainingPct: 10, GaugePos: gauge}, now.Unix(), codexTTYContext{})
+		var rendered bytes.Buffer
+		writeWindowRow(&errWriter{w: &rendered}, row)
+		quotaLine, _, _ := strings.Cut(stripANSI(rendered.String()), "\n")
+		if !strings.HasSuffix(quotaLine, "󰦖       —             󰅒       —") {
+			t.Errorf("gauge %d lost core clocks or spacing around the blank impact cell: %q", gauge, quotaLine)
+		}
+		if strings.ContainsAny(stripANSI(row.Note), "󰾅󰓅󰾆󰖅󱢏󰻢\n") {
+			t.Errorf("gauge %d added an optional field without data: %q", gauge, row.Note)
+		}
+	}
+
+	row := buildCodexWeeklyAggregate(quota.AggregateResult{
+		RemainingPct: 10, GaugePos: 3, PaceAdvice: quota.PaceKeep,
+	}, now.Unix(), codexTTYContext{})
+	if !strings.Contains(stripANSI(row.Note), "󰾅       —") {
+		t.Errorf("keep pace lost its indicator: %q", row.Note)
+	}
+}
+
+func TestCodexWeeklyImminentExpirySharesLaterPaceRow(t *testing.T) {
+	now := time.Unix(50_000, 0).UTC()
+	after, target, count := now.Add(2*time.Hour), 75, 2
+	row := buildCodexWeeklyAggregate(quota.AggregateResult{
+		RemainingPct: 10, GaugePos: 3, WeeklyPlan: &quota.WeeklyPlan{
+			Advice:      quota.PaceKeep,
+			PaceTargets: []quota.WeeklyPaceTarget{{From: now, Until: after}, {From: after, Percent: &target}},
+		},
+	}, now.Unix(), codexTTYContext{credits: &quota.ResetCreditInventorySummary{
+		Count: &count, NextExpiry: now.Add(8 * time.Hour),
+	}})
+	notes := strings.Split(stripANSI(row.Note), "\n")
+	if len(notes) != 2 || !strings.Contains(notes[0], "󰖅       2") ||
+		!strings.Contains(notes[1], "󰾆     75%  󰻢      8h") {
+		t.Fatalf("expiry and later pace should share the row below the credit count: %q", notes)
 	}
 }
 
@@ -212,5 +263,33 @@ func TestCodexWeekShowsDueCreditAndHidesExpiredSharedCount(t *testing.T) {
 	}, now.Unix(), view)
 	if row.Reset != "󰦖     now" || strings.Contains(row.Note, "󱢏") || strings.Contains(row.Note, "󰖅") {
 		t.Fatalf("expected a due reset and an unknown banked count, got %+v", row)
+	}
+}
+
+func TestCodexDashboardDistinguishesPacedCreditAndRawRunout(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 44, 58, 0, time.UTC)
+	zero, seven := 0, 7
+	free := now.Add(5 * 24 * time.Hour)
+	plan := &quota.WeeklyPlan{
+		AsOf: now, Until: free, Event: "natural_weekly",
+		Advice: quota.PaceSlowDown, TargetPct: &zero,
+		FreeGapAt: now.Add(65 * time.Second), FreeGapDuration: time.Hour,
+		CreditAt:          now.Add(927 * time.Second),
+		CreditPaceTargets: []quota.WeeklyPaceTarget{{From: now, Until: free, Percent: &seven}},
+	}
+	result := quota.AggregateResult{
+		RemainingPct: 1, GapStartS: 65, GapDurationS: 3600,
+		NextNaturalRefillAtUnix: free.Unix(), WeeklyPlan: plan,
+	}
+	row := buildCodexWeeklyAggregate(result, now.Unix(), codexTTYContext{})
+	if !strings.Contains(row.Note, "7%") || !strings.Contains(row.Note, "~15m") ||
+		!strings.Contains(row.Burndown, "1m") {
+		t.Fatalf("credit countdown must use 7%% while raw runout stays at 1m: %+v", row)
+	}
+	status := WeeklyPlanSummary(plan, now.Unix())
+	if !strings.Contains(status, "7% of current burn until the planned credit in 15m") ||
+		!strings.Contains(status, "At current burn, quota runs out in 1m") ||
+		strings.Contains(status, "0% of current burn") {
+		t.Fatalf("pace assumptions missing or misleading: %s", status)
 	}
 }

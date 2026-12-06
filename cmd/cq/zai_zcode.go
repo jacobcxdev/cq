@@ -64,7 +64,7 @@ func defaultZCodeCommandDependencies() zcodeCommandDependencies {
 	client := zcode.Client{HTTP: zaiHTTPClient(15 * time.Second), Version: zcodeClientVersion}
 	return zcodeCommandDependencies{
 		Accounts: accounts, Client: client, Out: os.Stdout,
-		Resets:     zcodeResetDependencies{Accounts: accounts, Client: client, FS: fsys, StateDir: stateDir("zai-reset-attempts"), In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr, Now: time.Now, RequestID: newZCodeCommandUUID},
+		Resets:     zcodeResetDependencies{Accounts: accounts, Client: client, FS: fsys, StateDir: stateDir("zai-reset-attempts"), In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr, Now: time.Now, RequestID: newZCodeCommandUUID, Notify: publishManualCQNotification},
 		Claims:     zcodeClaimsDependencies{Accounts: accounts, Client: client, FS: fsys, StateDir: stateDir("zcode-claim-attempts"), In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr, Now: time.Now, OpenURL: openZCodeBrowser},
 		Invalidate: func() { invalidateProviderCache(provider.ZAI) },
 	}

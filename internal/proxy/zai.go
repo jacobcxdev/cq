@@ -280,6 +280,9 @@ func (s *Server) zaiRejectedBeforeGeneration(ctx context.Context, body []byte, r
 }
 
 func (s *Server) serveZAIWebSocket(ctx context.Context, downstream *websocket.Conn, header http.Header, kind int, first []byte) error {
+	ctx = context.WithValue(ctx, zaiPeakHoldPingKey{}, func() error {
+		return downstream.WriteControl(websocket.PingMessage, nil, time.Now().Add(time.Second))
+	})
 	return s.serveResponsesHTTPWebSocket(ctx, downstream, header, kind, first, responsesHTTPBridge{
 		Name: "Z.ai", PrewarmPrefix: "cq_zai_prewarm_", MaxInputBytes: zaiMaxReplayInputBytes,
 		AcceptsModel: func(model string) bool { return RouteModelWithCatalog(model, s.Catalog) == ProviderZAI },
@@ -345,6 +348,7 @@ func (s *Server) streamZAIWebSocketResponse(ctx context.Context, downstream *web
 		header = make(http.Header)
 	}
 	header.Set("Accept", "text/event-stream")
+	ctx = context.WithValue(ctx, zaiPortableWebSocketKey{}, true)
 	response, err := s.doZAIRequest(ctx, target, header, originalBody, body, false, accounts)
 	if err != nil {
 		if errors.Is(err, zcode.ErrContextLengthExceeded) {

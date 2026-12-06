@@ -368,6 +368,126 @@ func TestRelayCodexAcceptedHTTPResponseTransportUncertaintyDominatesTerminalByte
 	}
 }
 
+func TestRelayCodexAcceptedHTTPResponseRetainsCompletionWhenClientClosesAfterTerminal(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name     string
+		body     string
+		writeErr error
+		closeErr error
+		want     string
+	}{
+		{name: "complete event", body: "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"complete-response\"}}\n\n", want: "completed"},
+		{name: "missing terminal", body: "data: {\"type\":\"response.created\",\"response\":{\"id\":\"incomplete-response\"}}\n\n", want: "indeterminate"},
+		{name: "downstream write failed", body: "data: {\"type\":\"response.completed\",\"response\":{}}\n\n", writeErr: context.Canceled, want: "indeterminate"},
+		{name: "upstream close failed", body: "data: {\"type\":\"response.completed\",\"response\":{}}\n\n", closeErr: errors.New("upstream close failure"), want: "indeterminate"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			calls := &codexHTTPObserverLifecycleCalls{}
+			lifecycle := &codexHTTPObserverLifecycle{calls: calls, generation: 1}
+			body := newCodexHTTPObserverBody([]string{tt.body}, nil, calls)
+			body.closeErr = tt.closeErr
+			response := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}
+			writer := &codexHTTPObserverCancellingWriter{newCodexHTTPObserverWriter(), cancel}
+			writer.writeErr = tt.writeErr
+
+			err := relayCodexAcceptedHTTPResponse(ctx, writer, response, codexHTTPResponseModeSSE, lifecycle, true)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("relay error = %v, want caller cancellation", err)
+			}
+			got := calls.snapshot()
+			if got.terminalKind != tt.want || !reflect.DeepEqual(got.order, []string{"close", tt.want + "@1", "drain@2"}) {
+				t.Fatalf("lifecycle calls = %#v, want %s followed by drain", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCodexHTTPRequestContinuesAfterCancellationAtCompletedEvent(t *testing.T) {
+	t.Parallel()
+	coordinator, _, _ := openCodexLeaseRuntimeTestCoordinator(t)
+	runtime := newCodexLeaseRuntimeTest(t, coordinator)
+	plan := codexLeaseRuntimeTestPlan("turn", []CodexLeaseAttemptSlotPlan{{
+		AccountKey: "account", CandidateID: "candidate", Kind: CodexAttemptSlotDirect,
+	}})
+	plan.Key.Lane.Session = "session"
+	plan.Key.Lane.Thread = "thread"
+	plan.RequestedModel = "gpt-5"
+	plan.EffectiveModel = "gpt-5"
+	factory := codexHTTPRequestPlanTestFactory(runtime)
+	factory.Routes = coordinator
+	factory.Authority = plan.Authority
+	factory.TransportKind = "http"
+	ctx := codexIngressContinuityCallerContext(t)
+	const turnState = "observed-turn-state"
+	stream, cancel := context.WithCancel(ctx)
+	defer cancel()
+	handle, err := runtime.BeginRequest(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err = handle.MarkDispatchedContext(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err = handle.AdmitHTTP2xxContext(stream, CodexHTTPAdmissionEvidence{TurnState: turnState, HasTurnState: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle := NewCodexHTTPRequestLifecycle(handle)
+	writer := &codexHTTPObserverCancellingWriter{newCodexHTTPObserverWriter(), cancel}
+	response := &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"completed-response\",\"end_turn\":false}}\n\n")),
+	}
+	if err := relayCodexAcceptedHTTPResponse(stream, writer, response, codexHTTPResponseModeSSE, lifecycle, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("relay error = %v, want cancellation", err)
+	}
+	restored, err := coordinator.store.loadLaneForIngress(plan.Key, plan.Authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, found := runtime.restoredRecord(restored, restored.Fence.Current)
+	if !found || record.Record.State != LeaseContinuationPending || !record.Record.SocketLineageExtinct || record.Record.ResponseObserverRefs != 0 {
+		t.Fatal("late client cancellation did not persist and drain the completed response")
+	}
+
+	stale := CodexHTTPRequestPlanInput{
+		Encoded: frozenRequestBody("gpt-5", CodexRequestTurn, "stale state"),
+		Headers: http.Header{"X-Codex-Turn-State": {"unobserved-turn-state"}},
+	}
+	if _, err := factory.Build(ctx, stale); !errors.Is(err, ErrCodexContinuity) {
+		t.Fatalf("unobserved provider state error = %v, want continuity error", err)
+	}
+	valid := CodexHTTPRequestPlanInput{
+		Encoded: frozenRequestBody("gpt-5", CodexRequestTurn, "full readable continuation"),
+		Headers: http.Header{"X-Codex-Turn-State": {turnState}},
+	}
+	next, err := factory.Build(ctx, valid)
+	if err != nil {
+		t.Fatalf("full readable continuation failed: %v", err)
+	}
+	defer next.Frozen.Release()
+	if next.Lifecycle.AccountKey() != handle.AccountKey() {
+		t.Fatal("same-turn continuation changed accounts")
+	}
+	if _, err := next.Lifecycle.AbandonBeforeDispatchContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type codexHTTPObserverCancellingWriter struct {
+	*codexHTTPObserverWriter
+	cancel context.CancelFunc
+}
+
+func (writer *codexHTTPObserverCancellingWriter) Flush() {
+	writer.codexHTTPObserverWriter.Flush()
+	writer.cancel()
+}
+
 func TestRelayCodexAcceptedHTTPResponseRecoversBodyClosePanicAndDrains(t *testing.T) {
 	t.Parallel()
 	calls := &codexHTTPObserverLifecycleCalls{}

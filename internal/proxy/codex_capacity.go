@@ -655,9 +655,10 @@ func (l *CodexCapacityLedger) ActiveLeases(account codex.AccountKey) int {
 
 // CachedUsageLimitError reports that all compatible route choices are known empty.
 type CachedUsageLimitError struct {
-	RequestedModel  string
-	RequiredBuckets []CapacityBucket
-	ResetAt         time.Time
+	RequestedModel       string
+	RequiredBuckets      []CapacityBucket
+	ResetAt              time.Time
+	weeklyRefillAccounts []codex.AccountKey
 }
 
 func (e *CachedUsageLimitError) Error() string {

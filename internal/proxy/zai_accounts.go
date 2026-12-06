@@ -134,6 +134,35 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 	if len(accounts) == 0 {
 		return nil, fmt.Errorf("Z.ai account unavailable")
 	}
+	preferred := accounts[0]
+	if preferred.Transport != "zcode-start" {
+		held, err := s.waitForZAIOffPeak(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			accounts, err = s.zaiAccounts()
+			if err != nil || len(accounts) == 0 {
+				return nil, errors.New("Z.ai account unavailable after peak hold")
+			}
+			if request.PreviousResponseID != "" {
+				// A change of preference during a hold must not send opaque
+				// upstream state to a different account or transport.
+				var matching []zaiprov.Account
+				for _, account := range accounts {
+					sameOwner := account.ID == preferred.ID && (account.ID != "" || account.APIKey == preferred.APIKey)
+					if sameOwner && account.Transport == preferred.Transport {
+						matching = []zaiprov.Account{account}
+						break
+					}
+				}
+				if len(matching) == 0 {
+					return nil, errSharedBudgetContinuation
+				}
+				accounts = matching
+			}
+		}
+	}
 	if accounts[0].Transport == "zcode-start" || request.PreviousResponseID != "" {
 		accounts = accounts[:1]
 	}
@@ -144,7 +173,8 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 		return providerWorkload(ctx, header, originalBody, "zai", extractModel(body), redactedAccountHint("zai", account), compact)
 	}
 	if s.ZAIQuota != nil && accounts[0].Transport != "zcode-start" {
-		accounts = eligibleZAIAccounts(accounts, s.ZAIQuota(), time.Now())
+		now, results := time.Now(), s.ZAIQuota()
+		accounts = eligibleZAIAccounts(accounts, results, now)
 		if len(accounts) == 0 {
 			startAttempt("").finish(time.Now(), "blocked")
 			return &http.Response{
@@ -153,6 +183,7 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 				Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"rate_limit_exceeded","message":"Z.ai quota exhausted"}}`)),
 			}, nil
 		}
+		accounts = s.ZAIResetScheduler.prioritisePortable(ctx, accounts, results, body, now)
 	}
 	transport := s.ZAITransport
 	if transport == nil {
@@ -169,6 +200,11 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 	for i, account := range accounts {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if i > 0 && account.Transport != "zcode-start" {
+			if _, err := s.waitForZAIOffPeak(ctx); err != nil {
+				return nil, err
+			}
 		}
 		noteRouteAccount(ctx, redactedAccountHint("zai", account.ID), i > 0)
 		credential := account.APIKey

@@ -101,6 +101,21 @@ func newZAIPrimerTest(t *testing.T, fsys fsutil.FileSystem, client httputil.Doer
 var zaiPrimerAccountA = zaiprov.Account{ID: "zai_1111111111111111", APIKey: "first-private-key"}
 var zaiPrimerAccountB = zaiprov.Account{ID: "zai_2222222222222222", APIKey: "second-private-key"}
 
+func TestZAIPrimerDefersSyntheticInferenceDuringPeak(t *testing.T) {
+	peak := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	offPeak := peak.Add(time.Hour)
+	client := newZAIPrimerTestHTTP()
+	client.usage[zaiPrimerAccountA.APIKey] = []string{zaiPrimerTestQuota(100, 100, 0), zaiPrimerTestQuota(100, 100, offPeak.Add(zaiPrimerWindow).Unix())}
+	primer := newZAIPrimerTest(t, fsutil.NewMemFS(), client, zaiPrimerAccountA)
+	primer.HoldDuringPeak = true
+	if next, err := primer.RunOnce(t.Context(), peak); err != nil || !next.Equal(offPeak) || len(client.gets) != 0 || len(client.posts) != 0 {
+		t.Fatalf("peak priming accessed the provider or did not defer: next=%v err=%v", next, err)
+	}
+	if _, err := primer.RunOnce(t.Context(), offPeak); err != nil || client.posts[zaiPrimerAccountA.APIKey] != 1 {
+		t.Fatalf("off-peak priming did not proceed: %v", err)
+	}
+}
+
 func TestZAIPrimerPrimesDormantAccountAndVerifiesWindow(t *testing.T) {
 	now := time.Unix(10000, 0)
 	reset := now.Add(zaiPrimerWindow).Unix()

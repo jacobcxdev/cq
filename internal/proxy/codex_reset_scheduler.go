@@ -29,6 +29,9 @@ type CodexResetScheduler struct {
 	// LoadSchedule is bound before activation. Only the scheduler reads it
 	// for routing; request handlers use the last successful snapshot.
 	LoadSchedule func() (codex.ResetAutomationState, error)
+	// LoadRefillSchedule also sees in-flight claims, which are excluded from
+	// the reserve schedule used for routing priority.
+	LoadRefillSchedule func() (codex.ResetAutomationState, error)
 
 	mu              sync.Mutex
 	step            func(context.Context) error
@@ -41,6 +44,7 @@ type CodexResetScheduler struct {
 	creditExpiries  map[codex.AccountKey]time.Time
 	creditPlanUntil time.Time
 	weeklyPriority  *CodexWeeklyRoutePriority
+	refillWaitState codex.ResetAutomationState
 }
 
 func NewCodexResetScheduler(step func(context.Context) error, now func() time.Time) *CodexResetScheduler {
@@ -143,9 +147,16 @@ func (s *CodexResetScheduler) run(ctx context.Context) {
 						}
 					}
 				}
+				var refillState codex.ResetAutomationState
+				if s.LoadRefillSchedule != nil {
+					if state, err := s.LoadRefillSchedule(); err == nil {
+						refillState = state
+					}
+				}
 				s.mu.Lock()
 				defer s.mu.Unlock()
 				s.status.CheckedAt = now
+				s.refillWaitState = refillState
 				s.creditExpiries, s.creditPlanUntil, s.weeklyPriority = expiries, validUntil, priority
 				if stepErr != nil {
 					s.status.LastError = "execution_failed"
@@ -265,7 +276,7 @@ func (s *CodexResetScheduler) Status() CodexResetSchedulerStatus {
 		gate.mu.Lock()
 		paused := gate.paused
 		gate.mu.Unlock()
-		if paused && status.Running {
+		if paused && (status.Running || status.State == "executor_busy") {
 			status.Running = false
 			status.State = "paused"
 		}

@@ -87,3 +87,38 @@ type WeeklyPaceTarget struct {
 	Rate    float64   `json:"weighted_points_per_second"`
 	Percent *int      `json:"percent_of_current_burn,omitempty"`
 }
+
+// PreCreditPace returns the active target used to project a future credit's
+// redemption, independently of the free-only runway.
+func (p *WeeklyPlan) PreCreditPace(now int64) *WeeklyPaceTarget {
+	if p.LimitedScope || p.CreditPaceFeasibility == CreditPaceWindowLimited || p.CreditAt.Unix() <= now ||
+		len(p.CreditPaceTargets) == 0 || !p.CreditPaceTargets[0].From.Equal(p.AsOf) {
+		return nil
+	}
+	for i := range p.CreditPaceTargets {
+		phase := &p.CreditPaceTargets[i]
+		if phase.From.Unix() <= now && now < phase.Until.Unix() {
+			return phase
+		}
+	}
+	return nil
+}
+
+// PaceAdviceAt prefers an active pace assumption from the accepted credit
+// plan. The free-only forecast still supplies the unadjusted runout.
+func (p *WeeklyPlan) PaceAdviceAt(now int64) (PaceAdvice, *int) {
+	phase := p.PreCreditPace(now)
+	if phase == nil {
+		return p.Advice, p.TargetPct
+	}
+	switch {
+	case phase.Percent == nil:
+		return "", nil
+	case *phase.Percent < 100:
+		return PaceSlowDown, phase.Percent
+	case *phase.Percent > 100:
+		return PaceBurnHarder, phase.Percent
+	default:
+		return PaceKeep, phase.Percent
+	}
+}

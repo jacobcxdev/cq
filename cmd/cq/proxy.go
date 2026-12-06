@@ -21,6 +21,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/auth"
 	"github.com/jacobcxdev/cq/internal/cache"
+	"github.com/jacobcxdev/cq/internal/desktopnotify"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/history"
 	"github.com/jacobcxdev/cq/internal/httputil"
@@ -1017,6 +1018,11 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 	}
 	proxyCtx, proxyCancel := context.WithCancel(context.Background())
 	defer proxyCancel()
+	notificationPublisher := desktopnotify.NewPublisher(fsys, roots.State, cfg.DisabledNotifications)
+	publishNotification, stopNotificationDispatcher := startCQNotificationDispatcher(proxyCtx, notificationPublisher)
+	defer stopNotificationDispatcher()
+	var quotaNotifications cqQuotaNotificationTracker
+	quotaAlertsEnabled := notificationPublisher.Enabled(desktopnotify.AccountExhausted) || notificationPublisher.Enabled(desktopnotify.FreeResetApplied)
 	startProxyConfigReload(proxyCtx, selector)
 
 	accountsMgr := &claudeprov.Accounts{HTTP: refreshClient}
@@ -1073,24 +1079,54 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 	if resetServiceErr != nil {
 		return fmt.Errorf("Codex reset scheduler: %w", resetServiceErr)
 	}
+	resetService.Notify = publishNotification
+	if notificationPublisher.Enabled(desktopnotify.ResetAvailable) {
+		defer startCQNotificationPoll(proxyCtx, 5*time.Minute, func(ctx context.Context, _ time.Time) error {
+			return resetService.ObserveResetCredits(ctx)
+		})()
+	}
+	if notificationPublisher.Enabled(desktopnotify.ResetAnnounced) || notificationPublisher.Enabled(desktopnotify.FreeResetApplied) {
+		readEvents := localCodexResetNotificationSource(fsys, roots.Cache)
+		defer startCQNotificationPoll(proxyCtx, time.Minute, func(ctx context.Context, now time.Time) error {
+			for _, event := range readEvents(ctx, now) {
+				publishNotification(ctx, event)
+			}
+			return nil
+		})()
+	}
 	reserveHistory, err := history.New(fsys, roots.Cache)
 	if err != nil {
 		return fmt.Errorf("Codex reserve history: %w", err)
 	}
 	reserveForecast := newCodexReserveForecast(reserveHistory.ReadEstimates, time.Now)
+	withResetAnnouncement := func(state codexprov.ResetAutomationState) codexprov.ResetAutomationState {
+		announcement := readCodexResetAnnouncement(fsys, roots.Cache).ResetAt
+		if state.SharedPlan != nil && announcement.IsZero() {
+			announcement = state.AnnouncedResetAt
+		}
+		return state.WithAnnouncedReset(time.Now(), announcement)
+	}
 	codexReserve.Schedule = func() (codexprov.ResetAutomationState, error) {
 		state, err := readCodexReserveSchedule(resetService.Schedule.Load, resetService.Attempts.Pending)
 		if err != nil {
 			return state, err
 		}
-		announcement := readCodexResetAnnouncement(fsys, roots.Cache).ResetAt
-		if state.SharedPlan != nil && announcement.IsZero() {
-			announcement = state.AnnouncedResetAt
-		}
-		return state.WithAnnouncedReset(time.Now(), announcement), nil
+		return withResetAnnouncement(state), nil
 	}
 	resetScheduler := proxy.NewCodexResetScheduler(resetService.StepSchedule, time.Now)
 	resetScheduler.LoadSchedule = codexReserve.Schedule
+	resetScheduler.LoadRefillSchedule = func() (codexprov.ResetAutomationState, error) {
+		state, err := resetService.Schedule.Load()
+		if err != nil {
+			return state, err
+		}
+		state = withResetAnnouncement(state)
+		if resetService.SharedReset == nil {
+			// The authoritative store is local. Any shared preview is advisory.
+			state.SharedPlan = nil
+		}
+		return state, nil
+	}
 	codexCapacity.ResetCreditExpiry = resetScheduler.CreditExpiry
 	codexCapacity.WeeklyRoutePriority = resetScheduler.WeeklyRoutePriority
 	codexReserve.DrainRate = reserveForecast.DrainRate
@@ -1145,6 +1181,14 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		codexReserve.ObserveInventory(inventory)
 	}
 	codexCapacityRefresher.OnUsage = reserveForecast.ObserveUsage
+	if quotaAlertsEnabled {
+		codexCapacityRefresher.OnUsage = func(account codexprov.AccountKey, result quota.Result, observed time.Time) {
+			reserveForecast.ObserveUsage(account, result, observed)
+			for _, event := range quotaNotifications.observe("Codex", string(account), result, observed) {
+				publishNotification(proxyCtx, event)
+			}
+		}
+	}
 	if codexContinuity != nil {
 		codexCapacity.OnReset = func(event proxy.CodexQuotaResetEvent) error {
 			_, err := codexContinuity.Coordinator.RedistributeTaskAffinitiesForReset(proxyCtx, event.AccountKey, event.EventID)
@@ -1287,6 +1331,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 	if zaiPrimer != nil {
 		zaiPrimer.Gateway = zcodeGateway
 		zaiPrimer.ProjectTokens = zcodeTokens
+		zaiPrimer.HoldDuringPeak = cfg.ZAIHoldDuringPeak
 		zaiPrimer.OnError = func(error) { fmt.Fprintln(os.Stderr, "cq: Z.ai window priming failed; inspect cq zai prime status") }
 		zaiPrimerDone := make(chan struct{})
 		go func() {
@@ -1301,6 +1346,37 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		defer func() { proxyCancel(); <-zaiPrimerDone }()
 	}
 	zaiResetDeps := defaultZAIResetsDependencies()
+	if notificationPublisher.Enabled(desktopnotify.ZCodeOffer) {
+		offers := zcodeOfferNotifications{
+			accounts: func() ([]zaiprov.Account, error) { return zaiprov.ReadSavedZCodeAccounts(fsys, roots.Config) },
+			client:   zcode.Client{HTTP: zaiHTTPClient(15 * time.Second)},
+			publish:  notificationPublisher.Publish,
+		}
+		defer startCQNotificationPoll(proxyCtx, time.Minute, func(ctx context.Context, _ time.Time) error {
+			return offers.poll(ctx)
+		})()
+	}
+	if quotaAlertsEnabled {
+		zaiQuota := zaiprov.NewAccounts(zaiHTTPClient(15*time.Second), zaiResetDeps.Accounts)
+		defer startCQNotificationPoll(proxyCtx, 2*time.Minute, func(ctx context.Context, now time.Time) error {
+			results, err := zaiQuota.Fetch(ctx, now)
+			for _, result := range results {
+				for _, event := range quotaNotifications.observe("Z.ai", result.AccountID, result, now) {
+					publishNotification(ctx, event)
+				}
+			}
+			return err
+		})()
+	}
+	if notificationPublisher.Enabled(desktopnotify.ResetAvailable) {
+		defer startCQNotificationPoll(proxyCtx, 5*time.Minute, func(ctx context.Context, now time.Time) error {
+			events, err := proxy.ZAIResetAvailabilityEvents(ctx, zaiResetDeps.Accounts, zaiResetDeps.Client, now)
+			for _, event := range events {
+				publishNotification(ctx, event)
+			}
+			return err
+		})()
+	}
 	zaiResetScheduler, err := proxy.NewZAIResetScheduler(fsys, roots.State, zaiResetDeps.Accounts, zaiprov.ResetExecutor{
 		Client: zaiResetDeps.Client, FS: fsys, StateDir: filepath.Join(roots.State, "zai-reset-attempts"), Now: time.Now, RequestID: zaiResetDeps.RequestID,
 	})
@@ -1309,7 +1385,10 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		zaiResetScheduler = nil
 	}
 	if zaiResetScheduler != nil {
+		zaiResetScheduler.Notify = publishNotification
 		zaiResetScheduler.Invalidate = zaiResetDeps.Invalidate
+		zaiResetScheduler.HoldDuringPeak = func() bool { return cfg.ZAIHoldDuringPeak }
+		zaiResetScheduler.ReadUsageEstimates = reserveHistory.ReadUsageEstimates
 		zaiResetDone := make(chan struct{})
 		go func() {
 			defer close(zaiResetDone)
@@ -1406,6 +1485,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		Now:               time.Now,
 
 		RecoverScheduledQuota: recoverScheduledQuota,
+		ResetScheduler:        resetScheduler,
 	})
 	if err != nil {
 		return fmt.Errorf("Codex native HTTP routing: %w", err)
@@ -1430,6 +1510,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		Now:               time.Now,
 
 		RecoverScheduledQuota: recoverScheduledQuota,
+		ResetScheduler:        resetScheduler,
 	})
 	if err != nil {
 		return fmt.Errorf("Codex WebSocket routing: %w", err)

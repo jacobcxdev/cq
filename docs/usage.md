@@ -177,6 +177,14 @@ their scheduled times, and CQ does not replay requests already accepted by
 Codex. An anchored WebSocket can retry on its existing upstream connection.
 If that connection closed, CQ asks the client to resynchronise.
 
+If ordinary failover and immediate recovery leave no eligible weekly quota, CQ
+can hold an undispatched or definitively rejected request for an imminent
+reset in the active schedule. It waits up to 20 minutes within the client's
+deadline, then replans only after confirmed usable weekly quota. Shared
+followers need a current executable plan. Preview-only shared actions cannot
+hold a request. CQ rechecks the adaptive plan at projected runout if a later
+flexible reset is queued.
+
 An approved adaptive credit that expires before its account's natural refill
 can give that account priority for new Codex requests that spend shared quota.
 The planner models the same expiry priority. Pool membership, capacity limits,
@@ -261,6 +269,13 @@ by then remain eligible. This applies to dated entries and request-triggered
 recovery. A fixed entry held past its date waits for fresh weekly depletion
 before catching up. Manual `resets use` remains available for explicit redemption.
 
+If all eligible Codex accounts reject a request for quota, CQ can hold the
+request for up to 20 minutes when its enabled local or current shared schedule
+has an imminent refill for a confirmed depleted weekly window. Requests
+already accepted upstream continue normally. CQ retries routing after a fresh
+quota observation confirms the refill. A hold cannot advance a pinned date,
+and ends if the client disconnects or its deadline expires.
+
 Pace advice applies up to the next projected refill. **Burn harder** recommends
 a tested increase when it uses more of today's allowance without creating a
 gap before that refill. **Slow down** gives a percentage of the estimated
@@ -318,6 +333,23 @@ cq zai zcode claims claim ACCOUNT_ID PLAN_ID
 
 ZCode reset-card issuance is an explicit eligibility request. Using a card asks for confirmation; a weekly card restores both weekly and five-hour quotas. Durable request identities prevent a repeated accepted action from consuming another card. An unresolved retry uses the same request identity; `--new` confirms a separate action only after the previous one has resolved. Token claims require a currently offered plan, confirmation and the provider's browser verification. Status and offer listing never issue cards or claim plans. No ZCode issuance, card-use or claim schedule is enabled automatically. ZCode's advertised charging coefficient and promotional eligibility are applied by its server; CQ does not multiply displayed quota to simulate them.
 
+On macOS and Windows, the CQ background service checks saved ZCode browser logins for new offers every minute and sends a desktop notification. Open ZCode to claim an offer. Use `cq zai zcode status ACCOUNT_ID` to see the reported balance and expiry.
+
+### Desktop notifications
+
+CQ sends local desktop notifications while its background proxy runs on macOS or a Windows MSI installation, including WinGet. Each device remembers the events it has announced. Notification permissions and banner visibility are managed by the operating system.
+
+Put any categories you want to mute in `disabled_notifications` in `proxy.json`, for example `"disabled_notifications": ["account_exhausted", "zcode_offers"]`. Restart the CQ service to apply the setting. The categories are:
+
+| Category | Event |
+| --- | --- |
+| `zcode_offers` | A saved ZCode browser login has a new offer. |
+| `account_exhausted` | An observed Codex or Z.ai quota window reaches zero. |
+| `reset_announced` | A forced global Codex reset is announced. |
+| `reset_available` | A banked Codex credit or Z.ai reset card becomes available. |
+| `free_reset_applied` | CQ observes an ordinary Codex or Z.ai refill, or the Codex Resets feed confirms a forced global reset. |
+| `reset_credit_applied` | A Codex reset credit or Z.ai reset card is confirmed applied. |
+
 The existing `cq zai resets list`, `use` and `schedule` commands also accept saved OAuth accounts. They use the account's business identity to read and select exact returned card IDs. Scheduling remains disabled until explicitly enabled; OAuth does not require an API key or a project access token for these reset operations.
 
 Registry refresh fetches Z.ai's native Codex model catalogue from `https://api.z.ai/api/v1/models` and advertises its models through CQ's model-discovery routes. A compatible Codex client must fetch that catalogue; the client owns picker/cache refresh timing. The native Responses route uses the saved Z.ai key through CQ's proxy. ZCode routes translate Codex Responses into the gateway's Messages protocol, including streamed output and tool continuations. CQ bridges Codex WebSocket requests over HTTP and keeps continuation history for that connection. Codex account credentials remain scoped to Codex upstream requests. CQ handles native Codex v2 compaction triggers by asking GLM for a continuation summary and returning authenticated CQ-owned compact state. On later HTTP or WebSocket requests, CQ restores that summary before forwarding to either provider, including after model or account changes. Original chat history remains with Codex. The older `/responses/compact` endpoint remains unsupported for Z.ai (`501`).
@@ -331,6 +363,20 @@ CQ refreshes the provider catalogue every five minutes while running; `cq models
 Routing tries the preferred eligible subscription first, then the remaining eligible subscriptions if Z.ai returns `401`, `403`, or `429` before a response starts. Each key is tried at most once per request. CQ does not replay a request after a transport error or a started response. WebSocket continuations retain full history across account fallback. HTTP requests containing an opaque `previous_response_id` stay bound to the preferred account, because that upstream state cannot safely move between subscriptions.
 
 CQ skips subscriptions with a zero balance in an active inference quota window. A recorded future reset keeps the account out of rotation even after the quota snapshot's five-minute freshness period. The account is eligible again at reset, or if a newer quota check or CQ reset clears the exhaustion record. When quota is unknown, CQ keeps normal bounded fallback available. Route diagnostics include a redacted account hint and whether a rejected request fell back to another account.
+
+#### Peak and off-peak hours
+
+`cq check zai` shows `󰡴` during peak and `󰡳` off-peak, with a countdown to the next change. Peak is Monday to Friday, 06:00–10:00 UTC. Current Coding Plans charge 1× the model's base credit rate at peak and 0.5× off-peak. Legacy plans use model-specific rates. See [current credit rates](https://docs.z.ai/devpack/overview#credit-calculation) and [legacy rates](https://docs.z.ai/devpack/notice/usage-revision#usage-reference-for-legacy-plans).
+
+```sh
+cq zai peak-hold status
+cq zai peak-hold enable
+cq zai peak-hold disable
+```
+
+The countdown is green off-peak, yellow in the final hour before peak, and red during peak. Peak is bold red when peak hold is enabled in CQ settings.
+
+Peak hold defaults to off. Restart the CQ service to apply changes. While enabled, CQ waits before dispatching new paid Coding Plan requests during peak. Requests already accepted by Z.ai continue. The next request in a multi-step turn can wait until off-peak, then CQ refreshes its account selection and sends it. WebSocket clients receive control-frame pings during the wait. A client that cancels, disconnects, or reaches its own timeout ends that request. ZCode Start and other providers are outside the hold. Paid 5-hour window priming also waits until off-peak.
 
 Start dormant 5-hour windows with a minimal request, or enable automatic priming:
 
@@ -363,7 +409,18 @@ cq zai resets schedule remove ENTRY_ID
 cq zai resets schedule cancel
 ```
 
-Replace `RFC3339` with a future timestamp including its timezone, before the selected card expires. Enabling prompts before accepting automatic card consumption; `--yes` supplies explicit non-interactive consent. Enabled schedules pick up changes without restarting CQ. Each entry binds one exact account and card. Interrupted or uncertain execution remains visible and is not automatically repeated. Schedule dates remain fixed; CQ does not infer adaptive reset dates for Z.ai.
+Replace `RFC3339` with a future timestamp including its timezone, before the selected card expires. Enabling prompts before accepting automatic card consumption; `--yes` supplies explicit non-interactive consent. Enabled schedules pick up changes without restarting CQ. Each entry binds one exact account and card. Interrupted or uncertain execution remains visible and is not automatically repeated. Existing dates remain pinned. To let CQ also plan from available personal cards, use:
+
+```sh
+cq zai resets schedule enable --adaptive
+cq zai resets schedule status
+```
+
+Adaptive mode refreshes the local plan as quota and card inventory change. It models each account's 5-hour and weekly windows together. A short reset can restore usable capacity only while weekly quota remains. A weekly card can restore both windows when weekly quota is exhausted. CQ favours a natural refill when it can still use the card later, verifies depletion before sending an adaptive reset, and leaves any uncertain redemption for inspection. Use `enable` without `--adaptive` to run fixed dates only, or `disable` to stop both. This schedule is local to the running CQ instance.
+
+`cq check zai` shows available cards, known expiry, and planned or pinned resets beneath the matching account window. It shows a pace target when CQ can estimate the work needed to use an expiring card. The aggregate shows an expiry only within 24 hours. The Z.ai personal card API uses UTC+08:00 for timestamps that omit an offset.
+
+A fresh adaptive plan can prioritise an eligible account with a reachable card deadline for replayable WebSocket input. HTTP preferences and opaque continuation bindings retain their existing order.
 
 See [Z.ai's Codex setup](https://docs.z.ai/devpack/tool/codex) for the supported Responses endpoint and model capabilities.
 
@@ -430,7 +487,7 @@ cq agent install
 cq agent uninstall
 ```
 
-`cq refresh` refreshes eligible Claude, Codex, CQ-owned Grok and OpenCode Go OAuth credentials before expiry. Borrowed CodexBar Grok credentials remain read-only. Complete installers schedule this work using the platform user service manager. `cq agent install` remains a focused macOS maintenance command. Expired accounts or uncertain rotating-token outcomes can still require interactive login with their credential owner.
+`cq refresh` refreshes eligible Claude, Codex, CQ-owned Grok and OpenCode Go OAuth credentials before expiry. Borrowed CodexBar Grok credentials remain read-only. Complete installers schedule this work using the platform user service manager. Expired accounts or uncertain rotating-token outcomes can still require interactive login with their credential owner.
 
 Ordinary quota and account commands do not change background service registration. Complete installers use `cq service install`; focused `cq agent` commands remain available for maintenance.
 

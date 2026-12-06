@@ -144,19 +144,16 @@ func (c ResetClient) list(ctx context.Context, credential resetCredential, now t
 		records []resetRecord
 	}{{"5h", envelope.Data.FiveHourResets}, {"7d", envelope.Data.WeekResets}} {
 		for _, record := range group.records {
-			if record.ExpireTime != "" {
-				if _, ok := resetExpiry(record.ExpireTime); !ok {
-					if _, err := time.Parse("2006-01-02 15:04:05", record.ExpireTime); err != nil {
-						return ResetInventory{}, &ResetError{Code: "invalid_inventory"}
-					}
-				}
+			expires, knownExpiry := resetExpiry(record.ExpireTime)
+			if record.ExpireTime != "" && !knownExpiry {
+				return ResetInventory{}, &ResetError{Code: "invalid_inventory"}
 			}
 			id := resetScalar(record.RecordID)
 			credit := ResetCredit{Window: group.window, Available: record.Available, ExpireTime: record.ExpireTime, recordID: record.RecordID, grantType: record.GrantType}
 			if id != "" {
 				credit.ID = group.window + ":" + id
 			}
-			if expires, ok := resetExpiry(record.ExpireTime); ok {
+			if knownExpiry {
 				credit.ExpiresAt = &expires
 				credit.Available = credit.Available && expires.After(now)
 			}
@@ -304,8 +301,13 @@ func resetExpiry(value string) (time.Time, bool) {
 	if expiry, err := time.Parse(time.RFC3339Nano, value); err == nil {
 		return expiry, true
 	}
-	// Unzoned vendor timestamps remain visible as supplied. Do not invent a timezone.
-	return time.Time{}, false
+	// The personal reset inventory uses UTC+08:00 for its unzoned format.
+	const layout = "2006-01-02 15:04:05"
+	if len(value) != len(layout) {
+		return time.Time{}, false
+	}
+	expiry, err := time.ParseInLocation(layout, value, time.FixedZone("UTC+08:00", 8*60*60))
+	return expiry.UTC(), err == nil
 }
 
 // SelectResetCredit chooses an exact card, or the first known expiry in one window.
@@ -329,7 +331,7 @@ func SelectResetCredit(inventory ResetInventory, window, reference string, now t
 	if reference == "" {
 		for _, credit := range candidates {
 			if credit.ExpiresAt == nil {
-				return ResetCredit{}, errors.New("Z.ai reset expiry timezone unknown; select an exact card with --credit")
+				return ResetCredit{}, errors.New("Z.ai reset expiry unavailable; select an exact card with --credit")
 			}
 		}
 		sort.SliceStable(candidates, func(i, j int) bool { return candidates[i].ExpiresAt.Before(*candidates[j].ExpiresAt) })

@@ -93,7 +93,7 @@ func (a *CodexResetApp) PrepareSchedule(ctx context.Context, change CodexResetSc
 			if busy {
 				continue
 			}
-			inventory, err := a.Backend.ListCredits(ctx, account)
+			inventory, err := a.listCredits(ctx, account)
 			if err != nil {
 				return CodexResetSchedulePlan{}, err
 			}
@@ -149,7 +149,7 @@ func (a *CodexResetApp) PrepareSchedule(ctx context.Context, change CodexResetSc
 		if err != nil {
 			return CodexResetSchedulePlan{}, err
 		}
-		inventory, err := a.Backend.ListCredits(ctx, account)
+		inventory, err := a.listCredits(ctx, account)
 		if err != nil {
 			return CodexResetSchedulePlan{}, err
 		}
@@ -412,6 +412,9 @@ func (a *CodexResetApp) replanAutomationState(ctx context.Context, state *codex.
 		}
 		entry.UpdatedAt = now
 	}
+	if gap := adaptiveResetRunoutCheck(*state); !gap.IsZero() && gap.Before(*state.NextReplanAt) {
+		state.NextReplanAt = resetTimePointer(gap)
+	}
 	if state.PlanValid && recommendation.NextAccountKey != "" {
 		next, ok := state.WithAnnouncedReset(now, inputs.portfolio.GlobalResetAt).NextResetAccount(now)
 		if !ok || string(next) != recommendation.NextAccountKey {
@@ -514,6 +517,23 @@ func adaptiveResetCredits(state codex.ResetAutomationState, inputs codexResetRec
 	return constraints, added, nil
 }
 
+// Recheck observed quota at the projected gap if a flexible reset is dated
+// later. A forecast alone cannot authorise replacing any remaining quota.
+func adaptiveResetRunoutCheck(state codex.ResetAutomationState) time.Time {
+	plan := state.WeeklyPlan
+	if !state.PlanValid || plan == nil || !plan.FreeGapAt.After(plan.AsOf) ||
+		(state.LastReplanAt != nil && !plan.FreeGapAt.After(*state.LastReplanAt)) ||
+		(!plan.GlobalResetAt.IsZero() && !plan.FreeGapAt.Before(plan.GlobalResetAt)) {
+		return time.Time{}
+	}
+	for _, entry := range state.Entries {
+		if entry.State == codex.ResetAutomationPending && canAdvanceReset(entry, plan.FreeGapAt) && entry.At.After(plan.FreeGapAt) {
+			return plan.FreeGapAt
+		}
+	}
+	return time.Time{}
+}
+
 // StepSchedule performs at most one reset. Its cross-process lock also protects
 // restart recovery; schedule edits use a separate short-lived store lock.
 func (a *CodexResetApp) StepSchedule(ctx context.Context) error {
@@ -575,6 +595,9 @@ func (a *CodexResetApp) StepSchedule(ctx context.Context) error {
 	needsReplan := state.NextReplanAt == nil || !state.NextReplanAt.After(now) ||
 		(state.WeeklyPlan != nil && !state.WeeklyPlan.GlobalResetAt.Equal(announced))
 	if state.PlanValid {
+		if gap := adaptiveResetRunoutCheck(state); !gap.IsZero() && !now.Before(gap) {
+			needsReplan = true
+		}
 		for _, entry := range state.Entries {
 			if !entry.Terminal() && !entry.Pinned && !entry.Claimed() && entry.At != nil && !entry.At.After(now) {
 				needsReplan = true
@@ -1000,6 +1023,10 @@ func (a *CodexResetApp) executeAutomationEntry(ctx context.Context, state codex.
 		}
 		e.Source = originalSource
 		applyAutomationUseResult(current, e, result, a.now())
+		if (early || quotaRecovery) && completedReset(e) {
+			// Keep the trigger in the existing v1 source field for retained readers.
+			e.Source = codex.ResetAutomationQuotaRecoverySourcePrefix + originalSource
+		}
 		return nil
 	})
 	if consumeErr == nil && saveErr == nil {

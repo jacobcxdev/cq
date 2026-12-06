@@ -171,6 +171,37 @@ func TestOAuthAccountsPreservedEnvironmentOverrideWithoutDiscovery(t *testing.T)
 	}
 }
 
+func TestReadSavedZCodeAccountsIncludedEveryBrowserLogin(t *testing.T) {
+	fsys := newZaiTestFS()
+	if _, err := StoreAccount(fsys, "/config", "native-key", "native", false); err != nil {
+		t.Fatal(err)
+	}
+	first, err := StoreZCodeAccount(fsys, "/config", oauthAccountFixture("user-one", "one"), "first", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := StoreZCodeAccount(fsys, "/config", oauthAccountFixture("user-two", "two"), "second", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routingAccounts, err := ReadAccounts(fsys, func(key string) string {
+		if key == "ZAI_API_KEY" {
+			return "environment-key"
+		}
+		return ""
+	}, "/config")
+	if err != nil || len(routingAccounts) != 1 || routingAccounts[0].OAuth != nil {
+		t.Fatal("expected the environment key to select the routing account")
+	}
+	accounts, err := ReadSavedZCodeAccounts(fsys, "/config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(accounts) != 2 || accounts[0].ID != second.ID || accounts[1].ID != first.ID || accounts[0].OAuth == nil || accounts[1].OAuth == nil {
+		t.Fatal("expected both saved browser logins and no API-key accounts")
+	}
+}
+
 func TestOAuthReferencesRejectedMissingOrMixedIdentity(t *testing.T) {
 	fsys := newZaiTestFS()
 	if _, err := StoreAccount(fsys, "/config", "native-key", "native", false); err != nil {

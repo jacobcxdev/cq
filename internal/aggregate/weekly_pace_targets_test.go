@@ -73,3 +73,41 @@ func TestWeeklyConditionalTargetsFollowCreditAcrossHintExpiry(t *testing.T) {
 		t.Fatalf("50%% of forecast becomes 100%% then 50%% of measured burn: %+v", p)
 	}
 }
+
+func TestWeeklyPacePublishesThePaceBehindADeferredCredit(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 44, 58, 0, time.UTC)
+	const observedRate = 0.07706952180906557
+	freeRefill := now.Add(5 * 24 * time.Hour)
+	account := ResetScheduleAccountInput{
+		Key: "business", Multiplier: 5,
+		Windows: map[quota.WindowName]ResetScheduleWindowInput{
+			quota.Window7Day: {RemainingPct: 1, ResetAt: freeRefill, Period: 7 * 24 * time.Hour,
+				BurnPctPerS: observedRate / 5, RateSource: ResetRateObserved},
+		},
+		Credits: []ResetScheduleCreditInput{{ID: "grant", Supported: true}},
+	}
+	input := ResetScheduleInput{Now: now, AdaptivePace: true, Accounts: []ResetScheduleAccountInput{account}}
+	state, blockers := normaliseResetScheduleInput(input)
+	if len(blockers) != 0 {
+		t.Fatal(blockers)
+	}
+	rawGapAt := now.Add(64_876_489_209 * time.Nanosecond)
+	creditAt := now.Add(926_806_988_702 * time.Nanosecond)
+	schedule := ResetSchedule{
+		Items:    []ResetScheduleItem{{AccountKey: account.Key, CreditID: "grant", UseAt: creditAt, AvoidedGapSec: 60}},
+		NextPace: &quota.ResetPacePhase{From: now, Until: freeRefill, Percent: 7},
+	}
+	plan := decideWeekly(input, state, schedule)
+	if !plan.FreeGapAt.Equal(rawGapAt) || !plan.CreditAt.Equal(creditAt) {
+		t.Fatalf("expected distinct raw and paced clocks, got gap=%s credit=%s", plan.FreeGapAt, plan.CreditAt)
+	}
+	if targets := plan.CreditPaceTargets; len(targets) != 1 || targets[0].Percent == nil ||
+		*targets[0].Percent != 7 || !targets[0].From.Equal(now) || !targets[0].Until.Equal(freeRefill) {
+		t.Fatalf("missing the pace that accounts for the delayed credit: %+v", plan.CreditPaceTargets)
+	}
+	points := plan.Expected[account.Key]
+	last := points[len(points)-1]
+	if !last.At.Equal(creditAt) || math.Abs(last.Remaining) > 1e-9 {
+		t.Fatalf("drift should follow depletion at the paced credit: %+v", points)
+	}
+}

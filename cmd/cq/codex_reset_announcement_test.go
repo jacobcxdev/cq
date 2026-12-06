@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/desktopnotify"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 )
@@ -79,5 +80,47 @@ func TestAnnouncedResetCacheCoalescesConcurrentRefreshesAndIgnoresPastTime(t *te
 	source := codexResetAnnouncementSource(fsutil.OSFileSystem{}, cacheDir, client)
 	if got := source(context.Background(), at); !got.IsZero() || calls.Load() != 1 {
 		t.Fatalf("past reset = %v, refreshes = %d", got, calls.Load())
+	}
+}
+
+func TestGlobalResetNotificationsUseFeedConfirmationAndSuppressOlderHistory(t *testing.T) {
+	fs := fsutil.OSFileSystem{}
+	dir := filepath.Join(t.TempDir(), "cache")
+	now := time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC)
+	scheduledAt := now.Add(time.Minute)
+	reportedAt := scheduledAt.Add(30 * time.Second)
+	const executedID = "2128395632465576043"
+	calls := 0
+	client := codex.ResetAnnouncementClient{HTTP: resetAnnouncementTestHTTP(func(*http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return resetAnnouncementTestResponse(http.StatusOK, scheduledAt), nil
+		}
+		body := fmt.Sprintf(`{"data":{"scheduled_reset":null,"latest_reset":{"id":%q,"reset_type":"regular","announced_at":%q,"source":{"type":"x_post","author":"thsottiaux"}}}}`, executedID, reportedAt.Format(time.RFC3339))
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	forecast := codexResetAnnouncementSource(fs, dir, client)
+	source := codexResetNotificationSource(fs, dir, client)
+	if got := forecast(t.Context(), now); !got.Equal(scheduledAt) {
+		t.Fatalf("forecast = %v, want %v", got, scheduledAt)
+	}
+	if got := source(t.Context(), now); len(got) != 1 || got[0].Kind != desktopnotify.ResetAnnounced ||
+		got[0].Key != scheduledAt.Format(time.RFC3339Nano) || calls != 1 {
+		t.Fatalf("announcement = %+v, requests = %d", got, calls)
+	}
+	if got := source(t.Context(), scheduledAt); len(got) != 0 || calls != 1 {
+		t.Fatalf("clock alone produced notification %+v, requests = %d", got, calls)
+	}
+	observedAt := now.Add(codexResetAnnouncementRefresh)
+	if got := source(t.Context(), observedAt); len(got) != 1 || got[0].Kind != desktopnotify.FreeResetApplied ||
+		got[0].Key != executedID || calls != 2 {
+		t.Fatalf("confirmed reset = %+v, requests = %d", got, calls)
+	}
+	restarted := codexResetNotificationSource(fs, dir, client)
+	if got := restarted(t.Context(), observedAt); len(got) != 1 || got[0].Key != executedID || calls != 2 {
+		t.Fatalf("restart lost cached reset identity, events = %+v, requests = %d", got, calls)
+	}
+	if got := restarted(t.Context(), reportedAt.Add(codexExecutedResetNotificationAge+time.Second)); len(got) != 0 {
+		t.Fatalf("stale reset produced notifications %+v", got)
 	}
 }

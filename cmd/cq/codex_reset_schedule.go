@@ -71,6 +71,7 @@ type codexAutomationEntryJSON struct {
 	UseBy         *time.Time                      `json:"use_by,omitempty"`
 	Pinned        bool                            `json:"pinned"`
 	Source        string                          `json:"source,omitempty"`
+	QuotaRecovery bool                            `json:"quota_recovery,omitempty"`
 	Confidence    string                          `json:"confidence,omitempty"`
 	State         codex.ResetAutomationEntryState `json:"state"`
 	Outcome       codex.ConsumeResetOutcome       `json:"outcome,omitempty"`
@@ -134,7 +135,12 @@ func publicCodexAutomation(state codex.ResetAutomationState) codexAutomationJSON
 		}
 	}
 	for _, entry := range state.Entries {
-		result.Entries = append(result.Entries, codexAutomationEntryJSON{ID: entry.ID, AccountID: entry.AccountID, Email: entry.Email, CreditID: entry.CreditID, At: entry.At, ExpiresAt: entry.ExpiresAt, UseBy: entry.UseBy, Pinned: entry.Pinned, Source: entry.Source, Confidence: entry.Confidence, State: entry.State, Outcome: entry.Outcome, LastError: entry.LastError, Warnings: entry.Warnings, NextAttemptAt: entry.NextAttemptAt})
+		source := entry.Source
+		recovered := entry.QuotaRecoveryCompleted()
+		if recovered {
+			source = strings.TrimPrefix(source, codex.ResetAutomationQuotaRecoverySourcePrefix)
+		}
+		result.Entries = append(result.Entries, codexAutomationEntryJSON{ID: entry.ID, AccountID: entry.AccountID, Email: entry.Email, CreditID: entry.CreditID, At: entry.At, ExpiresAt: entry.ExpiresAt, UseBy: entry.UseBy, Pinned: entry.Pinned, Source: source, QuotaRecovery: recovered, Confidence: entry.Confidence, State: entry.State, Outcome: entry.Outcome, LastError: entry.LastError, Warnings: entry.Warnings, NextAttemptAt: entry.NextAttemptAt})
 	}
 	return result
 }
@@ -478,7 +484,14 @@ func renderCodexAutomation(w io.Writer, state codex.ResetAutomationState, execut
 		if at.IsZero() && entry.At != nil {
 			at = *entry.At
 		}
-		fmt.Fprintf(&out, "  %s · %s · %s\n", formatCodexResetDisplayTime(at), codexResetAccountLabel(entry.Email, entry.AccountID), codexResetEntryStatus(entry))
+		status := codexResetEntryStatus(entry)
+		if entry.QuotaRecoveryCompleted() {
+			status += " · quota recovery"
+		}
+		fmt.Fprintf(&out, "  %s · %s · %s\n", formatCodexResetDisplayTime(at), codexResetAccountLabel(entry.Email, entry.AccountID), status)
+		if entry.QuotaRecoveryCompleted() && entry.At != nil && entry.At.After(at) {
+			fmt.Fprintf(&out, "    Planned %s\n", formatCodexResetDisplayTime(*entry.At))
+		}
 		for _, warning := range entry.Warnings {
 			fmt.Fprintf(&out, "    %s\n", codexResetWarningMessage(warning))
 		}

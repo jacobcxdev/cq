@@ -317,6 +317,10 @@ func TestScheduledResetRedeemsEarlyOnlyForDepletedAdaptiveAccount(t *testing.T) 
 				if got != target || backend.consumeCalls != 1 || saved.Entries[0].State != codex.ResetAutomationCompleted || saved.PlanValid {
 					t.Fatalf("early redemption = %q, consumes=%d, schedule=%+v", got, backend.consumeCalls, saved)
 				}
+				if entry := saved.Entries[0]; entry.Source != codex.ResetAutomationQuotaRecoverySourcePrefix+"manual" ||
+					entry.At == nil || !entry.At.Equal(at) || entry.Claimed() {
+					t.Fatalf("early redemption lost its trigger or planned date: %+v", entry)
+				}
 				again, err := a.RedeemScheduledReset(ctx, []codex.AccountKey{account})
 				if err != nil || again != "" || backend.consumeCalls != 1 {
 					t.Fatalf("repeated rejection consumed twice: %q, %v", again, err)

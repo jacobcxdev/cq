@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/jacobcxdev/cq/internal/app"
 	"github.com/jacobcxdev/cq/internal/provider"
+	"github.com/jacobcxdev/cq/internal/provider/zai"
 	"github.com/jacobcxdev/cq/internal/quota"
 )
 
@@ -54,8 +55,16 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 			}
 		}
 
+		zaiClockShown := false
 		for _, result := range accountDisplayOrder(pr, nowEpoch) {
 			header, rows := buildResultBlock(result, pr.ID, nowEpoch, singleWeekly, codexView)
+			if pr.ID == provider.ZAI {
+				addZAIResetNotes(rows, pr.ZAIResetAccounts[result.AccountID], nowEpoch)
+				if !zaiClockShown && zai.IsCodingPlanQuota(result) {
+					header = appendZAIPeakClock(header, now, pr.ZAIPeakHoldEnabled)
+					zaiClockShown = true
+				}
+			}
 			if section.Header == "" {
 				section.Header = header
 				section.WindowRows = rows
@@ -75,6 +84,9 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 		if pr.Aggregate != nil && singleWeekly == nil {
 			section.AggHeader = buildAggHeader(pr.Aggregate)
 			section.AggRows = buildAggRows(pr.Aggregate.Windows, nowEpoch, codexView)
+			if pr.ID == provider.ZAI {
+				addZAIResetNotes(section.AggRows, zaiResetAggregate(pr, now), nowEpoch)
+			}
 		}
 		if pr.ProxyEligibility != nil && pr.ProxyEligibility.ExcludedCount > 0 {
 			section.ProxyHeader = buildProxyEligibilityHeader(pr.ID, pr.ProxyEligibility)
@@ -239,8 +251,8 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeek
 				if !p.LimitedScope && p.CreditPaceFeasibility != quota.CreditPaceWindowLimited {
 					refill, _ := codexWeeklyClock(*singleWeekly, globalAt, nowEpoch)
 					waste := codexRefillWaste(*singleWeekly, refill, -1)
-					note := codexWeekNote{pace: codexPaceField(p.Advice, p.TargetPct)}
-					phase := codexPhaseNote(p, nowEpoch, waste)
+					note := codexWeekNote{pace: codexPaceField(p.PaceAdviceAt(nowEpoch))}
+					phase := codexPhaseNote(p, nowEpoch, waste).render()
 					if phase == "" {
 						note.gap = waste
 					}
@@ -370,7 +382,16 @@ func buildSharedBudgetAllowanceRow(name string, remaining float64, resetAt, nowE
 	}
 	barStyle := lipgloss.Style{}
 	pctColor := pctStyle(pct)
-	resetColor := resetStyle(pct, resetAt, nowEpoch, 0)
+	periodS := periodSeconds(quota.WindowName(name))
+	if name == "1mo" {
+		// The billing reset has an exact timestamp, but the start is unavailable.
+		periodS = int64(30 * 24 * time.Hour / time.Second)
+	}
+	resetPct := pct
+	if remaining > 0 && resetPct == 0 {
+		resetPct = 1
+	}
+	resetColor := resetStyle(resetPct, resetAt, nowEpoch, periodS)
 	if blocked {
 		barStyle = redStyle
 		pctColor = dimStyle
@@ -611,6 +632,7 @@ func WeeklyPlanSummary(plan *quota.WeeklyPlan, now int64) string {
 		}
 		return note
 	}
+	preCredit := plan.PreCreditPace(now)
 	var action string
 	switch plan.Advice {
 	case quota.PaceSlowDown:
@@ -625,7 +647,7 @@ func WeeklyPlanSummary(plan *quota.WeeklyPlan, now int64) string {
 		if plan.CreditPaceFeasibility == quota.CreditPaceWindowLimited {
 			break
 		}
-		if len(plan.PaceTargets) == 0 {
+		if len(plan.PaceTargets) == 0 && preCredit == nil {
 			action = "Insufficient burn history · " + event
 			if !plan.PinnedCreditAt.IsZero() {
 				return action + "\nPinned credit in " + duration(plan.PinnedCreditAt)
@@ -656,7 +678,7 @@ func WeeklyPlanSummary(plan *quota.WeeklyPlan, now int64) string {
 	if len(plan.PaceTargets) > 0 {
 		demand = "At forecast demand"
 	}
-	if len(plan.PaceTargets) > 1 {
+	if len(plan.PaceTargets) > 1 && preCredit == nil {
 		lines[0] = action + " for " + duration(plan.PaceTargets[0].Until)
 		for i, target := range plan.PaceTargets[1:] {
 			end := " for " + fmtDuration(int64(target.Until.Sub(target.From)/time.Second))
@@ -689,7 +711,15 @@ func WeeklyPlanSummary(plan *quota.WeeklyPlan, now int64) string {
 	if plan.CreditPaceFeasibility == quota.CreditPaceUnverified {
 		lines = append(lines, "Pace required to meet credit deadline · feasibility unverified")
 	}
-	if !plan.CreditAt.IsZero() {
+	if preCredit != nil {
+		lines[0] = "Run at " + weeklyTargetRate(*preCredit) + " until the planned credit in " + duration(plan.CreditAt)
+		if preCredit.Until.Before(plan.CreditAt) {
+			lines[0] = "Run at " + weeklyTargetRate(*preCredit) + " for " + duration(preCredit.Until) + " · planned credit in " + duration(plan.CreditAt)
+		}
+		if !plan.FreeGapAt.IsZero() {
+			lines = append(lines, demand+", quota runs out in "+duration(plan.FreeGapAt))
+		}
+	} else if !plan.CreditAt.IsZero() {
 		lines = append(lines, demand+", a credit would be needed in "+duration(plan.CreditAt))
 	} else if !plan.FreeGapAt.IsZero() && plan.FreeGapDuration > 0 {
 		if !plan.PinnedCreditAt.IsZero() {
@@ -706,6 +736,15 @@ func WeeklyPlanSummary(plan *quota.WeeklyPlan, now int64) string {
 		lines = append(lines, fmt.Sprintf("%s, %.1f weighted quota points short %s", demand, plan.Shortfall, deadline))
 	}
 	for _, target := range plan.CreditPaceTargets {
+		if target.From.Before(plan.CreditAt) {
+			if target.From.Unix() > now {
+				lines = append(lines, fmt.Sprintf("Before the credit, run at %s from %s", weeklyTargetRate(target), duration(target.From)))
+			}
+			if !target.Until.After(plan.CreditAt) {
+				continue
+			}
+			target.From = plan.CreditAt
+		}
 		lines = append(lines, fmt.Sprintf("If the credit is used, run at %s from %s for %s", weeklyTargetRate(target), duration(target.From), fmtDuration(int64(target.Until.Sub(target.From)/time.Second))))
 	}
 	if phase := plan.NextPace; phase != nil && phase.From.Unix() > now && phase.Until.After(phase.From) {

@@ -110,17 +110,31 @@ func codexAccountNotes(forecast *quota.BankedResetForecast, key string, credits 
 			forecast.WeeklyPlan.CreditAccount == key && forecast.WeeklyPlan.CreditAt.Unix() > now {
 			scheduled = []int64{forecast.WeeklyPlan.CreditAt.Unix()}
 		}
+		pinned := len(scheduled) > 0 && (forecast.NextResetPinned || forecast.PreviousWeeklyPlan != nil ||
+			(forecast.WeeklyPlan != nil && forecast.WeeklyPlan.PinnedCreditAccount == key &&
+				forecast.WeeklyPlan.PinnedCreditAt.Unix() == scheduled[0]))
+		earlier := forecast.EarlierScheduledAtUnix
+		if pinned && len(earlier) > 0 && earlier[0] == scheduled[0] {
+			earlier = earlier[1:]
+		}
+		if len(earlier) > 0 {
+			note.reset = codexDeadlineStyle(earlier[0], now).Render(codexTTYField(codexScheduledIcon, "~"+fmtDuration(earlier[0]-now)))
+			if len(earlier) > 1 {
+				note.gap = codexDeadlineStyle(earlier[1], now).Render(codexTTYField(codexIntervalIcon, "+"+fmtDuration(earlier[1]-earlier[0])))
+			}
+			if len(scheduled) > 0 {
+				rows = append(rows, note.render())
+				note = codexWeekNote{}
+			}
+		}
 		if len(scheduled) > 0 {
-			value := fmtDuration(scheduled[0] - now)
-			switch {
-			case forecast.NextResetPinned || forecast.PreviousWeeklyPlan != nil ||
-				(forecast.WeeklyPlan != nil && forecast.WeeklyPlan.PinnedCreditAccount == key &&
-					forecast.WeeklyPlan.PinnedCreditAt.Unix() == scheduled[0]):
-				note.label = dimStyle.Render(codexPinnedIcon)
-			case forecast.WeeklyPlan != nil && scheduled[0] > now:
+			icon, value := codexScheduledIcon, fmtDuration(scheduled[0]-now)
+			if pinned {
+				icon = codexPinnedIcon
+			} else if forecast.WeeklyPlan != nil && scheduled[0] > now {
 				value = "~" + value
 			}
-			note.reset = codexDeadlineStyle(scheduled[0], now).Render(codexTTYField(codexScheduledIcon, value))
+			note.reset = codexDeadlineStyle(scheduled[0], now).Render(codexTTYField(icon, value))
 			if len(scheduled) > 1 {
 				note.gap = codexDeadlineStyle(scheduled[1], now).Render(codexTTYField(codexIntervalIcon, "+"+fmtDuration(scheduled[1]-scheduled[0])))
 			}
@@ -128,16 +142,6 @@ func codexAccountNotes(forecast *quota.BankedResetForecast, key string, credits 
 	}
 	if line := note.render(); line != "" {
 		rows = append(rows, line)
-	}
-	if forecast != nil && len(forecast.EarlierScheduledAtUnix) > 0 {
-		earlier := forecast.EarlierScheduledAtUnix
-		note = codexWeekNote{
-			reset: codexDeadlineStyle(earlier[0], now).Render(codexTTYField(codexScheduledIcon, "~"+fmtDuration(earlier[0]-now))),
-		}
-		if len(earlier) > 1 {
-			note.gap = codexDeadlineStyle(earlier[1], now).Render(codexTTYField(codexIntervalIcon, "+"+fmtDuration(earlier[1]-earlier[0])))
-		}
-		rows = append(rows, note.render())
 	}
 	return rows
 }
@@ -158,13 +162,20 @@ func codexPaceField(advice quota.PaceAdvice, percent *int) string {
 	return ""
 }
 
-func codexPhaseNote(plan *quota.WeeklyPlan, now int64, waste string) string {
-	if plan == nil || len(plan.PaceTargets) < 2 {
-		return ""
+func codexPhaseNote(plan *quota.WeeklyPlan, now int64, waste string) codexWeekNote {
+	if plan == nil {
+		return codexWeekNote{}
 	}
-	phase := plan.PaceTargets[1]
+	targets := plan.PaceTargets
+	if plan.PreCreditPace(now) != nil {
+		targets = plan.CreditPaceTargets
+	}
+	if len(targets) < 2 {
+		return codexWeekNote{}
+	}
+	phase := targets[1]
 	if phase.Percent == nil || phase.From.Unix() <= now {
-		return ""
+		return codexWeekNote{}
 	}
 	advice := quota.PaceKeep
 	switch {
@@ -173,11 +184,11 @@ func codexPhaseNote(plan *quota.WeeklyPlan, now int64, waste string) string {
 	case *phase.Percent > 100:
 		advice = quota.PaceBurnHarder
 	}
-	return (codexWeekNote{
+	return codexWeekNote{
 		label: dimStyle.Render(codexPhaseIcon + "  " + fmtDuration(phase.From.Unix()-now)),
 		pace:  codexPaceField(advice, phase.Percent),
 		gap:   waste,
-	}).render()
+	}
 }
 
 func codexRefillWaste(a quota.AggregateResult, refill int64, alreadyShown int) string {
@@ -271,28 +282,27 @@ func buildCodexWeeklyAggregate(a quota.AggregateResult, now int64, view codexTTY
 		clockStyle = resetStyle(a.RemainingPct, refill, now, periodSeconds(quota.Window7Day))
 	}
 	row := TTYWindowRow{
-		Label: windowLabel(string(quota.Window7Day)),
-		Bar:   renderBar(a.RemainingPct, barForce, a.ExpectedPct),
-		Pct:   windowPercentage(style, fmt.Sprintf("%d%%", a.RemainingPct)),
-		Reset: clockStyle.Render(clock),
+		Label:    windowLabel(string(quota.Window7Day)),
+		Bar:      renderBar(a.RemainingPct, barForce, a.ExpectedPct),
+		Pct:      windowPercentage(style, fmt.Sprintf("%d%%", a.RemainingPct)),
+		Reset:    clockStyle.Render(clock),
+		PaceDiff: codexTTYField(" ", ""), // Reserve the optional impact column.
+		Burndown: gaugeStyleForRow.Render(codexTTYField("\U000F0152", "—")),
 	}
 	hasGap := a.GapDurationS > 0 || a.GapStartS > 0
 	shownWaste := -1
 	switch {
 	case hasGap:
-		row.PaceDiff = gaugeStyleForRow.Render(codexTTYField("\uEE8E", fmtDuration(a.GapDurationS)))
+		if a.GapDurationS > 0 {
+			row.PaceDiff = gaugeStyleForRow.Render(codexTTYField("\uEE8E", fmtDuration(a.GapDurationS)))
+		}
 		row.Burndown = gaugeStyleForRow.Render(codexTTYField("\U000F0152", fmtDuration(a.GapStartS)))
-	case a.GaugePos >= 4:
+	case a.GaugePos >= 4 && a.WastedPct > 0:
 		shownWaste = a.WastedPct
 		row.PaceDiff = gaugeStyleForRow.Render(codexTTYField(codexWasteIcon, fmt.Sprintf("%d%%", shownWaste)))
-		deadline := "—"
 		if a.WasteDeadlineS > 0 {
-			deadline = fmtDuration(a.WasteDeadlineS)
+			row.Burndown = gaugeStyleForRow.Render(codexTTYField("\U000F1557", fmtDuration(a.WasteDeadlineS)))
 		}
-		row.Burndown = gaugeStyleForRow.Render(codexTTYField("\U000F1557", deadline))
-	default:
-		row.PaceDiff = gaugeStyleForRow.Render(codexTTYField("\U000F012C", "—"))
-		row.Burndown = gaugeStyleForRow.Render(codexTTYField("\U000F0152", "—"))
 	}
 
 	gaugeIcon, markerStyle := codexDriftIcon, gaugeStyleForRow
@@ -303,7 +313,7 @@ func buildCodexWeeklyAggregate(a quota.AggregateResult, now int64, view codexTTY
 	note := codexWeekNote{label: markerStyle.Render(gaugeIcon) + "  " + renderSustainTrack(barWidth, marker, markerStyle)}
 	if plan := a.WeeklyPlan; plan != nil {
 		if !plan.LimitedScope && plan.CreditPaceFeasibility != quota.CreditPaceWindowLimited {
-			note.pace = codexPaceField(plan.Advice, plan.TargetPct)
+			note.pace = codexPaceField(plan.PaceAdviceAt(now))
 		}
 	} else {
 		note.pace = codexPaceField(a.PaceAdvice, a.PaceTargetPct)
@@ -333,22 +343,23 @@ func buildCodexWeeklyAggregate(a quota.AggregateResult, now int64, view codexTTY
 	}
 	waste := codexRefillWaste(a, refill, shownWaste)
 	phase := codexPhaseNote(a.WeeklyPlan, now, waste)
-	if phase == "" {
-		note.gap = waste
-	}
-	notes := []string{note.render()}
-	if phase != "" {
-		notes = append(notes, phase)
-	}
 	if a.WeeklyPlan != nil && a.WeeklyPlan.CreditPaceFeasibility == quota.CreditPaceWindowLimited && warning == "" {
 		warning = redStyle.Render("⚠ 5h window limits pace")
 	}
-	if expiry.Unix() > now || warning != "" {
-		next := codexWeekNote{label: warning}
-		if expiry.Unix() > now {
-			next.reset = codexDeadlineStyle(expiry.Unix(), now).Render(codexClockField(codexExpiryIcon, expiry.Unix(), now))
-		}
-		notes = append(notes, next.render())
+	if phase.label == "" {
+		note.gap = waste
+		phase.label, warning = warning, ""
+	}
+	expiryAt := expiry.Unix()
+	if expiryAt > now && expiryAt-now <= int64(24*time.Hour/time.Second) {
+		phase.reset = codexDeadlineStyle(expiryAt, now).Render(codexClockField(codexExpiryIcon, expiryAt, now))
+	}
+	notes := []string{note.render()}
+	if line := phase.render(); line != "" {
+		notes = append(notes, line)
+	}
+	if warning != "" {
+		notes = append(notes, warning)
 	}
 	row.Note = strings.Join(notes, "\n")
 	return row

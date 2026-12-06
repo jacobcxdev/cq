@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/desktopnotify"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	zaiprov "github.com/jacobcxdev/cq/internal/provider/zai"
+	"github.com/jacobcxdev/cq/internal/provider/zai/zcode"
 )
 
 type zaiScheduleHTTP func(*http.Request) (*http.Response, error)
@@ -89,10 +91,15 @@ func TestZAIResetScheduleDisabledByDefault(t *testing.T) {
 
 func TestZAIResetScheduleExecutedExactCardOnceAcrossRestart(t *testing.T) {
 	f := newZAIScheduleFixture(t)
+	var notifications []desktopnotify.Event
+	capture := func(_ context.Context, event desktopnotify.Event) {
+		notifications = append(notifications, event)
+	}
+	f.scheduler.Notify = capture
 	if _, err := f.scheduler.Store.SetEnabled(true); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.scheduler.RunOnce(t.Context(), f.now); err != nil || f.posts != 0 {
+	if err := f.scheduler.RunOnce(t.Context(), f.now); err != nil || f.posts != 0 || len(notifications) != 0 {
 		t.Fatal("future entry executed")
 	}
 	f.now = f.now.Add(2 * time.Minute)
@@ -102,12 +109,63 @@ func TestZAIResetScheduleExecutedExactCardOnceAcrossRestart(t *testing.T) {
 	if f.posts != 1 || f.scheduler.Health().State.Entries[0].State != "accepted" {
 		t.Fatal("due exact card was not accepted")
 	}
+	if len(notifications) != 1 || notifications[0].Kind != desktopnotify.CreditApplied || notifications[0].Key != "zai:"+f.account.ID+":"+f.credit.ID {
+		t.Fatalf("expected one notification identifying the accepted card, got %+v", notifications)
+	}
 	restarted, err := NewZAIResetScheduler(f.fs, "/state", f.scheduler.Accounts, f.scheduler.Executor)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := restarted.RunOnce(t.Context(), f.now.Add(time.Minute)); err != nil || f.posts != 1 {
+	restarted.Notify = capture
+	if err := restarted.RunOnce(t.Context(), f.now.Add(time.Minute)); err != nil || f.posts != 1 || len(notifications) != 1 {
 		t.Fatal("restart replayed accepted entry")
+	}
+}
+
+func TestZAIResetAvailabilityReadsInventoryWithScheduleDisabled(t *testing.T) {
+	f := newZAIScheduleFixture(t)
+	events, err := ZAIResetAvailabilityEvents(t.Context(), f.scheduler.Accounts, f.scheduler.Executor.Client, f.now)
+	if err != nil || len(events) != 1 || events[0].Kind != desktopnotify.ResetAvailable || events[0].Key != "zai:"+f.account.ID+":"+f.credit.ID || f.posts != 0 {
+		t.Fatalf("unexpected available credits: %+v, %v", events, err)
+	}
+	events, err = ZAIResetAvailabilityEvents(t.Context(), f.scheduler.Accounts, f.scheduler.Executor.Client, f.now.Add(time.Hour))
+	if err != nil || len(events) != 0 || f.posts != 0 {
+		t.Fatalf("expired credit was reported: %+v, %v", events, err)
+	}
+	f.getErr = true
+	events, err = ZAIResetAvailabilityEvents(t.Context(), f.scheduler.Accounts, f.scheduler.Executor.Client, f.now)
+	if err == nil || len(events) != 0 || f.posts != 0 {
+		t.Fatalf("unavailable inventory was reported: %+v, %v", events, err)
+	}
+}
+
+func TestZAIResetAvailabilityUsesWindowStatusOnlyWithoutExactCard(t *testing.T) {
+	f := newZAIScheduleFixture(t)
+	f.account.APIKey = ""
+	f.account.OAuth = &zcode.LoginSession{
+		UserID: "account", BusinessJWT: "business-session", ZCodeJWT: "zcode-session", DeviceMid: "device",
+	}
+	f.scheduler.Executor.Client.HTTP = zaiScheduleHTTP(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet {
+			t.Fatal("availability attempted a mutation")
+		}
+		var body string
+		switch req.URL.Path {
+		case "/api/biz/customer-package-reset/list":
+			body = `{"code":200,"success":true,"data":{"fiveHourResets":[],"weekResets":[{"recordId":123,"available":true,"expireTime":"2026-11-02T21:00:00Z","grantType":"ACTIVITY"}]}}`
+		case "/api/v1/coding-plan/reset/status":
+			expiry := f.now.Add(time.Hour).UnixMilli()
+			body = fmt.Sprintf(`{"code":0,"data":{"available_five_hour_resets":[{"expire_at":%d},{"expire_at":%d}],"available_week_resets":[{"expire_at":%d}],"latest_five_hour_reset_history":null,"latest_week_reset_history":null,"has_unread_history":false}}`, expiry, f.now.Add(-time.Hour).UnixMilli(), expiry)
+		default:
+			t.Fatalf("unexpected inventory request: %s", req.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	events, err := ZAIResetAvailabilityEvents(t.Context(), f.scheduler.Accounts, f.scheduler.Executor.Client, f.now)
+	exactKey := "zai:" + f.account.ID + ":7d:123"
+	alternateKey := fmt.Sprintf("zai:%s:zcode:5h:%d", f.account.ID, f.now.Add(time.Hour).UnixMilli())
+	if err != nil || len(events) != 2 || events[0].Key != exactKey || events[1].Key != alternateKey {
+		t.Fatalf("overlapping or expired card was reported: %+v, %v", events, err)
 	}
 }
 

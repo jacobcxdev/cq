@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/aggregate"
+	"github.com/jacobcxdev/cq/internal/desktopnotify"
 	"github.com/jacobcxdev/cq/internal/history"
 	"github.com/jacobcxdev/cq/internal/provider"
 	codexprov "github.com/jacobcxdev/cq/internal/provider/codex"
@@ -46,6 +47,7 @@ type CodexResetApp struct {
 	Schedule                 *codexprov.ResetAutomationStore
 	ScheduleClaim            func(context.Context, func() error) error
 	AfterReset               func(context.Context, codexprov.AccountKey, string) error
+	Notify                   func(context.Context, desktopnotify.Event)
 	Backend                  CodexResetBackend
 	Usage                    CodexResetUsage
 	History                  CodexResetHistory
@@ -326,7 +328,7 @@ func (a *CodexResetApp) prepareUse(ctx context.Context, reference, explicitCredi
 	if err != nil {
 		return CodexResetUsePlan{}, resetAppError("account_reference_invalid", err)
 	}
-	inventory, err := a.Backend.ListCredits(ctx, account)
+	inventory, err := a.listCredits(ctx, account)
 	if err != nil {
 		return CodexResetUsePlan{}, resetAppError(resetReadErrorCode(err), err)
 	}
@@ -399,7 +401,7 @@ func (a *CodexResetApp) executeUse(ctx context.Context, plan CodexResetUsePlan, 
 	if err != nil || account.AccountKey != plan.account.AccountKey {
 		return CodexResetUseResult{}, resetAppError("account_reference_invalid", err)
 	}
-	inventory, err := a.Backend.ListCredits(ctx, account)
+	inventory, err := a.listCredits(ctx, account)
 	if err != nil {
 		return CodexResetUseResult{}, resetAppError(resetReadErrorCode(err), err)
 	}
@@ -473,10 +475,13 @@ func (a *CodexResetApp) executeUse(ctx context.Context, plan CodexResetUsePlan, 
 			a.finishResetAttempt(&result, account, selection.Credit.ID)
 		}
 	}
-	if a.AfterReset != nil && refilled {
-		if err := callResetRouting(ctx, a.AfterReset, account.AccountKey, eventID); err != nil {
-			result.Warnings = append(result.Warnings, CodexResetWarning{Code: "redistribution_failed"})
+	if refilled {
+		if a.AfterReset != nil {
+			if err := callResetRouting(ctx, a.AfterReset, account.AccountKey, eventID); err != nil {
+				result.Warnings = append(result.Warnings, CodexResetWarning{Code: "redistribution_failed"})
+			}
 		}
+		a.notifyResetApplied(ctx, account, eventID)
 	}
 	return result, nil
 }
@@ -571,7 +576,7 @@ func (a *CodexResetApp) readCredits(ctx context.Context, accounts []codexprov.Re
 					reads[index].err = errors.New("credit inventory panic")
 				}
 			}()
-			reads[index].inventory, reads[index].err = a.Backend.ListCredits(ctx, accounts[index])
+			reads[index].inventory, reads[index].err = a.listCredits(ctx, accounts[index])
 		}(index)
 	}
 	wait.Wait()
@@ -606,7 +611,7 @@ func (a *CodexResetApp) readRecommendationInputs(ctx context.Context, accounts [
 					reads[index].err = errors.New("credit inventory panic")
 				}
 			}()
-			reads[index].inventory, reads[index].err = a.Backend.ListCredits(ctx, accounts[index])
+			reads[index].inventory, reads[index].err = a.listCredits(ctx, accounts[index])
 		}(index)
 	}
 	wait.Wait()

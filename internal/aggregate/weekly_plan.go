@@ -312,15 +312,22 @@ func decideWeekly(input ResetScheduleInput, state simulationState, schedule Rese
 			}
 		}
 	}
-	if schedule.NextPace != nil && !firstCredit.IsZero() && !schedule.NextPace.From.Before(firstCredit) {
-		phase := schedule.NextPace
-		if len(plan.PaceTargets) > 0 {
+	if phase := schedule.NextPace; phase != nil && !firstCredit.IsZero() {
+		// A continuing slowdown can spend the remaining quota at a lower
+		// rate before the first credit. Publish the assumption behind that date.
+		beforeCredit := firstCredit.Equal(plan.CreditAt) && phase.From.Equal(state.now) &&
+			phase.From.Before(firstCredit) && !phase.Until.Before(firstCredit)
+		if beforeCredit {
+			plan.Expected = projectFreeWeekly(state, firstCredit, phase.Percent, true).expected
+		}
+		switch {
+		case beforeCredit || (!phase.From.Before(firstCredit) && len(plan.PaceTargets) > 0):
 			observed := plan.ObservedRate
 			if !plan.RateKnown {
 				observed = 0
 			}
 			plan.CreditPaceTargets = weeklyRateTargets(state, phase.From, phase.Until, observed, phase.Percent, false)
-		} else {
+		case !phase.From.Before(firstCredit):
 			plan.NextPace = phase
 		}
 	}

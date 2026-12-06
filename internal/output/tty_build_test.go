@@ -120,6 +120,7 @@ func TestTTYShowsEarlierCreditAsAnEstimateWithoutActivity(t *testing.T) {
 	now := time.Unix(50_000, 0).UTC()
 	reset := now.Add(48 * time.Hour)
 	advisory := now.Add(2 * time.Hour)
+	count := 1
 	row := quota.Result{
 		AccountKey: "a", Status: quota.StatusOK, Plan: "pro", RateLimitTier: "codex_pro_20x",
 		Windows: map[quota.WindowName]quota.Window{quota.Window7Day: {RemainingPct: 10, ResetAtUnix: reset.Unix()}},
@@ -129,6 +130,7 @@ func TestTTYShowsEarlierCreditAsAnEstimateWithoutActivity(t *testing.T) {
 				Expected: map[string][]quota.WeeklyBalancePoint{"a": {{At: now.Add(-time.Minute), Remaining: 20}}},
 			},
 			ScheduledAtUnix: []int64{advisory.Unix()},
+			CreditInventory: &quota.ResetCreditInventorySummary{Count: &count, NextExpiry: now.Add(19 * 24 * time.Hour)},
 		},
 	}
 	report := app.Report{Providers: []app.ProviderReport{{ID: provider.Codex}}}
@@ -143,8 +145,35 @@ func TestTTYShowsEarlierCreditAsAnEstimateWithoutActivity(t *testing.T) {
 	}
 	report.Providers[0].Aggregate = &app.AggregateReport{ProviderID: provider.Codex, Windows: windows}
 	model := BuildTTYModel(report, now)
-	if note := stripANSI(model.Sections[0].WindowRows[0].Note); strings.Contains(note, "󰚰") || !strings.Contains(note, "󱢏     ~2h") {
-		t.Fatalf("account note = %q", note)
+	notes := strings.Split(stripANSI(model.Sections[0].WindowRows[0].Note), "\n")
+	for _, field := range []string{"󰖅       1", "󱢏     ~2h", "󰻢     19d"} {
+		if !strings.Contains(notes[0], field) {
+			t.Errorf("first account note must include %q, got %q", field, notes[0])
+		}
+	}
+	if strings.Contains(strings.Join(notes, "\n"), "󰚰") {
+		t.Errorf("earlier estimate should have no activity marker: %q", notes)
+	}
+
+	// A distinct pin goes below the estimate and its credit inventory.
+	pinned := now.Add(time.Hour)
+	plan := row.BankedResets.WeeklyPlan
+	plan.PinnedCreditAccount, plan.PinnedCreditID, plan.PinnedCreditAt = "a", "credit", pinned
+	row.BankedResets.ScheduledAtUnix = []int64{pinned.Unix(), advisory.Unix()}
+	report.Providers[0].Results = aggregate.ReconcileWeeklyObservations([]quota.Result{row}, now)
+	model = BuildTTYModel(report, now)
+	notes = strings.Split(stripANSI(model.Sections[0].WindowRows[0].Note), "\n")
+	if len(notes) < 2 || !strings.Contains(notes[0], "󰖅       1  󱢏     ~2h") ||
+		!strings.Contains(notes[1], "      1h") || strings.Contains(notes[1], "󱢏") {
+		t.Fatalf("pin should follow the earlier estimate on its own row: %q", notes)
+	}
+
+	sameTime := codexAccountNotes(&quota.BankedResetForecast{
+		ScheduledAtUnix: []int64{pinned.Unix()}, NextResetPinned: true,
+		EarlierScheduledAtUnix: []int64{pinned.Unix()},
+	}, row.AccountKey, row.BankedResets.CreditInventory, now.Unix())
+	if len(sameTime) != 1 || !strings.Contains(stripANSI(sameTime[0]), "󰖅       1        1h") {
+		t.Fatalf("pin and estimate at the same time should show one countdown: %q", sameTime)
 	}
 
 	changed := row.Windows[quota.Window7Day]

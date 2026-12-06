@@ -67,6 +67,11 @@ func (e ResetAutomationEntry) Claimed() bool {
 		(e.State == ResetAutomationBlocked && strings.HasPrefix(e.Source, ResetAutomationQuotaRecoverySourcePrefix))
 }
 
+// QuotaRecoveryCompleted identifies a refill performed by request-time recovery.
+func (e ResetAutomationEntry) QuotaRecoveryCompleted() bool {
+	return e.State == ResetAutomationCompleted && strings.HasPrefix(e.Source, ResetAutomationQuotaRecoverySourcePrefix)
+}
+
 type ResetAutomationState struct {
 	AnnouncedResetAt time.Time                    `json:"-"` // in-memory schedule projection
 	Version          int                          `json:"version"`

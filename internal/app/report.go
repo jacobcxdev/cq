@@ -57,15 +57,17 @@ type Report struct {
 }
 
 type ProviderReport struct {
-	ID               provider.ID                  `json:"id"`
-	Name             string                       `json:"name"`
-	Availability     ProviderAvailability         `json:"availability"`
-	Results          []quota.Result               `json:"results"`
-	Aggregate        *AggregateReport             `json:"aggregate,omitempty"`
-	ProxyEligibility *ProxyEligibilityReport      `json:"proxy_eligibility,omitempty"`
-	ProxyPools       []ProxyPoolReport            `json:"proxy_pools,omitempty"`
-	SharedResetPlan  *quota.SharedResetPlanStatus `json:"shared_reset_plan,omitempty"`
-	AnnouncedReset   *CodexResetAnnouncement      `json:"announced_reset,omitempty"`
+	ID                 provider.ID                                          `json:"id"`
+	Name               string                                               `json:"name"`
+	Availability       ProviderAvailability                                 `json:"availability"`
+	Results            []quota.Result                                       `json:"results"`
+	Aggregate          *AggregateReport                                     `json:"aggregate,omitempty"`
+	ProxyEligibility   *ProxyEligibilityReport                              `json:"proxy_eligibility,omitempty"`
+	ProxyPools         []ProxyPoolReport                                    `json:"proxy_pools,omitempty"`
+	SharedResetPlan    *quota.SharedResetPlanStatus                         `json:"shared_reset_plan,omitempty"`
+	AnnouncedReset     *CodexResetAnnouncement                              `json:"announced_reset,omitempty"`
+	ZAIResetAccounts   map[string]map[quota.WindowName]ZAIResetWindowReport `json:"zai_reset_accounts,omitempty"`
+	ZAIPeakHoldEnabled bool                                                 `json:"-"`
 	// CodexResetCreditInventory is presentation metadata for the visible roster.
 	CodexResetCreditInventory *quota.ResetCreditInventorySummary `json:"-"`
 
@@ -74,6 +76,16 @@ type ProviderReport struct {
 	DisplayAccountValues map[int]uint32 `json:"-"`
 	// DisplayActiveAccounts carries fresh credential defaults for cached rows.
 	DisplayActiveAccounts map[int]bool `json:"-"`
+}
+
+// ZAIResetWindowReport describes verified cards and the local schedule for one account window.
+type ZAIResetWindowReport struct {
+	Count              *int       `json:"count,omitempty"`
+	NextExpiry         *time.Time `json:"next_expiry,omitempty"`
+	PlannedAt          *time.Time `json:"planned_at,omitempty"`
+	PinnedAt           *time.Time `json:"pinned_at,omitempty"`
+	RecommendedPacePct *int       `json:"recommended_pace_pct,omitempty"`
+	AtRisk             int        `json:"at_risk,omitempty"`
 }
 
 type CodexResetAnnouncement struct {

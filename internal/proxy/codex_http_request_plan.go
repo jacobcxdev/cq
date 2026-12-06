@@ -405,6 +405,7 @@ type CodexHTTPRequestPlanFactory struct {
 	TurnReceipts      *CodexTurnReceiptStore
 
 	RecoverScheduledQuota func(context.Context, []codex.AccountKey) bool
+	ResetScheduler        *CodexResetScheduler
 
 	operations codexHTTPRequestPlanFactoryOperations
 }
@@ -784,6 +785,14 @@ func (factory *CodexHTTPRequestPlanFactory) buildOnce(ctx context.Context, input
 	}
 	dispatch, err := factory.buildDispatch(ctx, dispatchInput)
 	if err != nil {
+		var limit *CachedUsageLimitError
+		if errors.As(err, &limit) && len(limit.weeklyRefillAccounts) != 0 && policyDecision.Status == PolicyDecisionSelected {
+			_, _, active, policyErr := factory.SessionPolicy.capabilityPolicy(policyDecision.PoolID, policyDecision.PolicyRevision)
+			if active || policyErr != nil {
+				// Capability rules have not yet narrowed the eligible accounts.
+				limit.weeklyRefillAccounts = nil
+			}
+		}
 		emitCodexTrace(ctx, CodexTraceEvent{Phase: "route_selection", Outcome: "error", Reason: string(codexRequestFailureReason(err))})
 		return result, newCodexHTTPRequestPlanError(CodexHTTPRequestPlanDispatch, err)
 	}

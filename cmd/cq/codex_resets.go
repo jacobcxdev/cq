@@ -112,6 +112,7 @@ func newCodexResetsDependencies(ctx context.Context) (codexResetsDependencies, f
 	if err != nil {
 		return fail(err)
 	}
+	service.Notify = publishManualCQNotification
 
 	cfg, cfgErr := loadSharedResetConfig(roots)
 	var reportStore *codexprov.ResetAutomationStore

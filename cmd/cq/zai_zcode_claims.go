@@ -64,12 +64,12 @@ type zcodeClaimAttempt struct {
 }
 
 func runZAIZCodeClaimsCommand(ctx context.Context, command string, options ZAIZCodeClaimsCmd, jsonOutput bool, deps zcodeClaimsDependencies) error {
+	if deps.Accounts == nil || deps.Out == nil {
+		return errors.New("ZCode claims command unavailable")
+	}
 	fields := strings.Fields(command)
 	if len(fields) == 0 || fields[0] != "list" && fields[0] != "claim" {
 		return errors.New("unknown ZCode claims command")
-	}
-	if deps.Accounts == nil || deps.Out == nil {
-		return errors.New("ZCode claims command unavailable")
 	}
 	reference := options.List.Reference
 	if fields[0] == "claim" {

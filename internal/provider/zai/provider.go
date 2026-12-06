@@ -142,6 +142,14 @@ func (p *Provider) fetchAccount(ctx context.Context, account Account, active boo
 	return result
 }
 
+// IsCodingPlanQuota identifies paid subscription windows. Start Plan has
+// model-scoped token entitlements and never contributes these windows.
+func IsCodingPlanQuota(result quota.Result) bool {
+	_, short := result.Windows[quota.Window5Hour]
+	_, weekly := result.Windows[quota.Window7Day]
+	return result.IsUsable() && (short || weekly)
+}
+
 func singleError(code, message string, status int) []quota.Result {
 	result := quota.ErrorResult(code, message, status)
 	result.AccountID = accountID

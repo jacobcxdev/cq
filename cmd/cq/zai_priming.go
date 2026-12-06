@@ -83,6 +83,7 @@ func runZAIPrimeCommand(ctx context.Context, command string, jsonOutput bool, de
 			return err
 		}
 		if command == "now" {
+			primer.HoldDuringPeak = cfg.ZAIHoldDuringPeak
 			_, err = primer.RunOnce(ctx, time.Now())
 		}
 		if encodeErr := json.NewEncoder(deps.output).Encode(primer.Health(cfg.ZAIWindowPriming.Enabled)); encodeErr != nil {
@@ -101,7 +102,12 @@ func buildZAIPrimer(cfg *proxy.Config, roots userdirs.Roots, fsys fsutil.FileSys
 	if catalog == nil || client == nil {
 		return nil, errors.New("Z.ai window priming dependencies unavailable")
 	}
-	return proxy.NewZAIPrimer(fsys, roots.State, client, func() ([]zaiprov.Account, error) {
+	primer, err := proxy.NewZAIPrimer(fsys, roots.State, client, func() ([]zaiprov.Account, error) {
 		return zaiprov.ReadAccounts(fsys, os.Getenv, roots.Config)
 	}, func() []modelregistry.Entry { return catalog.Snapshot().Entries })
+	if err != nil {
+		return nil, err
+	}
+	primer.HoldDuringPeak = cfg.ZAIHoldDuringPeak
+	return primer, nil
 }

@@ -115,7 +115,7 @@ func (a *CodexResetApp) consumeSharedReset(ctx context.Context, plan CodexResetU
 	if err := readQuota(); err != nil {
 		return fail("preflight_failed", err)
 	}
-	current, err := a.Backend.ListCredits(ctx, account)
+	current, err := a.listCredits(ctx, account)
 	if err != nil {
 		return fail("preflight_failed", err)
 	}
@@ -230,8 +230,11 @@ func (a *CodexResetApp) ReconcileSharedResetAttempts(ctx context.Context) error 
 					continue
 				}
 			}
-			if a.AfterReset != nil && (result.Outcome == codex.ConsumeReset || result.Outcome == codex.ConsumeAlreadyRedeemed) {
-				_ = callResetRouting(ctx, a.AfterReset, account.AccountKey, attempt.Shared.RequestID)
+			if result.Outcome == codex.ConsumeReset || result.Outcome == codex.ConsumeAlreadyRedeemed {
+				if a.AfterReset != nil {
+					_ = callResetRouting(ctx, a.AfterReset, account.AccountKey, attempt.Shared.RequestID)
+				}
+				a.notifyResetApplied(ctx, account, attempt.Shared.RequestID)
 			}
 			combined = errors.Join(combined, a.Attempts.Remove(attempt.AccountKey, attempt.CreditID))
 		}
@@ -279,7 +282,7 @@ func (a *CodexResetApp) awaitSharedReset(ctx context.Context, accounts []codex.A
 				if !claim.WeeklyResetAt.After(a.now()) || claim.WeeklyResetAt.Equal(claim.BeforeResetAt) {
 					continue
 				}
-				remaining, resetAt, err := a.sharedResetPeerUsage(ctx, key)
+				account, remaining, resetAt, err := a.sharedResetPeerUsage(ctx, key)
 				if err != nil {
 					return "", err
 				}
@@ -290,6 +293,7 @@ func (a *CodexResetApp) awaitSharedReset(ctx context.Context, accounts []codex.A
 					if a.AfterReset != nil {
 						_ = callResetRouting(ctx, a.AfterReset, key, claim.RequestID)
 					}
+					a.notifyResetApplied(ctx, account, claim.RequestID)
 					return key, nil
 				}
 				pending = pending || resetAt.Equal(claim.BeforeResetAt)
@@ -306,30 +310,30 @@ func (a *CodexResetApp) awaitSharedReset(ctx context.Context, accounts []codex.A
 	}
 }
 
-func (a *CodexResetApp) sharedResetPeerUsage(ctx context.Context, key codex.AccountKey) (float64, time.Time, error) {
+func (a *CodexResetApp) sharedResetPeerUsage(ctx context.Context, key codex.AccountKey) (codex.ResetAccount, float64, time.Time, error) {
 	snapshot, err := a.snapshot(ctx)
 	if err != nil {
-		return 0, time.Time{}, err
+		return codex.ResetAccount{}, 0, time.Time{}, err
 	}
 	account, err := snapshot.ResolveReference(string(key))
 	if err != nil || account.AccountKey != key || account.AccountID == "" {
-		return 0, time.Time{}, errors.New("shared refill account is unavailable")
+		return codex.ResetAccount{}, 0, time.Time{}, errors.New("shared refill account is unavailable")
 	}
 	usage, err := callResetUsage(ctx, a.Usage, a.now())
 	if err != nil {
-		return 0, time.Time{}, err
+		return codex.ResetAccount{}, 0, time.Time{}, err
 	}
 	result, code := matchResetUsage(account, usage)
 	window, ok := result.Windows[quota.Window7Day]
 	if code != "" || !ok {
-		return 0, time.Time{}, errors.New("fresh weekly quota unavailable after shared refill")
+		return codex.ResetAccount{}, 0, time.Time{}, errors.New("fresh weekly quota unavailable after shared refill")
 	}
 	remaining := float64(window.RemainingPct)
 	if window.RemainingPctExact != nil {
 		remaining = *window.RemainingPctExact
 	}
 	if !finiteResetRemaining(remaining) || window.ResetAtUnix <= 0 {
-		return 0, time.Time{}, errors.New("invalid weekly quota after shared refill")
+		return codex.ResetAccount{}, 0, time.Time{}, errors.New("invalid weekly quota after shared refill")
 	}
-	return remaining, time.Unix(window.ResetAtUnix, 0).UTC(), nil
+	return account, remaining, time.Unix(window.ResetAtUnix, 0).UTC(), nil
 }

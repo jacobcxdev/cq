@@ -126,6 +126,8 @@ type Config struct {
 	ProxyResilienceStateDir       string                   `json:"proxy_resilience_state_dir,omitempty"`
 	CodexWindowPriming            CodexWindowPrimingConfig `json:"codex_window_priming,omitempty"`
 	ZAIWindowPriming              ZAIWindowPrimingConfig   `json:"zai_window_priming,omitempty"`
+	ZAIHoldDuringPeak             bool                     `json:"zai_peak_hold,omitempty"`
+	DisabledNotifications         []string                 `json:"disabled_notifications,omitempty"`
 	GrokWindowPriming             GrokWindowPrimingConfig  `json:"grok_window_priming,omitempty"`
 
 	unknownFields map[string]json.RawMessage
@@ -147,6 +149,8 @@ var configKnownFields = map[string]bool{
 	"proxy_resilience_state_dir":        true,
 	"codex_window_priming":              true,
 	"zai_window_priming":                true,
+	"zai_peak_hold":                     true,
+	"disabled_notifications":            true,
 	"grok_window_priming":               true,
 }
 
