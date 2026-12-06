@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -1251,7 +1252,8 @@ func (h *cloudHarness) reconcile(id, model, cwd string) (resultErr error) {
 		}
 	}
 	key := string(cloudHarnessRaw(policy)) + "\n" + model + "\n" + cwd + "\n" + string(cloudHarnessRaw(selection)) + "\n" + strconv.FormatUint(snapshot.sourceEpoch, 10) + "\n" + snapshot.retryNonce
-	if snapshot.goalAPIUnavailable {
+	legacyChange := policy.Version != 2 && minimal != snapshot.minimal
+	if snapshot.goalAPIUnavailable && (legacyChange || snapshot.retryPending) {
 		if snapshot.reportedPending != key {
 			if err := h.record(id, selection, "pending"); err != nil {
 				return err
@@ -1280,19 +1282,20 @@ func (h *cloudHarness) reconcile(id, model, cwd string) (resultErr error) {
 		return nil
 	}
 	if policy.Version == 2 && snapshot.profilePlan != nil && snapshot.profileFingerprint == selection.Fingerprint && !snapshot.profileRefresh && !snapshot.profileNeedsSettings && !snapshot.restorePlugins && !contextChanged && !retryRuntime && !snapshot.retryPending {
-		state := cloudHarnessProfileState(snapshot.profilePlan, snapshot.runtimeIssues...)
-		if state == "applied" && snapshot.goalHold != nil {
-			state = "partial"
+		if err := h.finishGoalHold(id, true); err != nil {
+			return err
 		}
+		state := cloudHarnessProfileState(snapshot.profilePlan, snapshot.runtimeIssues...)
 		if snapshot.receiptState != state || snapshot.selection != selection {
 			return h.record(id, selection, state)
 		}
 		return nil
 	}
-	// Inventory refresh can confirm an unchanged applied plan during a turn.
-	// Only an actual configuration change needs an idle boundary.
-	refreshPlan := policy.Version == 2 && snapshot.profilePlan != nil && snapshot.profileFingerprint == selection.Fingerprint && snapshot.profileRefresh && !snapshot.profileNeedsSettings && !snapshot.restorePlugins && !contextChanged && !retryRuntime && !snapshot.retryPending
-	if (snapshot.active || snapshot.pendingTurns > 0 || snapshot.pendingSettings > 0) && !refreshPlan {
+	// A recovered receipt preserves the plugin baseline, but does not attest
+	// the running configuration. Without a plan to compare, wait for idle.
+	// An explicit retry already identifies a failed application to perform.
+	inFlight := snapshot.pendingTurns > 0 || snapshot.pendingSettings > 0
+	if inFlight || snapshot.active && (policy.Version != 2 || snapshot.profilePlan == nil || snapshot.retryPending) {
 		if snapshot.reportedPending != key {
 			h.mu.Lock()
 			if current := h.threads[id]; current != nil {
@@ -1303,10 +1306,13 @@ func (h *cloudHarness) reconcile(id, model, cwd string) (resultErr error) {
 				return err
 			}
 		}
-		if !snapshot.ephemeral && snapshot.pendingTurns == 0 && snapshot.pendingSettings == 0 && (snapshot.profileFingerprint != selection.Fingerprint || minimal != snapshot.minimal || contextChanged || snapshot.restorePlugins || retryRuntime || snapshot.retryPending) {
+		if inFlight {
+			return nil
+		}
+		if !snapshot.ephemeral && (legacyChange || snapshot.retryPending) {
 			return h.holdGoal(id, key)
 		}
-		return nil
+		return h.finishGoalHold(id, true)
 	}
 	var native cloudMessage
 	var desiredPlan *cloudHarnessProfilePlan
@@ -1380,15 +1386,24 @@ func (h *cloudHarness) reconcile(id, model, cwd string) (resultErr error) {
 		}
 		snapshot = latest
 		retryRuntime = len(snapshot.runtimeIssues) > 0 && snapshot.sourceEpoch != snapshot.lastAttemptEpoch
-		unchanged := snapshot.profilePlan != nil && snapshot.profilePlan.key == desiredPlan.key && !snapshot.restorePlugins && !retryRuntime
-		if (snapshot.active || snapshot.pendingTurns > 0 || snapshot.pendingSettings > 0) && (!unchanged || snapshot.profileNeedsSettings) {
+		configChanged := snapshot.profilePlan != nil && !maps.EqualFunc(snapshot.profilePlan.config, desiredPlan.config, func(applied, desired json.RawMessage) bool {
+			return bytes.Equal(applied, desired)
+		})
+		pluginsChanged := snapshot.pluginsKnown && !cloudHarnessPluginEqual(snapshot.plugins, desiredPlan.plugins)
+		confirmedChange := configChanged || pluginsChanged
+		unchanged := snapshot.profilePlan != nil && !configChanged && cloudHarnessPluginEqual(snapshot.profilePlan.plugins, desiredPlan.plugins) && !snapshot.restorePlugins && !retryRuntime
+		inFlight = snapshot.pendingTurns > 0 || snapshot.pendingSettings > 0
+		if (snapshot.active || inFlight) && (!unchanged || snapshot.profileNeedsSettings) || snapshot.goalAPIUnavailable && confirmedChange {
 			if err := h.record(id, selection, "pending"); err != nil {
 				return err
 			}
-			if !snapshot.ephemeral && snapshot.pendingTurns == 0 && snapshot.pendingSettings == 0 {
+			if inFlight {
+				return nil
+			}
+			if !snapshot.ephemeral && confirmedChange {
 				return h.holdGoal(id, key+"\n"+desiredPlan.key)
 			}
-			return nil
+			return h.finishGoalHold(id, true)
 		}
 		if unchanged {
 			if snapshot.profileNeedsSettings {
@@ -1418,10 +1433,10 @@ func (h *cloudHarness) reconcile(id, model, cwd string) (resultErr error) {
 				current.pluginsKnown = true
 			}
 			h.mu.Unlock()
-			state := cloudHarnessProfileState(desiredPlan, snapshot.runtimeIssues...)
-			if state == "applied" && snapshot.goalHold != nil {
-				state = "partial"
+			if err := h.finishGoalHold(id, true); err != nil {
+				return err
 			}
+			state := cloudHarnessProfileState(desiredPlan, snapshot.runtimeIssues...)
 			if snapshot.receiptState != state || snapshot.selection != selection || snapshot.profileRefresh || snapshot.profileNeedsSettings {
 				return h.record(id, selection, state)
 			}
