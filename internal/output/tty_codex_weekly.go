@@ -19,6 +19,8 @@ const (
 	codexExpiryIcon    = "\U000F0EE2"
 	codexGlobalIcon    = "\uF06B"
 	codexPhaseIcon     = "\U000F11FC"
+	codexUpdatingIcon  = "\U000F06B0"
+	codexPinnedIcon    = "\uEBA0"
 	codexWasteIcon     = "\uEFC7"
 )
 
@@ -72,6 +74,14 @@ func codexTTYField(icon, value string) string {
 	return fmt.Sprintf("%s %7s", icon, value)
 }
 
+func codexCreditField(count int) string {
+	style := greenStyle
+	if count == 0 {
+		style = dimStyle
+	}
+	return style.Render(codexTTYField(codexCreditIcon, fmt.Sprint(count)))
+}
+
 func codexClockField(icon string, at, now int64) string {
 	if at <= 0 {
 		return codexTTYField(icon, "—")
@@ -84,10 +94,10 @@ func codexAccountNotes(forecast *quota.BankedResetForecast, key string, credits 
 	var note codexWeekNote
 	if credits != nil {
 		if credits.Count != nil && *credits.Count > 0 {
-			note.pace = codexTTYField(codexCreditIcon, fmt.Sprint(*credits.Count))
+			note.pace = codexCreditField(*credits.Count)
 		}
 		if credits.NextExpiry.Unix() > now {
-			note.runout = codexClockField(codexExpiryIcon, credits.NextExpiry.Unix(), now)
+			note.runout = dimStyle.Render(codexClockField(codexExpiryIcon, credits.NextExpiry.Unix(), now))
 		}
 	}
 	if forecast != nil {
@@ -98,17 +108,18 @@ func codexAccountNotes(forecast *quota.BankedResetForecast, key string, credits 
 		}
 		if len(scheduled) > 0 {
 			value := fmtDuration(scheduled[0] - now)
+			style := greenStyle
 			switch {
 			case forecast.NextResetPinned || forecast.PreviousWeeklyPlan != nil ||
 				(forecast.WeeklyPlan != nil && forecast.WeeklyPlan.PinnedCreditAccount == key &&
 					forecast.WeeklyPlan.PinnedCreditAt.Unix() == scheduled[0]):
-				note.label = "pinned"
+				note.label = dimStyle.Render(codexPinnedIcon)
 			case forecast.WeeklyPlan != nil && scheduled[0] > now:
-				value = "~" + value
+				value, style = "~"+value, yellowStyle
 			}
-			note.reset = codexTTYField(codexScheduledIcon, value)
+			note.reset = style.Render(codexTTYField(codexScheduledIcon, value))
 			if len(scheduled) > 1 {
-				note.gap = codexTTYField(codexIntervalIcon, "+"+fmtDuration(scheduled[1]-scheduled[0]))
+				note.gap = style.Render(codexTTYField(codexIntervalIcon, "+"+fmtDuration(scheduled[1]-scheduled[0])))
 			}
 		}
 	}
@@ -117,9 +128,12 @@ func codexAccountNotes(forecast *quota.BankedResetForecast, key string, credits 
 	}
 	if forecast != nil && len(forecast.EarlierScheduledAtUnix) > 0 {
 		earlier := forecast.EarlierScheduledAtUnix
-		note = codexWeekNote{label: "updating", reset: codexTTYField(codexScheduledIcon, "~"+fmtDuration(earlier[0]-now))}
+		note = codexWeekNote{
+			label: yellowStyle.Render(codexUpdatingIcon),
+			reset: dimStyle.Render(codexTTYField(codexScheduledIcon, "~"+fmtDuration(earlier[0]-now))),
+		}
 		if len(earlier) > 1 {
-			note.gap = codexTTYField(codexIntervalIcon, "+"+fmtDuration(earlier[1]-earlier[0]))
+			note.gap = dimStyle.Render(codexTTYField(codexIntervalIcon, "+"+fmtDuration(earlier[1]-earlier[0])))
 		}
 		rows = append(rows, note.render())
 	}
@@ -129,14 +143,14 @@ func codexAccountNotes(forecast *quota.BankedResetForecast, key string, credits 
 func codexPaceField(advice quota.PaceAdvice, percent *int) string {
 	switch advice {
 	case quota.PaceKeep:
-		return codexTTYField("\U000F0F85", "—")
+		return greenStyle.Render(codexTTYField("\U000F0F85", "—"))
 	case quota.PaceBurnHarder, quota.PaceSlowDown:
 		if percent != nil {
-			icon := "\U000F0F86"
+			icon, style := "\U000F0F86", redStyle
 			if advice == quota.PaceBurnHarder {
-				icon = "\U000F04C5"
+				icon, style = "\U000F04C5", yellowStyle
 			}
-			return codexTTYField(icon, fmt.Sprintf("%d%%", *percent))
+			return style.Render(codexTTYField(icon, fmt.Sprintf("%d%%", *percent)))
 		}
 	}
 	return ""
@@ -158,7 +172,7 @@ func codexPhaseNote(plan *quota.WeeklyPlan, now int64, waste string) string {
 		advice = quota.PaceBurnHarder
 	}
 	return (codexWeekNote{
-		label: codexPhaseIcon + "  " + fmtDuration(phase.From.Unix()-now),
+		label: dimStyle.Render(codexPhaseIcon + "  " + fmtDuration(phase.From.Unix()-now)),
 		pace:  codexPaceField(advice, phase.Percent),
 		gap:   waste,
 	}).render()
@@ -178,7 +192,7 @@ func codexRefillWaste(a quota.AggregateResult, refill int64, alreadyShown int) s
 	if pct == nil || *pct <= 0 || *pct == alreadyShown {
 		return ""
 	}
-	return codexTTYField(codexWasteIcon, fmt.Sprintf("%d%%", *pct))
+	return yellowStyle.Render(codexTTYField(codexWasteIcon, fmt.Sprintf("%d%%", *pct)))
 }
 
 func codexWeeklyClock(a quota.AggregateResult, globalAt, now int64) (at int64, icon string) {
@@ -290,16 +304,17 @@ func buildCodexWeeklyAggregate(a quota.AggregateResult, now int64, view codexTTY
 	}
 	if next, conditional := nextWeeklyCredit(a, now); next > 0 && next >= now && (next != refill || conditional) {
 		value := fmtDuration(next - now)
+		style := greenStyle
 		if conditional {
-			value = "~" + value
+			value, style = "~"+value, yellowStyle
 		}
-		note.runout = codexTTYField(codexScheduledIcon, value)
+		note.runout = style.Render(codexTTYField(codexScheduledIcon, value))
 	}
 	inventory, warning := view.creditStatus(now)
 	var expiry time.Time
 	if inventory != nil {
 		if inventory.Count != nil {
-			note.reset = codexTTYField(codexCreditIcon, fmt.Sprint(*inventory.Count))
+			note.reset = codexCreditField(*inventory.Count)
 		}
 		expiry = inventory.NextExpiry
 	}
@@ -321,12 +336,12 @@ func buildCodexWeeklyAggregate(a quota.AggregateResult, now int64, view codexTTY
 		notes = append(notes, phase)
 	}
 	if a.WeeklyPlan != nil && a.WeeklyPlan.CreditPaceFeasibility == quota.CreditPaceWindowLimited && warning == "" {
-		warning = "⚠ 5h window limits pace"
+		warning = redStyle.Render("⚠ 5h window limits pace")
 	}
 	if expiry.Unix() > now || warning != "" {
 		next := codexWeekNote{label: warning}
 		if expiry.Unix() > now {
-			next.reset = codexClockField(codexExpiryIcon, expiry.Unix(), now)
+			next.reset = dimStyle.Render(codexClockField(codexExpiryIcon, expiry.Unix(), now))
 		}
 		notes = append(notes, next.render())
 	}
@@ -361,14 +376,14 @@ func (v codexTTYContext) creditStatus(now int64) (*quota.ResetCreditInventorySum
 	}
 	switch status.State {
 	case "roster_mismatch":
-		return inventory, "⚠ Shared account mismatch"
+		return inventory, redStyle.Render("⚠ Shared account mismatch")
 	case "waiting":
-		return inventory, "⚠ Shared plan pending"
+		return inventory, yellowStyle.Render("⚠ Shared plan pending")
 	case "stale":
-		return inventory, "⚠ Shared plan stale"
+		return inventory, redStyle.Render("⚠ Shared plan stale")
 	case "current":
 		if status.Preview {
-			return inventory, "⚠ Shared resets paused"
+			return inventory, dimStyle.Render("⚠ Shared resets paused")
 		}
 	}
 	return inventory, ""
