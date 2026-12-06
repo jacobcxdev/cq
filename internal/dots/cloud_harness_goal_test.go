@@ -121,6 +121,87 @@ func TestCloudHarnessActiveInventoryRefreshKeptAppliedGoal(t *testing.T) {
 	}
 }
 
+func TestCloudHarnessActiveRecoveryDoesNotHoldGoalWithoutAppliedPlan(t *testing.T) {
+	for _, alreadyHeld := range []bool{false, true} {
+		name := "active_goal"
+		if alreadyHeld {
+			name = "stale_hold"
+		}
+		t.Run(name, func(t *testing.T) {
+			h, store, id, methods, goal := cloudHarnessGoalFixture(t)
+			thread := h.threads[id]
+			policy := harness.Policy{Version: 2, Enabled: true, Tasks: map[string]harness.Scope{id: {All: harness.Binding{Changes: harness.Changes{Default: harness.Disabled}}}}}
+			h.b.deps.readHarnessPolicy = func() (harness.Policy, error) { return policy, nil }
+			h.b.deps.readHarnessInventory = func(string) (harness.Inventory, error) { return harness.Inventory{}, nil }
+			selection := policy.Resolve(thread.model, thread.cwd, id)
+			thread.plugins = []string{"manual@market"}
+			receipt := harness.Receipt{Version: 1, ChatID: id, Mode: "full", State: "applied", Profile: selection.Profile, Source: selection.Source, Fingerprint: selection.Fingerprint, Model: thread.model, Cwd: thread.cwd, BaselinePlugins: thread.plugins, AppliedPlugins: thread.plugins}
+			lease, err := store.Acquire(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saveErr := store.Save(receipt)
+			if err := errors.Join(saveErr, lease.Close()); err != nil {
+				t.Fatal(err)
+			}
+			if alreadyHeld {
+				if err := h.acquire(id); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.holdGoal(id, "old-broker"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := len(*methods)
+			if err := h.reconcile(id, "", ""); err != nil {
+				t.Fatal(err)
+			}
+			receipt, err = store.Load(id)
+			if err != nil || receipt.State != "pending" || receipt.GoalHold != nil || goal["status"] != "active" || !thread.active || thread.activeTurnID != "current" {
+				t.Fatalf("recovery changed the active goal or turn: receipt=%#v goal=%v methods=%v err=%v", receipt, goal["status"], (*methods)[before:], err)
+			}
+			for _, method := range (*methods)[before:] {
+				if method == "thread/unsubscribe" || method == "thread/resume" || method == "thread/settings/update" || method == "thread/goal/set" && !alreadyHeld {
+					t.Fatalf("active recovery changed native state: %v", (*methods)[before:])
+				}
+			}
+			thread.active, thread.activeTurnID = false, ""
+			if err := h.reconcile(id, "", ""); err != nil {
+				t.Fatal(err)
+			}
+			if thread.restorePlugins || thread.profilePlan == nil || thread.receiptState == "pending" || goal["status"] != "active" {
+				t.Fatalf("recovery did not apply at idle: state=%s goal=%v", thread.receiptState, goal["status"])
+			}
+		})
+	}
+}
+
+func TestCloudHarnessEquivalentPolicyEditDoesNotHoldActiveGoal(t *testing.T) {
+	h, store, id, methods, goal := cloudHarnessGoalFixture(t)
+	thread := h.threads[id]
+	thread.active, thread.activeTurnID = false, ""
+	policy := harness.Policy{Version: 2, Enabled: true, Tasks: map[string]harness.Scope{id: {All: harness.Binding{Changes: harness.Changes{Default: harness.Disabled}}}}}
+	h.b.deps.readHarnessPolicy = func() (harness.Policy, error) { return policy, nil }
+	h.b.deps.readHarnessInventory = func(string) (harness.Inventory, error) { return harness.Inventory{}, nil }
+	if err := h.reconcile(id, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	before := len(*methods)
+	previous := thread.profileFingerprint
+	thread.active, thread.activeTurnID = true, "current"
+	policy.Tasks[id] = harness.Scope{All: harness.Binding{Changes: harness.Changes{Default: harness.Disabled, MCP: map[string]harness.Decision{"absent": harness.Disabled}}}}
+	if err := h.reconcile(id, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := store.Load(id)
+	if err != nil || receipt.Fingerprint == previous || receipt.State == "pending" || receipt.GoalHold != nil || goal["status"] != "active" || thread.activeTurnID != "current" {
+		t.Fatalf("equivalent policy edit changed goal or turn: receipt=%#v goal=%v err=%v", receipt, goal["status"], err)
+	}
+	if !slices.Equal((*methods)[before:], []string{"config/read"}) {
+		t.Fatalf("equivalent policy edit used more than config discovery: %v", (*methods)[before:])
+	}
+}
+
 func TestCloudHarnessChangedInventoryHeldGoalUntilIdle(t *testing.T) {
 	h, store, id, methods, goal := cloudHarnessGoalFixture(t)
 	thread := h.threads[id]
