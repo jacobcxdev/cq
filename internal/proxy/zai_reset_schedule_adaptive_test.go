@@ -230,6 +230,35 @@ func TestZAIAdaptiveResetNeverReplaysAmbiguousDispatch(t *testing.T) {
 	}
 }
 
+func TestZAIAdaptiveResetClosesExpiredEntryDuringRetryBackoff(t *testing.T) {
+	f := newZAIAdaptiveFixture(t)
+	f.cardAvailable = true
+	f.quotaCalls = []float64{100, 95}
+	if err := f.scheduler.RunOnce(t.Context(), f.now); err != nil {
+		t.Fatal(err)
+	}
+	state := f.scheduler.Health().State
+	if len(state.AdaptiveEntries) != 1 || state.AdaptiveEntries[0].State != "pending" ||
+		state.AdaptiveEntries[0].ExpiresAt == nil {
+		t.Fatalf("expected an eligible pending entry, got %+v", state.AdaptiveEntries)
+	}
+	f.now = *state.AdaptiveEntries[0].ExpiresAt
+	next := f.now.Add(time.Minute)
+	state.AdaptiveEntries[0].NextAttemptAt = &next
+	state.AdaptiveEntries[0].LastError = "pre_dispatch_failed"
+	if err := f.scheduler.Store.save(state); err != nil {
+		t.Fatal(err)
+	}
+	f.cardAvailable = false
+	if err := f.scheduler.RunOnce(t.Context(), f.now); err != nil {
+		t.Fatal(err)
+	}
+	entry := f.scheduler.Health().State.AdaptiveEntries[0]
+	if entry.State != "unavailable" || entry.NextAttemptAt != nil || f.posts != 0 {
+		t.Fatalf("expired entry did not close during backoff: %+v, posts = %d", entry, f.posts)
+	}
+}
+
 func TestZAIAdaptiveResetPreservesCardWhenWeeklyQuotaIsUnknown(t *testing.T) {
 	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 	usage := zaiAdaptiveTestUsage(now, 0, 90, time.Hour)

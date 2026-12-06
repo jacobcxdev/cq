@@ -379,15 +379,20 @@ func (s *ZAIResetScheduler) RunOnce(ctx context.Context, now time.Time) (runErr 
 			}
 			continue
 		}
-		if entry.State != "pending" || entry.At.After(now) || entry.NextAttemptAt != nil && entry.NextAttemptAt.After(now) || entry.Adaptive && due[entry.AccountID] != entry.CreditID {
+		waiting := entry.At.After(now) || entry.NextAttemptAt != nil && entry.NextAttemptAt.After(now)
+		if entry.State != "pending" || !entry.Adaptive && waiting {
 			continue
 		}
 		account, exists := byID[entry.AccountID]
 		if !exists || entry.ExpiresAt != nil && !entry.ExpiresAt.After(now) {
 			entry.State, entry.LastError = "unavailable", "account_or_card_unavailable"
+			entry.NextAttemptAt = nil
 			if err := s.Store.save(state); err != nil {
 				return err
 			}
+			continue
+		}
+		if waiting || entry.Adaptive && due[entry.AccountID] != entry.CreditID {
 			continue
 		}
 		entry.State, entry.LastError = "running", ""

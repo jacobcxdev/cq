@@ -25,6 +25,12 @@ func publishManualCQNotification(ctx context.Context, event desktopnotify.Event)
 		return
 	}
 	publisher := desktopnotify.NewPublisher(fsutil.OSFileSystem{}, roots.State, cfg.DisabledNotifications)
+	if event.Durable() {
+		if err := publisher.Enqueue(context.WithoutCancel(ctx), event); err != nil {
+			fmt.Fprintf(os.Stderr, "cq: save desktop notification: %v\n", err)
+		}
+		return
+	}
 	if err := publisher.Publish(ctx, event); err != nil {
 		fmt.Fprintf(os.Stderr, "cq: desktop notification: %v\n", err)
 	}
@@ -44,10 +50,20 @@ func startCQNotificationDispatcher(parent context.Context, publisher *desktopnot
 				fmt.Fprintln(os.Stderr, "cq: desktop notification worker panic")
 			}
 		}()
+		retry := time.NewTicker(10 * time.Second)
+		defer retry.Stop()
+		deliverPending := func() {
+			if err := publisher.DeliverPending(ctx); err != nil && ctx.Err() == nil {
+				fmt.Fprintf(os.Stderr, "cq: desktop notification: %v\n", err)
+			}
+		}
+		deliverPending()
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-retry.C:
+				deliverPending()
 			case event := <-queue:
 				if err := publisher.Publish(ctx, event); err != nil && ctx.Err() == nil {
 					fmt.Fprintf(os.Stderr, "cq: desktop notification: %v\n", err)
@@ -56,7 +72,16 @@ func startCQNotificationDispatcher(parent context.Context, publisher *desktopnot
 		}
 	}()
 	return func(eventCtx context.Context, event desktopnotify.Event) {
-			if !publisher.Enabled(event.Kind) || eventCtx.Err() != nil || ctx.Err() != nil {
+			if !publisher.Enabled(event.Kind) {
+				return
+			}
+			if event.Durable() {
+				if err := publisher.Enqueue(context.WithoutCancel(eventCtx), event); err != nil {
+					fmt.Fprintf(os.Stderr, "cq: save desktop notification: %v\n", err)
+				}
+				return
+			}
+			if eventCtx.Err() != nil || ctx.Err() != nil {
 				return
 			}
 			select {

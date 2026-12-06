@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -121,6 +122,53 @@ func (s *Server) zaiAccounts() ([]zaiprov.Account, error) {
 	return unique, nil
 }
 
+func sameZAIAccountRoute(a, b zaiprov.Account) bool {
+	return a.Transport == b.Transport && a.ID == b.ID && (a.ID != "" || a.APIKey == b.APIKey)
+}
+
+// Recheck only admitted, untried routes after a hold. This preserves the
+// request's retry scope while discarding removed routes and stale credentials.
+func (s *Server) refreshHeldZAIRoutes(candidates []zaiprov.Account) ([]zaiprov.Account, error) {
+	current, err := s.zaiAccounts()
+	if err != nil {
+		return nil, errors.New("Z.ai account unavailable after peak hold")
+	}
+	current = slices.DeleteFunc(current, func(account zaiprov.Account) bool {
+		return !slices.ContainsFunc(candidates, func(candidate zaiprov.Account) bool {
+			return sameZAIAccountRoute(account, candidate)
+		})
+	})
+	if s.ZAIQuota != nil {
+		current = eligibleZAIAccounts(current, s.ZAIQuota(), time.Now())
+	}
+	return current, nil
+}
+
+func zaiQuotaExhaustedResponse() *http.Response {
+	return &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"rate_limit_exceeded","message":"Z.ai quota exhausted"}}`)),
+	}
+}
+
+func (s *Server) zaiRequestAuth(ctx context.Context, account zaiprov.Account) (zcode.GatewayAuth, error) {
+	auth := zcode.GatewayAuth{Credential: account.APIKey, StartPlan: account.Transport == "zcode-start"}
+	if account.OAuth == nil {
+		return auth, nil
+	}
+	auth.ZCodeJWT, auth.DeviceMid = account.OAuth.ZCodeJWT, account.OAuth.DeviceMid
+	if auth.StartPlan {
+		return auth, nil
+	}
+	if s.ZAIProjectTokens == nil {
+		return auth, fmt.Errorf("ZCode authentication unavailable")
+	}
+	var err error
+	auth.Credential, err = s.ZAIProjectTokens.Resolve(ctx, *account.OAuth)
+	return auth, err
+}
+
 // A rejected request may move to another subscription before any response is
 // forwarded. Network errors and accepted streams are never replayed: the
 // upstream may already have consumed them. Opaque response IDs stay on the
@@ -150,8 +198,7 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 				// upstream state to a different account or transport.
 				var matching []zaiprov.Account
 				for _, account := range accounts {
-					sameOwner := account.ID == preferred.ID && (account.ID != "" || account.APIKey == preferred.APIKey)
-					if sameOwner && account.Transport == preferred.Transport {
+					if sameZAIAccountRoute(account, preferred) {
 						matching = []zaiprov.Account{account}
 						break
 					}
@@ -177,11 +224,7 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 		accounts = eligibleZAIAccounts(accounts, results, now)
 		if len(accounts) == 0 {
 			startAttempt("").finish(time.Now(), "blocked")
-			return &http.Response{
-				StatusCode: http.StatusTooManyRequests,
-				Header:     http.Header{"Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"rate_limit_exceeded","message":"Z.ai quota exhausted"}}`)),
-			}, nil
+			return zaiQuotaExhaustedResponse(), nil
 		}
 		accounts = s.ZAIResetScheduler.prioritisePortable(ctx, accounts, results, body, now)
 	}
@@ -197,44 +240,40 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 	if sessionID == "" {
 		sessionID = "cq-" + rand.Text()
 	}
-	for i, account := range accounts {
+	for fallback := false; len(accounts) > 0; fallback = true {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if i > 0 && account.Transport != "zcode-start" {
-			if _, err := s.waitForZAIOffPeak(ctx); err != nil {
+		if fallback && accounts[0].Transport != "zcode-start" {
+			held, err := s.waitForZAIOffPeak(ctx)
+			if err != nil {
 				return nil, err
+			}
+			if held {
+				accounts, err = s.refreshHeldZAIRoutes(accounts)
+				if err != nil {
+					return nil, err
+				}
+				if len(accounts) == 0 {
+					return zaiQuotaExhaustedResponse(), nil
+				}
 			}
 		}
-		noteRouteAccount(ctx, redactedAccountHint("zai", account.ID), i > 0)
-		credential := account.APIKey
-		var jwt string
-		if account.OAuth != nil {
-			if s.ZAIProjectTokens == nil && account.Transport != "zcode-start" {
-				return nil, fmt.Errorf("ZCode authentication unavailable")
+		account := accounts[0]
+		accounts = accounts[1:]
+		noteRouteAccount(ctx, redactedAccountHint("zai", account.ID), fallback)
+		auth, err := s.zaiRequestAuth(ctx, account)
+		if err != nil {
+			if s.ZAIProjectTokens != nil && len(accounts) > 0 {
+				continue
 			}
-			var err error
-			if account.Transport != "zcode-start" {
-				credential, err = s.ZAIProjectTokens.Resolve(ctx, *account.OAuth)
-			}
-			if err != nil {
-				if i < len(accounts)-1 {
-					continue
-				}
-				return nil, err
-			}
-			jwt = account.OAuth.ZCodeJWT
+			return nil, err
 		}
 		var response *http.Response
 		var attempt *workloadAttempt
-		var err error
 		if account.Transport == "zcode" || account.Transport == "zcode-start" {
 			if s.ZAIGateway == nil {
 				return nil, fmt.Errorf("ZCode gateway unavailable")
-			}
-			auth := zcode.GatewayAuth{Credential: credential, ZCodeJWT: jwt, StartPlan: account.Transport == "zcode-start"}
-			if account.OAuth != nil {
-				auth.DeviceMid = account.OAuth.DeviceMid
 			}
 			attempt = startAttempt(account.ID)
 			response, err = s.ZAIGateway.Do(ctx, body, auth, sessionID)
@@ -243,6 +282,25 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 				// Keep the account and latest turn while leaving more token headroom.
 				if shorter, trimmed := boundZAIReplay(body, 4<<20); trimmed {
 					attempt.finish(time.Now(), "failed")
+					if account.Transport != "zcode-start" {
+						held, err := s.waitForZAIOffPeak(ctx)
+						if err != nil {
+							return nil, err
+						}
+						if held {
+							current, err := s.refreshHeldZAIRoutes([]zaiprov.Account{account})
+							if err != nil {
+								return nil, err
+							}
+							if len(current) == 0 {
+								return nil, zcode.ErrContextLengthExceeded
+							}
+							auth, err = s.zaiRequestAuth(ctx, current[0])
+							if err != nil {
+								return nil, err
+							}
+						}
+					}
 					body = shorter
 					attempt = startAttempt(account.ID)
 					response, err = s.ZAIGateway.Do(ctx, body, auth, sessionID)
@@ -254,7 +312,7 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 			if err != nil {
 				return nil, err
 			}
-			setZAIHeaders(request.Header, header, credential)
+			setZAIHeaders(request.Header, header, auth.Credential)
 			attempt = startAttempt(account.ID)
 			response, err = client.Do(request)
 		}
@@ -263,10 +321,10 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 			return nil, err
 		}
 		rejected := response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden || response.StatusCode == http.StatusTooManyRequests
-		if !rejected && i < len(accounts)-1 {
+		if !rejected && len(accounts) > 0 {
 			rejected = zaiInitialSSERejection(response)
 		}
-		if !rejected || i == len(accounts)-1 {
+		if !rejected || len(accounts) == 0 {
 			return response, nil
 		}
 		// Closing without draining keeps a rejected or unbounded upstream body

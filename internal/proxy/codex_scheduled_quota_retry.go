@@ -58,7 +58,7 @@ func (retry *codexScheduledQuotaRetry) try(ctx context.Context) bool {
 	var before map[codex.AccountKey]codexWindowFact
 	if retry.scheduler != nil {
 		now := retry.scheduler.now()
-		before = retry.scheduler.scheduledWeeklyBaselines(retry.capacity, retry.eligible, now, now.Add(codexScheduledQuotaMaxHold))
+		before, _ = retry.scheduler.scheduledWeeklyBaselines(retry.capacity, retry.eligible, now, now.Add(codexScheduledQuotaMaxHold))
 	}
 	recovered := retry.recover(bounded, retry.rejected)
 	if !recovered && len(before) != 0 {

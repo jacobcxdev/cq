@@ -26,7 +26,7 @@ func (s *CodexResetScheduler) awaitScheduledQuota(ctx context.Context, ledger *C
 	if clientDeadline, ok := ctx.Deadline(); ok && clientDeadline.Before(deadline) {
 		deadline = clientDeadline
 	}
-	waiting := s.scheduledWeeklyBaselines(ledger, accounts, now, deadline)
+	waiting, shared := s.scheduledWeeklyBaselines(ledger, accounts, now, deadline)
 	if len(waiting) == 0 {
 		return false
 	}
@@ -58,7 +58,9 @@ func (s *CodexResetScheduler) awaitScheduledQuota(ctx context.Context, ledger *C
 				break
 			}
 		}
-		if !pending {
+		if pending {
+			shared = state.SharedPlan
+		} else if !sharedRefillWaitRenewing(shared, state, now) {
 			return false
 		}
 		if keepAlive != nil && !now.Before(nextPing) {
@@ -70,13 +72,13 @@ func (s *CodexResetScheduler) awaitScheduledQuota(ctx context.Context, ledger *C
 	}
 }
 
-func (s *CodexResetScheduler) scheduledWeeklyBaselines(ledger *CodexCapacityLedger, accounts []codex.AccountKey, now, deadline time.Time) map[codex.AccountKey]codexWindowFact {
+func (s *CodexResetScheduler) scheduledWeeklyBaselines(ledger *CodexCapacityLedger, accounts []codex.AccountKey, now, deadline time.Time) (map[codex.AccountKey]codexWindowFact, *quota.SharedResetPlanStatus) {
 	if s == nil || ledger == nil || len(accounts) == 0 {
-		return nil
+		return nil, nil
 	}
 	state, ok := s.refillSchedule()
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	waiting := make(map[codex.AccountKey]codexWindowFact)
 	for _, key := range accounts {
@@ -86,7 +88,7 @@ func (s *CodexResetScheduler) scheduledWeeklyBaselines(ledger *CodexCapacityLedg
 			waiting[key] = weekly
 		}
 	}
-	return waiting
+	return waiting, state.SharedPlan
 }
 
 func (l *CodexCapacityLedger) observedScheduledWeeklyRefill(before map[codex.AccountKey]codexWindowFact, now time.Time) bool {
@@ -157,8 +159,23 @@ func scheduledCodexRefillDeadline(state codex.ResetAutomationState, account code
 		if at.Before(limit) && now.Before(at.Add(codexScheduledQuotaGrace)) {
 			return at.Add(codexScheduledQuotaGrace)
 		}
+		if state.Mode == codex.ResetAutomationAdaptive && state.SharedPlan == nil && state.WeeklyPlan != nil && state.NextReplanAt != nil &&
+			entry.State == codex.ResetAutomationPending && !entry.Pinned && entry.NextAttemptAt == nil &&
+			state.NextReplanAt.Equal(state.WeeklyPlan.FreeGapAt) && !now.Before(*state.NextReplanAt) && at.After(*state.NextReplanAt) {
+			// A recheck at projected runout can bring forward a later flexible date.
+			return state.NextReplanAt.Add(codexScheduledQuotaReplanGrace)
+		}
 	}
 	return time.Time{}
+}
+
+// Only a hold established under a current plan may wait for the same shared
+// revision to be replaced after its ordinary expiry.
+func sharedRefillWaitRenewing(previous *quota.SharedResetPlanStatus, state codex.ResetAutomationState, now time.Time) bool {
+	shared := state.SharedPlan
+	return previous != nil && shared != nil && state.Enabled && state.Mode == codex.ResetAutomationAdaptive &&
+		!shared.Shadow && !shared.Preview && shared.State != "roster_mismatch" && shared.Revision == previous.Revision &&
+		shared.ExpiresAt.Equal(previous.ExpiresAt) && !now.Before(shared.ExpiresAt) && now.Before(shared.ExpiresAt.Add(codexScheduledQuotaReplanGrace))
 }
 
 // The local worker may still be reading usage when the old plan reaches its

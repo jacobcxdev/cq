@@ -28,7 +28,7 @@ func ZAIResetAvailabilityEvents(ctx context.Context, readAccounts func() ([]zaip
 		inventory, err := client.ListAccount(ctx, &account, now)
 		if err != nil {
 			failures = append(failures, err)
-			continue
+			inventory = zaiprov.ResetInventory{}
 		}
 		available := make(map[string]bool, 2)
 		for _, credit := range inventory.Credits {

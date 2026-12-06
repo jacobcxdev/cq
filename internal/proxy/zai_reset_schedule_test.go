@@ -145,6 +145,7 @@ func TestZAIResetAvailabilityUsesWindowStatusOnlyWithoutExactCard(t *testing.T) 
 	f.account.OAuth = &zcode.LoginSession{
 		UserID: "account", BusinessJWT: "business-session", ZCodeJWT: "zcode-session", DeviceMid: "device",
 	}
+	businessUnavailable := false
 	f.scheduler.Executor.Client.HTTP = zaiScheduleHTTP(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodGet {
 			t.Fatal("availability attempted a mutation")
@@ -152,6 +153,9 @@ func TestZAIResetAvailabilityUsesWindowStatusOnlyWithoutExactCard(t *testing.T) 
 		var body string
 		switch req.URL.Path {
 		case "/api/biz/customer-package-reset/list":
+			if businessUnavailable {
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
+			}
 			body = `{"code":200,"success":true,"data":{"fiveHourResets":[],"weekResets":[{"recordId":123,"available":true,"expireTime":"2026-11-02T21:00:00Z","grantType":"ACTIVITY"}]}}`
 		case "/api/v1/coding-plan/reset/status":
 			expiry := f.now.Add(time.Hour).UnixMilli()
@@ -166,6 +170,12 @@ func TestZAIResetAvailabilityUsesWindowStatusOnlyWithoutExactCard(t *testing.T) 
 	alternateKey := fmt.Sprintf("zai:%s:zcode:5h:%d", f.account.ID, f.now.Add(time.Hour).UnixMilli())
 	if err != nil || len(events) != 2 || events[0].Key != exactKey || events[1].Key != alternateKey {
 		t.Fatalf("overlapping or expired card was reported: %+v, %v", events, err)
+	}
+	businessUnavailable = true
+	events, err = ZAIResetAvailabilityEvents(t.Context(), f.scheduler.Accounts, f.scheduler.Executor.Client, f.now)
+	weeklyKey := fmt.Sprintf("zai:%s:zcode:7d:%d", f.account.ID, f.now.Add(time.Hour).UnixMilli())
+	if err == nil || len(events) != 2 || events[0].Key != alternateKey || events[1].Key != weeklyKey {
+		t.Fatalf("business endpoint failure suppressed available ZCode cards: %+v, %v", events, err)
 	}
 }
 

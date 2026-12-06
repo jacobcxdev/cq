@@ -911,7 +911,14 @@ func decodeSharedProjection(state resetcoord.State, ids *resetcoord.IdentityMap,
 	if !view.valid {
 		if previous.WeeklyPlan != nil && view.enabled {
 			view.plan = previous.WeeklyPlan
-			view.expires = minTime(view.expires, previous.WeeklyPlan.AsOf)
+			// Preserve the old revision's real expiry for an existing passive
+			// quota hold. Every other invalidation still extinguishes it.
+			expired := previous.SharedPlan != nil && previous.SharedPlan.Revision == view.revision &&
+				previous.SharedPlan.ExpiresAt.Equal(view.expires) && !now.Before(view.expires) &&
+				sharedPlanCurrent(state, view.expires.Add(-time.Nanosecond))
+			if !expired {
+				view.expires = minTime(view.expires, previous.WeeklyPlan.AsOf)
+			}
 		}
 		return view, nil
 	}
