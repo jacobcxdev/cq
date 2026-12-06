@@ -1277,10 +1277,16 @@ func (handle *CodexLeaseRequestHandle) FinishRejected() (*CodexLeaseRequestHandl
 	if !ok || current.State != CodexAttemptDispatched {
 		return nil, ErrCodexLeaseTransition
 	}
+	rejectedState := CodexAttemptProviderFailed
+	if handle.record.EverAdmitted && !handle.record.NonMigratable && codexLeaseCurrentAttemptAccountDiffersFromBinding(handle.record) {
+		// The rejected replacement never took ownership of the turn. Keep
+		// portable recovery available without excluding its account.
+		rejectedState = CodexAttemptAccountUnavailable
+	}
 	desired := codexLeaseRuntimeMutationRecord(handle.record)
 	for index := range desired.Attempts {
 		if desired.Attempts[index].Generation == desired.CurrentAttemptGeneration {
-			desired.Attempts[index].State = CodexAttemptProviderFailed
+			desired.Attempts[index].State = rejectedState
 			break
 		}
 	}

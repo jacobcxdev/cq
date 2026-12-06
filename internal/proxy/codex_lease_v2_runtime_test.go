@@ -1478,70 +1478,112 @@ func TestCodexLeaseRuntimeRejectsStaleQuotaExhaustedCallback(t *testing.T) {
 
 func TestCodexLeaseRuntimeFullCreateRebindsAfterNonPortableAccountUnavailable(t *testing.T) {
 	t.Parallel()
-	coordinator, _, _ := openCodexLeaseRuntimeTestCoordinator(t)
-	runtimeLease := newCodexLeaseRuntimeTest(t, coordinator)
-	initial := codexLeaseRuntimeTestPlan("turn", []CodexLeaseAttemptSlotPlan{{AccountKey: "account-a", CandidateID: "initial-a", Kind: CodexAttemptSlotDirect}})
-	initialHandle, err := runtimeLease.BeginRequest(initial)
-	if err != nil {
-		t.Fatal(err)
-	}
-	initialHandle, err = initialHandle.MarkDispatched()
-	if err != nil {
-		t.Fatal(err)
-	}
-	initialHandle, err = initialHandle.AdmitHTTP2xx()
-	if err != nil {
-		t.Fatal(err)
-	}
-	initialHandle, err = initialHandle.ProviderCompleted(CodexHTTPCompletionEvidence{
-		CodexHTTPResponseEvidence: CodexHTTPResponseEvidence{ResponseAnchor: "response-a", HasResponseAnchor: true},
-		EndTurn:                   false,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	initialHandle, err = initialHandle.Drain()
-	if err != nil {
-		t.Fatal(err)
-	}
-	initialAffinityTime := initialHandle.record.AdmittedAt
+	for _, tc := range []struct {
+		name     string
+		accounts []codex.AccountKey
+		reject   bool
+	}{
+		{name: "original account omitted", accounts: []codex.AccountKey{"account-b"}},
+		{name: "replacement rejected", accounts: []codex.AccountKey{"account-a", "account-b"}, reject: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			coordinator, _, _ := openCodexLeaseRuntimeTestCoordinator(t)
+			runtimeLease := newCodexLeaseRuntimeTest(t, coordinator)
+			initial := codexLeaseRuntimeTestPlan("turn", []CodexLeaseAttemptSlotPlan{{AccountKey: "account-a", CandidateID: "initial-a", Kind: CodexAttemptSlotDirect}})
+			initialHandle, err := runtimeLease.BeginRequest(initial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			initialHandle, err = initialHandle.MarkDispatched()
+			if err != nil {
+				t.Fatal(err)
+			}
+			initialHandle, err = initialHandle.AdmitHTTP2xx()
+			if err != nil {
+				t.Fatal(err)
+			}
+			initialHandle, err = initialHandle.ProviderCompleted(CodexHTTPCompletionEvidence{
+				CodexHTTPResponseEvidence: CodexHTTPResponseEvidence{ResponseAnchor: "response-a", HasResponseAnchor: true},
+				EndTurn:                   false,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			initialHandle, err = initialHandle.Drain()
+			if err != nil {
+				t.Fatal(err)
+			}
+			initialAffinityTime := initialHandle.record.AdmittedAt
 
-	incremental := initial
-	incremental.RequiresAccountContinuity = true
-	incremental.Evidence.PreviousResponseID = "response-a"
-	handle, err := runtimeLease.BeginRequest(incremental)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handle, err = handle.MarkDispatched()
-	if err != nil {
-		t.Fatal(err)
-	}
-	handle, err = handle.RecordAccountUnavailableContext(context.Background(), 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !handle.EverAdmitted() || !handle.record.NonMigratable || handle.State() != LeaseBoundQuiescent {
-		t.Fatalf("terminal non-portable request = %#v", handle.record)
-	}
+			incremental := initial
+			incremental.RequiresAccountContinuity = true
+			incremental.Evidence.PreviousResponseID = "response-a"
+			handle, err := runtimeLease.BeginRequest(incremental)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handle, err = handle.MarkDispatched()
+			if err != nil {
+				t.Fatal(err)
+			}
+			handle, err = handle.RecordAccountUnavailableContext(context.Background(), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !handle.EverAdmitted() || !handle.record.NonMigratable || handle.State() != LeaseBoundQuiescent {
+				t.Fatalf("terminal non-portable request = %#v", handle.record)
+			}
 
-	fresh := initial
-	fresh.Accounts = []codex.AccountKey{"account-b"}
-	fresh.Slots = []CodexLeaseAttemptSlotPlan{{AccountKey: "account-b", CandidateID: "fresh-b", Kind: CodexAttemptSlotDirect}}
-	fresh.InitialSlot = 1
-	rebound, err := runtimeLease.BeginRequest(fresh)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rebound.AccountKey() != "account-b" || rebound.record.NonMigratable || rebound.RequestGeneration() != 3 || rebound.record.AccountHash != coordinator.store.hash("account", "account-a") {
-		t.Fatalf("fresh full-create pending binding = %#v", rebound.record)
-	}
-	snapshot, err := coordinator.LoadRouteSnapshot(context.Background(), fresh.Key, []codex.AccountKey{"account-a", "account-b"}, fresh.Authority)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if snapshot.BoundAccountKey != "account-b" || snapshot.AffinityAccountKey != "account-a" || !snapshot.AffinityCacheAdmittedAt.Equal(initialAffinityTime) {
-		t.Fatalf("pre-admission rebound snapshot = %#v, want bound B with historical affinity A", snapshot)
+			fresh := initial
+			fresh.Accounts = tc.accounts
+			fresh.Slots = []CodexLeaseAttemptSlotPlan{{AccountKey: "account-b", CandidateID: "fresh-b", Kind: CodexAttemptSlotDirect}}
+			fresh.InitialSlot = 1
+			rebound, err := runtimeLease.BeginRequest(fresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rebound.AccountKey() != "account-b" || rebound.record.NonMigratable || rebound.RequestGeneration() != 3 || rebound.record.AccountHash != coordinator.store.hash("account", "account-a") {
+				t.Fatalf("fresh full-create pending binding = %#v", rebound.record)
+			}
+			snapshot, err := coordinator.LoadRouteSnapshot(context.Background(), fresh.Key, []codex.AccountKey{"account-a", "account-b"}, fresh.Authority)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snapshot.BoundAccountKey != "account-b" || snapshot.AffinityAccountKey != "account-a" || !snapshot.AffinityCacheAdmittedAt.Equal(initialAffinityTime) {
+				t.Fatalf("pre-admission rebound snapshot = %#v, want bound B with historical affinity A", snapshot)
+			}
+
+			if !tc.reject {
+				return
+			}
+
+			rebound, err = rebound.MarkDispatched()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rejected, err := rebound.FinishRejected()
+			if err != nil {
+				t.Fatalf("FinishRejected after dispatching to replacement account: %v (lease trust lost: %t)", err, errors.Is(err, ErrCodexLeaseTrustLost))
+			}
+			if rejected.State() != LeaseBoundQuiescent || rejected.record.AccountHash != coordinator.store.hash("account", "account-a") {
+				t.Fatalf("rejected replacement = %#v, want quiescent binding to A", rejected.record)
+			}
+			assertCodexLeaseRuntimeRefs(t, rejected, 0, 0, 0, true)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			release, err := runtimeLease.AcquireRequestPlanningContext(ctx, fresh.Key, []codex.AccountKey{"account-a", "account-b"}, fresh.Authority)
+			if err != nil {
+				t.Fatalf("plan after rejected replacement: %v", err)
+			}
+			release()
+			retry, err := runtimeLease.BeginRequest(fresh)
+			if err != nil {
+				t.Fatalf("start later full create after rejected replacement: %v", err)
+			}
+			if retry.AccountKey() != "account-b" || retry.record.AccountHash != initialHandle.record.AccountHash {
+				t.Fatalf("later full create prepared on %q, want B with original binding to A", retry.AccountKey())
+			}
+		})
 	}
 }
 
