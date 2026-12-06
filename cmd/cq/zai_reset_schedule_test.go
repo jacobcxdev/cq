@@ -174,3 +174,29 @@ func TestZAIResetScheduleCLIStatusNeedsNoCredentials(t *testing.T) {
 		t.Fatal("disabled status missing")
 	}
 }
+
+func TestZAIResetScheduleCLIAdaptiveRequiresExplicitOptIn(t *testing.T) {
+	deps, scheduler, _ := zaiScheduleCommandFixture(t)
+	var cmd ZAIResetScheduleCmd
+	cmd.Enable.Yes = true
+	if err := runZAIResetScheduleCommand(t.Context(), "enable", cmd, false, deps); err != nil {
+		t.Fatal(err)
+	}
+	if state := scheduler.Health().State; !state.Enabled || state.Adaptive {
+		t.Fatalf("plain enable changed adaptive setting: %+v", state)
+	}
+	cmd.Enable.Adaptive, cmd.Enable.Yes = true, false
+	if err := runZAIResetScheduleCommand(t.Context(), "enable", cmd, false, deps); err == nil || scheduler.Health().State.Adaptive {
+		t.Fatal("changing fixed schedule to adaptive bypassed consent")
+	}
+	deps.In = strings.NewReader("yes\n")
+	if err := runZAIResetScheduleCommand(t.Context(), "enable", cmd, false, deps); err != nil {
+		t.Fatal(err)
+	}
+	if state := scheduler.Health().State; !state.Enabled || !state.Adaptive {
+		t.Fatal("confirmed adaptive control did not enable the planner")
+	}
+	if err := runZAIResetScheduleCommand(t.Context(), "disable", cmd, false, deps); err != nil || scheduler.Health().State.Enabled {
+		t.Fatalf("disable did not stop adaptive scheduling: %v", err)
+	}
+}

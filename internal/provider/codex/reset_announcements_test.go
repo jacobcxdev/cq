@@ -115,3 +115,40 @@ func TestResetAnnouncementClientRejectsRedirectedResponse(t *testing.T) {
 		t.Fatal("redirected response accepted")
 	}
 }
+
+func TestGlobalResetStatusReportsOnlyExecutedRegularReset(t *testing.T) {
+	const source = `"source":{"type":"x_post","author":"thsottiaux"}`
+	const announcedAt = `"announced_at":"2026-12-03T07:47:17Z"`
+	for _, tc := range []struct {
+		name, latest, id string
+	}{
+		{"confirmed", `{"id":"2128395632465576043","reset_type":"regular",` + announcedAt + "," + source + "}", "2128395632465576043"},
+		{"observed", `{"id":"observed-xyz","reset_type":"regular",` + announcedAt + `,"source":{"type":"observed"}}`, "observed-xyz"},
+		{"banked", `{"id":"2128395632465576043","reset_type":"banked",` + announcedAt + "," + source + "}", ""},
+		{"scheduled", `{"id":"2128395632465576043","status":"scheduled","reset_type":"regular",` + announcedAt + "," + source + "}", ""},
+		{"wrong source", `{"id":"123","reset_type":"regular",` + announcedAt + `,"source":{"type":"x_post","author":"other"}}`, ""},
+		{"invalid ID", `{"id":"123 456","reset_type":"regular",` + announcedAt + "," + source + "}", ""},
+		{"missing report time", `{"id":"123","reset_type":"regular",` + source + "}", ""},
+		{"no executed reset", `null`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := ResetAnnouncementClient{HTTP: resetDoerFunc(func(*http.Request) (*http.Response, error) {
+				return resetJSONResponse(http.StatusOK, `{"data":{"scheduled_reset":null,"latest_reset":`+tc.latest+`}}`), nil
+			})}
+			got, err := client.GlobalResetStatus(t.Context())
+			if err != nil || !got.ScheduledAt.IsZero() {
+				t.Fatalf("status = %+v, err = %v", got, err)
+			}
+			if tc.id == "" {
+				if got.Executed != nil {
+					t.Fatalf("unconfirmed reset = %+v", got.Executed)
+				}
+				return
+			}
+			wantTime := time.Date(2026, 12, 3, 7, 47, 17, 0, time.UTC)
+			if got.Executed == nil || got.Executed.ID != tc.id || !got.Executed.ReportedAt.Equal(wantTime) {
+				t.Fatalf("executed = %+v, want ID %s and time %v", got.Executed, tc.id, wantTime)
+			}
+		})
+	}
+}

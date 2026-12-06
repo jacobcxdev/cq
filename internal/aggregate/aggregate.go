@@ -290,8 +290,7 @@ func weeklyPinID(p *quota.WeeklyPlan, key string, at time.Time) string {
 
 func applyWeeklyDecision(result *quota.AggregateResult, plan *quota.WeeklyPlan, now int64) {
 	result.WeeklyPlan = plan
-	result.PaceAdvice = plan.Advice
-	result.PaceTargetPct = plan.TargetPct
+	result.PaceAdvice, result.PaceTargetPct = plan.PaceAdviceAt(now)
 	if plan.LimitedScope {
 		// No pool-specific pace target is supported. Retain the ordinary
 		// burn metrics already calculated from the pool's own observations.
@@ -328,15 +327,17 @@ func applyWeeklyDecision(result *quota.AggregateResult, plan *quota.WeeklyPlan, 
 			result.NextRefillWastePct, result.NextRefillWasteAtUnix = &percent, waste.At.Unix()
 		}
 	}
-	if plan.TargetPct != nil && *plan.TargetPct > 0 {
-		result.GaugeRatio = 100 / float64(*plan.TargetPct)
+	if result.PaceTargetPct != nil && *result.PaceTargetPct > 0 {
+		result.GaugeRatio = 100 / float64(*result.PaceTargetPct)
 		result.GaugePos = posFromRho(result.GaugeRatio)
-		if plan.RateKnown && plan.ObservedRate > 0 && len(plan.PaceTargets) != 0 && plan.PaceTargets[0].Rate > 0 {
+		if phase := plan.PreCreditPace(now); phase != nil && phase.Rate > 0 && plan.ObservedRate > 0 {
+			result.GaugeRatio = plan.ObservedRate / phase.Rate
+		} else if phase == nil && plan.RateKnown && plan.ObservedRate > 0 && len(plan.PaceTargets) != 0 && plan.PaceTargets[0].Rate > 0 {
 			// Phased plans already carry the exact target and denominator.
 			// Use them for the wider marker while preserving the old bucket.
 			result.GaugeRatio = plan.ObservedRate / plan.PaceTargets[0].Rate
 		}
-	} else if plan.Advice == quota.PaceKeep {
+	} else if result.PaceAdvice == quota.PaceKeep {
 		result.GaugePos, result.GaugeRatio = 3, 1
 	}
 	result.GaugeOverride = ""

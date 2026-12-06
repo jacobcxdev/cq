@@ -41,7 +41,7 @@ type resetAttempt struct {
 }
 
 func (e ResetExecutor) Use(ctx context.Context, account Account, window, creditID string, confirm func(ResetCredit) (bool, error)) (ResetUseResult, error) {
-	return e.use(ctx, account, window, creditID, confirm, true)
+	return e.use(ctx, account, window, creditID, confirm, nil, true)
 }
 
 // UseScheduled executes an accepted exact-card schedule without automatically
@@ -50,10 +50,19 @@ func (e ResetExecutor) UseScheduled(ctx context.Context, account Account, window
 	if creditID == "" {
 		return ResetUseResult{}, errors.New("scheduled Z.ai reset requires an exact card")
 	}
-	return e.use(ctx, account, window, creditID, func(ResetCredit) (bool, error) { return true, nil }, false)
+	return e.use(ctx, account, window, creditID, func(ResetCredit) (bool, error) { return true, nil }, nil, false)
 }
 
-func (e ResetExecutor) use(ctx context.Context, account Account, window, creditID string, confirm func(ResetCredit) (bool, error), resumePending bool) (ResetUseResult, error) {
+// UseAdaptive checks fresh quota inside the same account lock after the final
+// exact-card inventory read and before recording or dispatching any mutation.
+func (e ResetExecutor) UseAdaptive(ctx context.Context, account Account, window, creditID string, check func(context.Context, Account, ResetCredit) error) (ResetUseResult, error) {
+	if creditID == "" || check == nil {
+		return ResetUseResult{}, errors.New("adaptive Z.ai reset requires an exact card and quota check")
+	}
+	return e.use(ctx, account, window, creditID, func(ResetCredit) (bool, error) { return true, nil }, check, false)
+}
+
+func (e ResetExecutor) use(ctx context.Context, account Account, window, creditID string, confirm func(ResetCredit) (bool, error), check func(context.Context, Account, ResetCredit) error, resumePending bool) (ResetUseResult, error) {
 	result := ResetUseResult{AccountID: account.ID, Window: window}
 	if window != "5h" && window != "7d" {
 		return result, errors.New("invalid Z.ai reset window")
@@ -134,6 +143,11 @@ func (e ResetExecutor) use(ctx context.Context, account Account, window, creditI
 	credit, err = SelectResetCredit(inventory, credit.Window, credit.ID, e.Now())
 	if err != nil {
 		return result, err
+	}
+	if check != nil {
+		if err := check(ctx, account, credit); err != nil {
+			return result, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return result, errors.New("Z.ai reset cancelled before dispatch")

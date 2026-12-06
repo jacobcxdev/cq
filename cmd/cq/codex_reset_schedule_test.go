@@ -58,6 +58,33 @@ func TestResetScheduleStatusShowsUpcomingBeforeHistory(t *testing.T) {
 	}
 }
 
+func TestResetScheduleShowsQuotaRecoveryAndOriginalPlan(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 47, 0, 0, time.UTC)
+	planned := now.Add(time.Hour)
+	state := codex.ResetAutomationState{Entries: []codex.ResetAutomationEntry{{
+		ID: "recovery", Email: "a@example.com", State: codex.ResetAutomationCompleted,
+		Source:  codex.ResetAutomationQuotaRecoverySourcePrefix + "adaptive",
+		Outcome: codex.ConsumeReset, At: &planned, UpdatedAt: now,
+	}}}
+	var out bytes.Buffer
+	if err := renderCodexAutomation(&out, state, nil, time.Time{}, now); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Reset succeeded · quota recovery") ||
+		!strings.Contains(out.String(), "Planned 6 Dec 2026 11:47 UTC") {
+		t.Fatalf("missing recovery marker or original plan: %s", out.String())
+	}
+	report, err := json.Marshal(publicCodexAutomation(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(report, []byte(`"quota_recovery":true`)) ||
+		!bytes.Contains(report, []byte(`"source":"adaptive"`)) ||
+		bytes.Contains(report, []byte(codex.ResetAutomationQuotaRecoverySourcePrefix)) {
+		t.Fatalf("unexpected recovery JSON: %s", report)
+	}
+}
+
 func TestResetScheduleHelpUsesPureInspection(t *testing.T) {
 	for _, command := range []string{"", "status", "add", "set", "mode", "remove", "enable", "disable", "cancel"} {
 		args := []string{"codex", "resets", "schedule"}

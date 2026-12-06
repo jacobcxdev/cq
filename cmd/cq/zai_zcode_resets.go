@@ -14,9 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/desktopnotify"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	zaiprov "github.com/jacobcxdev/cq/internal/provider/zai"
 	"github.com/jacobcxdev/cq/internal/provider/zai/zcode"
+	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
 type ZAIZCodeResetsCmd struct {
@@ -47,6 +49,7 @@ type zcodeResetDependencies struct {
 	ErrOut    io.Writer
 	Now       func() time.Time
 	RequestID func() string
+	Notify    func(context.Context, desktopnotify.Event)
 }
 
 type zcodeResetAttempt struct {
@@ -103,7 +106,13 @@ func runZAIZCodeResetsCommand(ctx context.Context, command string, options ZAIZC
 	if err != nil {
 		return errors.New("ZCode reset account is busy or attempt storage unavailable")
 	}
-	defer lock.Close()
+	var notification desktopnotify.Event
+	defer func() {
+		_ = lock.Close()
+		if notification.Kind != "" {
+			deps.Notify(ctx, notification)
+		}
+	}()
 	// Re-resolve inside the account lock; a label must not redirect an action
 	// after it has been selected, and newly rotated credentials must be used.
 	account, err = selectZCodeResetAccount(deps.Accounts, account.ID)
@@ -217,6 +226,9 @@ func runZAIZCodeResetsCommand(ctx context.Context, command string, options ZAIZC
 	attempt.State = "completed"
 	if err := saveZCodeResetAttempt(deps.FS, path, attempt); err != nil {
 		return errors.New("ZCode accepted the action but its receipt could not be saved; retry the same action without --new")
+	}
+	if operation == "use" && deps.Notify != nil {
+		notification = proxy.ZAIResetCreditAppliedEvent(account, window, "zcode:"+attempt.RequestID)
 	}
 	return writeZCodeResetResult(deps.Out, jsonOutput, attempt, false)
 }

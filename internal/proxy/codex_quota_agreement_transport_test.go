@@ -359,3 +359,100 @@ func TestNormalProxyHTTPWeeklyPortfolioOrder(t *testing.T) {
 		checkRequest("after-redemption", false, large.account.AccountID)
 	})
 }
+
+func TestCodexNormalTransportWaitsForScheduledWeeklyRefill(t *testing.T) {
+	for _, transport := range []string{"http", "websocket"} {
+		t.Run(transport, func(t *testing.T) {
+			t.Parallel()
+			scenario := normalTransportGateHTTPAllHardLimit
+			if transport == "websocket" {
+				scenario = normalTransportGateWSAllApplicationHardLimit
+			}
+			h := newNormalTransportGateCodexCallerHarness(t, scenario)
+			h.backend.mu.Lock()
+			h.backend.scenario = normalTransportGateHTTPSuccess
+			h.backend.quotaRejectedAccounts = map[string]bool{"validation-upstream-a": true, "validation-upstream-b": true}
+			h.backend.mu.Unlock()
+			now := time.Now()
+			a, b := codexInstalledHTTPValidationAccountA, codexInstalledHTTPValidationAccountB
+			ledger := h.httpPlanner.Capacity
+			for _, account := range []codex.AccountKey{a, b} {
+				zero := resetTestSnapshot(now, quota.Window7Day, 0)
+				weekly := zero.Result.Windows[quota.Window7Day]
+				weekly.ResetAtUnix = now.Add(6 * 24 * time.Hour).Unix()
+				zero.Result.Windows[quota.Window7Day] = weekly
+				ledger.ObserveLivePositiveQuotaSnapshot(ledger.NewObservationStream(), account, zero)
+			}
+			at := now.Add(3 * time.Second)
+			state := codex.ResetAutomationState{Enabled: true, Mode: codex.ResetAutomationFixed, Entries: []codex.ResetAutomationEntry{
+				{AccountKey: b, CreditID: "weekly-credit", Pinned: true, At: &at, State: codex.ResetAutomationPending},
+			}}
+			state.Mode = codex.ResetAutomationAdaptive
+			state.Entries[0].Pinned = false
+			state.PlanValid = true
+			if transport == "websocket" {
+				until := now.Add(time.Minute)
+				state.LastReplanAt, state.NextReplanAt = &now, &until
+				state.SharedPlan = &quota.SharedResetPlanStatus{Revision: 1, Owner: "peer", AsOf: now, ExpiresAt: until}
+			} else {
+				// Exact projected exhaustion has just asked the running worker
+				// for another plan. An already eligible refill remains close.
+				last := now.Add(-5 * time.Minute)
+				state.LastReplanAt, state.NextReplanAt = &last, &now
+			}
+			var published bool
+			scheduler := NewCodexResetScheduler(func(context.Context) error {
+				if published || time.Now().Before(at) {
+					return nil
+				}
+				published = true
+				h.backend.mu.Lock()
+				delete(h.backend.quotaRejectedAccounts, "validation-upstream-b")
+				h.backend.mu.Unlock()
+				ledger.ObserveLivePositiveQuotaSnapshot(ledger.NewObservationStream(), b, resetTestSnapshot(time.Now(), quota.Window7Day, 100))
+				entry := state.Entries[0]
+				entry.State, entry.Outcome, entry.UpdatedAt = codex.ResetAutomationCompleted, codex.ConsumeReset, time.Now()
+				state.Entries = []codex.ResetAutomationEntry{entry}
+				return nil
+			}, time.Now)
+			initial := make(chan struct{})
+			scheduler.LoadRefillSchedule = func() (codex.ResetAutomationState, error) {
+				select {
+				case <-initial:
+				default:
+					close(initial)
+				}
+				return state, nil
+			}
+			if err := scheduler.Activate(t.Context(), NewRuntimeUpgradeAdmission()); err != nil {
+				t.Fatal(err)
+			}
+			defer scheduler.Stop()
+			<-initial
+			if transport == "http" {
+				h.httpPlanner.ResetScheduler = scheduler
+				meta := CodexTurnMetadata{SessionID: "wait-session", ThreadID: "wait-thread", TurnID: "wait-turn", RequestKind: CodexRequestTurn}
+				status, body := normalTransportGateHTTPCallWithTimeout(t, h, normalTransportGateHTTPBody(t, meta), 12*time.Second)
+				if status != http.StatusOK || !bytes.Contains(body, []byte("response.completed")) {
+					t.Fatalf("held HTTP/SSE request = %d %s", status, body)
+				}
+			} else {
+				h.webSocketPlanner.ResetScheduler = scheduler
+				connection := normalTransportGateWebSocket(t, h)
+				defer connection.Close()
+				if err := connection.WriteMessage(websocket.TextMessage, normalTransportGateWSFrame("wait-turn", "")); err != nil {
+					t.Fatal(err)
+				}
+				normalTransportGateReadWSCompletionWithTimeout(t, connection, 12*time.Second)
+			}
+			kind := "http"
+			if transport == "websocket" {
+				kind = "websocket_frame"
+			}
+			wire := normalTransportGateReceipts(h.backend.snapshot(), kind)
+			if len(wire) != 3 || wire[2].accountID != "validation-upstream-b" || wire[2].payload != wire[0].payload || time.Now().Before(at) {
+				t.Fatalf("request did not wait for the scheduled account: %+v", wire)
+			}
+		})
+	}
+}

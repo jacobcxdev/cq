@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/desktopnotify"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	zaiprov "github.com/jacobcxdev/cq/internal/provider/zai"
 	"github.com/jacobcxdev/cq/internal/provider/zai/zcode"
@@ -85,6 +86,7 @@ func TestZCodeResetUseRecheckedAvailabilityBeforeDurableDispatch(t *testing.T) {
 func TestZCodeResetRetryRetainedUUIDAndAcceptedReceipt(t *testing.T) {
 	posts, generated := 0, 0
 	var sent []string
+	var notifications []desktopnotify.Event
 	var fsys *fsutil.MemFS
 	deps, output, mem := zcodeResetTestDeps(t, func(r *http.Request) (*http.Response, error) {
 		if r.Method == "GET" {
@@ -113,6 +115,9 @@ func TestZCodeResetRetryRetainedUUIDAndAcceptedReceipt(t *testing.T) {
 		return zcodeResetTestResponse(`{"code":0,"data":{"used":true}}`), nil
 	})
 	fsys = mem
+	deps.Notify = func(_ context.Context, event desktopnotify.Event) {
+		notifications = append(notifications, event)
+	}
 	deps.RequestID = func() string {
 		generated++
 		if generated == 1 {
@@ -124,6 +129,9 @@ func TestZCodeResetRetryRetainedUUIDAndAcceptedReceipt(t *testing.T) {
 	if err := runZAIZCodeResetsCommand(context.Background(), "use <reference>", options, true, deps); err == nil || strings.Contains(err.Error(), "private-upstream-secret") {
 		t.Fatal("ambiguous error lost or leaked")
 	}
+	if len(notifications) != 0 {
+		t.Fatal("ambiguous reset notified before acceptance")
+	}
 	if err := runZAIZCodeResetsCommand(context.Background(), "use <reference>", options, true, deps); err != nil {
 		t.Fatal(err)
 	}
@@ -133,14 +141,14 @@ func TestZCodeResetRetryRetainedUUIDAndAcceptedReceipt(t *testing.T) {
 	if err := runZAIZCodeResetsCommand(context.Background(), "use <reference>", options, true, deps); err != nil {
 		t.Fatal(err)
 	}
-	if posts != 2 || !strings.Contains(output.String(), `"already_accepted":true`) {
+	if posts != 2 || !strings.Contains(output.String(), `"already_accepted":true`) || len(notifications) != 1 || notifications[0].Kind != desktopnotify.CreditApplied || notifications[0].Key != "zai:account-two:zcode:"+sent[0] {
 		t.Fatal("accepted receipt dispatched another reset")
 	}
 	options.Use.New = true
 	if err := runZAIZCodeResetsCommand(context.Background(), "use <reference>", options, true, deps); err != nil {
 		t.Fatal(err)
 	}
-	if posts != 3 || generated != 2 || sent[2] == sent[1] {
+	if posts != 3 || generated != 2 || sent[2] == sent[1] || len(notifications) != 2 || notifications[1].Key == notifications[0].Key {
 		t.Fatal("explicit new action did not create a new UUID")
 	}
 }

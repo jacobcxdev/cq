@@ -922,6 +922,15 @@ func (broker *codexTerminatingWSBroker) stopIdleUpstreamKeepalive(active *codexW
 
 func (broker *codexTerminatingWSBroker) serveFrame(ctx context.Context, downstream websocketRelayConn, pending *codexWSPendingFrame, active *codexWSActiveUpstream) error {
 	if retry := newCodexScheduledQuotaRetry(broker.config.Plans); retry != nil {
+		retry.keepAlive = func() error {
+			if err := downstream.WriteControl(websocket.PingMessage, nil, time.Now().Add(codexWSControlWriteTimeout)); err != nil {
+				return err
+			}
+			if active != nil && active.conn != nil {
+				return active.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(codexWSControlWriteTimeout))
+			}
+			return nil
+		}
 		ctx = context.WithValue(ctx, codexWSScheduledQuotaRetryKey{}, retry)
 	}
 	return broker.serveFrameReserveAttempt(ctx, downstream, pending, active, -1)
@@ -1023,7 +1032,10 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		if errors.As(err, &limit) {
 			now := time.Now()
 			startWSWorkload(ctx, now, pending, nil).finish(now, "blocked")
-			if codexWSScheduledQuotaRetry(ctx).try(ctx) {
+			retry := codexWSScheduledQuotaRetry(ctx)
+			retry.scope(limit.weeklyRefillAccounts)
+			fallback, _ := ctx.Value(codexWSSubscriptionFallbackKey{}).(*codexWSSubscriptionFallback)
+			if retry.try(ctx) || ((fallback == nil || !fallback.eligible(ctx, pending)) && retry.hold(ctx)) {
 				return broker.serveFrameReserveAttempt(ctx, downstream, pending, active, reserveRetries)
 			}
 		}
@@ -1069,6 +1081,7 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 			defer func() { broker.config.Headers = headers }()
 		}
 	}
+	codexWSScheduledQuotaRetry(ctx).scope(prepared.Dispatch.weeklyRefillAccounts)
 	accounts := codexWSDispatchAccounts(prepared.Dispatch)
 	if len(accounts) == 0 {
 		return codexWSAbandonPrepared(ctx, prepared.Lifecycle, prepared.Dispatch.TerminalError())
@@ -1978,10 +1991,12 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			if unavailableErr != nil {
 				return false, unavailableErr
 			}
-			if !pending.portable && result.HardUsageLimit && result.DefinitePreAdmissionRejection && codexWSScheduledQuotaRetry(ctx).try(ctx) {
-				// The previous response is scoped to this upstream socket.
-				// Leave it open while we prepare a new authorised attempt.
-				return false, errCodexWSScheduledQuotaRetry
+			if !pending.portable && result.HardUsageLimit && result.DefinitePreAdmissionRejection {
+				retry := codexWSScheduledQuotaRetry(ctx)
+				if retry.try(ctx) || (active.conn != nil && retry.hold(ctx)) {
+					// The previous response is scoped to this upstream socket.
+					return false, errCodexWSScheduledQuotaRetry
+				}
 			}
 			if result.AuthFailure && !active.usesCallerCredential {
 				frame = []byte(codexRoutedAuthErrorEvent)
@@ -2025,6 +2040,9 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 				fallback, _ := ctx.Value(codexWSSubscriptionFallbackKey{}).(*codexWSSubscriptionFallback)
 				if fallback != nil && fallback.eligible(ctx, pending) {
 					return false, errSharedBudgetFallback
+				}
+				if pending.portable && codexWSScheduledQuotaRetry(ctx).hold(ctx) {
+					return false, errCodexWSScheduledQuotaRetry
 				}
 			}
 			markCodexWSProviderTerminal(ctx, string(result.Kind), reason, reason, terminalAccountHint, 0)
@@ -2267,8 +2285,11 @@ func (broker *codexTerminatingWSBroker) finishHandshakeFailure(ctx context.Conte
 		if dial.wrapped.HardUsageLimit && !lifecycle.attemptAdmitted && lifecycle.turnAdmitted && pending.portable && replanQuota {
 			return false, errCodexWSQuotaReplan
 		}
-		if dial.wrapped.HardUsageLimit && !lifecycle.attemptAdmitted && codexWSScheduledQuotaRetry(ctx).try(ctx) {
-			return false, errCodexWSScheduledQuotaRetry
+		if dial.wrapped.HardUsageLimit && !lifecycle.attemptAdmitted {
+			retry := codexWSScheduledQuotaRetry(ctx)
+			if retry.try(ctx) || ((pending.portable || active.conn != nil) && retry.hold(ctx)) {
+				return false, errCodexWSScheduledQuotaRetry
+			}
 		}
 		if !pending.portable && resetAvailable {
 			return false, writeCodexWSAccountUnavailableClose(downstream)

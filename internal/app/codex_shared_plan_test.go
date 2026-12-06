@@ -61,6 +61,37 @@ func TestSharedProjectionDropsOldActionsWhenDisabled(t *testing.T) {
 	}
 }
 
+func TestSharedProjectionPreservesOrdinaryExpiryForExistingHold(t *testing.T) {
+	asOf := time.Unix(10_000, 0).UTC()
+	expiry, refill := asOf.Add(time.Minute), asOf.Add(time.Hour)
+	ids, err := resetcoord.NewIdentityMap(bytes.Repeat([]byte{1}, 32), []codex.LogicalAccount{{
+		Key: "a", Identity: codex.AccountIdentity{AccountID: "workspace", UserID: "user"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := ids.Account("a")
+	decision, err := resetcoord.EncodeCanonicalDecision(&quota.WeeklyPlan{
+		AsOf: asOf, Until: refill, Accounts: []string{key}, ResetAt: map[string]time.Time{key: refill},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := resetcoord.State{Accounts: []string{key}, Policy: resetcoord.Policy{Enabled: true, Revision: 1},
+		Plan: &resetcoord.Plan{Revision: 2, PublishRequest: resetcoord.PublishRequest{PolicyRevision: 1, ExpiresAt: expiry.Unix(), Decision: decision}}}
+	previous := codex.ResetAutomationState{PlanValid: true, WeeklyPlan: &quota.WeeklyPlan{AsOf: asOf},
+		SharedPlan: &quota.SharedResetPlanStatus{Revision: 2, AsOf: asOf, ExpiresAt: expiry}}
+	view, err := decodeSharedProjection(state, ids, nil, previous, expiry)
+	if err != nil || view.valid || !view.expires.Equal(expiry) {
+		t.Fatalf("expired plan retained execution authority or lost ordinary expiry: %+v, %v", view, err)
+	}
+	state.Policy.Revision++
+	view, err = decodeSharedProjection(state, ids, nil, previous, expiry)
+	if err != nil || view.valid || !view.expires.Equal(asOf) {
+		t.Fatalf("policy-invalidated plan retained its ordinary expiry: %+v, %v", view, err)
+	}
+}
+
 func sharedCreditsForTest(state resetcoord.State, now time.Time) (*quota.WeeklyPlan, []resetcoord.Action, error) {
 	outcome, err := buildSharedCredits(state, now, nil)
 	return outcome.plan, outcome.actions, err

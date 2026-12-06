@@ -51,6 +51,49 @@ func TestSharedBudgetTTYDimsBlockedAccountWindows(t *testing.T) {
 	}
 }
 
+func TestOpenCodeTTYColoursAccountAndAggregateResetTimers(t *testing.T) {
+	oldProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI)
+	t.Cleanup(func() { lipgloss.SetColorProfile(oldProfile) })
+
+	now := time.Unix(1_800_000_000, 0)
+	for _, tt := range []struct {
+		name      string
+		remaining float64
+		until     time.Duration
+		style     lipgloss.Style
+	}{
+		{"5h", 100, 5 * time.Hour, greenStyle},
+		{"7d", 60, 13*time.Hour + 29*time.Minute, redStyle},
+		{"1mo", 30, 13*24*time.Hour + 6*time.Hour, yellowStyle},
+		{"7d", 0.25, 6 * 24 * time.Hour, greenStyle},
+		{"7d", 0, 6 * 24 * time.Hour, boldRedStyle},
+		{"1mo", 50, 0, dimStyle},
+	} {
+		t.Run(tt.name+"/"+tt.until.String(), func(t *testing.T) {
+			var resetAt int64
+			if tt.until > 0 {
+				resetAt = now.Add(tt.until).Unix()
+			}
+			subscription := quota.SharedBudgetReport{
+				ProviderID: "opencode-go", ProviderName: "OpenCode",
+				Windows: []quota.SharedBudgetWindow{{Name: tt.name, RemainingPct: tt.remaining, ResetAtUnix: resetAt}},
+			}
+			_, account := buildSharedBudgetBlock(subscription, now.Unix())
+			_, aggregate := buildSharedBudgetAggregate(subscription, app.SharedBudgetAggregateReport{
+				AccountCount: 2,
+				Windows: []app.SharedBudgetAggregateWindow{
+					{Name: quota.WindowName(tt.name), MeanRemainingPct: tt.remaining, NextResetAtUnix: resetAt},
+				},
+			}, now.Unix())
+			want := windowReset(tt.style, resetAt, now.Unix())
+			if account[0].Reset != want || aggregate[0].Reset != want {
+				t.Errorf("account reset %q, aggregate reset %q, want %q", account[0].Reset, aggregate[0].Reset, want)
+			}
+		})
+	}
+}
+
 func TestSharedBudgetTTYAlignment(t *testing.T) {
 	now := time.Unix(1000, 0)
 	openCode := quota.SharedBudgetReport{

@@ -29,6 +29,7 @@ type ZAICmd struct {
 	Route    ZAIRouteCmd     `cmd:"" help:"Choose an account's native or ZCode gateway route"`
 	ZCode    ZAIZCodeCmd     `cmd:"" name:"zcode" help:"Inspect ZCode login, token plans and reset cards"`
 	Prime    ZAIPrimeCmd     `cmd:"" help:"Manage Z.ai quota-window priming"`
+	PeakHold ZAIPeakHoldCmd  `cmd:"" help:"Delay new Z.ai Coding Plan dispatches during peak hours"`
 	Resets   ZAIResetsCmd    `cmd:"" help:"Inspect and use Z.ai reset cards"`
 }
 

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/desktopnotify"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/quota"
@@ -345,6 +346,12 @@ func TestSharedRequestContinuesAfterPeerRefillWithoutAnotherRedemption(t *testin
 	app.SharedReset = &peerRecoveryTestAuthority{views: [][]CodexSharedResetPeerClaim{{active}, {finished}}}
 	usage.results[0].Windows[quota.Window7Day] = quota.Window{RemainingPct: 100, ResetAtUnix: refilled.Unix()}
 	var routingNotices int
+	var applied []desktopnotify.Event
+	app.Notify = func(_ context.Context, event desktopnotify.Event) {
+		if event.Kind == desktopnotify.CreditApplied {
+			applied = append(applied, event)
+		}
+	}
 	app.AfterReset = func(_ context.Context, key codex.AccountKey, requestID string) error {
 		if key != "account-a" || requestID != "peer-request" {
 			return errors.New("wrong account or claim")
@@ -355,6 +362,9 @@ func TestSharedRequestContinuesAfterPeerRefillWithoutAnotherRedemption(t *testin
 	got, err := app.RedeemScheduledReset(t.Context(), []codex.AccountKey{"account-a"})
 	if err != nil || got != "account-a" || routingNotices != 1 || backend.consumeCalls != 0 {
 		t.Fatalf("peer recovery = %q, %v; routing=%d provider=%d", got, err, routingNotices, backend.consumeCalls)
+	}
+	if len(applied) != 1 || applied[0].Key != "peer-request" || applied[0].Body != "a@example.com" {
+		t.Fatalf("peer notifications = %+v", applied)
 	}
 }
 
@@ -371,6 +381,11 @@ func TestSharedRequestRejectsUncorroboratedPeerRefill(t *testing.T) {
 	app.AfterReset = func(context.Context, codex.AccountKey, string) error {
 		t.Error("reported a peer refill without corroborating the epoch")
 		return nil
+	}
+	app.Notify = func(_ context.Context, event desktopnotify.Event) {
+		if event.Kind == desktopnotify.CreditApplied {
+			t.Error("sent a desktop alert for an uncorroborated peer refill")
+		}
 	}
 	got, err := app.RedeemScheduledReset(t.Context(), []codex.AccountKey{"account-a"})
 	if err != nil || got != "" || backend.consumeCalls != 0 {

@@ -410,6 +410,9 @@ cq service status
 cq service uninstall
 cq zai accounts
 cq zai login
+cq zai peak-hold disable
+cq zai peak-hold enable
+cq zai peak-hold status
 cq zai prime disable
 cq zai prime enable
 cq zai prime now

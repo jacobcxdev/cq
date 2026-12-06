@@ -25,6 +25,7 @@ var (
 	errCodexHTTPResponseInvalidMode         = errors.New("Codex accepted response mode is invalid")
 	errCodexHTTPResponseUnavailable         = errors.New("Codex accepted response lifecycle is unavailable")
 	errCodexHTTPResponseNilHandle           = errors.New("Codex accepted response lifecycle returned a nil handle")
+	errCodexHTTPDownstreamCancelledRead     = errors.New("Codex caller cancelled stream read")
 )
 
 type codexHTTPResponseOutcome uint8
@@ -43,9 +44,9 @@ type codexHTTPObservedResponseEvidence struct {
 	hasEncryptedState bool
 }
 
-// codexHTTPResponseObserver delays one terminal mutation until the body has
-// reached a clean EOF and has been closed. This lets transport uncertainty
-// override terminal-looking bytes without changing the bytes relayed downstream.
+// codexHTTPResponseObserver delays one terminal mutation until the body is
+// closed. Transport uncertainty normally overrides terminal-looking bytes.
+// A caller cancelling after a valid, relayed completion cannot undo it.
 type codexHTTPResponseObserver struct {
 	workload      *workloadAttempt
 	quotaRejected bool
@@ -359,6 +360,12 @@ func (observer *codexHTTPResponseObserver) finaliseEvidenceLocked() {
 	}
 }
 
+func (observer *codexHTTPResponseObserver) hasSSECompletion() bool {
+	observer.mu.Lock()
+	defer observer.mu.Unlock()
+	return observer.mode == codexHTTPResponseModeSSE && observer.outcome == codexHTTPResponseOutcomeCompleted && observer.evidenceErr == nil
+}
+
 func (observer *codexHTTPResponseObserver) storeFinishError(err error) {
 	observer.mu.Lock()
 	observer.finishErr = err
@@ -427,6 +434,15 @@ func relayCodexAcceptedHTTPResponse(ctx context.Context, writer http.ResponseWri
 		relayErr = relayCodexObservedHTTPBody(ctx, writer, response.Body, false, observer.Observe)
 	}
 	closeErr := closeCodexHTTPResponseBody(response.Body)
+	if closeErr == nil && ctx.Err() == context.Canceled &&
+		(relayErr == nil || relayErr == errCodexHTTPDownstreamCancelledRead) && observer.hasSSECompletion() {
+		// The SSE copier writes buffered events before returning a read error.
+		// Keep validated completion, while reporting the caller's cancellation.
+		return errors.Join(context.Canceled, observer.Finish(nil))
+	}
+	if relayErr == errCodexHTTPDownstreamCancelledRead {
+		relayErr = context.Canceled
+	}
 	return observer.Finish(errors.Join(relayErr, closeErr, ctx.Err()))
 }
 
@@ -438,9 +454,15 @@ type codexHTTPNormalisedReader struct {
 
 func (reader codexHTTPNormalisedReader) Read(buffer []byte) (int, error) {
 	if err := reader.ctx.Err(); err != nil {
+		if err == context.Canceled {
+			return 0, errCodexHTTPDownstreamCancelledRead
+		}
 		return 0, err
 	}
 	read, err := readCodexHTTPResponseBody(reader.body, buffer)
+	if read == 0 && err == context.Canceled && reader.ctx.Err() == context.Canceled {
+		return 0, errCodexHTTPDownstreamCancelledRead
+	}
 	if read > 0 {
 		if observeErr := reader.observe(buffer[:read]); observeErr != nil {
 			return 0, observeErr

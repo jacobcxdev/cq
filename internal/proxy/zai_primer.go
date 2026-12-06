@@ -27,10 +27,11 @@ const zaiPrimerPoll = 5 * time.Minute
 // subscription-anchored and need no synthetic request.
 type ZAIPrimer struct {
 	*subscriptionPrimerJournal
-	PollInterval  time.Duration
-	OnError       func(error)
-	Gateway       *zcode.Gateway
-	ProjectTokens *zcode.ProjectTokenClient
+	PollInterval   time.Duration
+	OnError        func(error)
+	Gateway        *zcode.Gateway
+	ProjectTokens  *zcode.ProjectTokenClient
+	HoldDuringPeak bool
 
 	client   httputil.Doer
 	accounts func() ([]zaiprov.Account, error)
@@ -71,6 +72,11 @@ func (p *ZAIPrimer) Run(ctx context.Context) error {
 func (p *ZAIPrimer) RunOnce(ctx context.Context, now time.Time) (time.Time, error) {
 	if p == nil {
 		return time.Time{}, errors.New("Z.ai primer unavailable")
+	}
+	if p.HoldDuringPeak {
+		if peak, offPeak := zaiprov.CodingPeakAt(now); peak {
+			return offPeak, nil
+		}
 	}
 	return p.withJournal(ctx, now, p.pollInterval(), func() (time.Time, error) {
 		next := now.Add(p.pollInterval())

@@ -225,6 +225,14 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 		scheduledRetry = newCodexScheduledQuotaRetry(handler.planner)
 	}
 	fallback, _ := request.Context().Value(codexHTTPSubscriptionFallbackKey{}).(responsesProviderRoute)
+	waitForRefill := func() bool {
+		if scheduledRetry == nil {
+			return false
+		}
+		ctx, release := handler.requestPlanningContext(request.Context())
+		defer release()
+		return scheduledRetry.hold(ctx)
+	}
 	for {
 		trace := codexInstalledHTTPTraceFromContext(request.Context())
 		emitCodexTrace(request.Context(), CodexTraceEvent{Phase: "planning", Outcome: "started"})
@@ -242,6 +250,7 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 		if err != nil {
 			var limit *CachedUsageLimitError
 			if errors.As(err, &limit) {
+				scheduledRetry.scope(limit.weeklyRefillAccounts)
 				if remainingQuotaRetries < 0 && !observedCachedLimit {
 					observeCachedWorkload(request, encoded, compact)
 					observedCachedLimit = true
@@ -254,6 +263,9 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 				if handled, model := fallback(writer, request, encoded); handled {
 					return true, model
 				}
+			}
+			if limit != nil && waitForRefill() {
+				continue
 			}
 			if writeCodexCapacityError(writer, err) {
 				return true, ""
@@ -302,6 +314,7 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 		emitCodexTrace(request.Context(), CodexTraceEvent{
 			Phase: "planning", Outcome: "success", Candidates: codexTraceDispatchCandidates(prepared.Dispatch),
 		})
+		scheduledRetry.scope(prepared.Dispatch.weeklyRefillAccounts)
 		canReplanQuota := prepared.portableQuotaRetry && prepared.Lifecycle != nil && (prepared.Lifecycle.EverAdmitted() || prepared.Dispatch.quotaRecoveryRetry)
 		template := handler.requestTemplate(request, compact)
 		emitCodexTrace(request.Context(), CodexTraceEvent{Phase: "session", Outcome: "started"})
@@ -373,12 +386,17 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 				closeCodexHTTPResponseBody(result.Response.Body)
 				continue
 			}
-			defer closeCodexHTTPResponseBody(result.Response.Body)
 			if claim == nil && result.quotaExhausted && fallback != nil {
 				if handled, routedModel := fallback(writer, request, encoded); handled {
+					closeCodexHTTPResponseBody(result.Response.Body)
 					return true, routedModel
 				}
 			}
+			if result.hardQuotaRejected && waitForRefill() {
+				closeCodexHTTPResponseBody(result.Response.Body)
+				continue
+			}
+			defer closeCodexHTTPResponseBody(result.Response.Body)
 			_, relayErr := relayCodexHTTPResponse(writer, request, result.Response, false)
 			emitCodexTrace(request.Context(), CodexTraceEvent{Phase: "relay", Outcome: codexTraceRelayOutcome(relayErr), UpstreamStatus: result.Response.StatusCode, Reason: codexTraceErrorReason(relayErr)})
 			trace.relayedResponse(false, true, relayErr)

@@ -8,13 +8,17 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
 
+	"github.com/jacobcxdev/cq/internal/desktopnotify"
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/history"
 	zaiprov "github.com/jacobcxdev/cq/internal/provider/zai"
+	"github.com/jacobcxdev/cq/internal/quota"
 )
 
 // ZAIResetScheduleEntry binds one accepted date to one account and exact card.
@@ -24,6 +28,7 @@ type ZAIResetScheduleEntry struct {
 	AccountID     string     `json:"account_id"`
 	CreditID      string     `json:"credit_id"`
 	Window        string     `json:"window"`
+	Adaptive      bool       `json:"adaptive,omitempty"`
 	At            time.Time  `json:"scheduled_at"`
 	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
 	NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
@@ -32,9 +37,25 @@ type ZAIResetScheduleEntry struct {
 }
 
 type ZAIResetScheduleState struct {
-	SchemaVersion int                     `json:"schema_version"`
-	Enabled       bool                    `json:"enabled"`
-	Entries       []ZAIResetScheduleEntry `json:"entries"`
+	SchemaVersion   int                     `json:"schema_version"`
+	Enabled         bool                    `json:"enabled"`
+	Adaptive        bool                    `json:"adaptive,omitempty"`
+	AdaptivePlan    *ZAIAdaptiveResetPlan   `json:"adaptive_plan,omitempty"`
+	Entries         []ZAIResetScheduleEntry `json:"entries"`
+	AdaptiveEntries []ZAIResetScheduleEntry `json:"adaptive_entries,omitempty"`
+}
+
+// Keep adaptive claims in their own field so older CQ versions cannot
+// interpret them as approved fixed entries.
+func (state *ZAIResetScheduleState) executionEntries() []*ZAIResetScheduleEntry {
+	entries := make([]*ZAIResetScheduleEntry, 0, len(state.Entries)+len(state.AdaptiveEntries))
+	for i := range state.Entries {
+		entries = append(entries, &state.Entries[i])
+	}
+	for i := range state.AdaptiveEntries {
+		entries = append(entries, &state.AdaptiveEntries[i])
+	}
+	return entries
 }
 
 type ZAIResetScheduleStore struct {
@@ -57,11 +78,21 @@ func (s *ZAIResetScheduleStore) Load() (ZAIResetScheduleState, error) {
 	if len(data) > 1<<20 || json.Unmarshal(data, &state) != nil || state.SchemaVersion != 1 || state.Entries == nil {
 		return ZAIResetScheduleState{}, errors.New("invalid Z.ai reset schedule")
 	}
+	for _, entry := range state.Entries {
+		if entry.Adaptive {
+			return ZAIResetScheduleState{}, errors.New("invalid Z.ai reset schedule")
+		}
+	}
+	for _, entry := range state.AdaptiveEntries {
+		if !entry.Adaptive {
+			return ZAIResetScheduleState{}, errors.New("invalid Z.ai reset schedule")
+		}
+	}
 	seen := make(map[string]bool)
 	cards := make(map[string]bool)
-	for _, entry := range state.Entries {
+	for _, entry := range state.executionEntries() {
 		key := entry.AccountID + "\x00" + entry.CreditID
-		if !validZAIResetScheduleEntry(entry) || seen[entry.ID] || cards[key] {
+		if !validZAIResetScheduleEntry(*entry) || seen[entry.ID] || cards[key] {
 			return ZAIResetScheduleState{}, errors.New("invalid Z.ai reset schedule")
 		}
 		seen[entry.ID], cards[key] = true, true
@@ -131,42 +162,64 @@ func (s *ZAIResetScheduleStore) Add(accountID string, credit zaiprov.ResetCredit
 		if state.Enabled && !acceptedEnabled {
 			return errors.New("Z.ai reset schedule is enabled; confirm the new entry")
 		}
-		for _, existing := range state.Entries {
+		for i, prior := range state.AdaptiveEntries {
+			if prior.AccountID == accountID && prior.CreditID == credit.ID && prior.State == "pending" {
+				state.AdaptiveEntries = slices.Delete(state.AdaptiveEntries, i, i+1)
+				break
+			}
+		}
+		for _, existing := range state.executionEntries() {
 			if existing.AccountID == accountID && existing.CreditID == credit.ID {
 				return errors.New("Z.ai reset card already has a schedule entry")
 			}
 		}
 		state.Entries = append(state.Entries, entry)
+		state.AdaptivePlan = nil
 		return nil
 	})
 }
 
 func (s *ZAIResetScheduleStore) SetEnabled(enabled bool) (ZAIResetScheduleState, error) {
-	return s.change(func(state *ZAIResetScheduleState) error { state.Enabled = enabled; return nil })
+	return s.change(func(state *ZAIResetScheduleState) error {
+		state.Enabled = enabled
+		if !enabled {
+			state.AdaptivePlan = nil
+		}
+		return nil
+	})
 }
 
 // EnableReviewed binds confirmation to the exact displayed entries. A card
 // added while a user considers the prompt must not become enabled unseen.
 func (s *ZAIResetScheduleStore) EnableReviewed(reviewed ZAIResetScheduleState) (ZAIResetScheduleState, error) {
+	return s.EnableReviewedMode(reviewed, false)
+}
+
+func (s *ZAIResetScheduleStore) EnableReviewedMode(reviewed ZAIResetScheduleState, adaptive bool) (ZAIResetScheduleState, error) {
 	return s.change(func(state *ZAIResetScheduleState) error {
-		if !reflect.DeepEqual(*state, reviewed) {
+		// Polling may update the display snapshot while the prompt is open.
+		// Only control settings and exact entries are inputs to consent.
+		if state.SchemaVersion != reviewed.SchemaVersion || state.Enabled != reviewed.Enabled || state.Adaptive != reviewed.Adaptive || !reflect.DeepEqual(state.Entries, reviewed.Entries) {
 			return errors.New("Z.ai reset schedule changed during review; inspect it and enable again")
 		}
 		state.Enabled = true
+		state.Adaptive = adaptive
+		state.AdaptivePlan = nil
 		return nil
 	})
 }
 
 func (s *ZAIResetScheduleStore) Remove(id string) (ZAIResetScheduleState, error) {
 	return s.change(func(state *ZAIResetScheduleState) error {
-		for i := range state.Entries {
-			if state.Entries[i].ID != id {
+		for _, entry := range state.executionEntries() {
+			if entry.ID != id {
 				continue
 			}
-			if state.Entries[i].State != "pending" {
+			if entry.State != "pending" {
 				return errors.New("only a pending Z.ai reset entry can be cancelled")
 			}
-			state.Entries[i].State = "cancelled"
+			entry.State = "cancelled"
+			state.AdaptivePlan = nil
 			return nil
 		}
 		return errors.New("Z.ai reset schedule entry not found")
@@ -176,9 +229,10 @@ func (s *ZAIResetScheduleStore) Remove(id string) (ZAIResetScheduleState, error)
 func (s *ZAIResetScheduleStore) Cancel() (ZAIResetScheduleState, error) {
 	return s.change(func(state *ZAIResetScheduleState) error {
 		state.Enabled = false
-		for i := range state.Entries {
-			if state.Entries[i].State == "pending" {
-				state.Entries[i].State = "cancelled"
+		state.AdaptivePlan = nil
+		for _, entry := range state.executionEntries() {
+			if entry.State == "pending" {
+				entry.State = "cancelled"
 			}
 		}
 		return nil
@@ -186,11 +240,14 @@ func (s *ZAIResetScheduleStore) Cancel() (ZAIResetScheduleState, error) {
 }
 
 type ZAIResetScheduler struct {
-	Store      *ZAIResetScheduleStore
-	Accounts   func() ([]zaiprov.Account, error)
-	Executor   zaiprov.ResetExecutor
-	OnError    func(error)
-	Invalidate func()
+	Store              *ZAIResetScheduleStore
+	Accounts           func() ([]zaiprov.Account, error)
+	Executor           zaiprov.ResetExecutor
+	OnError            func(error)
+	Notify             func(context.Context, desktopnotify.Event)
+	Invalidate         func()
+	HoldDuringPeak     func() bool
+	ReadUsageEstimates func(map[string][]quota.Result, int64) (history.RateEstimates, error)
 
 	runMu     sync.Mutex
 	mu        sync.Mutex
@@ -269,6 +326,23 @@ func (s *ZAIResetScheduler) RunOnce(ctx context.Context, now time.Time) (runErr 
 	if err != nil || !state.Enabled {
 		return err
 	}
+	var observations map[string]zaiAdaptiveObservation
+	if zaiAdaptiveRefreshDue(state, now) {
+		accounts, err := s.Accounts()
+		if err != nil {
+			return errors.New("read Z.ai scheduled reset accounts")
+		}
+		observations, err = s.observeAdaptive(ctx, accounts, now)
+		if err != nil {
+			return err
+		}
+	}
+	var notifications []desktopnotify.Event
+	defer func() {
+		for _, event := range notifications {
+			s.Notify(ctx, event)
+		}
+	}()
 	lock, err := fsutil.AcquireExclusiveLock(s.Store.FS, s.Store.Path+".lock")
 	if errors.Is(err, fsutil.ErrExclusiveLockHeld) {
 		return nil
@@ -290,11 +364,14 @@ func (s *ZAIResetScheduler) RunOnce(ctx context.Context, now time.Time) (runErr 
 		byID[account.ID] = account
 	}
 	var failures []error
-	for i := range state.Entries {
+	due, err := s.planAdaptive(&state, accounts, observations, now)
+	if err != nil {
+		return err
+	}
+	for _, entry := range state.executionEntries() {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		entry := &state.Entries[i]
 		if entry.State == "running" {
 			entry.State, entry.LastError = "ambiguous", "previous_execution_unresolved"
 			if err := s.Store.save(state); err != nil {
@@ -302,25 +379,34 @@ func (s *ZAIResetScheduler) RunOnce(ctx context.Context, now time.Time) (runErr 
 			}
 			continue
 		}
-		if entry.State != "pending" || entry.At.After(now) || entry.NextAttemptAt != nil && entry.NextAttemptAt.After(now) {
+		waiting := entry.At.After(now) || entry.NextAttemptAt != nil && entry.NextAttemptAt.After(now)
+		if entry.State != "pending" || !entry.Adaptive && waiting {
 			continue
 		}
 		account, exists := byID[entry.AccountID]
 		if !exists || entry.ExpiresAt != nil && !entry.ExpiresAt.After(now) {
 			entry.State, entry.LastError = "unavailable", "account_or_card_unavailable"
+			entry.NextAttemptAt = nil
 			if err := s.Store.save(state); err != nil {
 				return err
 			}
+			continue
+		}
+		if waiting || entry.Adaptive && due[entry.AccountID] != entry.CreditID {
 			continue
 		}
 		entry.State, entry.LastError = "running", ""
 		if err := s.Store.save(state); err != nil {
 			return err
 		}
-		result, err := s.execute(ctx, account, entry.Window, entry.CreditID)
+		result, err := s.execute(ctx, account, *entry)
 		entry.NextAttemptAt = nil
 		if err == nil && result.Accepted {
 			entry.State = "accepted"
+			state.AdaptivePlan = nil
+			if s.Notify != nil && !result.AlreadyAccepted {
+				notifications = append(notifications, ZAIResetCreditAppliedEvent(account, result.Window, result.CreditID))
+			}
 			if s.Invalidate != nil {
 				s.Invalidate()
 			}
@@ -330,9 +416,17 @@ func (s *ZAIResetScheduler) RunOnce(ctx context.Context, now time.Time) (runErr 
 			entry.State, entry.LastError = "pending", "pre_dispatch_failed"
 			next := now.Add(5 * time.Minute)
 			entry.NextAttemptAt = &next
-			failures = append(failures, errors.New("Z.ai scheduled reset deferred before dispatch"))
+			if errors.Is(err, errZAIAdaptiveQuotaChanged) {
+				entry.State, entry.LastError, entry.NextAttemptAt = "pending", "", nil
+			} else {
+				failures = append(failures, errors.New("Z.ai scheduled reset deferred before dispatch"))
+			}
+			if entry.Adaptive {
+				state.AdaptivePlan = nil
+			}
 		} else {
 			entry.State, entry.LastError = "ambiguous", "reset_outcome_unresolved"
+			state.AdaptivePlan = nil
 			var resetErr *zaiprov.ResetError
 			if errors.As(err, &resetErr) && !resetErr.Ambiguous {
 				entry.State, entry.LastError = "rejected", "reset_rejected"
@@ -346,7 +440,7 @@ func (s *ZAIResetScheduler) RunOnce(ctx context.Context, now time.Time) (runErr 
 	return errors.Join(failures...)
 }
 
-func (s *ZAIResetScheduler) execute(ctx context.Context, account zaiprov.Account, window, creditID string) (result zaiprov.ResetUseResult, err error) {
+func (s *ZAIResetScheduler) execute(ctx context.Context, account zaiprov.Account, entry ZAIResetScheduleEntry) (result zaiprov.ResetUseResult, err error) {
 	defer func() {
 		if recover() != nil {
 			result.Dispatched = true
@@ -355,5 +449,8 @@ func (s *ZAIResetScheduler) execute(ctx context.Context, account zaiprov.Account
 	}()
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	return s.Executor.UseScheduled(ctx, account, window, creditID)
+	if entry.Adaptive {
+		return s.Executor.UseAdaptive(ctx, account, entry.Window, entry.CreditID, s.checkAdaptiveQuota)
+	}
+	return s.Executor.UseScheduled(ctx, account, entry.Window, entry.CreditID)
 }

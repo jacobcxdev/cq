@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,7 +30,8 @@ type ZAIResetScheduleCmd struct {
 		Entry string `arg:"" help:"Pending schedule entry ID"`
 	} `cmd:"" help:"Cancel one pending entry while retaining its history"`
 	Enable struct {
-		Yes bool `help:"Enable accepted entries without interactive confirmation"`
+		Adaptive bool `help:"Also plan and redeem expiring cards when their quota is exhausted"`
+		Yes      bool `help:"Enable scheduled redemption without interactive confirmation"`
 	} `cmd:"" help:"Enable scheduled card use after confirmation"`
 	Disable struct{} `cmd:"" help:"Disable future scheduled execution"`
 	Cancel  struct{} `cmd:"" help:"Disable execution and cancel pending entries"`
@@ -113,11 +115,16 @@ func runZAIResetScheduleCommand(ctx context.Context, command string, cmd ZAIRese
 	case "remove <entry>":
 		state, err = scheduler.Store.Remove(cmd.Remove.Entry)
 	case "enable":
-		if !state.Enabled && !cmd.Enable.Yes {
+		changing := !state.Enabled || state.Adaptive != cmd.Enable.Adaptive
+		if changing && !cmd.Enable.Yes {
 			if err := printZAIResetSchedule(deps.Out, state); err != nil {
 				return err
 			}
-			accepted, confirmErr := confirmZAISchedule(deps, "Enable Z.ai scheduled reset-card use? Due entries may consume their exact cards immediately. Weekly resets also restore 5-hour quota. [y/N] ")
+			prompt := "Enable Z.ai scheduled reset-card use? Due fixed entries may consume their exact cards immediately. Weekly resets also restore 5-hour quota. [y/N] "
+			if cmd.Enable.Adaptive {
+				prompt = "Enable Z.ai adaptive reset-card use? CQ may automatically redeem expiring cards when the affected quota is exhausted. Due fixed entries also remain enabled. [y/N] "
+			}
+			accepted, confirmErr := confirmZAISchedule(deps, prompt)
 			if confirmErr != nil {
 				return confirmErr
 			}
@@ -125,8 +132,8 @@ func runZAIResetScheduleCommand(ctx context.Context, command string, cmd ZAIRese
 				return errors.New("Z.ai schedule enable cancelled")
 			}
 		}
-		if !state.Enabled {
-			state, err = scheduler.Store.EnableReviewed(state)
+		if changing {
+			state, err = scheduler.Store.EnableReviewedMode(state, cmd.Enable.Adaptive)
 		}
 	case "disable":
 		state, err = scheduler.Store.SetEnabled(false)
@@ -145,10 +152,10 @@ func runZAIResetScheduleCommand(ctx context.Context, command string, cmd ZAIRese
 }
 
 func printZAIResetSchedule(out io.Writer, state proxy.ZAIResetScheduleState) error {
-	if _, err := fmt.Fprintf(out, "Z.ai reset schedule: enabled=%t, entries=%d. CQ checks accepted dates while running.\n", state.Enabled, len(state.Entries)); err != nil {
+	if _, err := fmt.Fprintf(out, "Z.ai reset schedule: enabled=%t, adaptive=%t, entries=%d. CQ checks accepted dates while running.\n", state.Enabled, state.Adaptive, len(state.Entries)+len(state.AdaptiveEntries)); err != nil {
 		return err
 	}
-	for _, entry := range state.Entries {
+	for _, entry := range slices.Concat(state.Entries, state.AdaptiveEntries) {
 		if _, err := fmt.Fprintf(out, "  %s  %s  %s  %s  %s\n", entry.ID, entry.AccountID, entry.CreditID, entry.At.Format(time.RFC3339), entry.State); err != nil {
 			return err
 		}

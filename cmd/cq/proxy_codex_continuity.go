@@ -64,6 +64,7 @@ type proxyCodexNativeHTTPDependencies struct {
 	Now               func() time.Time
 
 	RecoverScheduledQuota func(context.Context, []codexprov.AccountKey) bool
+	ResetScheduler        *proxy.CodexResetScheduler
 
 	newHandler         func(proxy.CodexNativeHTTPRequestPlanner, proxy.CodexNativeHTTPRequestSession, string) (proxy.CodexNativeHTTPRoutingHandler, error)
 	newRetainedHandler func(proxy.CodexRetainedNativeHTTPRequestPlanner, proxy.CodexNativeHTTPRequestSession, string) (proxy.CodexNativeHTTPRoutingHandler, error)
@@ -89,6 +90,7 @@ type proxyCodexWebSocketDependencies struct {
 	Now               func() time.Time
 
 	RecoverScheduledQuota func(context.Context, []codexprov.AccountKey) bool
+	ResetScheduler        *proxy.CodexResetScheduler
 
 	newHandler func(proxy.CodexNativeHTTPRequestPlanner, proxy.ExplicitWebSocketExecutor, codexprov.CredentialReferenceRefresher, *proxy.CodexCapacityLedger, string) (proxy.CodexWebSocketRoutingHandler, error)
 }
@@ -157,6 +159,7 @@ func newProxyCodexNativeHTTP(deps proxyCodexNativeHTTPDependencies) (proxy.Codex
 		Now:               deps.Now,
 
 		RecoverScheduledQuota: deps.RecoverScheduledQuota,
+		ResetScheduler:        deps.ResetScheduler,
 	}
 	session := &proxy.CodexHTTPRequestSession{
 		Executor:         deps.Executor,
@@ -223,6 +226,7 @@ func newProxyCodexWebSocket(deps proxyCodexWebSocketDependencies) (proxy.CodexWe
 		Now:               deps.Now,
 
 		RecoverScheduledQuota: deps.RecoverScheduledQuota,
+		ResetScheduler:        deps.ResetScheduler,
 	}
 	newHandler := deps.newHandler
 	if newHandler == nil {

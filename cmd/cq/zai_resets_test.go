@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/desktopnotify"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	zaiprov "github.com/jacobcxdev/cq/internal/provider/zai"
 	"github.com/jacobcxdev/cq/internal/provider/zai/zcode"
@@ -40,6 +41,7 @@ func zaiResetTestDeps(out io.Writer) zaiResetsDependencies {
 func TestZAIResetUseDefaultsToNo(t *testing.T) {
 	var out bytes.Buffer
 	deps := zaiResetTestDeps(&out)
+	deps.Notify = func(context.Context, desktopnotify.Event) { t.Fatal("cancelled use notified") }
 	deps.Client.HTTP = zaiCommandDoer(func(r *http.Request) (*http.Response, error) {
 		if r.Method != http.MethodGet {
 			t.Fatal("unconfirmed card consumed")
@@ -60,6 +62,10 @@ func TestZAIResetUseExplicitConfirmationAndJSON(t *testing.T) {
 		posts := 0
 		invalidated := false
 		deps.Invalidate = func() { invalidated = true }
+		var notifications []desktopnotify.Event
+		deps.Notify = func(_ context.Context, event desktopnotify.Event) {
+			notifications = append(notifications, event)
+		}
 		deps.Client.HTTP = zaiCommandDoer(func(r *http.Request) (*http.Response, error) {
 			body := zaiResetCLIInventory
 			if r.Method == http.MethodPost {
@@ -71,6 +77,9 @@ func TestZAIResetUseExplicitConfirmationAndJSON(t *testing.T) {
 		err := runZAIResetsCommand(context.Background(), "use <reference>", ZAIResetsCmd{Use: ZAIResetsUseCmd{Reference: "primary", Window: "5h", Yes: yes}}, true, deps)
 		if err != nil || posts != 1 || !invalidated || !strings.Contains(out.String(), `"accepted":true`) || strings.Contains(out.String(), "private-key") {
 			t.Fatalf("posts=%d invalidated=%t out=%q err=%v", posts, invalidated, out.String(), err)
+		}
+		if len(notifications) != 1 || notifications[0].Kind != desktopnotify.CreditApplied || notifications[0].Key != "zai:zai_test:5h:first" {
+			t.Fatalf("unexpected notification: %+v", notifications)
 		}
 	}
 }

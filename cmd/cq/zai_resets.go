@@ -13,9 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/desktopnotify"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/provider"
 	zaiprov "github.com/jacobcxdev/cq/internal/provider/zai"
+	"github.com/jacobcxdev/cq/internal/proxy"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
@@ -47,6 +49,7 @@ type zaiResetsDependencies struct {
 	Now        func() time.Time
 	RequestID  func() string
 	Invalidate func()
+	Notify     func(context.Context, desktopnotify.Event)
 }
 
 func defaultZAIResetsDependencies() zaiResetsDependencies {
@@ -67,6 +70,7 @@ func defaultZAIResetsDependencies() zaiResetsDependencies {
 		In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr, Now: time.Now,
 		RequestID:  func() string { return "cq-zai-reset-" + rand.Text() },
 		Invalidate: func() { invalidateProviderCache(provider.ZAI) },
+		Notify:     publishManualCQNotification,
 	}
 }
 
@@ -177,6 +181,9 @@ func runZAIResetUse(ctx context.Context, account zaiprov.Account, cmd ZAIResetsU
 		return err
 	}
 	deps.Invalidate()
+	if deps.Notify != nil && result.Accepted && !result.AlreadyAccepted {
+		deps.Notify(ctx, proxy.ZAIResetCreditAppliedEvent(account, result.Window, result.CreditID))
+	}
 	if jsonOutput {
 		return json.NewEncoder(deps.Out).Encode(result)
 	}

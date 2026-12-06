@@ -497,6 +497,9 @@ func dispatch(ctx *kong.Context, cli *CLI) error {
 	if strings.HasPrefix(ctx.Command(), "zai prime ") {
 		return runZAIPrimeCommand(context.Background(), strings.TrimPrefix(ctx.Command(), "zai prime "), cli.JSON, defaultZAIPrimeDependencies())
 	}
+	if strings.HasPrefix(ctx.Command(), "zai peak-hold ") {
+		return runZAIPeakHoldCommand(strings.TrimPrefix(ctx.Command(), "zai peak-hold "), cli.JSON, defaultZAIPeakHoldDependencies())
+	}
 	if strings.HasPrefix(ctx.Command(), "zai resets schedule ") {
 		return runZAIResetScheduleCommand(context.Background(), strings.TrimPrefix(ctx.Command(), "zai resets schedule "), cli.ZAI.Resets.Schedule, cli.JSON, defaultZAIResetScheduleDependencies())
 	}
@@ -704,6 +707,19 @@ func runCheck(cli *CLI) (returnErr error) {
 		if id == provider.Codex {
 			if eligibilityErr := enrichCodexProxyEligibility(ctx, &report, codexProvider); eligibilityErr != nil {
 				fmt.Fprintf(os.Stderr, "cq: Codex proxy eligibility unavailable: %v\n", eligibilityErr)
+			}
+			break
+		}
+	}
+	for i := range report.Providers {
+		if report.Providers[i].ID == provider.ZAI {
+			store := &proxy.ZAIResetScheduleStore{FS: fsutil.OSFileSystem{}, Path: filepath.Join(roots.State, "zai-reset-schedule.json")}
+			state, _ := store.Load()
+			enrichZAIResetReport(ctx, &report.Providers[i], state, defaultZAIResetsDependencies())
+			if !cli.JSON {
+				if cfg, err := proxy.LoadExistingConfig(); err == nil {
+					report.Providers[i].ZAIPeakHoldEnabled = cfg.ZAIHoldDuringPeak
+				}
 			}
 			break
 		}

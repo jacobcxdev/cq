@@ -109,6 +109,7 @@ type Server struct {
 	ZAITransport         http.RoundTripper
 	ZAIGateway           *zcode.Gateway
 	ZAIProjectTokens     *zcode.ProjectTokenClient
+	zaiPeakAt            func(time.Time) (bool, time.Time)
 	// RuntimeNormalHandler is set only by the socket supervisor. It forwards
 	// public work to the selected private worker instead of running normal
 	// proxy semantics in the supervisor process.
