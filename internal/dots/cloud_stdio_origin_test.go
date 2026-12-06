@@ -117,3 +117,57 @@ func TestCloudStdioWorkspaceOriginRejectedUnownedAuthority(t *testing.T) {
 		})
 	}
 }
+
+func TestCloudStdioKeepsHostedAppsOnTrustedOrigin(t *testing.T) {
+	const public = "https://chatgpt.com/backend-api"
+	const loopback = "https://localhost:8000/backend-api"
+	const explicit = "https://gov.chatgpt.com/backend-api"
+	for _, test := range []struct {
+		name, method, mode, launchOrigin, configOrigin, want string
+		sidecar                                              bool
+	}{
+		{"start", "thread/start", "native", loopback, "", public, false},
+		{"start through native sidecar", "thread/start", "native", loopback, "", public, true},
+		{"resume", "thread/resume", "native", loopback, "", public, false},
+		{"fork", "thread/fork", "native", loopback, "", public, false},
+		{"replace inherited CQ route", "thread/resume", "native", loopback, loopback, public, false},
+		{"keep explicit origin", "thread/start", "native", loopback, explicit, explicit, false},
+		{"keep other installation", "thread/start", "native", "https://localhost:8001/backend-api", "", "", false},
+		{"keep isolated launcher", "thread/start", "isolated", loopback, "", "", false},
+		{"keep app-server account routing", "account/read", "native", loopback, "", "", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h := newCloudTestHarness(t)
+			h.cfg.IntegrationMode = test.mode
+			if test.sidecar {
+				h.deps.localExecutable = cloudStockExecutable(h.cfg)
+			}
+			if err := os.WriteFile(filepath.Join(h.cfg.RuntimeRoot, "port"), []byte("8000"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h.deps.environment = append(h.deps.environment, "CODEX_API_BASE_URL="+public, "CODEX_APP_SERVER_CHATGPT_BASE_URL="+test.launchOrigin)
+			h.start()
+			h.initialize()
+			config := map[string]string{"model_reasoning_effort": "high"}
+			if test.configOrigin != "" {
+				config["chatgpt_base_url"] = test.configOrigin
+			}
+			request := cloudHarnessRaw(map[string]any{"id": 2, "method": test.method, "params": map[string]any{
+				"threadId": "ordinary-thread", "model": "gpt-6.2-sol", "config": config,
+			}})
+			if _, err := h.input.Write(append(request, '\n')); err != nil {
+				t.Fatal(err)
+			}
+			h.await(2)
+			messages := h.localMessages()
+			last := cloudHarnessObject(messages[len(messages)-1])
+			forwarded := cloudHarnessObject(cloudHarnessObject(last["params"])["config"])
+			if got := cloudHarnessString(forwarded, "chatgpt_base_url"); got != test.want {
+				t.Fatalf("forwarded ChatGPT base URL = %q, want %q", got, test.want)
+			}
+			if got := cloudHarnessString(forwarded, "model_reasoning_effort"); got != "high" {
+				t.Fatalf("unrelated thread setting changed to %q", got)
+			}
+		})
+	}
+}
