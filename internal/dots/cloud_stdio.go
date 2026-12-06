@@ -328,7 +328,7 @@ func runCloudStdio(ctx context.Context, cfg *Settings, accounts []Account, argum
 		sessions: make(map[string]*cloudSession), queues: make(map[string]chan cloudWork),
 		statusWatches: make(map[string]bool), statusSeen: make(map[string]json.RawMessage),
 		accountReads: make(map[string]cloudLocalAccountRequest)}
-	if !localOnly && cfg.IntegrationMode == "native" && environmentValue(environment, "CODEX_API_BASE_URL") == "https://chatgpt.com/backend-api" {
+	if cfg.IntegrationMode == "native" && environmentValue(environment, "CODEX_API_BASE_URL") == "https://chatgpt.com/backend-api" {
 		if port, err := realtimePort(filepath.Join(cfg.RuntimeRoot, "port"), cfg.RuntimeRoot, false); err == nil {
 			origin := "https://localhost:" + strconv.Itoa(port)
 			if environmentValue(environment, "CODEX_APP_SERVER_CHATGPT_BASE_URL") == origin+"/backend-api" {
@@ -534,7 +534,8 @@ func runCloudStdio(ctx context.Context, cfg *Settings, accounts []Account, argum
 				b.event(map[string]any{"blocked_method": method, "owner_alias": alias})
 				b.fail(request, "Secondary Dot operation is not supported")
 			} else {
-				forward, prepareErr := b.harness.prepare(request, next.raw)
+				request, raw := b.routeThreadAppsRequest(request, next.raw)
+				forward, prepareErr := b.harness.prepare(request, raw)
 				if prepareErr != nil {
 					b.fail(request, prepareErr.Error())
 					continue
@@ -551,6 +552,54 @@ func runCloudStdio(ctx context.Context, cfg *Settings, accounts []Account, argum
 			}
 		}
 	}
+}
+
+// Codex will not send ChatGPT session auth to the loopback Apps endpoint.
+// Keep the Dots origin for the app-server and use the trusted origin in its
+// threads, where Codex derives the hosted Apps endpoint.
+func (b *cloudBridge) setThreadChatGPTOrigin(params cloudMessage) bool {
+	if b.backendOrigin == "" {
+		return false
+	}
+	var config cloudMessage
+	if raw, exists := params["config"]; exists && json.Unmarshal(raw, &config) != nil {
+		return false
+	}
+	if configured, exists := config["chatgpt_base_url"]; exists {
+		var baseURL string
+		if json.Unmarshal(configured, &baseURL) != nil || baseURL != b.backendOrigin+"/backend-api" {
+			return false
+		}
+	}
+	if config == nil {
+		config = make(cloudMessage)
+	}
+	config["chatgpt_base_url"] = json.RawMessage(`"https://chatgpt.com/backend-api"`)
+	params["config"] = cloudHarnessRaw(config)
+	return true
+}
+
+func (b *cloudBridge) routeThreadAppsRequest(request cloudMessage, raw []byte) (cloudMessage, []byte) {
+	if b.backendOrigin == "" || len(request["id"]) == 0 {
+		return request, raw
+	}
+	method := request.method()
+	if method != "thread/start" && method != "thread/resume" && method != "thread/fork" {
+		return request, raw
+	}
+	var params cloudMessage
+	if encoded, exists := request["params"]; exists && json.Unmarshal(encoded, &params) != nil {
+		return request, raw
+	}
+	if params == nil {
+		params = make(cloudMessage)
+	}
+	if !b.setThreadChatGPTOrigin(params) {
+		return request, raw
+	}
+	request = cloudHarnessClone(request)
+	request["params"] = cloudHarnessRaw(params)
+	return request, append(cloudHarnessRaw(request), '\n')
 }
 
 func (b *cloudBridge) trackLocalAccountRequest(request cloudMessage) {

@@ -490,6 +490,9 @@ func (h *cloudHarness) prepareFrom(source string, request cloudMessage, raw []by
 	if h == nil {
 		return raw, nil
 	}
+	if source != "stdio" {
+		request, raw = h.b.routeThreadAppsRequest(request, raw)
+	}
 	method := request.method()
 	if method != "thread/start" && method != "thread/resume" && method != "turn/start" && method != "thread/settings/update" && method != "thread/unsubscribe" && method != "thread/archive" && method != "thread/goal/set" && method != "thread/goal/clear" {
 		return raw, nil
@@ -1050,6 +1053,7 @@ func (h *cloudHarness) callOn(source, method string, params any) (cloudMessage, 
 		for _, field := range []string{"initialTurnsPage", "history", "path"} {
 			delete(metadata, field)
 		}
+		h.b.setThreadChatGPTOrigin(metadata)
 		params = metadata
 	}
 	raw := append(cloudHarnessRaw(map[string]any{"id": id, "method": method, "params": params}), '\n')
