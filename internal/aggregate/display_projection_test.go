@@ -41,9 +41,51 @@ func TestWeeklyDisplayProjectionPreservesObservedClockAndGaugeRatio(t *testing.T
 	if want := 2.0 / 2.737; math.Abs(result.GaugeRatio-want) > 1e-12 || result.GaugePos != posFromRho(100.0/137) {
 		t.Fatalf("phased target should use unrounded rate while retaining the old gauge bucket: ratio=%g pos=%d", result.GaugeRatio, result.GaugePos)
 	}
-	applyWeeklyDecision(&result, &quota.WeeklyPlan{LimitedScope: true}, now.Unix())
-	if result.GaugeRatio != 0 || result.GaugePos != -1 {
-		t.Fatalf("unattributed pool retained another forecast's gauge: %+v", result)
+
+}
+
+func TestLimitedWeeklyPoolKeepsItsOwnBurnMetrics(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0).UTC()
+	refill := now.Add(48 * time.Hour)
+	conditional := now.Add(time.Hour)
+	for _, tc := range []struct {
+		name    string
+		balance int
+		pin     bool
+	}{
+		{name: "gap", balance: 20},
+		{name: "waste", balance: 80},
+		{name: "no burn yet", balance: 100},
+		{name: "fixed refill", balance: 20, pin: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := codexForecastAccount("a", tc.balance, refill.Unix())
+			b := codexForecastAccount("outside", 20, refill.Unix())
+			plan := weeklyPlanForResults([]quota.Result{a, b}, now)
+			plan.CreditAt, plan.CreditAccount, plan.CreditID = conditional, "a", "conditional"
+			a.BankedResets = &quota.BankedResetForecast{WeeklyPlan: plan, ScheduledAtUnix: []int64{conditional.Unix()}}
+			var fixed *quota.BankedResetForecast
+			next := refill
+			if tc.pin {
+				next = now.Add(8 * time.Hour)
+				plan.PinnedCreditAt, plan.PinnedCreditAccount, plan.PinnedCreditID = next, "a", "fixed"
+				a.BankedResets.ScheduledAtUnix = append(a.BankedResets.ScheduledAtUnix, next.Unix())
+				fixed = &quota.BankedResetForecast{ScheduledAtUnix: []int64{next.Unix()}}
+			}
+			pool, _ := Compute([]quota.Result{a}, now.Unix(), "codex", nil)
+			got := pool[quota.Window7Day]
+			a.BankedResets = fixed
+			period := quota.PeriodFor(quota.Window7Day)
+			want, _ := computeWindow(quota.Window7Day, int64(period.Seconds()), []acctInfo{{result: a, multiplier: 20}}, now.Unix(), "codex", nil, 0)
+			if got.WeeklyPlan == nil || !got.WeeklyPlan.LimitedScope || got.PaceAdvice != "" || got.NextRefillAtUnix != next.Unix() || got.ScheduledResetCount != want.ScheduledResetCount {
+				t.Fatalf("scoped estimate leaked a pace recommendation or conditional refill: %+v", got)
+			}
+			if got.GaugePos != want.GaugePos || got.GaugeRatio != want.GaugeRatio || got.Burndown != want.Burndown ||
+				got.GapStartS != want.GapStartS || got.GapDurationS != want.GapDurationS ||
+				got.WastedPct != want.WastedPct || got.WasteDeadlineS != want.WasteDeadlineS {
+				t.Fatalf("pool lost its own measured burn metrics: got %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 

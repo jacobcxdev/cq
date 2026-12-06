@@ -100,16 +100,22 @@ func Compute(results []quota.Result, nowEpoch int64, providerID string, burnRate
 	agg := make(map[quota.WindowName]quota.AggregateResult)
 	for _, winName := range windowNames {
 		periodS := int64(quota.PeriodFor(winName).Seconds())
-		result, ok := computeWindow(winName, periodS, accounts, nowEpoch, providerID, burnRates, globalResetAt)
+		windowAccounts := accounts
+		var plan *quota.WeeklyPlan
+		var legacy bool
+		if providerID == string(provider.Codex) && winName == quota.Window7Day {
+			plan, legacy = weeklyReportDecision(valid, time.Unix(nowEpoch, 0))
+			if plan != nil && plan.LimitedScope {
+				windowAccounts = poolBaselineAccounts(accounts)
+			}
+		}
+		result, ok := computeWindow(winName, periodS, windowAccounts, nowEpoch, providerID, burnRates, globalResetAt)
 		if !ok {
 			continue
 		}
-		if providerID == string(provider.Codex) && winName == quota.Window7Day {
-			plan, legacy := weeklyReportDecision(valid, time.Unix(nowEpoch, 0))
-			result.LegacyResetForecast = legacy
-			if plan != nil {
-				applyWeeklyDecision(&result, plan, nowEpoch)
-			}
+		result.LegacyResetForecast = legacy
+		if plan != nil {
+			applyWeeklyDecision(&result, plan, nowEpoch)
 		}
 		agg[winName] = result
 	}
@@ -118,6 +124,24 @@ func Compute(results []quota.Result, nowEpoch int64, providerID string, burnRate
 		return nil, nil
 	}
 	return agg, summary
+}
+
+// The ordinary pool estimate can use its quota observations and fixed
+// refills. A conditional portfolio date depends on unattributed future load.
+func poolBaselineAccounts(accounts []acctInfo) []acctInfo {
+	baseline := slices.Clone(accounts)
+	for i, a := range baseline {
+		f := a.result.BankedResets
+		if f == nil || f.WeeklyPlan == nil || len(f.ScheduledAtUnix) == 0 {
+			continue
+		}
+		filtered := *f
+		filtered.ScheduledAtUnix = slices.DeleteFunc(slices.Clone(f.ScheduledAtUnix), func(at int64) bool {
+			return weeklyPinID(f.WeeklyPlan, a.result.AccountKey, time.Unix(at, 0)) == ""
+		})
+		baseline[i].result.BankedResets = &filtered
+	}
+	return baseline
 }
 
 // A stored decision covers one physical account set. An overlapping pool
@@ -268,6 +292,14 @@ func applyWeeklyDecision(result *quota.AggregateResult, plan *quota.WeeklyPlan, 
 	result.WeeklyPlan = plan
 	result.PaceAdvice = plan.Advice
 	result.PaceTargetPct = plan.TargetPct
+	if plan.LimitedScope {
+		// No pool-specific pace target is supported. Retain the ordinary
+		// burn metrics already calculated from the pool's own observations.
+		if refill := plan.Until.Unix(); refill > now && (result.NextRefillAtUnix <= now || refill < result.NextRefillAtUnix) {
+			result.NextRefillAtUnix = refill
+		}
+		return
+	}
 	result.NextRefillAtUnix = plan.Until.Unix()
 	if plan.Event == "credit_expiry" {
 		result.NextRefillAtUnix = 0 // An expiry deadline does not replenish quota.
@@ -284,15 +316,7 @@ func applyWeeklyDecision(result *quota.AggregateResult, plan *quota.WeeklyPlan, 
 		result.PaceDiff = *plan.DriftPct
 		result.ExpectedPct = result.RemainingPct - result.PaceDiff
 	}
-	if plan.LimitedScope {
-		result.GaugePos, result.GaugeOverride = -1, ""
-		result.GaugeRatio = 0
-		result.RemainingAtNextResetPct = nil
-		result.NextRefillWastePct, result.NextRefillWasteAtUnix = nil, 0
-		result.AnnouncedResetForecast = nil
-		result.WastedPct, result.WasteDeadlineS = 0, 0
-		return
-	}
+
 	if waste := plan.RefillWaste; waste != nil && waste.At.Unix() > now {
 		// A pinned credit can replace this window earlier. A projected
 		// flexible credit is separate from the free allowance forecast.
