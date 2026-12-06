@@ -5,6 +5,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,9 +33,11 @@ const codexLiveNormalAccount codex.AccountKey = "live-normal-account"
 const codexLiveAcceptanceMinimumCredentialLifetime = 15 * time.Minute
 
 type codexLiveAcceptanceCredential struct {
-	identity   codex.AccountIdentity
-	material   codex.CredentialMaterial
-	localToken string
+	identity     codex.AccountIdentity
+	material     codex.CredentialMaterial
+	localToken   string
+	sourceDigest [sha256.Size]byte
+	sourceInfo   os.FileInfo
 }
 
 type codexLiveNormalTraffic struct {
@@ -184,6 +187,8 @@ func readCodexLiveAcceptanceCredential(path string) (codexLiveAcceptanceCredenti
 		AccountID:   claims.AccountID,
 	}
 	result.localToken = localToken
+	result.sourceDigest = sha256.Sum256(body)
+	result.sourceInfo = after
 	return result, nil
 }
 

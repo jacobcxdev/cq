@@ -99,6 +99,14 @@ that reports a recognised transient request error, at most twice with backoff.
 Every required check must still pass on the candidate. Hard quota limits,
 missing evidence, and routing assertion failures block qualification.
 
+To qualify with an existing CQ-managed sign-in, set
+`CQ_CODEX_LIVE_AUTH_FILE` to its auth file,
+`CQ_CODEX_LIVE_ROUTING_ACCOUNT_ID` to that account's ID, and
+`CQ_CODEX_RELEASE_NORMAL_CLIENT_AUTH_FILE` to a distinct signed-in native caller.
+The validator checks the selected routing identity and source file, and stages
+only access material. CodexBar remains the default routing source for the exact
+executable check when the live auth file does not match an explicit routing pin.
+
 The validator requires the installed runtime's private egress broker. It reads
 its port from the installed configuration; `CQ_CODEX_LIVE_EGRESS_PORT` selects
 an explicit runtime when qualifying another instance. Direct Go live-test
