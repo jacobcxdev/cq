@@ -19,6 +19,8 @@ import (
 	"github.com/jacobcxdev/cq/internal/modelregistry"
 )
 
+const codexReleaseExecutableNormalClientAuthEnvironment = "CQ_CODEX_RELEASE_NORMAL_CLIENT_AUTH_FILE"
+
 type codexLiveAcceptanceModelSelection struct {
 	model     string
 	snapshot  modelregistry.Snapshot
@@ -98,7 +100,7 @@ func discoverCodexLiveAcceptanceModel() (codexLiveAcceptanceModelSelection, erro
 	if err != nil {
 		return selection, errors.New("write live Codex model discovery credential")
 	}
-	catalogue, err := readCodexLiveAcceptanceModelCache(os.Getenv("CQ_CODEX_LIVE_AUTH_FILE"))
+	catalogue, err := readCodexLiveDiscoveryCatalogue(os.Getenv("CQ_CODEX_LIVE_AUTH_FILE"), os.Getenv(codexReleaseExecutableNormalClientAuthEnvironment))
 	if err != nil {
 		return selection, err
 	}
@@ -202,6 +204,44 @@ func decodeCodexLiveAcceptanceModel(body json.RawMessage, requested string) (str
 		return "", errors.New("selected live Codex model is unavailable")
 	}
 	return selected, nil
+}
+
+func readCodexLiveDiscoveryCatalogue(authPath, callerPath string) ([]byte, error) {
+	catalogue, err := readCodexLiveAcceptanceModelCache(authPath)
+	if errors.Is(err, errLiveModelCacheMissing) && filepath.IsAbs(callerPath) {
+		return readCodexLiveAcceptanceModelCache(callerPath)
+	}
+	return catalogue, err
+}
+
+func TestCodexLiveDiscoveryCatalogueUsesNativeCallerCache(t *testing.T) {
+	authPath := filepath.Join(t.TempDir(), "managed.auth.json")
+	callerPath := filepath.Join(t.TempDir(), "auth.json")
+	cache := filepath.Join(filepath.Dir(callerPath), "models_cache.json")
+	if err := os.WriteFile(cache, []byte("native catalogue"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readCodexLiveDiscoveryCatalogue(authPath, callerPath)
+	if err != nil || string(got) != "native catalogue" {
+		t.Fatalf("native caller catalogue = %q, %v", got, err)
+	}
+	managedCache := filepath.Join(filepath.Dir(authPath), "models_cache.json")
+	if err := os.WriteFile(managedCache, []byte("managed catalogue"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = readCodexLiveDiscoveryCatalogue(authPath, callerPath)
+	if err != nil || string(got) != "managed catalogue" {
+		t.Fatalf("managed catalogue = %q, %v", got, err)
+	}
+	if err := os.Remove(managedCache); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(cache, managedCache); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readCodexLiveDiscoveryCatalogue(authPath, callerPath); err == nil {
+		t.Fatal("invalid managed catalogue was accepted")
+	}
 }
 
 func TestCodexLiveAcceptanceDefaultModel(t *testing.T) {

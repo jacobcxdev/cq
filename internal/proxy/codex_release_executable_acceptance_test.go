@@ -33,9 +33,8 @@ import (
 )
 
 const (
-	codexReleaseExecutableAcceptanceEnvironment       = "CQ_RUN_CODEX_RELEASE_EXECUTABLE_ACCEPTANCE"
-	codexReleaseExecutableNormalClientAuthEnvironment = "CQ_CODEX_RELEASE_NORMAL_CLIENT_AUTH_FILE"
-	codexReleaseExecutableRoutingAccountEnvironment   = "CQ_CODEX_LIVE_ROUTING_ACCOUNT_ID"
+	codexReleaseExecutableAcceptanceEnvironment     = "CQ_RUN_CODEX_RELEASE_EXECUTABLE_ACCEPTANCE"
+	codexReleaseExecutableRoutingAccountEnvironment = "CQ_CODEX_LIVE_ROUTING_ACCOUNT_ID"
 )
 
 func codexReleaseExecutableNormalClientAuthPath() string {
@@ -389,6 +388,93 @@ func snapshotCodexReleaseExecutableCredential(ctx context.Context, source codexR
 	return result, before, nil
 }
 
+func prepareCodexReleaseNormalRouting(ctx context.Context, caller codexLiveAcceptanceCredential) (codexLiveAcceptanceCredential, func() error, error) {
+	var empty codexLiveAcceptanceCredential
+	changed := errors.New("normal CQ Codex auth changed during release executable acceptance")
+	// A pinned routing identity can use the same access-only source as the
+	// other live checks when the operator supplies a separate native caller.
+	if required := os.Getenv(codexReleaseExecutableRoutingAccountEnvironment); required != "" &&
+		os.Getenv(codexReleaseExecutableNormalClientAuthEnvironment) != "" {
+		path := os.Getenv("CQ_CODEX_LIVE_AUTH_FILE")
+		routing, err := readCodexLiveAcceptanceCredential(path)
+		if err == nil && routing.identity.AccountID == required {
+			if (routing.identity.AccountID == caller.identity.AccountID && routing.identity.UserID == caller.identity.UserID) ||
+				routing.material.AccessToken == caller.material.AccessToken {
+				return empty, nil, errors.New("normal CQ routing auth must be distinct from native caller auth")
+			}
+			return routing, func() error {
+				after, err := readCodexLiveAcceptanceCredential(path)
+				if err != nil || after.sourceDigest != routing.sourceDigest ||
+					!os.SameFile(after.sourceInfo, routing.sourceInfo) {
+					return changed
+				}
+				return nil
+			}, nil
+		}
+	}
+
+	root := os.Getenv("CQ_CODEXBAR_LIVE_ROOT")
+	if !filepath.IsAbs(root) {
+		return empty, nil, errors.New("CQ_CODEXBAR_LIVE_ROOT must be absolute")
+	}
+	source := codex.NewCodexBarSource(root)
+	routing, before, err := snapshotCodexReleaseExecutableCredential(ctx, source, caller)
+	if err != nil {
+		return empty, nil, err
+	}
+	return routing, func() error {
+		after, err := source.ProtectionSnapshot()
+		if err != nil || after != before {
+			return changed
+		}
+		return nil
+	}, nil
+}
+
+func TestPrepareCodexReleaseNormalRoutingUsesPinnedAccessFile(t *testing.T) {
+	path := writeCodexLiveAcceptanceTestAuth(t, time.Now().Add(time.Hour).Unix())
+	t.Setenv("CQ_CODEX_LIVE_AUTH_FILE", path)
+	t.Setenv(codexReleaseExecutableNormalClientAuthEnvironment, "/native/caller.json")
+	t.Setenv(codexReleaseExecutableRoutingAccountEnvironment, "validation-account")
+	t.Setenv("CQ_CODEXBAR_LIVE_ROOT", "relative")
+	caller := codexLiveAcceptanceCredential{
+		identity: codex.AccountIdentity{AccountID: "caller-account", UserID: "caller-user"},
+		material: codex.CredentialMaterial{AccessToken: "caller-access"},
+	}
+	routing, verifySource, err := prepareCodexReleaseNormalRouting(t.Context(), caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if routing.identity.AccountID != "validation-account" || routing.material.RefreshToken != "" {
+		t.Fatal("did not select pinned access-only routing auth")
+	}
+	if err := verifySource(); err != nil {
+		t.Fatal(err)
+	}
+	for _, duplicate := range []codexLiveAcceptanceCredential{
+		{identity: routing.identity, material: caller.material},
+		{identity: caller.identity, material: routing.material},
+	} {
+		if _, _, err := prepareCodexReleaseNormalRouting(t.Context(), duplicate); err == nil {
+			t.Fatal("accepted routing auth shared with native caller")
+		}
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(body, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifySource(); err == nil {
+		t.Fatal("accepted changed source auth bytes")
+	}
+	t.Setenv(codexReleaseExecutableRoutingAccountEnvironment, "different-account")
+	if _, _, err := prepareCodexReleaseNormalRouting(t.Context(), caller); err == nil {
+		t.Fatal("accepted access file with a different pinned identity")
+	}
+}
+
 func TestWriteCodexReleaseExecutableAccessSnapshotOmitsRefreshAuthority(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "auth.json")
@@ -580,16 +666,11 @@ func TestCodexExactExecutableNormalPassesThroughLiveUpstream(t *testing.T) {
 			t.Error("system proxy changed during release executable acceptance")
 		}
 	})
-	codexBarRoot := os.Getenv("CQ_CODEXBAR_LIVE_ROOT")
-	if !filepath.IsAbs(codexBarRoot) {
-		t.Fatal("CQ_CODEXBAR_LIVE_ROOT must be absolute")
-	}
 	clientCredential, err := readCodexLiveAcceptanceCredential(codexReleaseExecutableNormalClientAuthPath())
 	if err != nil {
 		t.Fatalf("snapshot system Codex client auth: %v", err)
 	}
-	source := codex.NewCodexBarSource(codexBarRoot)
-	routingCredential, sourceBefore, err := snapshotCodexReleaseExecutableCredential(ctx, source, clientCredential)
+	routingCredential, verifySource, err := prepareCodexReleaseNormalRouting(ctx, clientCredential)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -598,9 +679,8 @@ func TestCodexExactExecutableNormalPassesThroughLiveUpstream(t *testing.T) {
 		if sourceChecked {
 			return
 		}
-		after, checkErr := source.ProtectionSnapshot()
-		if checkErr != nil || after != sourceBefore {
-			t.Error("normal CQ Codex auth changed during release executable acceptance")
+		if err := verifySource(); err != nil {
+			t.Error(err)
 		}
 	})
 
@@ -674,9 +754,8 @@ func TestCodexExactExecutableNormalPassesThroughLiveUpstream(t *testing.T) {
 		evidence.httpOK,
 		evidence.webSocketProtocols,
 	)
-	sourceAfter, err := source.ProtectionSnapshot()
-	if err != nil || sourceAfter != sourceBefore {
-		t.Fatal("normal CQ Codex auth changed during release executable acceptance")
+	if err := verifySource(); err != nil {
+		t.Fatal(err)
 	}
 	productionAfter, err := captureCodexReleaseSystemProxySnapshot()
 	if err != nil || productionAfter != productionBefore {
