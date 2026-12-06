@@ -54,7 +54,7 @@ for verification.
 
 Direct launches of OpenAI's original app bypass the adapter. CQ does not quit an already-running normal app. Installation and account changes report `restart_required` until the user quits it and starts it through CQ. The launcher reports that instruction instead of silently opening an unmanaged app. Verify launcher routing with the running app and child app-server environments plus a real Desktop chat request and matching CQ trace.
 
-On macOS, the launcher gives the signed ChatGPT app its own privacy responsibility and removes inherited launcher identity variables. ChatGPT keeps its normal Dock identity while the Spotlight launcher stays hidden. CQ retains the private renderer pipe. If the macOS spawn attribute is unavailable, the launcher reports a startup error.
+On macOS, CQ starts the broker through an interactive launchd job so ChatGPT can run at normal app priority even when you launch it from a utility-priority shell. The broker preserves the private renderer pipe and gives the signed app its own privacy responsibility. ChatGPT keeps its normal Dock identity while the Spotlight launcher stays hidden. If macOS cannot start the broker or assign the application role, CQ reports a startup error.
 
 Reinstallation retains the declared account source unless `--account-source` replaces it. If launcher startup fails, the signed app reopens for ordinary chats. A detached 40-second watchdog also covers stalled startup without killing the CLI during one-time setup. This recovery does not claim Dots are ready; the startup error still needs resolving. Existing app sessions are never stopped by the launcher.
 
@@ -88,7 +88,7 @@ cq codex dots list
 cq codex dots status
 ```
 
-Installation stages a private copy of the Go CQ executable, discovers existing Dots, then starts the normal app when it is not already running. The signed-in system account must have an onboarded Dot before the combined catalogue can start. If discovery finds no onboarded Dots, installation keeps account discovery running without starting the app; onboard the system Dot, then run `cq codex dots sync`.
+Installation stages a private copy of the Go CQ executable as `cq-desktop-runtime` (`cq-desktop-runtime.exe` on Windows). This runtime powers CQ’s instrumentation of ChatGPT Desktop, including the multi-account Dot catalogue. Existing installations adopt the renamed runtime when ChatGPT next starts through CQ. Installation discovers existing Dots, then starts the normal app when it is closed. The signed-in system account must have an onboarded Dot before the combined catalogue can start. If discovery finds no onboarded Dots, installation keeps account discovery running without starting the app; onboard the system Dot, then run `cq codex dots sync`.
 
 If CQ is already installed when you finish onboarding another account, run
 `cq codex dots sync`. When it reports `restart_required`, quit ChatGPT at a

@@ -247,7 +247,7 @@ func testWindowsNativePackagedPipe(t *testing.T, pin Settings, executable string
 	env := setEnvironment(os.Environ(), "CODEX_HOME", codexHome)
 	env = setEnvironment(env, "CODEX_ELECTRON_USER_DATA_PATH", userData)
 	env = setEnvironment(env, "CODEX_SPARKLE_ENABLED", "false")
-	app, err := startNativeApp(executable, []string{"--user-data-dir=" + userData, "--cq-dots-runtime=" + isolated, "--disable-background-networking", "--proxy-server=http://127.0.0.1:1"}, env, childRead, childWrite)
+	app, err := startNativeApp(executable, []string{"--user-data-dir=" + userData, "--cq-desktop-runtime=" + isolated, "--disable-background-networking", "--proxy-server=http://127.0.0.1:1"}, env, childRead, childWrite)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +273,7 @@ func testWindowsNativePackagedPipe(t *testing.T, pin Settings, executable string
 		t.Fatalf("official Windows Desktop was not started as a child of the broker: %d, %v", parent, err)
 	}
 	_, runningArgs, err := dotsProcessArguments(ctx, app.Pid)
-	if err != nil || len(runningArgs) < 3 || !strings.EqualFold(runningArgs[0], executable) || !slices.Contains(runningArgs, "--cq-dots-runtime="+isolated) || !nativeDebugFlagsMatch(runningArgs[len(runningArgs)-2:]) {
+	if err != nil || len(runningArgs) < 3 || !strings.EqualFold(runningArgs[0], executable) || !slices.Contains(runningArgs, "--cq-desktop-runtime="+isolated) || !nativeDebugFlagsMatch(runningArgs[len(runningArgs)-2:]) {
 		t.Fatalf("official Windows Desktop CDP process identity unavailable: %v", err)
 	}
 	for {

@@ -68,7 +68,7 @@ func TestNativeBrokerCancellationKeepsAppPipeUntilOwnExit(t *testing.T) {
 				done <- os.ErrInvalid
 			}
 		}()
-		done <- LaunchNativeBroker(ctx, &s, executable, []string{"-test.run=^TestNativeLifetimeChild$", "--", "--cq-dots-runtime=" + s.RuntimeRoot}, env)
+		done <- LaunchNativeBroker(ctx, &s, executable, []string{"-test.run=^TestNativeLifetimeChild$", "--", "--cq-desktop-runtime=" + s.RuntimeRoot}, env)
 	}()
 	finish := func() { _ = os.WriteFile(filepath.Join(s.RuntimeRoot, "finish"), []byte("exit"), 0o600) }
 	defer finish()

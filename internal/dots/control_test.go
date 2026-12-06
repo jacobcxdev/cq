@@ -320,7 +320,7 @@ func TestControllerWatcherSyncAfterQuitOnlyRefreshesDiscovery(t *testing.T) {
 			if accounts, ok := result["accounts"].([]AccountOutcome); !ok || len(accounts) != 2 {
 				t.Fatalf("idle watcher skipped account discovery: %#v", result)
 			}
-			if _, err := os.Stat(filepath.Join(s.RuntimeRoot, "cq-dots-runtime")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(s.RuntimeRoot, "cq-desktop-runtime")); !os.IsNotExist(err) {
 				t.Fatalf("idle watcher staged an executable: %v", err)
 			}
 			for _, operation := range []string{"sync", "start"} {
@@ -356,7 +356,7 @@ func TestControllerWatcherSyncPreservesExistingNativeProcess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			helper := filepath.Join(s.RuntimeRoot, "cq-dots-runtime")
+			helper := filepath.Join(s.RuntimeRoot, "cq-desktop-runtime")
 			if err := os.WriteFile(helper, binary, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -388,7 +388,7 @@ func TestControllerWatcherSyncPreservesExistingNativeProcess(t *testing.T) {
 				if err := os.WriteFile(app, binary, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				command := exec.Command(app, "--", "--cq-dots-runtime="+s.RuntimeRoot, "--remote-debugging-pipe")
+				command := exec.Command(app, "--", "--cq-desktop-runtime="+s.RuntimeRoot, "--remote-debugging-pipe")
 				command.Stdin, command.Env = input, worker.Env
 				if err := command.Start(); err != nil {
 					t.Fatal(err)

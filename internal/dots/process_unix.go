@@ -24,7 +24,7 @@ func dotsTerminateForSettings(_ *Settings, pid int) error { return dotsTerminate
 
 // SpawnHelper starts a detached owned worker with a no-follow private log.
 func SpawnHelper(s *Settings, executable, role string, args, env []string) (*os.Process, error) {
-	if s == nil || !helperRole(role) || executable != filepath.Join(s.RuntimeRoot, "cq-dots-runtime") {
+	if s == nil || !helperRole(role) || executable != helperExecutable(s) {
 		return nil, errors.New("Invalid Dots helper identity")
 	}
 	if err := privateDirectory(s.RuntimeRoot); err != nil {

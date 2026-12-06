@@ -57,7 +57,16 @@ func (c Controller) ReconcileWindowsDesktopUpgrade(ctx context.Context, installe
 			return err == nil, err
 		}
 	}
-	path := helperExecutable(settings)
+	currentPath := helperExecutable(settings)
+	path := currentPath
+	legacyPath := legacyHelperExecutable(settings)
+	if _, err := os.Lstat(legacyPath); err == nil {
+		// The new file can already be staged while the old broker is still
+		// serving the live app. Read the broker's image before comparing bytes.
+		if running, err := windowsRunningBrokerPath(ctx, settings); err == nil && dotsSamePath(running, legacyPath) {
+			path = legacyPath
+		}
+	}
 	fsys, err := dotsFileSystem(path)
 	if err != nil {
 		return false, err
@@ -88,7 +97,7 @@ func (c Controller) ReconcileWindowsDesktopUpgrade(ctx context.Context, installe
 	if err != nil {
 		return false, err
 	}
-	return adoptDesktopRuntimeAfterUpgrade(ctx, current, func(ctx context.Context) (bool, error) {
+	return adoptDesktopRuntimeAfterUpgrade(ctx, current && dotsSamePath(path, currentPath), func(ctx context.Context) (bool, error) {
 		lock, err := OperationLock(ctx, c.Root, time.Second)
 		if err != nil {
 			return false, err
@@ -101,7 +110,7 @@ func (c Controller) ReconcileWindowsDesktopUpgrade(ctx context.Context, installe
 		}
 		return closeIdleWindowsDesktopForCQUpgrade(ctx, settings, save, func() bool {
 			current, err := stagedExecutableMatches(fsys, directory, path, staged, digest)
-			return err == nil && !current
+			return err == nil && (!current || !dotsSamePath(path, currentPath))
 		})
 	}, func(ctx context.Context) error {
 		releaseInstaller()
@@ -140,7 +149,7 @@ func (p WindowsDesktopHandoff) exited() (bool, error) {
 func (c Controller) startDesktopAfterWindowsUpgrade(ctx context.Context, settings *Settings, installedDigest string) error {
 	status, err := c.Status(ctx)
 	if err == nil && status["native_catalog_ready"] == true && status["workers_ready"] == true {
-		return verifyUpdatedDesktopRuntime(settings, installedDigest)
+		return verifyUpdatedDesktopRuntime(ctx, settings, installedDigest)
 	}
 	if err := prepareDesktopComputerUseGuidance(settings); err != nil && c.Stderr != nil {
 		fmt.Fprintln(c.Stderr, "cq: could not update Windows Computer Use guidance:", err)
@@ -156,11 +165,29 @@ func (c Controller) startDesktopAfterWindowsUpgrade(ctx context.Context, setting
 	if status["native_catalog_ready"] != true || status["workers_ready"] != true {
 		return errors.New("updated CQ Desktop is not ready")
 	}
-	return verifyUpdatedDesktopRuntime(settings, installedDigest)
+	return verifyUpdatedDesktopRuntime(ctx, settings, installedDigest)
 }
 
-func verifyUpdatedDesktopRuntime(settings *Settings, installedDigest string) error {
-	path := helperExecutable(settings)
+func windowsRunningBrokerPath(ctx context.Context, settings *Settings) (string, error) {
+	identity, err := NativeIdentity(ctx, settings)
+	if err != nil {
+		return "", err
+	}
+	uid, args, err := dotsProcessArguments(ctx, identity["broker_pid"])
+	if err != nil || !nativeBrokerMatches(settings, uid, args, "") {
+		return "", errors.New("CQ Desktop broker identity changed")
+	}
+	return args[0], nil
+}
+
+func verifyUpdatedDesktopRuntime(ctx context.Context, settings *Settings, installedDigest string) error {
+	path, err := windowsRunningBrokerPath(ctx, settings)
+	if err != nil {
+		return err
+	}
+	if !dotsSamePath(path, helperExecutable(settings)) {
+		return errors.New("CQ Desktop is still using the previous runtime")
+	}
 	if err := windowsValidatePrivateFile(path); err != nil {
 		return err
 	}

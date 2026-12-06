@@ -12,7 +12,7 @@ import (
 
 func TestSpawnHelperRejectedSymlinkLog(t *testing.T) {
 	s := processSettings(t)
-	executable := filepath.Join(s.RuntimeRoot, "cq-dots-runtime")
+	executable := filepath.Join(s.RuntimeRoot, "cq-desktop-runtime")
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}

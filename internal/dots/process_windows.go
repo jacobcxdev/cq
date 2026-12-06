@@ -39,7 +39,7 @@ func dotsProcessIDs(ctx context.Context) ([]int, error) {
 	var pids []int
 	for {
 		name := windows.UTF16ToString(entry.ExeFile[:])
-		if strings.EqualFold(name, "ChatGPT.exe") || strings.EqualFold(name, "cq-dots-runtime.exe") {
+		if strings.EqualFold(name, "ChatGPT.exe") || strings.EqualFold(name, helperFileName(desktopRuntimeName)) || strings.EqualFold(name, helperFileName(legacyDesktopRuntimeName)) {
 			var session uint32
 			if windows.ProcessIdToSessionId(entry.ProcessID, &session) == nil && session == currentSession {
 				pids = append(pids, int(entry.ProcessID))
@@ -193,7 +193,7 @@ func windowsStoppableRole(s *Settings, pid int, image string, args []string) str
 	if s == nil || len(args) == 0 || !strings.EqualFold(filepath.Base(args[0]), filepath.Base(image)) {
 		return ""
 	}
-	if dotsSamePath(image, helperExecutable(s)) && len(args) >= 4 && args[1] == "__dots" && helperRole(args[2]) && args[3] == filepath.Dir(s.RuntimeRoot) {
+	if helperExecutableMatches(s, image) && len(args) >= 4 && args[1] == "__dots" && helperRole(args[2]) && args[3] == filepath.Dir(s.RuntimeRoot) {
 		return "helper"
 	}
 	if s.IntegrationMode != "native" || !dotsSamePath(image, nativeAppExecutable(s)) {

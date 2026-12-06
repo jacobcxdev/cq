@@ -16,6 +16,8 @@ import (
 	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
+const desktopBrokerBootstrapRole = "desktop-broker-bootstrap"
+
 func helperBaseURL(role string, settings *Settings, current string, load func() (*proxy.Config, error), recoverApp func(context.Context, *Settings) error) (string, error) {
 	if role != "desktop-launch" && role != "account-watch" && role != "repair" {
 		return current, nil
@@ -45,6 +47,9 @@ func RunHelper(ctx context.Context, role, root string, args []string, stdin io.R
 	}
 	if settings.RuntimeRoot != filepath.Join(root, "runtime") {
 		return errors.New("Dots helper runtime differs from installation")
+	}
+	if role == desktopBrokerBootstrapRole {
+		return startStagedDesktopBroker(settings, args, SpawnHelper)
 	}
 	executable := os.Getenv("CQ_DOTS_CQ_PATH")
 	if executable == "" {

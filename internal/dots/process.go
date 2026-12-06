@@ -21,6 +21,42 @@ import (
 	"github.com/jacobcxdev/cq/internal/fsutil"
 )
 
+const (
+	desktopRuntimeName       = "cq-desktop-runtime"
+	legacyDesktopRuntimeName = "cq-dots-runtime"
+	desktopRuntimeMarker     = "--" + desktopRuntimeName + "="
+	legacyRuntimeMarker      = "--" + legacyDesktopRuntimeName + "="
+)
+
+func helperFileName(base string) string {
+	if runtime.GOOS == "windows" {
+		return base + ".exe"
+	}
+	return base
+}
+
+func helperExecutable(s *Settings) string {
+	return filepath.Join(s.RuntimeRoot, helperFileName(desktopRuntimeName))
+}
+
+func legacyHelperExecutable(s *Settings) string {
+	return filepath.Join(s.RuntimeRoot, helperFileName(legacyDesktopRuntimeName))
+}
+
+// Recognise both on-disk paths so a new controller can safely observe and stop
+// an older installation while keeping its executable available for rollback.
+func helperExecutableMatches(s *Settings, path string) bool {
+	return dotsSamePath(path, helperExecutable(s)) || dotsSamePath(path, legacyHelperExecutable(s))
+}
+
+func isDesktopRuntimeMarker(arg string) bool {
+	return strings.HasPrefix(arg, desktopRuntimeMarker) || strings.HasPrefix(arg, legacyRuntimeMarker)
+}
+
+func desktopRuntimeMarkerMatches(markers []string, root string) bool {
+	return len(markers) == 1 && (markers[0] == desktopRuntimeMarker+root || markers[0] == legacyRuntimeMarker+root)
+}
+
 // RuntimeProcess is an owned process belonging to this installation.
 type RuntimeProcess struct {
 	PID  int
@@ -54,7 +90,7 @@ func runtimeExecutableMatches(arguments []string, executable string) bool {
 		return false
 	}
 	name := filepath.Base(arguments[0])
-	if name != "cq-dots-runtime" && name != "ChatGPT" && name != "cq-dots-runtime.exe" && name != "ChatGPT.exe" {
+	if name != helperFileName(desktopRuntimeName) && name != helperFileName(legacyDesktopRuntimeName) && name != "ChatGPT" && name != "ChatGPT.exe" {
 		return true
 	}
 	// The staged pathname can be replaced while the old mapped inode is alive.
@@ -147,14 +183,14 @@ func runtimeRole(s *Settings, pid, uid int, args []string, cwd string, python ma
 			}
 			var runtimeFlags, debugFlags []string
 			for _, arg := range args[1:] {
-				if strings.HasPrefix(arg, "--cq-dots-runtime=") {
+				if isDesktopRuntimeMarker(arg) {
 					runtimeFlags = append(runtimeFlags, arg)
 				}
 				if strings.HasPrefix(arg, "--remote-debugging-") {
 					debugFlags = append(debugFlags, arg)
 				}
 			}
-			if slices.Equal(runtimeFlags, []string{"--cq-dots-runtime=" + root}) && nativeDebugFlagsMatch(debugFlags) {
+			if desktopRuntimeMarkerMatches(runtimeFlags, root) && nativeDebugFlagsMatch(debugFlags) {
 				return "app"
 			}
 			return ""
@@ -173,7 +209,7 @@ func runtimeRole(s *Settings, pid, uid int, args []string, cwd string, python ma
 	if runtime.GOOS != "windows" && cwd != root {
 		return ""
 	}
-	if dotsSamePath(args[0], helperExecutable(s)) && len(args) >= 4 && args[1] == "__dots" && helperRole(args[2]) && args[2] != "desktop-recover" && args[3] == filepath.Dir(root) {
+	if helperExecutableMatches(s, args[0]) && len(args) >= 4 && args[1] == "__dots" && helperRole(args[2]) && args[2] != "desktop-recover" && args[3] == filepath.Dir(root) {
 		return args[2]
 	}
 	if !python[args[0]] {
@@ -225,7 +261,7 @@ func runtimeProcesses(ctx context.Context, s *Settings, ops processOperations) (
 		if err != nil || uid != os.Getuid() || len(args) == 0 {
 			continue
 		}
-		if !dotsSamePath(args[0], app) && !dotsSamePath(args[0], helperExecutable(s)) && !python[args[0]] {
+		if !dotsSamePath(args[0], app) && !helperExecutableMatches(s, args[0]) && !python[args[0]] {
 			continue
 		}
 		cwd := ""
@@ -348,7 +384,9 @@ func StageExecutable(source, runtimeRoot string) (string, error) {
 	} else if !before.Mode().IsRegular() || before.Mode().Perm()&0o111 == 0 || before.Mode().Perm()&0o022 != 0 {
 		return "", errors.New("Dots executable source must be a regular executable without shared writes")
 	}
-	fs, err := dotsFileSystem(filepath.Join(runtimeRoot, "cq-dots-runtime"))
+	name := helperFileName(desktopRuntimeName)
+	destination := filepath.Join(runtimeRoot, name)
+	fs, err := dotsFileSystem(destination)
 	if err != nil {
 		return "", err
 	}
@@ -361,11 +399,6 @@ func StageExecutable(source, runtimeRoot string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name := "cq-dots-runtime"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	destination := filepath.Join(runtimeRoot, name)
 	existing, err := fs.Lstat(destination)
 	if err == nil {
 		if runtime.GOOS == "windows" {
@@ -382,7 +415,7 @@ func StageExecutable(source, runtimeRoot string) (string, error) {
 	if _, err := rand.Read(random[:]); err != nil {
 		return "", err
 	}
-	temporary := ".cq-dots-runtime-" + hex.EncodeToString(random[:])
+	temporary := "." + name + "-" + hex.EncodeToString(random[:])
 	output, err := directory.CreateExclusive(temporary, 0o700)
 	if err != nil {
 		return "", err

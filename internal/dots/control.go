@@ -442,14 +442,6 @@ func waitContext(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-func helperExecutable(s *Settings) string {
-	name := "cq-dots-runtime"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	return filepath.Join(s.RuntimeRoot, name)
-}
-
 func processRoles(rows []RuntimeProcess) []string {
 	roles := make([]string, 0, len(rows))
 	for _, row := range rows {

@@ -21,6 +21,8 @@ type nativeSpawnReport struct {
 	Payload    string
 	StdinEmpty bool
 	LeakedFD   bool
+	AppRole    int
+	CanSetRole bool
 }
 
 func TestNativeSpawnChild(t *testing.T) {
@@ -36,7 +38,17 @@ func TestNativeSpawnChild(t *testing.T) {
 	n, stdinErr := os.Stdin.Read(one[:])
 	leakFD, _ := strconv.Atoi(os.Getenv("CQ_NATIVE_SPAWN_LEAK_FD"))
 	_, fdErr := unix.FcntlInt(uintptr(leakFD), unix.F_GETFD, 0)
-	report := nativeSpawnReport{PID: os.Getpid(), Args: os.Args, Value: os.Getenv("CQ_NATIVE_SPAWN_VALUE"), Payload: string(data), StdinEmpty: n == 0 && stdinErr == io.EOF, LeakedFD: !errors.Is(fdErr, unix.EBADF)}
+	role, err := unix.Getpriority(darwinPriorityRole, 0)
+	if err != nil {
+		os.Exit(92)
+	}
+	// macOS rejects application role changes for non-app processes.
+	canSetRole := unix.Setpriority(darwinPriorityRole, 0, darwinRoleUINonFocal) == nil
+	report := nativeSpawnReport{
+		PID: os.Getpid(), Args: os.Args, Value: os.Getenv("CQ_NATIVE_SPAWN_VALUE"),
+		Payload: string(data), StdinEmpty: n == 0 && stdinErr == io.EOF,
+		LeakedFD: !errors.Is(fdErr, unix.EBADF), AppRole: role, CanSetRole: canSetRole,
+	}
 	if json.NewEncoder(output).Encode(report) != nil {
 		os.Exit(91)
 	}
@@ -97,6 +109,9 @@ func TestNativeSpawnPreservedPipesArgumentsAndExit(t *testing.T) {
 	}
 	if report.PID != app.Pid || !slices.Equal(report.Args, append([]string{executable}, args...)) || report.Value != "literal value = yes" || report.Payload != payload || !report.StdinEmpty || report.LeakedFD {
 		t.Fatalf("native launch changed process contract: %#v", report)
+	}
+	if report.AppRole != darwinRoleUINonFocal || !report.CanSetRole {
+		t.Errorf("native child has Darwin role %d and accepts role changes: %v, want UI non-focal (%d) and role changes accepted", report.AppRole, report.CanSetRole, darwinRoleUINonFocal)
 	}
 	state, err := app.Wait()
 	if err != nil || state.ExitCode() != 23 {

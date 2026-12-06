@@ -177,7 +177,7 @@ func prepareLaunch(s *Settings, baseURL, executable string, env []string) ([]str
 	args := []string{}
 	var debug any
 	if native {
-		args = append(args, "--cq-dots-runtime="+s.RuntimeRoot)
+		args = append(args, desktopRuntimeMarker+s.RuntimeRoot)
 	} else {
 		listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.DebugPort)))
 		if err != nil {
@@ -304,5 +304,5 @@ const WindowsCloudRootEnv = "CQ_DOTS_WINDOWS_CLOUD_ROOT"
 // WindowsCloudWrapperPath binds the Desktop CLI redirection to the installed
 // private runtime helper. The ordinary CQ executable never consumes the marker.
 func WindowsCloudWrapperPath(root string) string {
-	return filepath.Join(root, "runtime", "cq-dots-runtime.exe")
+	return filepath.Join(root, "runtime", desktopRuntimeName+".exe")
 }

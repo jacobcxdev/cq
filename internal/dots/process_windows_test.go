@@ -280,7 +280,7 @@ func TestWindowsNativeAppRoleRequiresBrokerStateAndBothPipeFlags(t *testing.T) {
 	if err := SaveJSON(filepath.Join(root, nativeStateName), map[string]int{"app_pid": pid}); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{nativeAppExecutable(s), "--cq-dots-runtime=" + root, "--remote-debugging-pipe", "--remote-debugging-io-pipes=101,202"}
+	args := []string{nativeAppExecutable(s), "--cq-desktop-runtime=" + root, "--remote-debugging-pipe", "--remote-debugging-io-pipes=101,202"}
 	if role := runtimeRole(s, pid, os.Getuid(), args, "", nil); role != "app" {
 		t.Fatalf("exact Windows app role = %q", role)
 	}
@@ -299,8 +299,13 @@ func TestWindowsNativeAppRoleRequiresBrokerStateAndBothPipeFlags(t *testing.T) {
 	if role := windowsStoppableRole(s, pid+1, nativeAppExecutable(s), args); role != "" {
 		t.Fatalf("foreign Windows app PID can be stopped: %q", role)
 	}
-	broker := []string{helperExecutable(s), "__dots", "native-broker", filepath.Dir(root)}
-	if !nativeBrokerMatches(s, os.Getuid(), broker, "") {
-		t.Fatal("exact Windows broker identity rejected")
+	for _, executable := range []string{helperExecutable(s), legacyHelperExecutable(s)} {
+		broker := []string{executable, "__dots", "native-broker", filepath.Dir(root)}
+		if !nativeBrokerMatches(s, os.Getuid(), broker, "") {
+			t.Fatalf("exact Windows broker identity rejected: %s", executable)
+		}
+		if role := windowsStoppableRole(s, pid, executable, broker); role != "helper" {
+			t.Fatalf("exact Windows broker cannot be stopped: %s: %q", executable, role)
+		}
 	}
 }
