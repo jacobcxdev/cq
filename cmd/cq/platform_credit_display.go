@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"math"
 	"strings"
 	"time"
 
@@ -77,7 +78,7 @@ func codexDisplayBalances(owners map[string]string, observations []platformCredi
 	for _, observation := range observations {
 		email := owners[observation.Subject]
 		reading := observation.Reading
-		if email == "" || observation.Status != "available" || reading == nil || reading.AvailableMicros < 0 ||
+		if email == "" || observation.Status != "available" || reading == nil || reading.AvailableMicros < 0 || reading.GrantedMicros < 0 ||
 			!platformCreditOrganization.MatchString(reading.Organization) || !platformCreditReadingFresh(*reading, now) {
 			continue
 		}
@@ -95,11 +96,19 @@ func codexDisplayBalances(owners map[string]string, observations []platformCredi
 	if len(organisations) == 0 {
 		return nil
 	}
-	result := &app.CodexAPICreditDisplay{AccountMicros: make(map[string]int64)}
+	result := &app.CodexAPICreditDisplay{Accounts: make(map[string]app.CodexAPICreditBalance)}
 	for _, organisation := range organisations {
-		result.TotalMicros += organisation.reading.AvailableMicros
+		available, granted := organisation.reading.AvailableMicros, organisation.reading.GrantedMicros
+		if available > math.MaxInt64-result.Total.AvailableMicros || granted > math.MaxInt64-result.Total.GrantedMicros {
+			return nil
+		}
+		result.Total.AvailableMicros += available
+		result.Total.GrantedMicros += granted
 		for email := range organisation.accounts {
-			result.AccountMicros[email] += organisation.reading.AvailableMicros
+			balance := result.Accounts[email]
+			balance.AvailableMicros += available
+			balance.GrantedMicros += granted
+			result.Accounts[email] = balance
 		}
 	}
 	return result

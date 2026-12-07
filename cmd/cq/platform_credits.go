@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/term"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/platformcredits"
 	"github.com/jacobcxdev/cq/internal/userdirs"
@@ -37,6 +39,7 @@ type platformCreditConnectCmd struct {
 	Profile      string `arg:"" help:"Local profile name"`
 	Organization string `arg:"" name:"organisation" help:"OpenAI Platform organisation ID"`
 	Browser      string `help:"Path to the Chrome or Edge executable"`
+	Clearance    bool   `help:"Read a Cloudflare clearance cookie from the terminal or standard input"`
 }
 
 type platformCreditReadCmd struct {
@@ -46,7 +49,7 @@ type platformCreditReadCmd struct {
 type platformCreditProfiles struct {
 	fs             fsutil.FileSystem
 	root           string
-	connectSession func(context.Context, string, string, string) (platformCreditSession, error)
+	connectSession func(context.Context, string, string, string, string) (platformCreditSession, error)
 	readSession    func(context.Context, string, string) (platformcredits.Reading, error)
 	rotateGrant    func(context.Context, platformcredits.RefreshGrant) (platformcredits.RefreshGrant, string, error)
 	openSession    func(context.Context, string, string) (string, error)
@@ -83,7 +86,7 @@ func newPlatformCreditProfiles(fsys fsutil.FileSystem, state string) platformCre
 	}
 }
 
-func (p platformCreditProfiles) connect(ctx context.Context, profile, organization, browser string) (platformCreditResult, error) {
+func (p platformCreditProfiles) connect(ctx context.Context, profile, organization, browser, clearance string) (platformCreditResult, error) {
 	if !platformCreditProfileName.MatchString(profile) || !platformCreditOrganization.MatchString(organization) {
 		return platformCreditResult{}, errors.New("enter a lowercase profile name and a Platform organisation ID beginning with org-")
 	}
@@ -123,7 +126,7 @@ func (p platformCreditProfiles) connect(ctx context.Context, profile, organizati
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	state, err := p.connectSession(ctx, account.Browser, profileDir, account.Organization)
+	state, err := p.connectSession(ctx, account.Browser, profileDir, account.Organization, clearance)
 	if err != nil {
 		return platformCreditResult{}, fmt.Errorf("could not verify Platform profile %s: %w", profile, err)
 	}
@@ -305,6 +308,14 @@ func runPlatformCredits(ctx context.Context, opts CodexAPICreditsCmd, connect, j
 	}
 	runner := newPlatformCreditProfiles(fsutil.OSFileSystem{}, roots.State)
 	if connect {
+		clearance := ""
+		if opts.Connect.Clearance {
+			value, err := readPlatformCreditClearance(os.Stdin, diagnostic)
+			if err != nil {
+				return err
+			}
+			clearance = value
+		}
 		browser := opts.Connect.Browser
 		if browser != "" {
 			if !filepath.IsAbs(browser) {
@@ -315,8 +326,14 @@ func runPlatformCredits(ctx context.Context, opts CodexAPICreditsCmd, connect, j
 			}
 		}
 		fmt.Fprintln(diagnostic, "Sign in to OpenAI Platform and select the specified organisation in Billing Overview.")
-		result, err := runner.connect(ctx, opts.Connect.Profile, opts.Connect.Organization, browser)
+		result, err := runner.connect(ctx, opts.Connect.Profile, opts.Connect.Organization, browser, clearance)
 		if err != nil {
+			if errors.Is(err, platformcredits.ErrBrowserVerificationRequired) {
+				if opts.Connect.Clearance {
+					return errors.New("OpenAI Platform rejected the imported browser clearance; copy a fresh cf_clearance value from this device and retry")
+				}
+				return errors.New("OpenAI Platform browser verification did not complete; retry with --clearance and paste the cf_clearance value from this device")
+			}
 			return err
 		}
 		return writePlatformCredits(out, []platformCreditResult{result}, jsonOutput)
@@ -326,6 +343,42 @@ func runPlatformCredits(ctx context.Context, opts CodexAPICreditsCmd, connect, j
 		return err
 	}
 	return writePlatformCredits(out, results, jsonOutput)
+}
+
+func readPlatformCreditClearance(input io.Reader, diagnostic io.Writer) (string, error) {
+	var raw []byte
+	var err error
+	if file, ok := input.(*os.File); ok && term.IsTerminal(file.Fd()) {
+		fmt.Fprint(diagnostic, "Cloudflare clearance cookie: ")
+		raw, err = term.ReadPassword(file.Fd())
+		fmt.Fprintln(diagnostic)
+	} else {
+		raw, err = bufio.NewReaderSize(input, 4097).ReadSlice('\n')
+		if errors.Is(err, io.EOF) {
+			err = nil
+		}
+	}
+	if err != nil {
+		clear(raw)
+		return "", errors.New("could not read Cloudflare clearance cookie")
+	}
+	value, parseErr := parsePlatformCreditClearance(raw)
+	clear(raw)
+	return value, parseErr
+}
+
+func parsePlatformCreditClearance(raw []byte) (string, error) {
+	value := strings.TrimSpace(string(raw))
+	value = strings.TrimPrefix(value, "cf_clearance=")
+	if len(value) == 0 || len(value) > 4096 {
+		return "", errors.New("invalid Cloudflare clearance cookie")
+	}
+	for index := range len(value) {
+		if value[index] <= ' ' || value[index] >= 0x7f || value[index] == ';' {
+			return "", errors.New("invalid Cloudflare clearance cookie")
+		}
+	}
+	return value, nil
 }
 
 func writePlatformCredits(out io.Writer, results []platformCreditResult, jsonOutput bool) error {

@@ -68,6 +68,7 @@ func parseGrantSummary(body []byte, org string, observedAt time.Time) (Reading, 
 	}
 
 	active := new(big.Rat)
+	activeGranted := new(big.Rat)
 	var expiry time.Time
 	seen := make(map[string]struct{}, len(summary.Grants.Data))
 	for _, grant := range summary.Grants.Data {
@@ -75,20 +76,23 @@ func parseGrantSummary(body []byte, org string, observedAt time.Time) (Reading, 
 			return Reading{}, ErrBalanceUnavailable
 		}
 		seen[grant.ID] = struct{}{}
-		remaining, expires, ok := activeGrant(grant, observedAt)
+		amount, remaining, expires, ok := activeGrant(grant, observedAt)
 		if !ok {
 			return Reading{}, ErrBalanceUnavailable
 		}
-		if remaining == nil {
+		if amount == nil {
 			continue
 		}
+		activeGranted.Add(activeGranted, amount)
 		active.Add(active, remaining)
-		if !expires.IsZero() && (expiry.IsZero() || expires.Before(expiry)) {
+		if remaining.Sign() > 0 && !expires.IsZero() && (expiry.IsZero() || expires.Before(expiry)) {
 			expiry = expires
 		}
 	}
 
-	reading := Reading{Organization: org, ObservedAt: observedAt.UTC(), ExpiresAt: expiry}
+	// The face-value sum is bounded by maxDashboardGrants * maxBalance in microdollars.
+	reading := Reading{Organization: org, ObservedAt: observedAt.UTC(), ExpiresAt: expiry,
+		GrantedMicros: grantFloor(activeGranted.Mul(activeGranted, big.NewRat(microsPerDollar, 1)))}
 	if available.Sign() <= 0 {
 		return reading, nil
 	}
@@ -106,22 +110,21 @@ func unpaginatedGrantSummary(value jsontext.Value) bool {
 	return len(value) == 0 || string(value) == "false"
 }
 
-func activeGrant(grant dashboardGrant, observedAt time.Time) (*big.Rat, time.Time, bool) {
+func activeGrant(grant dashboardGrant, observedAt time.Time) (amount, remaining *big.Rat, expires time.Time, valid bool) {
 	if grant.Object != "credit_summary" || len(grant.ID) > 256 || strings.TrimSpace(grant.ID) == "" ||
 		grant.Scheduled == nil || grant.Held == nil {
-		return nil, time.Time{}, false
+		return nil, nil, time.Time{}, false
 	}
 	amount, used := grantMoney(grant.Amount), grantMoney(grant.Used)
 	effective := grantEpoch(grant.Effective)
 	if amount == nil || used == nil || used.Sign() < 0 || amount.Cmp(used) < 0 || effective == nil {
-		return nil, time.Time{}, false
+		return nil, nil, time.Time{}, false
 	}
 
-	var expires time.Time
 	if string(grant.Expires) != "null" {
 		expiry := grantEpoch(grant.Expires)
 		if expiry == nil || expiry.Cmp(effective) <= 0 {
-			return nil, time.Time{}, false
+			return nil, nil, time.Time{}, false
 		}
 		expires = time.Unix(grantFloor(expiry), 0).UTC()
 	}
@@ -130,11 +133,11 @@ func activeGrant(grant dashboardGrant, observedAt time.Time) (*big.Rat, time.Tim
 		effectiveSecond++
 	}
 	starts := time.Unix(effectiveSecond, 0)
-	if *grant.Scheduled || *grant.Held || amount.Cmp(used) == 0 || starts.After(observedAt) ||
+	if *grant.Scheduled || *grant.Held || starts.After(observedAt) ||
 		(!expires.IsZero() && !expires.After(observedAt)) {
-		return nil, time.Time{}, true
+		return nil, nil, time.Time{}, true
 	}
-	return amount.Sub(amount, used), expires, true
+	return amount, new(big.Rat).Sub(amount, used), expires, true
 }
 
 func grantMoney(raw jsontext.Value) *big.Rat {

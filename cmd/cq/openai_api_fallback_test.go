@@ -198,9 +198,77 @@ func TestOpenAIAPIFallbackConfiguration(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			fallback, err := configuredOpenAIAPIFallback(fsys, userdirs.Roots{Config: config}, "test")
+			fallback, err := configuredOpenAIAPIFallback(fsys, userdirs.Roots{Config: config}, "test", "darwin")
 			if (fallback != nil) != test.configured || (err != nil) != test.invalid {
 				t.Fatalf("configured=%v err=%v", fallback != nil, err)
+			}
+		})
+	}
+}
+
+func TestOpenAIAPIFallbackCredentialDirectory(t *testing.T) {
+	const (
+		valid     = `{"accounts":[{"profile":"personal","project_id":"proj_personal"}]}`
+		legacyKey = "sk-proj-legacy_fixture"
+		stateKey  = "sk-proj-state_fixture"
+		disabled  = `{"accounts":[]}`
+		invalid   = `{"accounts":`
+	)
+	for _, test := range []struct {
+		name, goos                    string
+		configSettings, stateSettings string
+		configKey, stateKey, wantKey  string
+		unsafeState, unsafeConfig     bool
+		disabled, invalid             bool
+	}{
+		{name: "Windows state takes priority", goos: "windows", configSettings: valid, stateSettings: valid, configKey: legacyKey, stateKey: stateKey, wantKey: stateKey},
+		{name: "Windows legacy pair if state settings are missing", goos: "windows", configSettings: valid, configKey: legacyKey, stateKey: stateKey, wantKey: legacyKey},
+		{name: "Windows state settings never use a legacy key", goos: "windows", configSettings: valid, stateSettings: valid, configKey: legacyKey},
+		{name: "Windows disabled state shadows legacy", goos: "windows", configSettings: valid, stateSettings: disabled, disabled: true},
+		{name: "Windows malformed state shadows legacy", goos: "windows", configSettings: valid, stateSettings: invalid, invalid: true},
+		{name: "Windows unsafe state must not enable legacy", goos: "windows", configSettings: valid, stateSettings: valid, unsafeState: true, invalid: true},
+		{name: "Windows state independent of unsafe roaming config", goos: "windows", configSettings: valid, stateSettings: valid, unsafeConfig: true, stateKey: stateKey, wantKey: stateKey},
+		{name: "Linux keeps the config location", goos: "linux", configSettings: valid, stateSettings: valid, configKey: legacyKey, stateKey: stateKey, wantKey: legacyKey},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			roots := userdirs.Roots{Config: filepath.Join(root, "config"), State: filepath.Join(root, "state")}
+			fsys := testPlatformCreditFS(t, roots.Config)
+			writeInputs := func(dir, settings, key string) {
+				if err := fsutil.EnsureSecureDirectory(fsys, dir); err != nil {
+					t.Fatal(err)
+				}
+				for name, value := range map[string]string{"openai-api-fallback.json": settings, "openai-api-personal.key": key} {
+					if value != "" {
+						if err := fsutil.SecureAtomicWrite(fsys, filepath.Join(dir, name), []byte(value)); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			writeInputs(roots.Config, test.configSettings, test.configKey)
+			writeInputs(roots.State, test.stateSettings, test.stateKey)
+			if test.unsafeState {
+				if err := fsys.Chmod(filepath.Join(roots.State, "openai-api-fallback.json"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.unsafeConfig {
+				if err := fsys.Chmod(roots.Config, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			fallback, err := configuredOpenAIAPIFallback(fsys, roots, "test", test.goos)
+			if (err != nil) != test.invalid || (fallback == nil) != (test.invalid || test.disabled) {
+				t.Fatalf("configured=%v err=%v", fallback != nil, err)
+			}
+			if fallback == nil {
+				return
+			}
+			key, err := fallback.readKey("personal")
+			if key != test.wantKey || (err == nil) != (test.wantKey != "") {
+				t.Fatalf("got fixture key from the wrong directory or unexpected secure-read error: %v", err)
 			}
 		})
 	}

@@ -44,11 +44,13 @@ var creditObserver string
 
 var organizationIDPattern = regexp.MustCompile(`^org[-_][A-Za-z0-9][A-Za-z0-9_-]{0,149}$`)
 
-// Reading is a validated observation from the billing page, with an expiry
-// only when a grant contributing to the remaining balance has one.
+// Reading is a validated observation from the billing page. GrantedMicros is
+// the original value of currently effective grants, including exhausted grants.
+// ExpiresAt only considers grants contributing to the remaining balance.
 type Reading struct {
 	Organization    string    `json:"organization"`
 	AvailableMicros int64     `json:"available_micros"`
+	GrantedMicros   int64     `json:"-"`
 	ObservedAt      time.Time `json:"observed_at"`
 	ExpiresAt       time.Time `json:"expires_at,omitzero"`
 }
@@ -73,6 +75,13 @@ const (
 // ConnectRenewableDashboardSession acquires a renewable grant from a new
 // CQ-owned Chromium profile which will be discarded after this call.
 func ConnectRenewableDashboardSession(ctx context.Context, executable, profileDir, expectedOrg string) (string, RefreshGrant, error) {
+	return ConnectRenewableDashboardSessionWithClearance(ctx, executable, profileDir, expectedOrg, "")
+}
+
+// ConnectRenewableDashboardSessionWithClearance applies a caller-provided
+// clearance to the disposable CQ profile before its first Platform request.
+// The caller remains responsible for discarding the profile after enrolment.
+func ConnectRenewableDashboardSessionWithClearance(ctx context.Context, executable, profileDir, expectedOrg, clearance string) (string, RefreshGrant, error) {
 	if info, err := os.Lstat(profileDir); err != nil || !filepath.IsAbs(profileDir) || !info.IsDir() {
 		return "", RefreshGrant{}, fmt.Errorf("%w: enrolment requires a dedicated browser profile", ErrRenewalUnavailable)
 	}
@@ -80,11 +89,11 @@ func ConnectRenewableDashboardSession(ctx context.Context, executable, profileDi
 	if err != nil || len(entries) != 0 {
 		return "", RefreshGrant{}, fmt.Errorf("%w: enrolment requires an empty browser profile", ErrRenewalUnavailable)
 	}
-	_, captured, err := inspectBillingBrowser(ctx, executable, profileDir, expectedOrg, false, billingPageURL, creditGrantURL, browserRenewal)
+	_, captured, err := inspectBillingBrowser(ctx, executable, profileDir, expectedOrg, false, billingPageURL, creditGrantURL, browserRenewal, clearance)
 	return captured.Session, captured.Refresh, err
 }
 
-func inspectBillingBrowser(ctx context.Context, executable, profileDir, expectedOrg string, headless bool, pageURL, grantURL string, mode browserBillingMode) (Reading, browserObservation, error) {
+func inspectBillingBrowser(ctx context.Context, executable, profileDir, expectedOrg string, headless bool, pageURL, grantURL string, mode browserBillingMode, clearance string) (Reading, browserObservation, error) {
 	if !filepath.IsAbs(executable) || !filepath.IsAbs(profileDir) || !organizationIDPattern.MatchString(expectedOrg) {
 		return Reading{}, browserObservation{}, fmt.Errorf("%w: invalid browser, profile, or organisation", ErrBalanceUnavailable)
 	}
@@ -101,6 +110,9 @@ func inspectBillingBrowser(ctx context.Context, executable, profileDir, expected
 		return Reading{}, browserObservation{}, ErrBalanceUnavailable
 	}
 	origin := pageAddress.Scheme + "://" + pageAddress.Host
+	if !validClearanceValue(clearance) {
+		return Reading{}, browserObservation{}, fmt.Errorf("%w: invalid browser clearance", ErrBalanceUnavailable)
+	}
 	loginURL := grantsAddress.ResolveReference(&url.URL{Path: "/v1/dashboard/onboarding/login"}).String()
 	arguments, err := json.Marshal([]any{origin, grantURL, loginURL, expectedOrg, mode})
 	if err != nil {
@@ -150,6 +162,15 @@ func inspectBillingBrowser(ctx context.Context, executable, profileDir, expected
 	}
 	startedAt := time.Now().Truncate(time.Millisecond)
 	err = chromedp.Do(browser, chromedp.Func(func(ctx context.Context, target *chromedp.Target) error {
+		if clearance != "" {
+			secure := pageAddress.Scheme == "https"
+			httpOnly := true
+			if _, err := cdp.Call(ctx, target, network.SetCookie, network.SetCookieParams{
+				Name: "cf_clearance", Value: clearance, URL: origin + "/", Secure: &secure, HTTPOnly: &httpOnly,
+			}); err != nil {
+				return err
+			}
+		}
 		// chromedp enables protocol events when attaching to the blank tab.
 		// Disable request and log observations before navigating to billing.
 		if _, err := cdp.Call(ctx, target, network.Disable, cdp.Empty{}); err != nil {
@@ -208,6 +229,18 @@ func inspectBillingBrowser(ctx context.Context, executable, profileDir, expected
 			return Reading{}, browserObservation{}, errors.Join(lastErr, browser.Err())
 		}
 	}
+}
+
+func validClearanceValue(value string) bool {
+	if len(value) > 4096 {
+		return false
+	}
+	for index := range len(value) {
+		if value[index] <= ' ' || value[index] >= 0x7f || value[index] == ';' {
+			return false
+		}
+	}
+	return true
 }
 
 func checkedReading(observation *browserObservation, expectedOrg string, startedAt, now time.Time) (Reading, error) {

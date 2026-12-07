@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/jacobcxdev/cq/internal/app"
 )
 
 const codexAPICreditIcon = "\U000F0114"
@@ -19,15 +20,23 @@ func formatAPICredit(micros int64) string {
 	return fmt.Sprintf("$%d.%02d", cents/100, cents%100)
 }
 
-func appendAPICredit(header string, micros int64, width int) string {
+func appendAPICredit(header string, balance app.CodexAPICreditBalance, width int) string {
 	const maxTitleWidth = codexRunoutColumn - 2
 	if visibleWidth(header) > maxTitleWidth {
 		header = lipgloss.NewStyle().MaxWidth(maxTitleWidth-1).Render(header) + "…"
 	}
-	style := greenStyle
-	if micros == 0 {
-		style = redStyle
+	// Compare directly against the 50% and 20% quota boundaries without rounding the ratio.
+	style := redStyle
+	switch {
+	case balance.AvailableMicros == 0:
+		style = boldRedStyle
+	case balance.GrantedMicros == 0:
+		style = dimStyle
+	case balance.AvailableMicros > balance.GrantedMicros/2:
+		style = greenStyle
+	case balance.AvailableMicros > balance.GrantedMicros/5:
+		style = yellowStyle
 	}
-	field := fmt.Sprintf("%s %*s", codexAPICreditIcon, width, formatAPICredit(micros))
+	field := fmt.Sprintf("%s %*s", codexAPICreditIcon, width, formatAPICredit(balance.AvailableMicros))
 	return header + strings.Repeat(" ", codexRunoutColumn-visibleWidth(header)) + style.Render(field)
 }

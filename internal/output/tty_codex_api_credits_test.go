@@ -43,8 +43,12 @@ func TestTTYCodexAPICreditHeaders(t *testing.T) {
 	report := app.Report{Providers: []app.ProviderReport{pr}}
 	withoutCredits := BuildTTYModel(report, now)
 	report.Providers[0].CodexAPICredits = &app.CodexAPICreditDisplay{
-		AccountMicros: map[string]int64{"icloud@example.com": 512_130_000, "personal@example.com": 359_000_000, longEmail: 0},
-		TotalMicros:   871_130_000,
+		Accounts: map[string]app.CodexAPICreditBalance{
+			"icloud@example.com":   {AvailableMicros: 512_130_000, GrantedMicros: 600_000_000},
+			"personal@example.com": {AvailableMicros: 359_000_000, GrantedMicros: 2_000_000_000},
+			longEmail:              {GrantedMicros: 100_000_000},
+		},
+		Total: app.CodexAPICreditBalance{AvailableMicros: 871_130_000, GrantedMicros: 2_700_000_000},
 	}
 	withCredits := BuildTTYModel(report, now)
 	var buf bytes.Buffer
@@ -58,9 +62,9 @@ func TestTTYCodexAPICreditHeaders(t *testing.T) {
 		style lipgloss.Style
 	}{
 		{"ICLOUD@example.com", "󰄔 $512.13", greenStyle},
-		{"personal@example.com", "󰄔 $359.00", greenStyle},
-		{"Codex 145x", "󰄔 $871.13", greenStyle},
-		{"界界", "󰄔   $0.00", redStyle},
+		{"personal@example.com", "󰄔 $359.00", redStyle},
+		{"Codex 145x", "󰄔 $871.13", yellowStyle},
+		{"界界", "󰄔   $0.00", boldRedStyle},
 	} {
 		var line string
 		for _, candidate := range strings.Split(plain, "\n") {
@@ -93,5 +97,40 @@ func TestTTYCodexAPICreditHeaders(t *testing.T) {
 	}
 	if strings.Contains(plain, " × ") || !strings.Contains(plain, "          Cyber 125x\n") {
 		t.Errorf("uncompacted pool headers or a Cyber credit field:\n%s", plain)
+	}
+}
+
+func TestTTYCodexAPICreditColourBoundaries(t *testing.T) {
+	oldProfile := lipgloss.ColorProfile()
+	lipgloss.SetColorProfile(termenv.ANSI)
+	t.Cleanup(func() { lipgloss.SetColorProfile(oldProfile) })
+
+	for _, tc := range []struct {
+		name    string
+		balance app.CodexAPICreditBalance
+		field   string
+		style   lipgloss.Style
+	}{
+		{"over 50 percent", app.CodexAPICreditBalance{AvailableMicros: 50_000_001, GrantedMicros: 100_000_000}, "󰄔  $50.00", greenStyle},
+		{"exactly 50 percent", app.CodexAPICreditBalance{AvailableMicros: 50_000_000, GrantedMicros: 100_000_000}, "󰄔  $50.00", yellowStyle},
+		{"over 20 percent", app.CodexAPICreditBalance{AvailableMicros: 20_000_001, GrantedMicros: 100_000_000}, "󰄔  $20.00", yellowStyle},
+		{"exactly 20 percent", app.CodexAPICreditBalance{AvailableMicros: 20_000_000, GrantedMicros: 100_000_000}, "󰄔  $20.00", redStyle},
+		{"positive below displayed precision", app.CodexAPICreditBalance{AvailableMicros: 1, GrantedMicros: 100_000_000}, "󰄔   $0.00", redStyle},
+		{"depleted", app.CodexAPICreditBalance{GrantedMicros: 100_000_000}, "󰄔   $0.00", boldRedStyle},
+		{"no active grants", app.CodexAPICreditBalance{}, "󰄔   $0.00", boldRedStyle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const email = "account@example.com"
+			pr := app.ProviderReport{ID: provider.Codex, Results: []quota.Result{{Email: email, Status: quota.StatusOK}},
+				CodexAPICredits: &app.CodexAPICreditDisplay{Accounts: map[string]app.CodexAPICreditBalance{email: tc.balance}, Total: tc.balance}}
+			report := app.Report{Providers: []app.ProviderReport{pr}}
+			var buf bytes.Buffer
+			if err := writeTTY(&buf, BuildTTYModel(report, time.Now())); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(buf.String(), tc.style.Render(tc.field)) {
+				t.Errorf("credit field %q did not use the expected ANSI style in %q", tc.field, buf.String())
+			}
+		})
 	}
 }

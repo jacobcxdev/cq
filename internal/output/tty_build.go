@@ -51,7 +51,7 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 			codexPool = &codexTTYContext{globalAt: codexView.globalAt}
 			apiCredits = pr.CodexAPICredits
 			if apiCredits != nil {
-				creditWidth = max(7, len(formatAPICredit(apiCredits.TotalMicros)))
+				creditWidth = max(7, len(formatAPICredit(apiCredits.Total.AvailableMicros)))
 			}
 		}
 		var singleWeekly *quota.AggregateResult
@@ -65,8 +65,8 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 		for _, result := range accountDisplayOrder(pr, nowEpoch) {
 			header, rows := buildResultBlock(result, pr.ID, nowEpoch, singleWeekly, codexView)
 			if apiCredits != nil {
-				if micros, ok := apiCredits.AccountMicros[strings.ToLower(strings.TrimSpace(result.Email))]; ok {
-					header = appendAPICredit(header, micros, creditWidth)
+				if balance, ok := apiCredits.Accounts[strings.ToLower(strings.TrimSpace(result.Email))]; ok {
+					header = appendAPICredit(header, balance, creditWidth)
 				}
 			}
 			if pr.ID == provider.ZAI {
@@ -95,7 +95,7 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 		if pr.Aggregate != nil && singleWeekly == nil {
 			section.AggHeader = buildAggHeader(pr.Aggregate)
 			if apiCredits != nil {
-				section.AggHeader = appendAPICredit(section.AggHeader, apiCredits.TotalMicros, creditWidth)
+				section.AggHeader = appendAPICredit(section.AggHeader, apiCredits.Total, creditWidth)
 			}
 			section.AggRows = buildAggRows(pr.Aggregate.Windows, nowEpoch, codexView)
 			if pr.ID == provider.ZAI {

@@ -80,8 +80,9 @@ shared reset coordinator instance. The coordinator must support API credit
 reservations. It receives an opaque organisation identity, the credit amounts,
 and reservation timestamps. Platform sign-ins and API keys stay local.
 
-Create `openai-api-fallback.json` in the CQ configuration directory with an
-`accounts` array.
+Create `openai-api-fallback.json` with an `accounts` array. On macOS and
+Linux, use the CQ configuration directory. On Windows, use the private
+CQ state directory under Local AppData. See [Important paths](#important-paths).
 
 ```json
 {
@@ -96,9 +97,15 @@ For each profile, put its project-scoped key in a separate private file named
 `openai-api-PROFILE.key` in the same directory. CQ requires owner-only access on
 the settings and key files. The project and key must belong to the organisation
 connected to that profile. CQ tries profiles in the listed order up to the
-first admitted request. Restart the proxy after changing the settings. Omit
-the file or set `accounts` to an empty array to disable the fallback. CQ uses
-the key spend limits already configured at OpenAI.
+first admitted request. Restart the proxy after changing the settings. An empty
+`accounts` array disables fallback. With no settings in any supported directory,
+fallback stays off. CQ uses the key spend limits already configured at OpenAI.
+
+On Windows, CQ reads legacy settings and keys from the roaming configuration
+directory only when the state settings file is absent. CQ reads keys from the
+directory that supplied the settings. An empty `accounts` array in state
+disables fallback even if legacy settings exist. To migrate, place the keys in
+state before placing the settings file there.
 
 ### Optional request compression
 

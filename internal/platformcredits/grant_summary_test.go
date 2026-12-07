@@ -20,7 +20,7 @@ func TestParseGrantSummaryDashboardShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Reading{
-		Organization: grantTestOrganisation, AvailableMicros: 5_123_456,
+		Organization: grantTestOrganisation, AvailableMicros: 5_123_456, GrantedMicros: 6_234_567,
 		ObservedAt: grantTestObserved, ExpiresAt: time.Unix(1_799_260_467, 0).UTC(),
 	}
 	if reading != want {
@@ -39,7 +39,17 @@ func TestParseGrantSummaryUsesOnlyActiveUnusedBalance(t *testing.T) {
 		grantTestRow("held", "1", "0", "1796500000", "1796600001", false, true),
 		grantTestRow("spent", "4", "4", "1796500000", "1796600001", false, false))
 	reading, err := parseGrantSummary([]byte(body), grantTestOrganisation, grantTestObserved)
-	if err != nil || reading.AvailableMicros != 7_500_000 || !reading.ExpiresAt.Equal(time.Unix(1_796_600_100, 0)) {
+	if err != nil || reading.AvailableMicros != 7_500_000 || reading.GrantedMicros != 11_500_000 ||
+		!reading.ExpiresAt.Equal(time.Unix(1_796_600_100, 0)) {
+		t.Fatalf("reading = %+v, err = %v", reading, err)
+	}
+}
+
+func TestParseGrantSummaryRetainsCapacityWhenDepleted(t *testing.T) {
+	body := grantTestSummary("0", "4", "4", false,
+		grantTestRow("spent", "4", "4", "1796500000", "1796600001", false, false))
+	reading, err := parseGrantSummary([]byte(body), grantTestOrganisation, grantTestObserved)
+	if err != nil || reading.AvailableMicros != 0 || reading.GrantedMicros != 4_000_000 || !reading.ExpiresAt.IsZero() {
 		t.Fatalf("reading = %+v, err = %v", reading, err)
 	}
 }

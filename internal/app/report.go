@@ -80,10 +80,15 @@ type ProviderReport struct {
 }
 
 // CodexAPICreditDisplay holds verified Platform balances for the visible roster.
-// AccountMicros is keyed by canonical email; TotalMicros counts each organisation once.
+// Accounts is keyed by canonical email. Total counts each organisation once.
 type CodexAPICreditDisplay struct {
-	AccountMicros map[string]int64
-	TotalMicros   int64
+	Accounts map[string]CodexAPICreditBalance
+	Total    CodexAPICreditBalance
+}
+
+type CodexAPICreditBalance struct {
+	AvailableMicros int64
+	GrantedMicros   int64
 }
 
 // ZAIResetWindowReport describes verified cards and the local schedule for one account window.
