@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}-${{ inputs.windows_only }}
   cancel-in-progress: true
 
 jobs:
@@ -155,8 +155,10 @@ jobs:
         run: |
           /bin/bash .github/scripts/test-macos-bundle.sh
           /bin/bash .github/scripts/test-package-macos-bundles.sh
+          /bin/bash .github/scripts/test-homebrew-lifecycle.sh
+          /bin/bash .github/scripts/test-homebrew-install-status.sh
           /bin/bash .github/scripts/test-homebrew-install-companion.sh
-          go test -race -count=1 ./cmd/cq -run '^TestHomebrewCompanionReconciliation$'
+          go test -race -count=1 ./cmd/cq -run '^(TestHomebrew.*(Callback|Successor).*|TestHomebrewCompanionReconciliation)$'
 
       - name: Validate normal, compaction, hard-limit failover, and rescue routing
         env:
@@ -172,6 +174,17 @@ jobs:
           for test_name in $tests; do
             grep -F -- "--- PASS: ${test_name} " "$test_log"
           done
+
+      - name: Validate degraded and normal proxy transports on macOS
+        run: |
+          test_log="$RUNNER_TEMP/macos-proxy-transports.log"
+          if ! go test -race -count=1 -v ./internal/proxy -run '^(TestRuntimeSupervisorDegradedRescueRelaysHTTPAndWebSocketOverTransport|TestNormalProxyTransport(HTTP|WebSocket).*)$' >"$test_log" 2>&1; then
+            cat "$test_log" >&2
+            exit 1
+          fi
+          cat "$test_log"
+          grep -F -- '--- PASS: TestRuntimeSupervisorDegradedRescueRelaysHTTPAndWebSocketOverTransport ' "$test_log"
+          grep -F -- '--- PASS: TestNormalProxyTransportWebSocketHardLimitMigratesBeforeLeak ' "$test_log"
 
       - uses: actions/download-artifact@v8
         with:
@@ -307,6 +320,7 @@ jobs:
       - run: bash .github/scripts/test-resolve-native-network.sh
       - run: bash .github/scripts/test-winget-permissions.sh
       - run: bash .github/scripts/test-publish-homebrew-casks.sh
+      - run: bash .github/scripts/test-release-qualification.sh
       - run: bash .github/scripts/test-submit-winget-manifest.sh
       - name: Run full race suite and require native transport gates
         shell: bash

@@ -27,14 +27,25 @@ jobs:
     if: inputs.winget_release_tag == ''
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      statuses: read
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version-file: go.mod
       - name: Require the current reviewed main commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/validate-release-source.sh
+      - name: Require commit-bound release qualification
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash .github/scripts/validate-release-qualification.sh "$GITHUB_SHA"
 
   native-network:
     needs: [release-source]
@@ -130,78 +141,22 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  harness:
+  release-regressions:
     needs: [release-source]
-    uses: ./.github/workflows/harness.yml
-
-  validate-codex:
-    needs: [release-source]
-    runs-on: macos-15
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
-
       - uses: ./.github/actions/setup-go
         with:
           go-version-file: go.mod
-
-      - name: Update Homebrew
-        run: brew update
-
-      - name: Verify Homebrew lifecycle ownership and rollback
-        run: |
-          .github/scripts/test-homebrew-lifecycle.sh
-          .github/scripts/test-homebrew-install-status.sh
-          bash .github/scripts/test-homebrew-install-companion.sh
-          go test -race -count=1 ./cmd/cq -run '^(TestHomebrew.*(Callback|Successor).*|TestHomebrewCompanionReconciliation)$'
-
-      - name: Install current Codex client
-        run: |
-          brew install --cask codex
-          codex --version
-
-      - name: Validate normal, compaction, hard-limit failover, and rescue routing
-        env:
-          CQ_RUN_CODEX_TASK_AFFINITY_ACCEPTANCE: "1"
-        run: |
-          tests='TestCodexInstalledSupervisorSupportsRemoteCompaction TestCodexInstalledTaskAffinityUsesHardLimitOnlyFailover TestCodexInstalledRescuePassesThroughCurrentClient'
-          test_log="$RUNNER_TEMP/installed-codex-routing.log"
-          if ! CQ_CODEX_ACCEPTANCE_EXECUTABLE="$(command -v codex)" go test -race -count=1 -v ./internal/proxy -run '^(TestCodexInstalledSupervisorSupportsRemoteCompaction|TestCodexInstalledTaskAffinityUsesHardLimitOnlyFailover|TestCodexInstalledRescuePassesThroughCurrentClient)$' >"$test_log" 2>&1; then
-            cat "$test_log" >&2
-            exit 1
-          fi
-          cat "$test_log"
-          for test_name in $tests; do
-            grep -F -- "--- PASS: ${test_name} " "$test_log"
-          done
-
-      - name: Gate degraded rescue transport
-        run: |
-          test_name=TestRuntimeSupervisorDegradedRescueRelaysHTTPAndWebSocketOverTransport
-          test_log="$RUNNER_TEMP/degraded-rescue-transport.log"
-          if ! go test -race -count=1 -v ./internal/proxy -run "^${test_name}$" >"$test_log" 2>&1; then
-            cat "$test_log" >&2
-            exit 1
-          fi
-          cat "$test_log"
-          grep -F -- "--- PASS: ${test_name} " "$test_log"
-
-      - name: Gate normal proxy transport
-        run: |
-          test_name=TestNormalProxyTransportWebSocketHardLimitMigratesBeforeLeak
-          test_log="$RUNNER_TEMP/normal-proxy-transport.log"
-          if ! go test -race -count=1 -v ./internal/proxy -run '^TestNormalProxyTransport(HTTP|WebSocket)' >"$test_log" 2>&1; then
-            cat "$test_log" >&2
-            exit 1
-          fi
-          cat "$test_log"
-          grep -F -- "--- PASS: ${test_name} " "$test_log"
-
-      - name: Verify Codex Stage 11 corpus
+      - name: Verify reviewed Codex corpus authority
         run: go test -race -count=1 ./internal/proxy -run '^(TestCodexStage11LifecycleCorpusUsesProductionHandlers|TestCodexStage11LifecycleCorpusSmoke|TestCodexStage11ReviewedManifestMatchesCorpusAuthority)$'
+      - name: Verify companion upgrade reconciliation
+        run: go test -race -count=1 ./cmd/cq -run '^TestHomebrewCompanionReconciliation$'
 
   draft-build:
-    needs: [validate-codex, native-network, harness]
+    needs: [native-network, release-regressions]
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -217,14 +172,6 @@ jobs:
         with:
           name: native-network-cask
           path: ${{ runner.temp }}/native-network
-
-      - name: Require live Codex routing validation
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          sha="$(git rev-parse HEAD)"
-          gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/status" |
-            go run ./internal/tools/releasestatus --sha "${sha}"
 
       - name: Bind reviewed Codex corpus provenance
         run: echo "CODEX_STAGE11_PROVENANCE_SHA256=$(go run ./.github/scripts/codex-stage11-provenance.go "${GITHUB_REF_NAME#v}" ./internal/proxy/testdata/codex_stage11_reviewed_manifest.json)" >> "$GITHUB_ENV"
@@ -260,6 +207,13 @@ jobs:
           test "$(jq -r .draft <<<"$release")" = true
           test "$(jq -r .target_commitish <<<"$release")" = "$GITHUB_SHA"
           test "$(jq -r .name <<<"$release")" = "$GITHUB_REF_NAME"
+
+      - name: Recheck live Codex routing validation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/status" |
+            go run ./internal/tools/releasestatus --sha "$GITHUB_SHA"
 
       - name: Build draft release
         uses: goreleaser/goreleaser-action@v7
