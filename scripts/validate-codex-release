@@ -62,7 +62,7 @@ caller_account_id=$(jq -r '.tokens.account_id // .account_id // empty' "$normal_
 [ -n "$caller_account_id" ] || fail "normal client account is missing"
 if [ -z "$routing_account_id" ]; then
 	routing_account_id=$(
-		cq check codex --json |
+		cq --refresh check codex --json |
 			jq -er --arg caller "$caller_account_id" '
 				[
 					.providers[]

@@ -431,7 +431,7 @@ fi
 `,
 		"cq": `#!/bin/sh
 case "$*" in
- "check codex --json")
+ "--refresh check codex --json")
   if [ -n "${CQ_TEST_CODEX_USAGE_JSON:-}" ]; then
     printf '%s\n' "$CQ_TEST_CODEX_USAGE_JSON"
     exit 0
