@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/quota"
@@ -135,6 +136,79 @@ func TestStoreSecondObservationEWMAUpdate(t *testing.T) {
 	want := alpha * (5.0 / 60.0)
 	if math.Abs(got-want) > 1e-9 {
 		t.Errorf("ewma = %.9f, want %.9f", got, want)
+	}
+}
+
+func TestStoreRescalesBurnRateWhenAllowanceChanges(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := context.Background()
+	now := int64(1_000_000)
+	reset := now + int64((7 * 24 * time.Hour).Seconds())
+	key := BurnRateKey{ProviderID: "codex", AccountKey: "acct1", Window: "7d"}
+	observe := func(at, resetAt int64, remaining int, plan, tier string) RateEstimate {
+		t.Helper()
+		_, estimates, err := s.UpdateAndGetEstimates(ctx, map[string][]quota.Result{"codex": {{
+			AccountID: "acct1", Plan: plan, RateLimitTier: tier, Status: quota.StatusOK,
+			Windows: map[quota.WindowName]quota.Window{
+				quota.Window7Day: {RemainingPct: remaining, ResetAtUnix: resetAt},
+			},
+		}}}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return estimates[key]
+	}
+
+	observe(now, reset, 100, "pro", "codex_pro_20x")
+	before := observe(now+3600, reset, 90, "pro", "codex_pro_20x")
+	after := observe(now+7200, reset+int64((7*24*time.Hour).Seconds()), 100, "promax", "codex_promax_50x")
+
+	// The same absolute demand consumes 20/50 as many percentage points on
+	// the larger allowance. The planner multiplies this rate by the current
+	// allowance, so the weighted demand must remain unchanged.
+	want := before.RatePctPerS * 20.0 / 50.0
+	if math.Abs(after.RatePctPerS-want) > 1e-12 {
+		t.Fatalf("50x rate = %.12g, want %.12g from 20x history", after.RatePctPerS, want)
+	}
+}
+
+func TestStoreColdStartsLegacyRateWithoutAllowance(t *testing.T) {
+	s, _ := newTestStore(t)
+	now := int64(1_000_000)
+	reset := now + int64((7 * 24 * time.Hour).Seconds())
+	key := BurnRateKey{ProviderID: "codex", AccountKey: "acct1", Window: "7d"}
+	state := emptyState()
+	state.Accounts["codex\x00acct1"] = &AccountState{
+		ProviderID: "codex", AccountKey: "acct1",
+		Windows: map[string]*WindowState{"7d": {
+			EWMARatePctPerS: 0.01, LastSeenUnix: now - 60, LastRemainingPct: 50,
+			LastResetAtUnix: reset, Samples: 3,
+		}},
+	}
+	if err := s.save(state); err != nil {
+		t.Fatal(err)
+	}
+
+	_, estimates, err := s.UpdateAndGetEstimates(context.Background(), map[string][]quota.Result{"codex": {{
+		AccountID: "acct1", Plan: "promax", RateLimitTier: "codex_promax_50x", Status: quota.StatusOK,
+		Windows: map[quota.WindowName]quota.Window{
+			quota.Window7Day: {RemainingPct: 50, ResetAtUnix: reset},
+		},
+	}}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := estimates[key]; ok {
+		t.Fatal("legacy rate with unknown allowance remained eligible for planning")
+	}
+	persisted, err := s.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	account := persisted.Accounts["codex\x00acct1"]
+	window := account.Windows["7d"]
+	if account.AllowanceMultiplier != 50 || window.Samples != 1 || window.EWMARatePctPerS != 0 {
+		t.Fatalf("legacy history was not cold-started on 50x: account=%+v window=%+v", account, window)
 	}
 }
 

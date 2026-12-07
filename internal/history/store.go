@@ -97,9 +97,10 @@ type BurnState struct {
 
 // AccountState holds all window states for a single (provider, account).
 type AccountState struct {
-	ProviderID string                  `json:"provider_id"`
-	AccountKey string                  `json:"account_key"`
-	Windows    map[string]*WindowState `json:"windows"` // key = window name
+	ProviderID          string                  `json:"provider_id"`
+	AccountKey          string                  `json:"account_key"`
+	AllowanceMultiplier int                     `json:"allowance_multiplier,omitempty"`
+	Windows             map[string]*WindowState `json:"windows"` // key = window name
 }
 
 // WindowState captures the EWMA plus the minimum metadata needed to compute
@@ -242,12 +243,31 @@ func (s *Store) UpdateAndGetEstimates(
 				continue
 			}
 			accountFullKey := providerID + "\x00" + accountKey
+			allowanceMultiplier, allowanceKnown := quota.ParseMultiplier(r.RateLimitTier)
+			allowanceChanged := false
 			acct, ok := state.Accounts[accountFullKey]
 			if !ok {
 				acct = &AccountState{ProviderID: providerID, AccountKey: accountKey, Windows: make(map[string]*WindowState)}
+				if allowanceKnown {
+					acct.AllowanceMultiplier = allowanceMultiplier
+				}
 				state.Accounts[accountFullKey] = acct
 			} else if acct.Windows == nil {
 				acct.Windows = make(map[string]*WindowState)
+			}
+			if allowanceKnown {
+				if ok && acct.AllowanceMultiplier == 0 && len(acct.Windows) > 0 {
+					acct.Windows = make(map[string]*WindowState)
+				} else if acct.AllowanceMultiplier > 0 && acct.AllowanceMultiplier != allowanceMultiplier {
+					scale := float64(acct.AllowanceMultiplier) / float64(allowanceMultiplier)
+					for _, window := range acct.Windows {
+						window.EWMARatePctPerS *= scale
+						window.Recent = nil
+						window.Workload = nil
+					}
+					allowanceChanged = true
+				}
+				acct.AllowanceMultiplier = allowanceMultiplier
 			}
 
 			for winName, w := range r.Windows {
@@ -264,6 +284,14 @@ func (s *Store) UpdateAndGetEstimates(
 						Samples:               1,
 						Recent:                newRecentBurnState(w, nowEpoch),
 					}
+					continue
+				}
+				if allowanceChanged {
+					prev.LastSeenUnix = nowEpoch
+					prev.LastRemainingPct = w.RemainingPct
+					prev.LastRemainingPctExact = cloneExact(w.RemainingPctExact)
+					prev.LastResetAtUnix = w.ResetAtUnix
+					prev.Recent = newRecentBurnState(w, nowEpoch)
 					continue
 				}
 
