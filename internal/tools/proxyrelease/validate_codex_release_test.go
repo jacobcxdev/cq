@@ -85,7 +85,7 @@ func TestValidateCodexReleaseSelectsDistinctAvailableRoutingAccount(t *testing.T
 	}
 }
 
-func TestValidateCodexReleaseRejectsMissingAvailableRoutingAccountBeforeBuild(t *testing.T) {
+func TestValidateCodexReleaseRejectsMissingDistinctClientBeforeBuild(t *testing.T) {
 	repositoryRoot := validateCodexReleaseRepositoryRoot(t)
 	home := t.TempDir()
 	writeValidateCodexReleaseAuth(t, filepath.Join(home, ".codex", "auth.json"), 0o600)
@@ -93,10 +93,25 @@ func TestValidateCodexReleaseRejectsMissingAvailableRoutingAccountBeforeBuild(t 
 
 	_, events, err := runValidateCodexReleaseShellOptions(t, repositoryRoot, home, t.TempDir(), "", "", "", "CQ_TEST_CODEX_USAGE_JSON="+usage)
 	if err == nil || !strings.Contains(err.Error(), "cannot select a distinct non-exhausted Codex client account") {
-		t.Fatalf("validate-codex-release = %v, want missing routing account failure", err)
+		t.Fatalf("validate-codex-release = %v, want missing distinct client failure", err)
 	}
 	if events != "" {
-		t.Fatalf("missing routing account performed status or build work:\n%s", events)
+		t.Fatalf("missing distinct client performed status or build work:\n%s", events)
+	}
+}
+
+func TestValidateCodexReleaseRejectsUnavailableRoutingAccountBeforeBuild(t *testing.T) {
+	repositoryRoot := validateCodexReleaseRepositoryRoot(t)
+	home := t.TempDir()
+	writeValidateCodexReleaseAuth(t, filepath.Join(home, ".codex", "auth.json"), 0o600)
+	usage := `{"providers":[{"id":"codex","results":[{"account_id":"caller-account","status":"exhausted","cache_age_s":0,"windows":{"7d":{"remaining_pct":0}}},{"account_id":"missing-age-account","status":"ok","windows":{"7d":{"remaining_pct":72}}}]}]}`
+
+	_, events, err := runValidateCodexReleaseShellOptions(t, repositoryRoot, home, t.TempDir(), "", "", "", "CQ_TEST_CODEX_USAGE_JSON="+usage)
+	if err == nil || !strings.Contains(err.Error(), "live routing account has no fresh weekly quota") {
+		t.Fatalf("validate-codex-release = %v, want unavailable routing account failure", err)
+	}
+	if events != "" {
+		t.Fatalf("unavailable routing account performed status or build work:\n%s", events)
 	}
 }
 
