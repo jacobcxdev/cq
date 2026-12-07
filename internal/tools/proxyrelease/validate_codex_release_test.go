@@ -46,11 +46,10 @@ func TestValidateCodexReleasePrefersExplicitSystemAuth(t *testing.T) {
 	}
 }
 
-func TestValidateCodexReleaseDefaultsNormalClientAuthToSystemAuth(t *testing.T) {
+func TestValidateCodexReleaseSelectsDistinctManagedNormalClientAuth(t *testing.T) {
 	repositoryRoot := validateCodexReleaseRepositoryRoot(t)
 	home := t.TempDir()
-	want := filepath.Join(home, ".codex", "auth.json")
-	writeValidateCodexReleaseAuth(t, want, 0o600)
+	writeValidateCodexReleaseAuth(t, filepath.Join(home, ".codex", "auth.json"), 0o600)
 	decoy := filepath.Join(t.TempDir(), "decoy-codex-home")
 	writeValidateCodexReleaseAuth(t, filepath.Join(decoy, "auth.json"), 0o600)
 
@@ -58,6 +57,7 @@ func TestValidateCodexReleaseDefaultsNormalClientAuthToSystemAuth(t *testing.T) 
 	if err != nil {
 		t.Fatalf("validate-codex-release: %v", err)
 	}
+	want := filepath.Join(home, "CodexBar", "managed-codex-homes", "fresh", "auth.json")
 	if !strings.Contains(events, "normal-client-auth="+want+"\n") {
 		t.Fatalf("normal client auth was not propagated exactly:\n%s", events)
 	}
@@ -80,7 +80,7 @@ func TestValidateCodexReleaseSelectsDistinctAvailableRoutingAccount(t *testing.T
 	if err != nil {
 		t.Fatalf("validate-codex-release: %v", err)
 	}
-	if !strings.Contains(events, "routing-account=missing-age-account\n") {
+	if !strings.Contains(events, "routing-account=caller-account\n") {
 		t.Fatalf("healthy distinct routing account was not propagated:\n%s", events)
 	}
 }
@@ -92,7 +92,7 @@ func TestValidateCodexReleaseRejectsMissingAvailableRoutingAccountBeforeBuild(t 
 	usage := `{"providers":[{"id":"codex","results":[{"account_id":"caller-account","status":"ok","cache_age_s":0,"windows":{"7d":{"remaining_pct":90}}},{"account_id":"exhausted-account","status":"exhausted","cache_age_s":0,"windows":{"7d":{"remaining_pct":0}}}]}]}`
 
 	_, events, err := runValidateCodexReleaseShellOptions(t, repositoryRoot, home, t.TempDir(), "", "", "", "CQ_TEST_CODEX_USAGE_JSON="+usage)
-	if err == nil || !strings.Contains(err.Error(), "cannot select a distinct non-exhausted Codex routing account") {
+	if err == nil || !strings.Contains(err.Error(), "cannot select a distinct non-exhausted Codex client account") {
 		t.Fatalf("validate-codex-release = %v, want missing routing account failure", err)
 	}
 	if events != "" {
@@ -309,11 +309,16 @@ func validateCodexReleaseRepositoryRoot(t *testing.T) string {
 }
 
 func writeValidateCodexReleaseAuth(t *testing.T, path string, mode os.FileMode) {
+	writeValidateCodexReleaseAuthForAccount(t, path, "caller-account", mode)
+}
+
+func writeValidateCodexReleaseAuthForAccount(t *testing.T, path, accountID string, mode os.FileMode) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("{\"tokens\":{\"account_id\":\"caller-account\"}}\n"), mode); err != nil {
+	body := fmt.Sprintf("{\"tokens\":{\"account_id\":%q}}\n", accountID)
+	if err := os.WriteFile(path, []byte(body), mode); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -346,6 +351,9 @@ func runValidateCodexReleaseShellOptions(t *testing.T, repositoryRoot, home, cod
 			t.Fatal(err)
 		}
 	}
+	writeValidateCodexReleaseAuthForAccount(t,
+		filepath.Join(home, "CodexBar", "managed-codex-homes", "fresh", "auth.json"),
+		"missing-age-account", 0o600)
 	jq, err := exec.LookPath("jq")
 	if err != nil {
 		t.Fatal("jq is required for release validation shell tests")
