@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/auth"
@@ -169,13 +170,9 @@ func (a *Accounts) Switch(ctx context.Context, identifier string) (provider.Acco
 }
 
 func (a *Accounts) switchThroughCoordinator(ctx context.Context, identifier string) (provider.Account, error) {
-	inventory := DiscoverInventory(a.FS)
-	if a.Inventory != nil {
-		var err error
-		inventory, err = a.Inventory.List(ctx)
-		if err != nil {
-			return provider.Account{}, err
-		}
+	inventory, err := a.listInventory(ctx)
+	if err != nil {
+		return provider.Account{}, err
 	}
 	logical, err := matchingLogicalAccount(inventory, identifier)
 	if err != nil {
@@ -230,6 +227,47 @@ func (a *Accounts) removeThroughCoordinator(ctx context.Context, identifier stri
 		return errors.New("Codex account removal requires recovery")
 	}
 	return nil
+}
+
+func (a *Accounts) listInventory(ctx context.Context) (Inventory, error) {
+	if a.Inventory != nil {
+		return a.Inventory.List(ctx)
+	}
+	return DiscoverInventory(a.FS), nil
+}
+
+// ExternalSources reports read-only credential owners that still provide an account.
+func (a *Accounts) ExternalSources(ctx context.Context, identifier string) ([]string, error) {
+	inventory, err := a.listInventory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, source := range inventory.ExternalSources {
+		if source.OptionalAbsent {
+			continue
+		}
+		if source.ErrorCode != "" || source.TopologyInvalid {
+			return nil, fmt.Errorf("external credential source %s unavailable", source.Name)
+		}
+	}
+	seen := make(map[string]struct{})
+	for _, logical := range inventory.Accounts {
+		if logical.Identity.Email != identifier {
+			continue
+		}
+		for _, candidate := range logical.Candidates {
+			if candidate.Source != SourceExternal || candidate.ExternalSource == "" {
+				continue
+			}
+			seen[candidate.ExternalSource] = struct{}{}
+		}
+	}
+	sources := make([]string, 0, len(seen))
+	for source := range seen {
+		sources = append(sources, source)
+	}
+	sort.Strings(sources)
+	return sources, nil
 }
 
 func matchingLogicalAccount(inventory Inventory, identifier string) (LogicalAccount, error) {

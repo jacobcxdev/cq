@@ -122,3 +122,25 @@ func TestAccountListManagerUsesSharedCodexInventory(t *testing.T) {
 		t.Fatalf("accounts = %+v", accounts)
 	}
 }
+
+func TestCodexRemovalMessageNamesRemainingCodexBarOwner(t *testing.T) {
+	got := codexRemovalMessage("target@test.com", []string{"codexbar"})
+	want := "Removed local Codex credentials for target@test.com; CodexBar still provides this account — remove it from CodexBar to remove it from CQ."
+	if got != want {
+		t.Fatalf("message = %q, want %q", got, want)
+	}
+}
+
+func TestCodexRemovalMessageKeepsTerseSuccessWhenFullyRemoved(t *testing.T) {
+	if got := codexRemovalMessage("target@test.com", nil); got != "Removed target@test.com" {
+		t.Fatalf("message = %q", got)
+	}
+}
+
+func TestCodexRemovalUnverifiedMessageProvidesRecovery(t *testing.T) {
+	got := codexRemovalUnverifiedMessage("target@test.com")
+	want := "Removed local Codex credentials for target@test.com; external credential status could not be verified — repair the source reported by cq check codex, then confirm removal."
+	if got != want {
+		t.Fatalf("message = %q, want %q", got, want)
+	}
+}

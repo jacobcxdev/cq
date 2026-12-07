@@ -453,6 +453,9 @@ func TestCredentialControlResolveExactPreservesTypedInventoryDegradation(t *test
 	if err != nil || len(inventory.Accounts) != 1 {
 		t.Fatalf("List inventory/error = %+v/%v, want external candidate", inventory, err)
 	}
+	if got := inventory.Accounts[0].Candidates[0].ExternalSource; got != "external-test" {
+		t.Fatalf("RPC external source = %q, want external-test", got)
+	}
 	planned := PlanCandidate(inventory.Accounts[0], inventory.Accounts[0].Candidates[0])
 	material, err := client.ResolveExact(context.Background(), planned)
 	if !errors.Is(err, ErrCredentialInventoryDegraded) {

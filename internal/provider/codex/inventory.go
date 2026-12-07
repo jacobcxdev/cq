@@ -47,6 +47,7 @@ type CredentialCandidate struct {
 	Ref             CandidateRef
 	Revision        Revision
 	Source          CredentialSource
+	ExternalSource  string `json:"-"`
 	Credential      CodexAccount
 	AccessExpiresAt time.Time
 	CQAuthored      bool
@@ -710,7 +711,7 @@ func appendExternalCandidate(inventory *Inventory, sourceName string, candidate 
 	routable := candidate.Routable && completeStrongIdentity(candidate.Identity)
 	logical.Candidates = append(logical.Candidates, CredentialCandidate{
 		Ref: ref, Revision: candidate.Ref.Revision, Source: SourceExternal,
-		AccessExpiresAt: candidate.AccessExpiresAt, Routable: routable, externalRef: &externalRef,
+		ExternalSource: sourceName, AccessExpiresAt: candidate.AccessExpiresAt, Routable: routable, externalRef: &externalRef,
 		displaySubject: candidate.displaySubject,
 	})
 	logical.Routable = logical.Routable || routable

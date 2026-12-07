@@ -367,6 +367,31 @@ func TestAccountsRemoveThroughCoordinatorDeactivatesExactActiveAccount(t *testin
 	}
 }
 
+func TestAccountsExternalSourcesReportsCodexBarOwner(t *testing.T) {
+	inventory := Inventory{ExternalSources: []ExternalSourceStatus{{Name: "codexbar", CandidateCount: 1}}, Accounts: []LogicalAccount{{
+		Identity: AccountIdentity{Email: "target@test.com"},
+		Candidates: []CredentialCandidate{{
+			Source: SourceExternal, ExternalSource: "codexbar",
+		}},
+	}}}
+	mgr := &Accounts{FS: newFakeFS(), Inventory: staticCredentialInventory{inventory: inventory}}
+	sources, err := mgr.ExternalSources(context.Background(), "target@test.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sources, []string{"codexbar"}) {
+		t.Fatalf("sources = %v, want [codexbar]", sources)
+	}
+}
+
+func TestAccountsExternalSourcesRejectsDegradedSource(t *testing.T) {
+	inventory := Inventory{ExternalSources: []ExternalSourceStatus{{Name: "codexbar", ErrorCode: "unavailable"}}}
+	mgr := &Accounts{FS: newFakeFS(), Inventory: staticCredentialInventory{inventory: inventory}}
+	if _, err := mgr.ExternalSources(context.Background(), "target@test.com"); err == nil {
+		t.Fatal("ExternalSources error = nil, want degraded-source rejection")
+	}
+}
+
 func TestAccountsCoordinatorSupportsRefreshSuspendedLegacyCandidate(t *testing.T) {
 	coordinator, fs := testCoordinator(t)
 	jwt := fakeCodexJWT("legacy@test.com", "acct-legacy", "user-legacy", "plus")

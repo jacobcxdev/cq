@@ -240,6 +240,7 @@ func RunRemove(id provider.ID, email string, client httputil.Doer) error {
 	ctx := context.Background()
 	mgr := AccountManager(id, client)
 	var control *codexprov.CredentialControl
+	var codexAccounts *codexprov.Accounts
 	if id == provider.Codex {
 		var err error
 		control, err = codexprov.OpenDefaultCredentialControl(ctx, fsutil.OSFileSystem{})
@@ -247,7 +248,8 @@ func RunRemove(id provider.ID, email string, client httputil.Doer) error {
 			return err
 		}
 		defer control.Close()
-		mgr = &codexprov.Accounts{FS: fsutil.OSFileSystem{}, Admin: control}
+		codexAccounts = &codexprov.Accounts{FS: fsutil.OSFileSystem{}, Admin: control, Inventory: control}
+		mgr = codexAccounts
 	}
 	if mgr == nil {
 		return fmt.Errorf("account removal not supported for %s", id)
@@ -255,8 +257,31 @@ func RunRemove(id provider.ID, email string, client httputil.Doer) error {
 	if err := mgr.Remove(ctx, email); err != nil {
 		return err
 	}
-	fmt.Printf("Removed %s\n", email)
+	if codexAccounts == nil {
+		fmt.Printf("Removed %s\n", email)
+		return nil
+	}
+	sources, err := codexAccounts.ExternalSources(ctx, email)
+	if err != nil {
+		fmt.Println(codexRemovalUnverifiedMessage(email))
+		return nil
+	}
+	fmt.Println(codexRemovalMessage(email, sources))
 	return nil
+}
+
+func codexRemovalUnverifiedMessage(email string) string {
+	return fmt.Sprintf("Removed local Codex credentials for %s; external credential status could not be verified — repair the source reported by cq check codex, then confirm removal.", email)
+}
+
+func codexRemovalMessage(email string, sources []string) string {
+	if len(sources) == 0 {
+		return "Removed " + email
+	}
+	if len(sources) == 1 && sources[0] == "codexbar" {
+		return fmt.Sprintf("Removed local Codex credentials for %s; CodexBar still provides this account — remove it from CodexBar to remove it from CQ.", email)
+	}
+	return fmt.Sprintf("Removed local Codex credentials for %s; external credential source %s still provides this account.", email, strings.Join(sources, ", "))
 }
 
 // AccountManager returns the AccountManager for a provider, or nil if unsupported.
