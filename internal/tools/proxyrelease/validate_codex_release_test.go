@@ -200,8 +200,23 @@ func TestCodexValidationWorkflowsRunHardLimitFailoverGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(release), "validate-release-qualification.sh") ||
-		!strings.Contains(string(validator), "actions/workflows/ci.yml/runs?head_sha=$source_commit&event=push") {
+		!strings.Contains(string(validator), "actions/workflows/ci.yml/runs?head_sha=$source_commit&event=push") ||
+		strings.Count(string(release), "releasestatus --sha") != 1 {
 		t.Fatal("release workflow must require exact-commit main CI evidence")
+	}
+	for _, required := range []string{
+		"test-homebrew-lifecycle.sh",
+		"test-homebrew-install-status.sh",
+		"TestHomebrew.*(Callback|Successor)",
+		"TestRuntimeSupervisorDegradedRescueRelaysHTTPAndWebSocketOverTransport",
+		"TestNormalProxyTransport(HTTP|WebSocket)",
+	} {
+		if !strings.Contains(ciContents, required) {
+			t.Fatalf("main CI must preserve release qualification %q", required)
+		}
+	}
+	if !strings.Contains(ciContents, "ci-${{ github.event_name }}-${{ github.ref }}-${{ inputs.windows_only }}") {
+		t.Fatal("diagnostic dispatches must not cancel qualifying main push CI")
 	}
 }
 

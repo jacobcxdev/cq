@@ -208,6 +208,13 @@ jobs:
           test "$(jq -r .target_commitish <<<"$release")" = "$GITHUB_SHA"
           test "$(jq -r .name <<<"$release")" = "$GITHUB_REF_NAME"
 
+      - name: Recheck live Codex routing validation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/status" |
+            go run ./internal/tools/releasestatus --sha "$GITHUB_SHA"
+
       - name: Build draft release
         uses: goreleaser/goreleaser-action@v7
         with:

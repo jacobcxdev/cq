@@ -106,14 +106,15 @@ type AccountState struct {
 // WindowState captures the EWMA plus the minimum metadata needed to compute
 // the next delta sample.
 type WindowState struct {
-	Workload              *workloadSampleHistory `json:"workload,omitempty"`
-	EWMARatePctPerS       float64                `json:"ewma_rate_pct_per_s"`
-	LastSeenUnix          int64                  `json:"last_seen_unix"`
-	LastRemainingPct      int                    `json:"last_remaining_pct"`
-	LastRemainingPctExact *float64               `json:"last_remaining_pct_exact,omitempty"`
-	LastResetAtUnix       int64                  `json:"last_reset_at_unix"`
-	Samples               int                    `json:"samples"`
-	Recent                *recentBurnState       `json:"recent,omitempty"`
+	Workload                 *workloadSampleHistory `json:"workload,omitempty"`
+	EWMARatePctPerS          float64                `json:"ewma_rate_pct_per_s"`
+	AllowanceBaselinePending bool                   `json:"allowance_baseline_pending,omitempty"`
+	LastSeenUnix             int64                  `json:"last_seen_unix"`
+	LastRemainingPct         int                    `json:"last_remaining_pct"`
+	LastRemainingPctExact    *float64               `json:"last_remaining_pct_exact,omitempty"`
+	LastResetAtUnix          int64                  `json:"last_reset_at_unix"`
+	Samples                  int                    `json:"samples"`
+	Recent                   *recentBurnState       `json:"recent,omitempty"`
 }
 
 // Store persists EWMA burn state using fsutil.FileSystem for dependency
@@ -243,32 +244,14 @@ func (s *Store) UpdateAndGetEstimates(
 				continue
 			}
 			accountFullKey := providerID + "\x00" + accountKey
-			allowanceMultiplier, allowanceKnown := quota.ParseMultiplier(r.RateLimitTier)
-			allowanceChanged := false
 			acct, ok := state.Accounts[accountFullKey]
 			if !ok {
 				acct = &AccountState{ProviderID: providerID, AccountKey: accountKey, Windows: make(map[string]*WindowState)}
-				if allowanceKnown {
-					acct.AllowanceMultiplier = allowanceMultiplier
-				}
 				state.Accounts[accountFullKey] = acct
 			} else if acct.Windows == nil {
 				acct.Windows = make(map[string]*WindowState)
 			}
-			if allowanceKnown {
-				if ok && acct.AllowanceMultiplier == 0 && len(acct.Windows) > 0 {
-					acct.Windows = make(map[string]*WindowState)
-				} else if acct.AllowanceMultiplier > 0 && acct.AllowanceMultiplier != allowanceMultiplier {
-					scale := float64(acct.AllowanceMultiplier) / float64(allowanceMultiplier)
-					for _, window := range acct.Windows {
-						window.EWMARatePctPerS *= scale
-						window.Recent = nil
-						window.Workload = nil
-					}
-					allowanceChanged = true
-				}
-				acct.AllowanceMultiplier = allowanceMultiplier
-			}
+			normaliseAccountAllowance(acct, r.RateLimitTier)
 
 			for winName, w := range r.Windows {
 				windowKey := string(winName)
@@ -286,12 +269,13 @@ func (s *Store) UpdateAndGetEstimates(
 					}
 					continue
 				}
-				if allowanceChanged {
+				if prev.AllowanceBaselinePending {
 					prev.LastSeenUnix = nowEpoch
 					prev.LastRemainingPct = w.RemainingPct
 					prev.LastRemainingPctExact = cloneExact(w.RemainingPctExact)
 					prev.LastResetAtUnix = w.ResetAtUnix
 					prev.Recent = newRecentBurnState(w, nowEpoch)
+					prev.AllowanceBaselinePending = false
 					continue
 				}
 
@@ -378,9 +362,49 @@ func (s *Store) ReadUsageEstimates(providerResults map[string][]quota.Result, no
 	if err != nil {
 		return nil, err
 	}
+	normaliseAllowances(state, providerResults)
 	workload := s.workloadForResults(providerResults, time.Unix(nowEpoch, 0).UTC())
 	_, estimates := usageEstimates(state, providerResults, workload, nowEpoch, true)
 	return estimates, nil
+}
+
+func normaliseAllowances(state *BurnState, providerResults map[string][]quota.Result) {
+	for providerID, results := range providerResults {
+		for _, result := range results {
+			if !result.IsUsable() || len(result.Windows) == 0 {
+				continue
+			}
+			accountKey := result.AccountID
+			if accountKey == "" {
+				accountKey = result.Email
+			}
+			account := state.Accounts[providerID+"\x00"+accountKey]
+			if account != nil {
+				normaliseAccountAllowance(account, result.RateLimitTier)
+			}
+		}
+	}
+}
+
+func normaliseAccountAllowance(account *AccountState, tier string) {
+	multiplier, known := quota.ParseMultiplier(tier)
+	if !known {
+		return
+	}
+	if account.AllowanceMultiplier == 0 {
+		if len(account.Windows) > 0 {
+			account.Windows = make(map[string]*WindowState)
+		}
+	} else if account.AllowanceMultiplier != multiplier {
+		scale := float64(account.AllowanceMultiplier) / float64(multiplier)
+		for _, window := range account.Windows {
+			window.EWMARatePctPerS *= scale
+			window.Recent = nil
+			window.Workload = nil
+			window.AllowanceBaselinePending = true
+		}
+	}
+	account.AllowanceMultiplier = multiplier
 }
 
 func (s *Store) workloadForResults(results map[string][]quota.Result, now time.Time) WorkloadSnapshot {
@@ -441,7 +465,12 @@ func usageEstimates(state *BurnState, providerResults map[string][]quota.Result,
 				// ReadUsageEstimates owns a private in-memory snapshot. Incorporate a
 				// newer provider reading there, even when burn moved since the last poll.
 				if preview && result.CacheAge == 0 && nowEpoch > state.LastSeenUnix {
-					updateRecentBurn(state, window, nowEpoch)
+					if state.AllowanceBaselinePending {
+						state.Recent = newRecentBurnState(window, nowEpoch)
+						state.AllowanceBaselinePending = false
+					} else {
+						updateRecentBurn(state, window, nowEpoch)
+					}
 					state.LastSeenUnix = nowEpoch
 					state.LastResetAtUnix = window.ResetAtUnix
 					state.LastRemainingPct = window.RemainingPct
