@@ -21,6 +21,7 @@ const (
 	codexPhaseIcon     = "\U000F11FC"
 	codexPinnedIcon    = "\uEBA0"
 	codexWasteIcon     = "\uEFC7"
+	codexRunoutColumn  = 70
 )
 
 type codexTTYContext struct {
@@ -62,7 +63,7 @@ func (n codexWeekNote) render() string {
 		if cell == "" {
 			continue
 		}
-		offset := [...]int{0, 26, 37, 48, 59}[i]
+		offset := [...]int{0, 26, 37, 48, codexRunoutColumn - len(windowNoteIndent)}[i]
 		line.WriteString(strings.Repeat(" ", max(0, offset-visibleWidth(line.String()))))
 		line.WriteString(cell)
 	}

@@ -648,7 +648,7 @@ func TestBuildTTYModelShowsNamedProxyPoolAggregate(t *testing.T) {
 		t.Fatalf("write TTY: %v", err)
 	}
 	got := stripANSI(output.String())
-	if !strings.Contains(got, "          Cyber 2 × pro 20x = 40x") {
+	if !strings.Contains(got, "          Cyber 40x\n") {
 		t.Fatalf("named proxy pool missing from output:\n%s", got)
 	}
 	if strings.Contains(got, "Proxy Cyber") {
@@ -664,7 +664,7 @@ func TestBuildTTYModelAlignsProviderAndSummaryTitles(t *testing.T) {
 	report := app.Report{Providers: []app.ProviderReport{{
 		ID:         provider.Codex,
 		Results:    []quota.Result{{Status: quota.StatusOK, Plan: "pro"}},
-		Aggregate:  &app.AggregateReport{ProviderID: provider.Codex, Summary: aggregate.AccountSummary{Label: "3 × pro 20x = 60x"}},
+		Aggregate:  &app.AggregateReport{ProviderID: provider.Codex, Summary: aggregate.AccountSummary{TotalMulti: 60, Label: "3 × pro 20x = 60x"}},
 		ProxyPools: []app.ProxyPoolReport{{Name: "Security Research"}, {Name: "安全研究"}},
 	}}}
 	for _, id := range []provider.ID{provider.Claude, provider.Gemini, provider.Grok, provider.ZAI} {
@@ -674,7 +674,7 @@ func TestBuildTTYModelAlignsProviderAndSummaryTitles(t *testing.T) {
 	section := model.Sections[0]
 	for _, pair := range []struct{ header, title string }{
 		{section.Header, "Codex Pro"},
-		{section.AggHeader, "Codex 3 ×"},
+		{section.AggHeader, "Codex 60x"},
 		{section.ProxyPools[0].Header, "Security Research"},
 		{section.ProxyPools[1].Header, "安全研究"},
 		{model.Sections[1].Header, "Claude"},

@@ -434,6 +434,7 @@ type RoutingAccount struct {
 	AccountID string
 	Email     string
 	Active    bool
+	Subject   string `json:"-"`
 }
 
 // RoutingAccounts exposes secret-free identities needed to compare provider
@@ -450,6 +451,7 @@ func (p *Provider) RoutingAccounts(ctx context.Context) ([]RoutingAccount, error
 			AccountID: logical.Identity.AccountID,
 			Email:     logical.Identity.Email,
 			Active:    logical.Active,
+			Subject:   logical.DisplaySubject,
 		}
 	}
 	return accounts, nil

@@ -3,8 +3,43 @@ package auth
 import (
 	"encoding/base64"
 	"encoding/json"
+	"encoding/json/jsontext"
+	"regexp"
 	"strings"
 )
+
+var openAISubject = regexp.MustCompile(`^[A-Za-z0-9_.:|@-]{1,256}$`)
+
+// DecodeSubject obtains the opaque OpenAI login subject from an existing JWT
+// for account display. It checks the issuer and claim shape, and does not
+// verify the JWT signature. It must not be used to authorise requests.
+func DecodeSubject(token string) string {
+	if len(token) > 32<<10 || strings.ContainsAny(token, "\r\n") {
+		return ""
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[0] == "" || parts[2] == "" {
+		return ""
+	}
+	if _, err := base64.RawURLEncoding.DecodeString(parts[0]); err != nil {
+		return ""
+	}
+	if _, err := base64.RawURLEncoding.DecodeString(parts[2]); err != nil {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || !jsontext.Value(payload).IsValid() {
+		return ""
+	}
+	var claims struct {
+		Issuer  string `json:"iss"`
+		Subject string `json:"sub"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || claims.Issuer != codexIssuer || !openAISubject.MatchString(claims.Subject) {
+		return ""
+	}
+	return claims.Subject
+}
 
 // DecodeEmail extracts the email claim from a JWT without verifying the signature.
 // WARNING: The JWT signature is NOT verified. Do not use the result

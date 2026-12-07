@@ -64,6 +64,7 @@ type CodexFrozenDispatchPlan struct {
 	quotaProbe                        bool
 	policyCandidates                  []CodexRoutePolicyCandidate
 	weeklyRefillAccounts              []codex.AccountKey
+	openAIAPIFallbackAccounts         []codex.AccountKey
 	status                            CodexRoutePlanStatus
 	probe                             codexInstalledHTTPDispatchFacts
 }
@@ -146,6 +147,9 @@ func BuildCodexFrozenDispatchPlan(ctx context.Context, input CodexFrozenDispatch
 		}
 	}
 	plan := CodexFrozenDispatchPlan{status: policy.Status(), policyCandidates: candidates, quotaProbe: unavailableProbe != ""}
+	if input.BoundAccountKey == "" {
+		plan.openAIAPIFallbackAccounts = codexRefillRouteAccounts(allCandidates, "", nil)
+	}
 	if policy.Status() != CodexRoutePlanReady && (len(policy.Choices()) == 0 || input.BoundAccountKey != "") && input.Capacity != nil {
 		var reservedAccount codex.AccountKey
 		switch policy.Status() {

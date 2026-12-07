@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/auth"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 )
 
@@ -53,6 +54,7 @@ type CredentialCandidate struct {
 	Routable        bool
 	DispatchBlocked bool
 	externalRef     *ExternalCandidateRef
+	displaySubject  string
 }
 
 type CandidateAvailability uint8
@@ -85,6 +87,9 @@ type LogicalAccount struct {
 	Active     bool
 	Routable   bool
 	Unstable   bool
+	// DisplaySubject identifies an OpenAI login solely for matching a display
+	// balance. It crosses the private inventory RPC with the redacted roster.
+	DisplaySubject string `json:"-"`
 }
 
 type InventoryIntentKind string
@@ -292,6 +297,7 @@ func discoverInventoryWithSources(ctx context.Context, fs fsutil.FileSystem, aut
 			RefreshEligible: resetCandidateRefreshEligible(candidate),
 			Routable:        routable,
 			DispatchBlocked: candidate.metadata != nil && candidate.metadata.OperationState != OperationReady,
+			displaySubject:  nativeDisplaySubject(credential),
 		})
 		logical.Active = logical.Active || candidate.source == SourceSystem
 		logical.Routable = logical.Routable || routable
@@ -374,9 +380,11 @@ func discoverInventoryWithSources(ctx context.Context, fs fsutil.FileSystem, aut
 	for i := range inventory.Accounts {
 		logical := &inventory.Accounts[i]
 		sortCandidates(logical.Candidates, "", time.Now())
+		logical.DisplaySubject = commonDisplaySubject(logical.Candidates)
 		ids := make([]CandidateID, len(logical.Candidates))
 		hasSystem, hasManaged := false, false
 		for j, candidate := range logical.Candidates {
+			logical.Candidates[j].displaySubject = ""
 			ids[j] = candidate.Ref.CandidateID
 			hasSystem = hasSystem || candidate.Source == SourceSystem
 			hasManaged = hasManaged || candidate.Source == SourceManaged
@@ -576,6 +584,28 @@ func identityFromAccount(account CodexAccount) AccountIdentity {
 	}
 }
 
+func nativeDisplaySubject(account CodexAccount) string {
+	id := auth.DecodeSubject(account.IDToken)
+	if id == "" || auth.DecodeSubject(account.AccessToken) != id {
+		return ""
+	}
+	return id
+}
+
+func commonDisplaySubject(candidates []CredentialCandidate) string {
+	var subject string
+	for _, candidate := range candidates {
+		if candidate.displaySubject == "" {
+			continue
+		}
+		if subject != "" && subject != candidate.displaySubject {
+			return ""
+		}
+		subject = candidate.displaySubject
+	}
+	return subject
+}
+
 func compatibleLogicalAccounts(accounts []LogicalAccount, candidate CodexAccount) []int {
 	var matches []int
 	for i, logical := range accounts {
@@ -681,6 +711,7 @@ func appendExternalCandidate(inventory *Inventory, sourceName string, candidate 
 	logical.Candidates = append(logical.Candidates, CredentialCandidate{
 		Ref: ref, Revision: candidate.Ref.Revision, Source: SourceExternal,
 		AccessExpiresAt: candidate.AccessExpiresAt, Routable: routable, externalRef: &externalRef,
+		displaySubject: candidate.displaySubject,
 	})
 	logical.Routable = logical.Routable || routable
 }

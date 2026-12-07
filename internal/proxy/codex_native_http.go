@@ -225,6 +225,11 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 		scheduledRetry = newCodexScheduledQuotaRetry(handler.planner)
 	}
 	fallback, _ := request.Context().Value(codexHTTPSubscriptionFallbackKey{}).(responsesProviderRoute)
+	var paidFallback responsesProviderRoute
+	_, hasTurnState, turnStateErr := ParseCodexTurnStateHeader(request.Header)
+	if claim == nil && !compact && !hasTurnState && turnStateErr == nil {
+		paidFallback, _ = request.Context().Value(codexHTTPAPIFallbackKey{}).(responsesProviderRoute)
+	}
 	waitForRefill := func() bool {
 		if scheduledRetry == nil {
 			return false
@@ -266,6 +271,11 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 			}
 			if limit != nil && waitForRefill() {
 				continue
+			}
+			if paidFallback != nil && limit != nil && len(limit.openAIAPIFallbackAccounts) != 0 {
+				if handled, model := paidFallback(writer, request, encoded); handled {
+					return true, model
+				}
 			}
 			if writeCodexCapacityError(writer, err) {
 				return true, ""
@@ -395,6 +405,19 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 			if result.hardQuotaRejected && waitForRefill() {
 				closeCodexHTTPResponseBody(result.Response.Body)
 				continue
+			}
+			if paidFallback != nil && result.hardQuotaRejected && result.quotaExhausted && !result.reserveProtected && !result.Lifecycle.EverAdmitted() {
+				factory, _ := handler.planner.(*CodexHTTPRequestPlanFactory)
+				var capacity *CodexCapacityLedger
+				if factory != nil {
+					capacity = factory.Capacity
+				}
+				if codexAPIFallbackQuotaExhausted(capacity, prepared.Dispatch.openAIAPIFallbackAccounts, result.quotaRejected) {
+					if handled, model := paidFallback(writer, request, encoded); handled {
+						closeCodexHTTPResponseBody(result.Response.Body)
+						return true, model
+					}
+				}
 			}
 			defer closeCodexHTTPResponseBody(result.Response.Body)
 			_, relayErr := relayCodexHTTPResponse(writer, request, result.Response, false)

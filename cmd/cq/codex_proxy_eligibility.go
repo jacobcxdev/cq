@@ -21,10 +21,10 @@ type codexProxyEligibilityDependencies struct {
 	LoadPolicy      func(context.Context, *proxy.Config) (proxy.RoutingPolicyDocument, error)
 }
 
-func enrichCodexProxyEligibility(ctx context.Context, report *app.Report, codexProvider *codexprov.Provider) error {
+func enrichCodexProxyEligibility(ctx context.Context, report *app.Report, accounts []codexprov.RoutingAccount) error {
 	return enrichCodexProxyEligibilityWithDependencies(ctx, report, codexProxyEligibilityDependencies{
 		LoadConfig:      proxy.LoadConfig,
-		RoutingAccounts: codexProvider.RoutingAccounts,
+		RoutingAccounts: func(context.Context) ([]codexprov.RoutingAccount, error) { return accounts, nil },
 		LoadPolicy:      loadLiveCodexRoutingPolicy,
 	})
 }

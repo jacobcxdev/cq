@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -12,6 +13,28 @@ func fakeJWT(payload any) string {
 	body, _ := json.Marshal(payload)
 	encoded := base64.RawURLEncoding.EncodeToString(body)
 	return header + "." + encoded + ".fakesig"
+}
+
+func TestDecodeSubject(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		token string
+		want  string
+	}{
+		{name: "openai subject", token: fakeJWT(map[string]string{"iss": codexIssuer, "sub": "auth0|person"}), want: "auth0|person"},
+		{name: "unrecognised issuer", token: fakeJWT(map[string]string{"iss": "https://elsewhere.example", "sub": "auth0|person"})},
+		{name: "issuer missing", token: fakeJWT(map[string]string{"sub": "auth0|person"})},
+		{name: "malformed token", token: "a.b.c"},
+		{name: "unbounded subject", token: fakeJWT(map[string]string{"iss": codexIssuer, "sub": strings.Repeat("s", 257)})},
+		{name: "subject with a separator", token: fakeJWT(map[string]string{"iss": codexIssuer, "sub": "auth0|other\nuser"})},
+		{name: "duplicate subject", token: "aA." + base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"https://auth.openai.com","sub":"first","sub":"second"}`)) + ".cw"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DecodeSubject(tc.token); got != tc.want {
+				t.Errorf("subject = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestDecodeCodexClaims(t *testing.T) {

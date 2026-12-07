@@ -485,6 +485,11 @@ func (broker *codexTerminatingWSBroker) Serve(ctx context.Context, downstream we
 	downstreamReader := startCodexWSDownstreamReader(serveCtx, cancelServe, downstream)
 	defer downstreamReader.close()
 	wsFallback, _ := ctx.Value(codexWSSubscriptionFallbackKey{}).(*codexWSSubscriptionFallback)
+	paidFallback := codexWSOpenAIAPIFallbackFromContext(ctx)
+	if paidFallback != nil {
+		paidFallback.capacity = broker.config.Capacity
+		paidFallback.plans = broker.config.Plans
+	}
 	var active codexWSActiveUpstream
 	responseSink, _ := ctx.Value(codexWSResponseMetricsSinkKey{}).(codexWSResponseMetricsSink)
 	defer func() {
@@ -549,20 +554,42 @@ func (broker *codexTerminatingWSBroker) Serve(ctx context.Context, downstream we
 		}, encoded)
 		if wsFallback != nil && wsFallback.selected {
 			err = wsFallback.serve(frameCtx, messageType, pending.encoded)
+		} else if paidFallback != nil && paidFallback.selected && pending.request.HasPreviousResponseID {
+			err = paidFallback.serveContinuation(frameCtx, pending)
 		} else if wsFallback != nil && wsFallback.hasState(pending.encoded) {
 			err = errSharedBudgetContinuation
 		} else {
+			if paidFallback != nil {
+				paidFallback.selected = false
+				paidFallback.dispatched = false
+				paidFallback.state = responsesHTTPBridgeState{}
+				paidFallback.accounts, paidFallback.rejected = nil, nil
+			}
 			err = broker.serveFrame(frameCtx, downstream, pending, &active)
+			var limit *CachedUsageLimitError
 			if wsFallback != nil {
-				var limit *CachedUsageLimitError
 				if (errors.Is(err, errSharedBudgetFallback) || errors.As(err, &limit)) &&
 					wsFallback.eligible(frameCtx, pending) {
 					wsFallback.selected = true
 					broker.cancelActivePrewarm(&active)
 					closeCodexWSActiveUpstream(&active)
 					err = wsFallback.serve(frameCtx, messageType, pending.encoded)
-				} else if err == nil && !pending.prewarm {
+				} else if err == nil && !pending.prewarm && (paidFallback == nil || !paidFallback.dispatched) {
 					wsFallback.nativeTurn = true
+				}
+			}
+			if paidFallback != nil && (wsFallback == nil || !wsFallback.selected) {
+				if errors.As(err, &limit) && len(limit.openAIAPIFallbackAccounts) != 0 {
+					paidFallback.accounts = limit.openAIAPIFallbackAccounts
+					if handled, fallbackErr := paidFallback.tryFrame(frameCtx, pending); handled {
+						err = fallbackErr
+					}
+				}
+				if paidFallback.dispatched {
+					broker.cancelActivePrewarm(&active)
+					closeCodexWSActiveUpstream(&active)
+				} else if err == nil && terminalTrace.event == nil && !pending.prewarm {
+					paidFallback.nativeTurn = true
 				}
 			}
 		}
@@ -1082,6 +1109,9 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		}
 	}
 	codexWSScheduledQuotaRetry(ctx).scope(prepared.Dispatch.weeklyRefillAccounts)
+	if paid := codexWSOpenAIAPIFallbackFromContext(ctx); paid != nil {
+		paid.accounts = prepared.Dispatch.openAIAPIFallbackAccounts
+	}
 	accounts := codexWSDispatchAccounts(prepared.Dispatch)
 	if len(accounts) == 0 {
 		return codexWSAbandonPrepared(ctx, prepared.Lifecycle, prepared.Dispatch.TerminalError())
@@ -1343,6 +1373,9 @@ func (broker *codexTerminatingWSBroker) serveDispatchedFrame(ctx context.Context
 	attempt := startWSWorkload(ctx, time.Now(), requestFrame, accounts[*accountIndex:])
 	defer func() { attempt.finish(time.Now(), "failed") }()
 	defer func() {
+		if paid := codexWSOpenAIAPIFallbackFromContext(ctx); paid != nil && lifecycle.turnAdmitted {
+			paid.nativeTurn = true
+		}
 		if rotated && err == nil {
 			return
 		}
@@ -1940,6 +1973,9 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 				broker.observeHardLimit(accounts[*accountIndex], nil)
 				if result.DefinitePreAdmissionRejection && CapacityBucketForModel(accounts[*accountIndex].Choice().EffectiveModel) == CapacityBucketBase {
 					codexWSScheduledQuotaRetry(ctx).record(active.account)
+					if paid := codexWSOpenAIAPIFallbackFromContext(ctx); paid != nil {
+						paid.rejected = append(paid.rejected, active.account)
+					}
 				}
 			}
 			if result.DefinitePreAdmissionRejection && result.AuthFailure {
@@ -2043,6 +2079,12 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 				}
 				if pending.portable && codexWSScheduledQuotaRetry(ctx).hold(ctx) {
 					return false, errCodexWSScheduledQuotaRetry
+				}
+				if paid := codexWSOpenAIAPIFallbackFromContext(ctx); paid != nil && !lifecycle.turnAdmitted &&
+					codexAPIFallbackQuotaExhausted(paid.capacity, paid.accounts, paid.rejected) {
+					if handled, err := paid.tryFrame(ctx, pending); handled {
+						return false, err
+					}
 				}
 			}
 			markCodexWSProviderTerminal(ctx, string(result.Kind), reason, reason, terminalAccountHint, 0)
@@ -2258,7 +2300,11 @@ func (broker *codexTerminatingWSBroker) finishHandshakeFailure(ctx context.Conte
 		if dial.wrapped.HardUsageLimit {
 			broker.observeHardLimit(accounts[*accountIndex], dial.response)
 			if !lifecycle.attemptAdmitted && CapacityBucketForModel(accounts[*accountIndex].Choice().EffectiveModel) == CapacityBucketBase {
-				codexWSScheduledQuotaRetry(ctx).record(accounts[*accountIndex].Choice().AccountKey)
+				account := accounts[*accountIndex].Choice().AccountKey
+				codexWSScheduledQuotaRetry(ctx).record(account)
+				if paid := codexWSOpenAIAPIFallbackFromContext(ctx); paid != nil {
+					paid.rejected = append(paid.rejected, account)
+				}
 			}
 		}
 		replacementSlot := uint32(0)
@@ -2289,6 +2335,15 @@ func (broker *codexTerminatingWSBroker) finishHandshakeFailure(ctx context.Conte
 			retry := codexWSScheduledQuotaRetry(ctx)
 			if retry.try(ctx) || ((pending.portable || active.conn != nil) && retry.hold(ctx)) {
 				return false, errCodexWSScheduledQuotaRetry
+			}
+			if paid := codexWSOpenAIAPIFallbackFromContext(ctx); paid != nil && !lifecycle.turnAdmitted &&
+				codexAPIFallbackQuotaExhausted(paid.capacity, paid.accounts, paid.rejected) {
+				if free, _ := ctx.Value(codexWSSubscriptionFallbackKey{}).(*codexWSSubscriptionFallback); free != nil && free.eligible(ctx, pending) {
+					return false, errSharedBudgetFallback
+				}
+				if handled, err := paid.tryFrame(ctx, pending); handled {
+					return false, err
+				}
 			}
 		}
 		if !pending.portable && resetAvailable {

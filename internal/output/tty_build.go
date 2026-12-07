@@ -42,11 +42,17 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 		section := TTYSection{}
 		isFirst := true
 		var codexView, codexPool *codexTTYContext
+		var apiCredits *app.CodexAPICreditDisplay
+		creditWidth := 0
 		if pr.ID == provider.Codex {
 			codexView = &codexTTYContext{
 				globalAt: codexAnnouncement(pr, nowEpoch), credits: pr.CodexResetCreditInventory, shared: pr.SharedResetPlan,
 			}
 			codexPool = &codexTTYContext{globalAt: codexView.globalAt}
+			apiCredits = pr.CodexAPICredits
+			if apiCredits != nil {
+				creditWidth = max(7, len(formatAPICredit(apiCredits.TotalMicros)))
+			}
 		}
 		var singleWeekly *quota.AggregateResult
 		if pr.ID == provider.Codex && len(pr.Results) == 1 && pr.Aggregate != nil {
@@ -58,6 +64,11 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 		zaiClockShown := false
 		for _, result := range accountDisplayOrder(pr, nowEpoch) {
 			header, rows := buildResultBlock(result, pr.ID, nowEpoch, singleWeekly, codexView)
+			if apiCredits != nil {
+				if micros, ok := apiCredits.AccountMicros[strings.ToLower(strings.TrimSpace(result.Email))]; ok {
+					header = appendAPICredit(header, micros, creditWidth)
+				}
+			}
 			if pr.ID == provider.ZAI {
 				addZAIResetNotes(rows, pr.ZAIResetAccounts[result.AccountID], nowEpoch)
 				if !zaiClockShown && zai.IsCodingPlanQuota(result) {
@@ -83,6 +94,9 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 
 		if pr.Aggregate != nil && singleWeekly == nil {
 			section.AggHeader = buildAggHeader(pr.Aggregate)
+			if apiCredits != nil {
+				section.AggHeader = appendAPICredit(section.AggHeader, apiCredits.TotalMicros, creditWidth)
+			}
 			section.AggRows = buildAggRows(pr.Aggregate.Windows, nowEpoch, codexView)
 			if pr.ID == provider.ZAI {
 				addZAIResetNotes(section.AggRows, zaiResetAggregate(pr, now), nowEpoch)
@@ -459,23 +473,23 @@ func buildAggHeader(agg *app.AggregateReport) string {
 		}
 	}
 	iconStyle := pctStyle(minPct)
-	label := "\u0192(n)"
-	if agg.Summary.Label != "" {
-		label = agg.Summary.Label
+	label := aggregateHeaderLabel(agg, agg.ProviderID == provider.Codex)
+	if label == "" {
+		label = "\u0192(n)"
 	}
 	return ttyHeader(iconStyle.Render(providerIcon(agg.ProviderID)), "", providerDisplayName(agg.ProviderID)) +
 		" " + boldDimItalicStyle.Render(label)
 }
 
 func buildProxyEligibilityHeader(id provider.ID, eligibility *app.ProxyEligibilityReport) string {
-	return buildProxyHeader(id, "Proxy", eligibility)
+	return buildProxyHeader(id, "Proxy", eligibility, false)
 }
 
 func buildProxyPoolHeader(id provider.ID, pool *app.ProxyPoolReport) string {
-	return buildProxyHeader(id, pool.Name, &pool.ProxyEligibilityReport)
+	return buildProxyHeader(id, pool.Name, &pool.ProxyEligibilityReport, id == provider.Codex)
 }
 
-func buildProxyHeader(id provider.ID, label string, eligibility *app.ProxyEligibilityReport) string {
+func buildProxyHeader(id provider.ID, label string, eligibility *app.ProxyEligibilityReport, compact bool) string {
 	iconStyle := boldStyle
 	if eligibility.Aggregate != nil {
 		minPct := 100
@@ -487,10 +501,19 @@ func buildProxyHeader(id provider.ID, label string, eligibility *app.ProxyEligib
 		iconStyle = pctStyle(minPct)
 	}
 	header := ttyHeader(iconStyle.Render(providerIcon(id)), "", label)
-	if eligibility.Aggregate != nil && eligibility.Aggregate.Summary.Label != "" {
-		header += " " + boldDimItalicStyle.Render(eligibility.Aggregate.Summary.Label)
+	if eligibility.Aggregate != nil {
+		if summary := aggregateHeaderLabel(eligibility.Aggregate, compact); summary != "" {
+			header += " " + boldDimItalicStyle.Render(summary)
+		}
 	}
 	return header
+}
+
+func aggregateHeaderLabel(agg *app.AggregateReport, compact bool) string {
+	if compact && agg.Summary.TotalMulti > 0 {
+		return fmt.Sprintf("%dx", agg.Summary.TotalMulti)
+	}
+	return agg.Summary.Label
 }
 
 // buildAggRows builds window rows for aggregate data.

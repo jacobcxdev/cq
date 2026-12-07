@@ -72,6 +72,34 @@ Remove the synthetic override or replace its model ID with an available compatib
 
 `off` retains compatibility routing. `observe` records evaluation while retaining the compatibility path; `enforce` applies readiness-gated per-turn routing. Inspect `cq proxy status --json` for configured/effective modes and inhibition reasons. Changing a JSON word to `enforce` does not manufacture a validation receipt. Foreground startup and installed service lifecycle have different owners; use `cq service restart` only when a restart is intended, and allow existing work to reach a safe boundary.
 
+### OpenAI API fallback
+
+On each device, connect its own [Platform billing
+profile](usage.md#openai-platform-api-credit-balances) and enrol it in the same
+shared reset coordinator instance. The coordinator must support API credit
+reservations. It receives an opaque organisation identity, the credit amounts,
+and reservation timestamps. Platform sign-ins and API keys stay local.
+
+Create `openai-api-fallback.json` in the CQ configuration directory with an
+`accounts` array.
+
+```json
+{
+  "accounts": [
+    {"profile": "personal", "project_id": "proj_REPLACE_ME"},
+    {"profile": "work", "project_id": "proj_REPLACE_ME"}
+  ]
+}
+```
+
+For each profile, put its project-scoped key in a separate private file named
+`openai-api-PROFILE.key` in the same directory. CQ requires owner-only access on
+the settings and key files. The project and key must belong to the organisation
+connected to that profile. CQ tries profiles in the listed order up to the
+first admitted request. Restart the proxy after changing the settings. Omit
+the file or set `accounts` to an empty array to disable the fallback. CQ uses
+the key spend limits already configured at OpenAI.
+
 ### Optional request compression
 
 Compression requires a compatible `python3` and `headroom-ai` installation in the interpreter CQ actually finds. CQ checks known Homebrew/local Python paths before `PATH` because background launch environments can be narrow. Install the optional Python package in an environment that this interpreter can use; CQ's installers do not manage Python packages. For the chosen interpreter, `python3 -m pip install 'headroom-ai[all]'` is the upstream-package installation pattern, subject to that Python environment's package-management rules. Do not alter a system-managed Python merely to silence an import error.
