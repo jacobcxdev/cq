@@ -437,7 +437,7 @@ case "$*" in
     exit 0
   fi
   cat <<'JSON'
-{"providers":[{"id":"codex","results":[{"account_id":"caller-account","status":"ok","cache_age_s":0,"windows":{"7d":{"remaining_pct":90}}},{"account_id":"exhausted-account","status":"exhausted","cache_age_s":0,"windows":{"7d":{"remaining_pct":0}}},{"account_id":"stale-account","status":"ok","cache_age_s":61,"windows":{"7d":{"remaining_pct":99}}},{"account_id":"healthy-routing-account","status":"ok","cache_age_s":0,"windows":{"7d":{"remaining_pct":72}}}]}]}
+{"providers":[{"id":"codex","results":[{"account_id":"caller-account","status":"ok","cache_age_s":0,"windows":{"7d":{"remaining_pct":90}}},{"account_id":"exhausted-account","status":"exhausted","cache_age_s":0,"windows":{"7d":{"remaining_pct":0}}},{"account_id":"missing-age-account","status":"ok","windows":{"7d":{"remaining_pct":100}}},{"account_id":"null-age-account","status":"ok","cache_age_s":null,"windows":{"7d":{"remaining_pct":100}}},{"account_id":"negative-age-account","status":"ok","cache_age_s":-1,"windows":{"7d":{"remaining_pct":100}}},{"account_id":"stale-account","status":"ok","cache_age_s":61,"windows":{"7d":{"remaining_pct":99}}},{"account_id":"healthy-routing-account","status":"ok","cache_age_s":0,"windows":{"7d":{"remaining_pct":72}}}]}]}
 JSON
   ;;
  "proxy rescue status --port 4567")

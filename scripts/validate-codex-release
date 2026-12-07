@@ -69,7 +69,7 @@ if [ -z "$routing_account_id" ]; then
 					| select(.id == "codex")
 					| .results[]
 					| select(.account_id != "" and .account_id != $caller and .status == "ok")
-					| select((.cache_age_s // 0) <= 60)
+					| select((.cache_age_s | type) == "number" and .cache_age_s >= 0 and .cache_age_s <= 60)
 					| (.windows["7d"].remaining_pct_exact // .windows["7d"].remaining_pct // 0) as $remaining
 					| select($remaining > 0)
 					| {account_id, remaining: $remaining}
