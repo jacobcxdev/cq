@@ -177,7 +177,14 @@ jobs:
 
       - name: Validate degraded and normal proxy transports on macOS
         run: |
-          go test -race -count=1 -v ./internal/proxy -run '^(TestRuntimeSupervisorDegradedRescueRelaysHTTPAndWebSocketOverTransport|TestNormalProxyTransport(HTTP|WebSocket))$'
+          test_log="$RUNNER_TEMP/macos-proxy-transports.log"
+          if ! go test -race -count=1 -v ./internal/proxy -run '^(TestRuntimeSupervisorDegradedRescueRelaysHTTPAndWebSocketOverTransport|TestNormalProxyTransport(HTTP|WebSocket).*)$' >"$test_log" 2>&1; then
+            cat "$test_log" >&2
+            exit 1
+          fi
+          cat "$test_log"
+          grep -F -- '--- PASS: TestRuntimeSupervisorDegradedRescueRelaysHTTPAndWebSocketOverTransport ' "$test_log"
+          grep -F -- '--- PASS: TestNormalProxyTransportWebSocketHardLimitMigratesBeforeLeak ' "$test_log"
 
       - uses: actions/download-artifact@v8
         with:

@@ -209,7 +209,8 @@ func TestCodexValidationWorkflowsRunHardLimitFailoverGate(t *testing.T) {
 		"test-homebrew-install-status.sh",
 		"TestHomebrew.*(Callback|Successor)",
 		"TestRuntimeSupervisorDegradedRescueRelaysHTTPAndWebSocketOverTransport",
-		"TestNormalProxyTransport(HTTP|WebSocket)",
+		"TestNormalProxyTransport(HTTP|WebSocket).*)$",
+		"--- PASS: TestNormalProxyTransportWebSocketHardLimitMigratesBeforeLeak ",
 	} {
 		if !strings.Contains(ciContents, required) {
 			t.Fatalf("main CI must preserve release qualification %q", required)
