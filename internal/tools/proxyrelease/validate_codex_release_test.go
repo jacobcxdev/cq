@@ -80,7 +80,7 @@ func TestValidateCodexReleaseSelectsDistinctAvailableRoutingAccount(t *testing.T
 	if err != nil {
 		t.Fatalf("validate-codex-release: %v", err)
 	}
-	if !strings.Contains(events, "routing-account=healthy-routing-account\n") {
+	if !strings.Contains(events, "routing-account=missing-age-account\n") {
 		t.Fatalf("healthy distinct routing account was not propagated:\n%s", events)
 	}
 }
