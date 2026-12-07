@@ -33,6 +33,9 @@ func (s *Server) serveSubscriptionThroughNativeAdmission(w http.ResponseWriter, 
 	})
 	ctx := context.WithValue(r.Context(), responsesProviderRouteContextKey{}, route)
 	ctx = context.WithValue(ctx, codexHTTPSubscriptionFallbackKey{}, responsesProviderRoute(s.tryCodexSharedBudgetFallback))
+	if s.OpenAIAPIFallback != nil {
+		ctx = context.WithValue(ctx, codexHTTPAPIFallbackKey{}, responsesProviderRoute(s.tryOpenAIAPIFallbackHTTP))
+	}
 	r = r.WithContext(ctx)
 	if compact {
 		s.handleNativeCodexCompact(w, r, r.URL.Path)

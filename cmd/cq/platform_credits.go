@@ -1,0 +1,351 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/platformcredits"
+	"github.com/jacobcxdev/cq/internal/userdirs"
+	gokeyring "github.com/zalando/go-keyring"
+)
+
+const platformCreditProfilePrefix = "profile-"
+const platformCreditReadingAge = time.Minute
+const platformCreditKeychainService = "cq-platform-billing"
+
+var platformCreditProfileName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+var platformCreditOrganization = regexp.MustCompile(`^org-[A-Za-z0-9_-]{1,96}$`)
+
+type CodexAPICreditsCmd struct {
+	Connect platformCreditConnectCmd `cmd:"" help:"Sign in to an isolated Platform profile"`
+	Read    platformCreditReadCmd    `cmd:"" help:"Read Platform balances headlessly"`
+}
+
+type platformCreditConnectCmd struct {
+	Profile      string `arg:"" help:"Local profile name"`
+	Organization string `arg:"" name:"organisation" help:"OpenAI Platform organisation ID"`
+	Browser      string `help:"Path to the Chrome or Edge executable"`
+}
+
+type platformCreditReadCmd struct {
+	Profile string `arg:"" optional:"" help:"Read one profile, or omit to read all"`
+}
+
+type platformCreditProfiles struct {
+	fs             fsutil.FileSystem
+	root           string
+	connectSession func(context.Context, string, string, string) (platformCreditSession, error)
+	readSession    func(context.Context, string, string) (platformcredits.Reading, error)
+	rotateGrant    func(context.Context, platformcredits.RefreshGrant) (platformcredits.RefreshGrant, string, error)
+	openSession    func(context.Context, string, string) (string, error)
+	loadSession    func(string) (string, error)
+	storeSession   func(string, string) error
+}
+
+type platformCreditAccount struct {
+	Organization string `json:"organization"`
+	Browser      string `json:"browser"`
+}
+
+type platformCreditResult struct {
+	Profile string                   `json:"profile"`
+	Status  string                   `json:"status"`
+	Reading *platformcredits.Reading `json:"reading,omitempty"`
+	Subject string                   `json:"-"`
+}
+
+func newPlatformCreditProfiles(fsys fsutil.FileSystem, state string) platformCreditProfiles {
+	return platformCreditProfiles{
+		fs:             fsys,
+		root:           filepath.Join(state, "platform-credits"),
+		connectSession: enrolPlatformCreditSession,
+		readSession:    platformcredits.ReadDashboardSession,
+		rotateGrant:    platformcredits.RotatePlatformGrant,
+		openSession:    platformcredits.OpenBillingSession,
+		loadSession: func(scope string) (string, error) {
+			return gokeyring.Get(platformCreditKeychainService, scope)
+		},
+		storeSession: func(scope, session string) error {
+			return gokeyring.Set(platformCreditKeychainService, scope, session)
+		},
+	}
+}
+
+func (p platformCreditProfiles) connect(ctx context.Context, profile, organization, browser string) (platformCreditResult, error) {
+	if !platformCreditProfileName.MatchString(profile) || !platformCreditOrganization.MatchString(organization) {
+		return platformCreditResult{}, errors.New("enter a lowercase profile name and a Platform organisation ID beginning with org-")
+	}
+	fsys := p.fs
+	dir := filepath.Join(p.root, platformCreditProfilePrefix+profile)
+	if err := fsutil.EnsureSecureDirectory(fsys, dir); err != nil {
+		return platformCreditResult{}, err
+	}
+	lock, err := fsutil.AcquireExclusiveLock(fsys, filepath.Join(dir, "profile.lock"))
+	if err != nil {
+		return platformCreditResult{}, fmt.Errorf("lock Platform profile: %w", err)
+	}
+	defer lock.Close()
+	path := filepath.Join(dir, "account.json")
+	account, err := loadPlatformCreditAccount(fsys, path)
+	if err == nil {
+		if account.Organization != organization {
+			return platformCreditResult{}, errors.New("profile is bound to a different organisation; use a new profile name")
+		}
+		if browser != "" {
+			account.Browser = browser
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		if browser == "" {
+			browser, err = platformCreditBrowser()
+			if err != nil {
+				return platformCreditResult{}, err
+			}
+		}
+		account = platformCreditAccount{Organization: organization, Browser: browser}
+	} else {
+		return platformCreditResult{}, err
+	}
+	profileDir := filepath.Join(dir, "browser")
+	if err := fsutil.EnsureSecureDirectory(fsys, profileDir); err != nil {
+		return platformCreditResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	state, err := p.connectSession(ctx, account.Browser, profileDir, account.Organization)
+	if err != nil {
+		return platformCreditResult{}, fmt.Errorf("could not verify Platform profile %s: %w", profile, err)
+	}
+	result := p.collect(ctx, profile, account, state.Billing)
+	if result.Reading == nil {
+		return platformCreditResult{}, fmt.Errorf("could not verify Platform profile %s (%s)", profile, result.Status)
+	}
+	data, err := json.Marshal(account)
+	if err != nil {
+		return platformCreditResult{}, err
+	}
+	if err := p.saveCreditSession(profile+"/"+account.Organization, state); err != nil {
+		return platformCreditResult{}, err
+	}
+	if err := fsutil.SecureAtomicWrite(fsys, path, data); err != nil {
+		return platformCreditResult{}, err
+	}
+	return result, nil
+}
+
+func (p platformCreditProfiles) read(ctx context.Context, profile string) ([]platformCreditResult, error) {
+	fsys := p.fs
+	results := []platformCreditResult{}
+	if profile != "" && !platformCreditProfileName.MatchString(profile) {
+		return nil, errors.New("invalid Platform profile name")
+	}
+	if err := fsutil.ValidateSecureDirectory(fsys, p.root); err != nil {
+		if profile == "" && errors.Is(err, os.ErrNotExist) {
+			return results, nil
+		}
+		return nil, err
+	}
+	var profiles []string
+	if profile != "" {
+		profiles = append(profiles, profile)
+	} else {
+		entries, err := fsys.ReadDir(p.root)
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if name, ok := strings.CutPrefix(entry.Name(), platformCreditProfilePrefix); ok && entry.IsDir() && platformCreditProfileName.MatchString(name) {
+				profiles = append(profiles, name)
+			}
+		}
+	}
+	for _, name := range profiles {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		result, err := p.readProfile(ctx, name)
+		if errors.Is(err, os.ErrNotExist) && profile == "" {
+			continue // a profile whose sign-in never completed
+		}
+		if err != nil {
+			if profile != "" {
+				return nil, fmt.Errorf("read Platform profile %s: %w", name, err)
+			}
+			result = platformCreditResult{Profile: name, Status: "unavailable"}
+		}
+		results = append(results, result)
+	}
+	return results, nil
+}
+
+func (p platformCreditProfiles) readProfile(ctx context.Context, profile string) (platformCreditResult, error) {
+	fsys := p.fs
+	dir := filepath.Join(p.root, platformCreditProfilePrefix+profile)
+	if err := fsutil.ValidateSecureDirectory(fsys, dir); err != nil {
+		return platformCreditResult{}, err
+	}
+	lock, err := fsutil.AcquireExclusiveLock(fsys, filepath.Join(dir, "profile.lock"))
+	if err != nil {
+		return platformCreditResult{}, err
+	}
+	defer lock.Close()
+	account, err := loadPlatformCreditAccount(fsys, filepath.Join(dir, "account.json"))
+	if err != nil {
+		return platformCreditResult{}, err
+	}
+	scope := profile + "/" + account.Organization
+	session, err := p.loadSession(scope)
+	if errors.Is(err, gokeyring.ErrNotFound) {
+		return platformCreditResult{Profile: profile, Status: "sign_in_required"}, nil
+	}
+	if err != nil {
+		return platformCreditResult{}, errors.New("could not read Platform billing session from the system credential store")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	state, err := decodePlatformCreditSession(session)
+	if err != nil {
+		return platformCreditResult{}, err
+	}
+	result := p.collect(ctx, profile, account, state.Billing)
+	if state.Grant != nil {
+		result.Subject = state.Grant.Subject
+	}
+	if result.Status != "sign_in_required" || state.Grant == nil || state.RefreshPending {
+		return result, nil
+	}
+	if time.Now().Before(state.RetryAfter) {
+		return platformCreditResult{Profile: profile, Status: "unavailable"}, nil
+	}
+	renewed, err := p.renewCreditSession(ctx, profile, account, scope, state)
+	renewed.Subject = result.Subject
+	return renewed, err
+}
+
+func (p platformCreditProfiles) collect(ctx context.Context, profile string, account platformCreditAccount, session string) platformCreditResult {
+	result := platformCreditResult{Profile: profile, Status: "unavailable"}
+	reading, err := p.readSession(ctx, account.Organization, session)
+	now := time.Now()
+	switch {
+	case errors.Is(err, platformcredits.ErrLoginRequired):
+		result.Status = "sign_in_required"
+	case errors.Is(err, platformcredits.ErrWrongOrganization):
+		result.Status = "wrong_organisation"
+	case errors.Is(err, platformcredits.ErrBrowserVerificationRequired):
+		result.Status = "browser_verification_required"
+	case err != nil:
+	case reading.Organization != account.Organization:
+		result.Status = "wrong_organisation"
+	case !platformCreditReadingFresh(reading, now):
+		result.Status = "stale"
+	default:
+		result.Status = "available"
+		result.Reading = &reading
+	}
+	return result
+}
+
+func platformCreditReadingFresh(reading platformcredits.Reading, now time.Time) bool {
+	return !reading.ObservedAt.Before(now.Add(-platformCreditReadingAge)) && !reading.ObservedAt.After(now) &&
+		(reading.ExpiresAt.IsZero() || reading.ExpiresAt.After(now))
+}
+
+func loadPlatformCreditAccount(fsys fsutil.FileSystem, path string) (platformCreditAccount, error) {
+	var account platformCreditAccount
+	data, err := fsutil.ReadSecureFile(fsys, path, 4096)
+	if err != nil {
+		return account, err
+	}
+	if json.Unmarshal(data, &account) != nil || !platformCreditOrganization.MatchString(account.Organization) || !filepath.IsAbs(account.Browser) {
+		return platformCreditAccount{}, errors.New("invalid Platform profile settings")
+	}
+	return account, nil
+}
+
+func platformCreditBrowser() (string, error) {
+	var candidates []string
+	switch runtime.GOOS {
+	case "darwin":
+		candidates = []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"}
+	case "windows":
+		for _, variable := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
+			if root := os.Getenv(variable); filepath.IsAbs(root) {
+				candidates = append(candidates, filepath.Join(root, "Google", "Chrome", "Application", "chrome.exe"),
+					filepath.Join(root, "Microsoft", "Edge", "Application", "msedge.exe"))
+			}
+		}
+	default:
+		candidates = []string{"google-chrome", "chromium", "chromium-browser", "microsoft-edge"}
+	}
+	for _, candidate := range candidates {
+		if path, err := exec.LookPath(candidate); err == nil {
+			return filepath.Abs(path)
+		}
+	}
+	return "", errors.New("Chrome or Edge was not found; specify its executable with --browser")
+}
+
+func runPlatformCredits(ctx context.Context, opts CodexAPICreditsCmd, connect, jsonOutput bool, out, diagnostic io.Writer) error {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	roots, err := userdirs.Default()
+	if err != nil {
+		return err
+	}
+	runner := newPlatformCreditProfiles(fsutil.OSFileSystem{}, roots.State)
+	if connect {
+		browser := opts.Connect.Browser
+		if browser != "" {
+			if !filepath.IsAbs(browser) {
+				return errors.New("provide an absolute path for --browser")
+			}
+			if _, err := exec.LookPath(browser); err != nil {
+				return errors.New("the specified browser executable is unavailable")
+			}
+		}
+		fmt.Fprintln(diagnostic, "Sign in to OpenAI Platform and select the specified organisation in Billing Overview.")
+		result, err := runner.connect(ctx, opts.Connect.Profile, opts.Connect.Organization, browser)
+		if err != nil {
+			return err
+		}
+		return writePlatformCredits(out, []platformCreditResult{result}, jsonOutput)
+	}
+	results, err := runner.read(ctx, opts.Read.Profile)
+	if err != nil {
+		return err
+	}
+	return writePlatformCredits(out, results, jsonOutput)
+}
+
+func writePlatformCredits(out io.Writer, results []platformCreditResult, jsonOutput bool) error {
+	if jsonOutput {
+		return json.NewEncoder(out).Encode(results)
+	}
+	if len(results) == 0 {
+		_, err := fmt.Fprintln(out, "No OpenAI Platform profiles connected.")
+		return err
+	}
+	for _, result := range results {
+		if result.Reading == nil {
+			if _, err := fmt.Fprintf(out, "%s  %s\n", result.Profile, strings.ReplaceAll(result.Status, "_", " ")); err != nil {
+				return err
+			}
+			continue
+		}
+		if _, err := fmt.Fprintf(out, "%s  %s  $%.2f\n", result.Profile, result.Reading.Organization, float64(result.Reading.AvailableMicros)/1_000_000); err != nil {
+			return err
+		}
+	}
+	return nil
+}

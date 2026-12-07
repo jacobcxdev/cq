@@ -45,6 +45,195 @@ async function addDevice(f, device, token, preferred = false, active = true) {
   if (active) assert.equal((await f.call('activate', token, {})).status, 200)
 }
 
+const apiOrganisation = 'd'.repeat(64)
+const apiRequest = (n, issuedAt = 100000) => issuedAt.toString(16).padStart(12, '0') + n.toString(16).padStart(20, '0')
+
+function reserveAPICredit(f, token, id, patch = {}, headers = {}) {
+  return f.call('api-credit-reserve', token, {
+    organisation: apiOrganisation,
+    request_id: apiRequest(id, f.now()),
+    cost_micros: 60,
+    available_micros: 100,
+    observed_at: f.now(),
+    expires_at: 101000,
+    ...patch
+  }, headers)
+}
+
+function settleAPICredit(f, token, id, patch = {}) {
+  return f.call('api-credit-settle', token, {
+    organisation: apiOrganisation, request_id: apiRequest(id), cost_micros: 20, ...patch
+  })
+}
+
+test('API credit reservations atomically share one organisation across shadow devices and project keys', async () => {
+  const f = fixture()
+  await addDevice(f, 'mac', macToken, true, false)
+  await addDevice(f, 'pc', pcToken, false, false)
+  const before = await f.call('state', macToken)
+  assert.equal(before.data.policy.enabled, false)
+
+  // Each device uses its own request ID and may use a different project key.
+  // Neither a different device nor a different key changes the organisation.
+  const replies = await Promise.all([reserveAPICredit(f, macToken, 1), reserveAPICredit(f, pcToken, 2)])
+  assert.deepEqual(replies.map(r => r.status).sort(), [200, 409])
+  const index = replies.findIndex(r => r.status === 200)
+  assert.deepEqual(replies[index].data, { reserved: true, request_id: apiRequest(index + 1), organisation: apiOrganisation, cost_micros: 60 })
+  assert.equal(replies[index].instance, before.instance)
+  assert.equal(replies[1 - index].data.error, 'api_credit_insufficient')
+  assert.equal((await reserveAPICredit(f, pcToken, 3, { cost_micros: 40 })).status, 200)
+  assert.equal((await reserveAPICredit(f, pcToken, 4, { cost_micros: 1 })).data.error, 'api_credit_insufficient')
+  assert.equal((await reserveAPICredit(f, pcToken, 5, { organisation: 'e'.repeat(64) })).status, 200)
+  assert.equal((await f.call('state', macToken)).etag, before.etag)
+})
+
+test('API credit reservations reject unauthenticated, revoked, detached, and retired callers', async () => {
+  const f = fixture()
+  await addDevice(f, 'mac', macToken)
+  await addDevice(f, 'pc', pcToken, false, false)
+  assert.equal((await reserveAPICredit(f, '', 1)).status, 401)
+  assert.equal((await reserveAPICredit(f, operator, 1)).status, 403)
+  assert.equal((await f.call('revoke', operator, { device: 'pc' })).status, 200)
+  assert.equal((await reserveAPICredit(f, pcToken, 1)).status, 401)
+  assert.equal((await reserveAPICredit(f, macToken, 1, {}, { 'CQ-Reset-Instance': '' })).data.error, 'coordinator_instance_mismatch')
+  assert.equal((await reserveAPICredit(f, macToken, 1, {}, { 'CQ-Reset-Instance': 'dead-instance' })).data.error, 'coordinator_instance_mismatch')
+  assert.equal((await f.call('retire', operator, { instance_id: (await f.call('state', macToken)).instance })).status, 200)
+  assert.equal((await reserveAPICredit(f, macToken, 1)).data.error, 'coordinator_retired')
+})
+
+test('API credit reservations reject malformed fields, stale quotes, and zero availability', async () => {
+  const f = fixture()
+  await addDevice(f, 'mac', macToken)
+  for (const patch of [
+    { organisation: 'd'.repeat(64) + '\n' }, { organisation: 'D'.repeat(64) }, { request_id: apiRequest(1) + '\n' },
+    { request_id: '' }, { cost_micros: 0 }, { cost_micros: 0.5 }, { cost_micros: Number.MAX_SAFE_INTEGER },
+    { available_micros: -1 }, { available_micros: '100' }, { available_micros: Number.MAX_SAFE_INTEGER },
+    { observed_at: null }, { expires_at: 0 }, { expires_at: 100000.5 }, { key: 'must-not-be-persisted' }
+  ]) {
+    const reply = await reserveAPICredit(f, macToken, 1, patch)
+    assert.equal(reply.status, 400, JSON.stringify(patch))
+    assert.equal(reply.data.error, 'invalid_api_credit_reservation')
+  }
+  for (const patch of [{ observed_at: f.now() - 60 }, { observed_at: f.now() + 1 }, { expires_at: f.now() }]) {
+    assert.equal((await reserveAPICredit(f, macToken, 1, patch)).data.error, 'api_credit_observation_stale')
+  }
+  for (const issuedAt of [f.now() - 61, f.now() + 1]) {
+    assert.equal((await reserveAPICredit(f, macToken, 1, { request_id: apiRequest(1, issuedAt) })).data.error, 'api_credit_request_stale')
+  }
+  assert.equal((await reserveAPICredit(f, macToken, 1, { request_id: apiRequest(1, f.now() - 60), organisation: 'e'.repeat(64) })).status, 200)
+  assert.equal((await reserveAPICredit(f, macToken, 1, { available_micros: 0 })).data.error, 'api_credit_insufficient')
+  assert.equal((await reserveAPICredit(f, macToken, 1, { available_micros: 100 })).data.error, 'api_credit_insufficient')
+  assert.equal((await reserveAPICredit(f, macToken, 1, { observed_at: f.now() - 1 })).data.error, 'api_credit_observation_stale')
+})
+
+test('API credit admission requires the grant to cover dispatch using coordinator time', async () => {
+  const f = fixture()
+  await addDevice(f, 'mac', macToken)
+  // The host is behind the coordinator but its observation is still fresh.
+  const observed_at = f.now() - 30
+  for (const remaining of [280, 300, 305]) {
+    const reply = await reserveAPICredit(f, macToken, 1, { observed_at, expires_at: f.now() + remaining })
+    assert.equal(reply.status, 409)
+    assert.equal(reply.data.error, 'api_credit_grant_expires_soon')
+  }
+  assert.equal(f.saved().api_credit, undefined)
+  assert.equal((await reserveAPICredit(f, macToken, 1, { observed_at, expires_at: f.now() + 306 })).status, 200)
+})
+
+test('API credit reservations survive ambiguous replies, stale observations and expiry rollover', async () => {
+  const f = fixture()
+  await addDevice(f, 'mac', macToken)
+  await addDevice(f, 'pc', pcToken)
+  assert.equal((await reserveAPICredit(f, macToken, 1)).status, 200)
+  f.restart()
+  assert.equal((await reserveAPICredit(f, macToken, 1)).data.error, 'api_credit_request_reused')
+  assert.equal((await reserveAPICredit(f, pcToken, 1)).data.error, 'api_credit_request_reused')
+
+  f.advance(40)
+  assert.equal((await reserveAPICredit(f, pcToken, 2, { observed_at: f.now() - 41 })).data.error, 'api_credit_observation_stale')
+  assert.equal((await reserveAPICredit(f, pcToken, 2, { expires_at: 200000 })).data.error, 'api_credit_expiry_conflict')
+  assert.equal((await reserveAPICredit(f, pcToken, 2, { expires_at: 100500 })).data.error, 'api_credit_expiry_conflict')
+  assert.equal((await reserveAPICredit(f, pcToken, 2, { available_micros: 90 })).data.error, 'api_credit_insufficient')
+  assert.equal((await reserveAPICredit(f, pcToken, 2, { observed_at: f.now() - 1, available_micros: 1000 })).data.error, 'api_credit_observation_stale')
+  f.advance(1)
+  assert.equal((await reserveAPICredit(f, macToken, 2, { available_micros: 1000 })).data.error, 'api_credit_insufficient')
+
+  f.advance(960)
+  assert.equal((await reserveAPICredit(f, pcToken, 2, { observed_at: 100999, expires_at: 200000 })).data.error, 'api_credit_expiry_conflict')
+  assert.equal((await reserveAPICredit(f, pcToken, 2, { expires_at: 200000 })).data.error, 'api_credit_insufficient')
+  assert.equal((await reserveAPICredit(f, pcToken, 3, { cost_micros: 40, expires_at: 200000 })).status, 200)
+  assert.equal((await reserveAPICredit(f, pcToken, 1, { request_id: apiRequest(1), expires_at: 200000 })).data.error, 'api_credit_request_stale')
+})
+
+test('API credit keeps debits when it prunes old request IDs and rejects a replay with fresh observation metadata', async () => {
+  const initial = fixture()
+  await addDevice(initial, 'mac', macToken, true, false)
+  const available = { available_micros: (4096 + 1) * 60 }
+  assert.equal((await reserveAPICredit(initial, macToken, 1, available)).status, 200)
+  const saved = initial.saved()
+  const ledger = saved.api_credit
+  for (let n = 2; n <= 4096; n++) ledger.requests[apiRequest(n)] = { ...ledger.requests[apiRequest(1)] }
+  ledger.request_count = 4096
+  ledger.organisations[apiOrganisation].reserved_micros = 4096 * 60
+  const f = fixture(saved)
+  f.advance(600)
+  assert.equal((await reserveAPICredit(f, macToken, 1, available)).data.error, 'api_credit_ledger_full')
+  f.advance(1)
+  assert.equal((await settleAPICredit(f, macToken, 1)).data.error, 'api_credit_request_unknown')
+  assert.equal((await reserveAPICredit(f, macToken, 1, { ...available, cost_micros: 61 })).data.error, 'api_credit_insufficient')
+  assert.equal(Object.keys(f.saved().api_credit.requests).length, 0)
+  f.restart()
+  assert.equal((await reserveAPICredit(f, macToken, 1, { ...available, request_id: apiRequest(1) })).data.error, 'api_credit_request_stale')
+  assert.equal((await reserveAPICredit(f, macToken, 2, available)).status, 200)
+  assert.equal((await reserveAPICredit(f, macToken, 3, { ...available, cost_micros: 1 })).data.error, 'api_credit_insufficient')
+})
+
+test('API credit settlement lowers the original debit exactly once across devices and expiry rollover', async () => {
+  const f = fixture()
+  await addDevice(f, 'mac', macToken, true, false)
+  await addDevice(f, 'pc', pcToken, false, false)
+  assert.equal((await reserveAPICredit(f, macToken, 1, { expires_at: 100360 })).status, 200)
+  assert.equal((await settleAPICredit(f, pcToken, 1)).status, 403)
+
+  f.advance(361)
+  const expiry = { expires_at: 102000 }
+  f.restart()
+  assert.equal((await reserveAPICredit(f, pcToken, 2, expiry)).data.error, 'api_credit_insufficient')
+  const reply = await settleAPICredit(f, macToken, 1)
+  assert.equal(reply.status, 200)
+  assert.deepEqual(reply.data, { settled: true, request_id: apiRequest(1), organisation: apiOrganisation, cost_micros: 20 })
+  assert.equal(reply.instance, (await f.call('state', macToken)).instance)
+  assert.equal((await reserveAPICredit(f, pcToken, 2, { ...expiry, cost_micros: 80 })).status, 200)
+  f.restart()
+  assert.deepEqual((await settleAPICredit(f, macToken, 1)).data, reply.data)
+  assert.equal((await settleAPICredit(f, macToken, 1, { cost_micros: 19 })).data.error, 'api_credit_settlement_conflict')
+  assert.equal((await reserveAPICredit(f, pcToken, 3, { ...expiry, cost_micros: 1 })).data.error, 'api_credit_insufficient')
+})
+
+test('API credit settlement rejects malformed inputs, wrong organisations, and replacement credentials', async () => {
+  const f = fixture()
+  await addDevice(f, 'mac', macToken)
+  assert.equal((await reserveAPICredit(f, macToken, 1)).status, 200)
+  for (const patch of [
+    { organisation: 'D'.repeat(64) }, { request_id: apiRequest(1) + '\n' },
+    { cost_micros: -1 }, { cost_micros: 20.5 }, { cost_micros: '20' },
+    { cost_micros: Number.MAX_SAFE_INTEGER }, { available_micros: 100 }
+  ]) {
+    const reply = await settleAPICredit(f, macToken, 1, patch)
+    assert.equal(reply.status, 400, JSON.stringify(patch))
+    assert.equal(reply.data.error, 'invalid_api_credit_settlement')
+  }
+  assert.equal((await settleAPICredit(f, macToken, 2)).data.error, 'api_credit_request_unknown')
+  assert.equal((await settleAPICredit(f, macToken, 1, { organisation: 'e'.repeat(64) })).data.error, 'api_credit_request_unknown')
+  assert.equal((await settleAPICredit(f, macToken, 1, { cost_micros: 61 })).data.error, 'api_credit_settlement_conflict')
+  assert.equal((await f.call('revoke', operator, { device: 'mac' })).status, 200)
+  assert.equal((await settleAPICredit(f, macToken, 1)).status, 401)
+  const replacement = 'R'.repeat(42)
+  await addDevice(f, 'mac', replacement)
+  assert.equal((await settleAPICredit(f, replacement, 1)).status, 403)
+  assert.equal((await reserveAPICredit(f, replacement, 2, { cost_micros: 41 })).data.error, 'api_credit_insufficient')
+})
+
 async function setUp() {
   const f = fixture()
   await addDevice(f, 'mac', macToken, true)

@@ -26,6 +26,7 @@ type ExternalCandidate struct {
 	Identity        AccountIdentity
 	AccessExpiresAt time.Time
 	Routable        bool
+	displaySubject  string
 }
 
 type ExternalCredentialSource interface {

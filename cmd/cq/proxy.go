@@ -1619,6 +1619,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		HarnessObserver:    harnessObserver,
 		GrokAuthority:      grokAuthority,
 		SharedBudgetRoutes: sharedBudgetProxyRoutes(fsys, os.Getenv, roots.Config),
+		OpenAIAPIFallback:  loadOpenAIAPIFallback(fsys, roots, version),
 		GrokPrimer:         grokPrimer,
 		Config:             cfg,
 		Selector:           selector,

@@ -3,6 +3,15 @@ const maxObservations = 64
 const maxGrants = 64
 const maxDevices = 16
 const maxClaims = 4096
+const maxAPICreditOrganisations = 64
+const maxAPICreditRequests = 4096
+const maxAPICreditMicros = 100_000_000_000_000
+const maxAPICreditExpiry = 253_402_300_799
+const apiCreditObservationLifetime = 60
+const apiCreditRequestLifetime = 60
+const apiCreditReceiptLifetime = 600
+// Cover the five-minute upstream request plus receipt transit and dispatch.
+const apiCreditMinimumGrantLifetime = 5 * 60 + 5
 const observationLifetime = 300
 const plannerLifetime = 45
 const reservationLifetime = 20
@@ -15,6 +24,7 @@ const validDeviceName = name => typeof name === 'string' && deviceName.test(name
 const opaqueIDs = values => Array.isArray(values) && values.length <= maxObservations && values.every(id => typeof id === 'string' && identifier.test(id))
 const credential = /^[a-zA-Z0-9_-]{32,128}$/
 const providerRequest = /^[a-zA-Z0-9_-]{1,128}$/
+const apiCreditRequest = /^[a-f0-9]{32}$/
 const encoder = new TextEncoder()
 const randomID = () => crypto.randomUUID().replaceAll('-', '')
 const seconds = n => Number.isSafeInteger(n) && n >= 0
@@ -725,7 +735,85 @@ function enrolment(state, body, now, code, hash) {
   return { code, expires_at: now + enrolmentLifetime }
 }
 
-const actions = new Set(['state', 'enrolment', 'enrol', 'activate', 'revoke', 'retire', 'policy', 'hint', 'observations', 'lease', 'plan', 'reserve', 'arm', 'complete'])
+function validAPICreditRequest(organisation, request, cost) {
+  return typeof organisation === 'string' && organisation.length === 64 && identifier.test(organisation) &&
+    typeof request === 'string' && request.length === 32 && apiCreditRequest.test(request) &&
+    seconds(cost) && cost <= maxAPICreditMicros
+}
+
+const apiCreditIssuedAt = request => Number.parseInt(request.slice(0, 12), 16)
+
+function reserveAPICredit(state, device, body, now) {
+  const { organisation, request_id, cost_micros, available_micros, observed_at, expires_at } = body
+  if (Object.keys(body).length !== 6 || !validAPICreditRequest(organisation, request_id, cost_micros) || cost_micros === 0 ||
+      !seconds(available_micros) || available_micros > maxAPICreditMicros ||
+      !seconds(observed_at) || !seconds(expires_at) || expires_at === 0 || expires_at > maxAPICreditExpiry) bad('invalid_api_credit_reservation')
+  if (observed_at > now || observed_at <= now - apiCreditObservationLifetime || expires_at <= now) conflict('api_credit_observation_stale')
+  if (expires_at <= now + apiCreditMinimumGrantLifetime) conflict('api_credit_grant_expires_soon')
+  const issuedAt = apiCreditIssuedAt(request_id)
+  if (issuedAt > now || issuedAt < now - apiCreditRequestLifetime) conflict('api_credit_request_stale')
+
+  const ledger = state.api_credit ||= { organisations: {}, requests: {}, request_count: 0 }
+  // Expired IDs cannot pass the issue-time check above, even with a fresh
+  // balance observation. Removing their receipts leaves all debits in place.
+  for (const id of Object.keys(ledger.requests)) {
+    if (apiCreditIssuedAt(id) >= now - apiCreditReceiptLifetime) continue
+    delete ledger.requests[id]
+    ledger.request_count--
+  }
+  // Never acknowledge a replay. A caller may have dispatched before losing
+  // the previous reply, and the stored debit has to cover that attempt.
+  if (Object.hasOwn(ledger.requests, request_id)) conflict('api_credit_request_reused')
+  if (ledger.request_count >= maxAPICreditRequests) conflict('api_credit_ledger_full')
+
+  const previous = ledger.organisations[organisation]
+  if (!previous && Object.keys(ledger.organisations).length >= maxAPICreditOrganisations) conflict('api_credit_ledger_full')
+  if (previous && observed_at < previous.observed_at) conflict('api_credit_observation_stale')
+  if (previous && expires_at !== previous.expires_at &&
+      (now < previous.expires_at || observed_at < previous.expires_at)) conflict('api_credit_expiry_conflict')
+
+  // The dashboard may not yet include our requests. Keep all prior debits
+  // across new snapshots and expiry rollover, even if that double-counts them.
+  // Within one grant expiry, a lower observation binds later requests even
+  // if this request is denied. A newer reading can come from a stale replica.
+  const pot = {
+    observed_at, expires_at,
+    available_micros: previous?.expires_at === expires_at ? Math.min(available_micros, previous.available_micros) : available_micros,
+    reserved_micros: previous?.reserved_micros || 0
+  }
+  ledger.organisations[organisation] = pot
+  const headers = { 'CQ-Reset-Instance': state.instance_id }
+  if (cost_micros > pot.available_micros - pot.reserved_micros) {
+    return { state, response: json({ error: 'api_credit_insufficient' }, 409, headers) }
+  }
+  pot.reserved_micros += cost_micros
+  ledger.requests[request_id] = { organisation, device: device.token_hash, cost_micros }
+  ledger.request_count++
+  return { state, response: json({ reserved: true, request_id, organisation, cost_micros }, 200, headers) }
+}
+
+function settleAPICredit(state, device, body, now) {
+  const { organisation, request_id, cost_micros } = body
+  if (Object.keys(body).length !== 3 || !validAPICreditRequest(organisation, request_id, cost_micros)) bad('invalid_api_credit_settlement')
+  const ledger = state.api_credit
+  const request = ledger?.requests[request_id]
+  const pot = ledger?.organisations[organisation]
+  if (request?.organisation !== organisation || !pot || apiCreditIssuedAt(request_id) < now - apiCreditReceiptLifetime) conflict('api_credit_request_unknown')
+  if (!equalDigest(request.device, device.token_hash)) forbidden()
+
+  const alreadySettled = request.settled_micros !== undefined
+  if (cost_micros > request.cost_micros || alreadySettled && cost_micros !== request.settled_micros) conflict('api_credit_settlement_conflict')
+  if (!alreadySettled) {
+    pot.reserved_micros -= request.cost_micros - cost_micros
+    request.settled_micros = cost_micros
+  }
+  return {
+    state: alreadySettled ? undefined : state,
+    response: json({ settled: true, request_id, organisation, cost_micros }, 200, { 'CQ-Reset-Instance': state.instance_id })
+  }
+}
+
+const actions = new Set(['state', 'enrolment', 'enrol', 'activate', 'revoke', 'retire', 'policy', 'hint', 'observations', 'lease', 'plan', 'reserve', 'arm', 'complete', 'api-credit-reserve', 'api-credit-settle'])
 
 export function createCoordinator({ operator, now, transact }) {
   return async function coordinate(request) {
@@ -733,6 +821,7 @@ export function createCoordinator({ operator, now, transact }) {
       const path = new URL(request.url).pathname
       if (!path.startsWith('/v1/') || !actions.has(path.slice(4))) reject(404, 'unknown_operation')
       const op = path.slice(4)
+      const creditAction = op === 'api-credit-reserve' || op === 'api-credit-settle'
       if (request.method !== (op === 'state' ? 'GET' : 'POST')) reject(405, 'method_not_allowed')
       const token = request.headers.get('Authorization')?.match(/^Bearer ([a-zA-Z0-9_-]{32,128})$/)?.[1]
       if (op !== 'enrol' && !token) reject(401, 'authentication_required')
@@ -749,9 +838,12 @@ export function createCoordinator({ operator, now, transact }) {
         const device = Object.values(state.devices).find(d => !d.revoked && equalDigest(d.token_hash, tokenHash))
         if (op !== 'enrol' && !device && !isAdmin) reject(401, 'authentication_required')
         if (['enrolment', 'revoke', 'retire'].includes(op) && !isAdmin || op === 'policy' && !isAdmin && !device?.can_edit_policy) forbidden()
-        if (['activate', 'observations', 'lease', 'plan', 'reserve', 'arm', 'hint'].includes(op) && !device) forbidden()
-        if (device && !isAdmin && request.headers.get('CQ-Reset-Instance') !== state.instance_id) conflict('coordinator_instance_mismatch')
+        if ((creditAction || ['activate', 'observations', 'lease', 'plan', 'reserve', 'arm', 'hint'].includes(op)) && !device) forbidden()
+        if (device && (!isAdmin || creditAction) && request.headers.get('CQ-Reset-Instance') !== state.instance_id) conflict('coordinator_instance_mismatch')
         if (state.retired && !['state', 'retire', 'revoke', 'complete'].includes(op)) conflict('coordinator_retired')
+        // Only the instance-bound device enrolment is shared with reset planning.
+        if (op === 'api-credit-reserve') return reserveAPICredit(state, device, body, timestamp)
+        if (op === 'api-credit-settle') return settleAPICredit(state, device, body, timestamp)
         if ((['activate', 'lease', 'plan', 'reserve', 'arm'].includes(op) || op === 'policy' && body.enabled === true ||
             op === 'hint' && body.hint !== null) && rosterMismatch(state)) conflict('account_roster_mismatch')
         let data = null, changed = expireReserves(state, timestamp) || !initial

@@ -70,12 +70,20 @@ type ProviderReport struct {
 	ZAIPeakHoldEnabled bool                                                 `json:"-"`
 	// CodexResetCreditInventory is presentation metadata for the visible roster.
 	CodexResetCreditInventory *quota.ResetCreditInventorySummary `json:"-"`
+	CodexAPICredits           *CodexAPICreditDisplay             `json:"-"`
 
 	// DisplayAccountValues maps result indexes to known pool values. It is
 	// presentation metadata, not routing input or part of the JSON report.
 	DisplayAccountValues map[int]uint32 `json:"-"`
 	// DisplayActiveAccounts carries fresh credential defaults for cached rows.
 	DisplayActiveAccounts map[int]bool `json:"-"`
+}
+
+// CodexAPICreditDisplay holds verified Platform balances for the visible roster.
+// AccountMicros is keyed by canonical email; TotalMicros counts each organisation once.
+type CodexAPICreditDisplay struct {
+	AccountMicros map[string]int64
+	TotalMicros   int64
 }
 
 // ZAIResetWindowReport describes verified cards and the local schedule for one account window.

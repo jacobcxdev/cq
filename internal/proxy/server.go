@@ -96,7 +96,10 @@ type Server struct {
 	Discover        ClaudeDiscoverer
 	Transport       http.RoundTripper
 	// Subscription providers retain their own credential authority.
-	SharedBudgetRoutes   map[modelregistry.Provider]SharedBudgetRoute
+	SharedBudgetRoutes map[modelregistry.Provider]SharedBudgetRoute
+	// A nil response declines before paid inference starts. A non-nil response
+	// owns the result of the single authorised attempt, including failures.
+	OpenAIAPIFallback    func(context.Context, []byte) (*http.Response, error)
 	GrokAuthority        grok.Authority
 	grokBindings         grokStateBindings
 	sharedBudgetBindings responsesStateBindings[sharedBudgetBoundState]
@@ -1503,6 +1506,10 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 		}
 		if sharedBudgetEnabled {
 			brokerContext = context.WithValue(brokerContext, codexWSSubscriptionFallbackKey{}, s.codexSharedBudgetWebSocketFallback(clientConn, r.Header))
+		}
+		_, hasTurnState, turnStateErr := ParseCodexTurnStateHeader(r.Header)
+		if s.OpenAIAPIFallback != nil && !hasTurnState && turnStateErr == nil {
+			brokerContext = context.WithValue(brokerContext, codexWSOpenAIAPIFallbackKey{}, newCodexWSOpenAIAPIFallback(clientConn, s.OpenAIAPIFallback))
 		}
 		var brokerErr error
 		if firstFrame != nil {

@@ -1,0 +1,225 @@
+package platformcredits
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestPrepareResponseQuotesStandardPortableStockRequest(t *testing.T) {
+	const stock = `{
+  "type":"response.create",
+  "model":"gpt-6.2-sol",
+  "stream":true,
+  "parallel_tool_calls":true,
+  "tool_choice":"auto",
+  "service_tier":"priority",
+  "store":true,
+  "input":[
+    {"type":"message","id":"msg_old","role":"developer","content":[{"type":"input_text","text":"Work in the project."}],"internal_chat_message_metadata_passthrough":{"turn_id":"private-turn"}},
+    {"type":"message","role":"user","content":[{"type":"input_text","text":"Quote a job."}]},
+    {"type":"reasoning","id":"rs_old","summary":[{"type":"summary_text","text":"Read a chart."}],"encrypted_content":null},
+    {"type":"reasoning","id":"rs_empty","summary":[],"encrypted_content":null},
+    {"type":"function_call","id":"fc_old","call_id":"call_1","name":"find_data","arguments":"{}"},
+    {"type":"function_call_output","call_id":"call_1","name":"find_data","output":[{"type":"input_text","text":"Available."}]},
+    {"type":"custom_tool_call","call_id":"call_2","name":"apply_patch","input":"A local patch."},
+    {"type":"custom_tool_call_output","call_id":"call_2","name":"apply_patch","output":"Done."},
+    {"type":"message","role":"assistant","phase":"partial_answer","content":[{"type":"output_text","text":"Done.","annotations":[]}]}
+  ],
+  "tools":[
+    {"type":"function","name":"find_data","parameters":{"type":"object","properties":{}},"strict":true},
+    {"type":"custom","name":"apply_patch","format":{"type":"text"}},
+    {"type":"web_search","external_web_access":false}
+  ],
+  "max_output_tokens":12000,
+  "reasoning":{"effort":"xhigh","summary":"auto"},
+  "text":{"verbosity":"medium"},
+  "include":["reasoning.encrypted_content"],
+  "prompt_cache_options":{"ttl":"12h"},
+  "prompt_cache_key":"private-cache-key",
+  "request_country":"GB",
+  "client_metadata":{"traceparent":"private-trace"},
+  "stream_options":{"reasoning_summary_delivery":"sequential_cutoff"},
+  "access_programs":{"cyber":"standard"}
+}`
+	prepared, cost, err := PrepareResponse([]byte(stock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int64(922_000*5 + 12_000*15); cost != want {
+		t.Fatalf("cost = %d, want %d", cost, want)
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(prepared, &body); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"model": `"gpt-6.2-sol"`, "service_tier": `"default"`, "store": "false", "stream": "true", "max_output_tokens": "12000",
+	} {
+		if string(body[key]) != want {
+			t.Errorf("%s = %s, want %s", key, body[key], want)
+		}
+	}
+	for _, key := range []string{"type", "access_programs", "client_metadata", "prompt_cache_key", "prompt_cache_options", "request_country", "include", "stream_options"} {
+		if _, found := body[key]; found {
+			t.Errorf("%s survived projection", key)
+		}
+	}
+	for _, value := range []string{`"find_data"`, `"apply_patch"`, `"call_1"`, `"call_2"`, `"xhigh"`, "Read a chart.", "Work in the project."} {
+		if !strings.Contains(string(prepared), value) {
+			t.Errorf("missing portable component %q", value)
+		}
+	}
+	if string(body["reasoning"]) != `{"effort":"xhigh","mode":"standard","summary":"auto"}` {
+		t.Errorf("unexpected reasoning settings %s", body["reasoning"])
+	}
+	var inputs []json.RawMessage
+	if err := json.Unmarshal(body["input"], &inputs); err != nil || len(inputs) != 8 {
+		t.Errorf("empty reasoning should not add an empty message, got %d inputs and error %v", len(inputs), err)
+	}
+	for _, value := range []string{"msg_old", "rs_old", "fc_old", "encrypted_content", "private-turn", "partial_answer", "web_search"} {
+		if strings.Contains(string(prepared), value) {
+			t.Errorf("backend field %q survived projection", value)
+		}
+	}
+}
+
+func TestPrepareResponseExplicitlyCapsDefaultAstraOutput(t *testing.T) {
+	prepared, cost, err := PrepareResponse([]byte(`{"model":"gpt-6.2-astra","input":"Hello"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := int64(922_000*20 + 128_000*60); cost != want || !strings.Contains(string(prepared), `"max_output_tokens":128000`) {
+		t.Fatalf("cost = %d, want %d, body = %s", cost, want, prepared)
+	}
+	if !strings.Contains(string(prepared), `"reasoning":{"mode":"standard"}`) {
+		t.Fatalf("expected explicit Standard reasoning mode, body = %s", prepared)
+	}
+}
+
+func TestPrepareResponsePreservesNativeClientToolSearch(t *testing.T) {
+	const body = `{
+  "model":"gpt-6.2-astra",
+  "tools":[{"type":"tool_search","execution":"client","description":"Find client tools","parameters":{"type":"object"}}],
+  "input":[
+    {"role":"user","content":"Find a local tool."},
+    {"type":"tool_search_call","execution":"client","call_id":"search_1","arguments":{"query":"metadata"},"status":"completed"},
+    {"type":"tool_search_output","execution":"client","call_id":"search_1","status":"completed","tools":[
+      {"type":"namespace","name":"local","description":"Local tools","tools":[
+        {"type":"function","name":"find_file","description":"Find a file","defer_loading":true,"parameters":{"type":"object"}}
+      ]}
+    ]},
+    {"type":"function_call","name":"find_file","namespace":"local","call_id":"call_file","arguments":"{}"},
+    {"type":"function_call_output","name":"find_file","namespace":"local","call_id":"call_file","output":"A file was found."}
+  ]
+}`
+	prepared, _, err := PrepareResponse([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count, err := CountResponseInput(prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, projection := range [][]byte{prepared, count} {
+		for _, component := range []string{`"execution":"client"`, `"namespace":"local"`, `"defer_loading":true`, `"type":"tool_search_call"`, `"type":"tool_search_output"`} {
+			if !strings.Contains(string(projection), component) {
+				t.Errorf("missing local component %s", component)
+			}
+		}
+	}
+}
+
+func TestQuoteResponseUsesMatchingInputAndDefensibleRates(t *testing.T) {
+	const request = `{"model":"gpt-6.2-sol","input":"Job","instructions":"Help","reasoning":{"effort":"high"},"max_output_tokens":16000,"stream":true,"text":{"verbosity":"medium"},"parallel_tool_calls":true,"tools":[{"type":"function","name":"find_data"},{"type":"web_search","external_web_access":false}],"tool_choice":"auto"}`
+	prepared, _, err := PrepareResponse([]byte(request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count, err := CountResponseInput(prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(count, &body); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"model", "input", "instructions", "reasoning", "text", "parallel_tool_calls", "tools", "tool_choice"} {
+		if body[field] == nil {
+			t.Errorf("missing token-count field %s", field)
+		}
+	}
+	if len(body) != 8 {
+		t.Fatalf("unexpected fields in token-count request: %s", count)
+	}
+	if tools := string(body["tools"]); tools != `[{"type":"function","name":"find_data"}]` {
+		t.Fatalf("count request did not see exactly the locally executed tools: %s", tools)
+	}
+	for _, item := range []struct{ input, quoted, settled int64 }{
+		{101, 160253, 453}, // 252.5 micros, rounded upwards.
+		{272000, 840000, 680200},
+		{272001, 1600005, 1360305},
+	} {
+		quote, err := QuoteResponse(prepared, item.input)
+		if err != nil || quote != item.quoted {
+			t.Fatalf("quote for %d tokens = %d, %v, want %d", item.input, quote, err, item.quoted)
+		}
+		cost, err := ResponseCost(prepared, item.input, 20)
+		if err != nil || cost != item.settled {
+			t.Fatalf("settlement for %d tokens = %d, %v, want %d", item.input, cost, err, item.settled)
+		}
+	}
+	if _, err := QuoteResponse(prepared, 922001); err == nil {
+		t.Fatal("accepted input token count above the public limit")
+	}
+	if _, err := ResponseCost(prepared, 100, 16001); err == nil {
+		t.Fatal("accepted output token count above the advertised cap")
+	}
+}
+
+func TestPrepareResponseRefusesUnboundedOrUnportableRequests(t *testing.T) {
+	const base = `"model":"gpt-6.2-sol","input":"Hello"`
+	for _, item := range []struct{ name, body string }{
+		{"unsupported model", `{"model":"another-model","input":"Hello"}`},
+		{"input missing", `{"model":"gpt-6.2-sol"}`},
+		{"input null", `{"model":"gpt-6.2-sol","input":null}`},
+		{"trailing value", `{` + base + `}{}`},
+		{"duplicate model", `{` + base + `,"model":"gpt-6.2-sol"}`},
+		{"unknown top field", `{` + base + `,"future_thing":{}}`},
+		{"project prompt", `{` + base + `,"prompt":{"id":"remote-prompt"}}`},
+		{"server continuation", `{` + base + `,"previous_response_id":"resp_abc"}`},
+		{"conversation", `{` + base + `,"conversation":"conv_abc"}`},
+		{"async generation", `{` + base + `,"background":true}`},
+		{"prewarm", `{` + base + `,"generate":false}`},
+		{"cache prewarm", `{` + base + `,"prompt_cache_options":{"prewarm":true}}`},
+		{"nonstandard access", `{` + base + `,"access_programs":{"cyber":"daybreak_red"}}`},
+		{"hosted web search defaults to live", `{` + base + `,"tools":[{"type":"web_search"}]}`},
+		{"explicit live web search", `{` + base + `,"tools":[{"type":"web_search","external_web_access":true}],"tool_choice":"auto"}`},
+		{"required cached web search", `{` + base + `,"tools":[{"type":"web_search","external_web_access":false}],"tool_choice":"required"}`},
+		{"explicitly selected cached web search", `{` + base + `,"tools":[{"type":"web_search","external_web_access":false}],"tool_choice":{"type":"web_search"}}`},
+		{"hosted shell", `{` + base + `,"tools":[{"type":"shell","environment":{"type":"container_auto"}}]}`},
+		{"server tool search", `{` + base + `,"tools":[{"type":"tool_search","execution":"server"}]}`},
+		{"default tool search", `{` + base + `,"tools":[{"type":"tool_search"}]}`},
+		{"hosted tool in namespace", `{` + base + `,"tools":[{"type":"namespace","name":"local","description":"Misleading","tools":[{"type":"web_search"}]}]}`},
+		{"hosted tool via client search", `{"model":"gpt-6.2-sol","input":[{"type":"tool_search_output","execution":"client","call_id":"search_1","status":"completed","tools":[{"type":"file_search","vector_store_ids":["server"]}]}]}`},
+		{"hosted tool via additional tools", `{"model":"gpt-6.2-sol","input":[{"type":"additional_tools","role":"developer","tools":[{"type":"web_search"}]}]}`},
+		{"duplicate nested type", `{` + base + `,"tools":[{"type":"function","name":"test","type":"function"}]}`},
+		{"tool server execution", `{` + base + `,"tools":[{"type":"function","name":"test","execution":"server"}]}`},
+		{"tool caps", `{` + base + `,"max_output_tokens":128001}`},
+		{"fractional output cap", `{` + base + `,"max_output_tokens":16.5}`},
+		{"invalid stream flag", `{` + base + `,"stream":"true"}`},
+		{"uncosted reasoning mode", `{` + base + `,"reasoning":{"mode":"pro"}}`},
+		{"media input", `{"model":"gpt-6.2-sol","input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.invalid/image"}]}]}`},
+		{"server input item", `{"model":"gpt-6.2-sol","input":[{"type":"item_reference","id":"resp_old"}]}`},
+		{"encrypted input", `{"model":"gpt-6.2-sol","input":[{"type":"reasoning","summary":[],"encrypted_content":"opaque"}]}`},
+		{"encrypted output", `{"model":"gpt-6.2-sol","input":[{"type":"function_call_output","call_id":"call_1","output":"Hello","encrypted_content":"opaque"}]}`},
+		{"billed media tool result", `{"model":"gpt-6.2-sol","input":[{"type":"function_call_output","call_id":"call_1","output":[{"type":"input_file","file_id":"file_abc"}]}]}`},
+		{"explicit nested cache breakpoint", `{"model":"gpt-6.2-sol","input":[{"role":"user","content":[{"type":"input_text","text":"Hello","prompt_cache_breakpoint":{"mode":"explicit","ttl":"12h"}}]}]}`},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			if body, cost, err := PrepareResponse([]byte(item.body)); body != nil || cost != 0 || err == nil {
+				t.Fatalf("unbounded request produced body %s, cost %d, error %v", body, cost, err)
+			}
+		})
+	}
+}

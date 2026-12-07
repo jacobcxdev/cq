@@ -138,6 +138,51 @@ Rescue cannot verify per-account allowance while its worker is unavailable, so a
 
 Codex account headers show a green `󱏑` when extra credits are enabled and available, red `󰾯` when enabled with no available credits, and bold red `󰗤` when disabled. Quota and credit availability come from upstream usage; CQ's permission is independent of the native app's projected credit balance.
 
+#### OpenAI Platform API credit balances
+
+Connect each Platform organisation you want CQ to read. Use the organisation ID from Platform settings. During one-time enrolment, sign in through the Chrome or Edge window opened by CQ and select that organisation in Billing Overview.
+
+```sh
+cq codex api-credits connect personal org-REPLACE_ME
+cq codex api-credits connect work org-REPLACE_ME
+cq codex api-credits read personal
+cq codex api-credits read --json
+```
+
+`connect` verifies a Credit Grants read for the selected organisation and saves the billing session and its separate Platform refresh credential in the system credential store. The enrolment browser closes and its temporary profile is removed. Use `--browser` on `connect` to choose an absolute executable path. `read` calls Credit Grants directly over HTTPS. If Platform expires the billing session, CQ renews it over HTTPS and verifies the organisation and balance before using it for fallback. The output contains the available USD balance, organisation, observation time, and a grant expiry when CQ can identify one. The JSON amount is in millionths of a US dollar. CQ bounds the amount by the remaining credit in active grants and reports zero when the balance is negative.
+
+Previously connected billing-only profiles keep working while their sessions are valid. Run `connect` once for each profile to enrol it for automatic renewal. If Platform revokes or expires the refresh credential, or a rotation ends without a confirmed replacement, reconnect that profile. CQ keeps using a verified billing session while it remains valid and withholds the balance when it cannot verify it. An all-profile read reports each profile independently. These commands read billing data. API routing and spending limits belong to the proxy and Platform settings.
+
+`cq check codex` shows verified Platform balances in the matching account headers. The Codex pool header totals the displayed balances once per organisation. Zero is displayed when verified, and missing or stale balances leave the header field empty.
+
+#### OpenAI API fallback
+
+CQ can use a configured Platform API key when the compatible Codex subscription
+pool has exhausted its allowance and no eligible subscription route or
+scheduled reset can recover the turn. This is opt-in. See
+[configuration](configuration.md#openai-api-fallback) to pair the same credit
+coordinator on both devices and select local Platform profiles and keys.
+
+Before dispatch, CQ counts the model input through the public API and reserves
+the maximum request cost, including the output limit, against a fresh
+organisation credit balance. The earliest contributing grant must cover the
+five-minute request timeout. The shared coordinator confirms the reservation
+atomically across all enrolled devices, including when they use different
+project keys in the same organisation. Missing data, insufficient credit, and coordinator
+failure leave the subscription response in place. A confirmed final usage
+record can reduce the reservation to the measured cost. An uncertain outcome
+retains the full amount.
+
+The fallback supports standard-tier GPT-6.2 Sol and Astra Responses turns
+with portable text and local tools. Platform billing can
+lag, so CQ keeps earlier debits in its calculation even after a fresh reading
+or a new grant. The dashboard may already reflect those debits, so fallback
+can stop while the dashboard still shows credit.
+Provider-side key limits remain the backstop for billing lag and activity
+outside the shared coordinator. Confirm that the credits cover the intended
+API use. OpenAI excludes Codex API-key usage from its ChatGPT-linked API-credit
+benefit. [OpenAI’s API credits benefit terms](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions)
+
 CQ-owned Codex accounts live under `~/.codex/accounts/` with registry metadata. System `~/.codex/auth.json` remains distinct. Automatic quota/routing reads never switch the system account.
 
 The credential coordinator also renews explicitly declared CodexBar managed accounts within 60 seconds of access expiry. It shares CodexBar's account lock and writes renewed tokens and their fingerprint back to the declared owner home; later CodexBar login takes priority. Renewal runs in the background, preserving healthy-account routing. If every credential is unavailable, reads wait up to one second for fast repair. Other external accounts and system auth remain read-only. An ambiguous refresh outcome is retained without replay and can require owner reauthentication.

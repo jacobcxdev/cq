@@ -227,6 +227,7 @@ func (s *CodexBarSource) list(ctx context.Context, retryPublication bool) ([]Ext
 			Identity:        identityFromAccount(account),
 			AccessExpiresAt: unixMilliTime(account.ExpiresAt),
 			Routable:        account.AccountID != "" && account.AccessToken != "",
+			displaySubject:  nativeDisplaySubject(account),
 		})
 	}
 	return candidates, nil

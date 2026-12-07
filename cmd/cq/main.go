@@ -79,15 +79,16 @@ type ClaudeCmd struct {
 
 // CodexCmd groups Codex-specific subcommands.
 type CodexCmd struct {
-	Dots     CodexDotsCmd    `cmd:"" help:"Manage multi-account Dots"`
-	Network  CodexNetworkCmd `cmd:"" help:"Manage native ChatGPT network routing"`
-	Harness  CodexHarnessCmd `cmd:"" help:"Manage scoped capability profiles with automatically detected support"`
-	Login    LoginCmd        `cmd:"" help:"Add Codex account"`
-	Accounts AccountsCmd     `cmd:"" help:"List Codex accounts"`
-	Switch   SwitchCmd       `cmd:"" help:"Switch active Codex account"`
-	Remove   RemoveCmd       `cmd:"" help:"Remove Codex account"`
-	Resets   CodexResetsCmd  `cmd:"" help:"Inspect and use banked reset credits"`
-	Credits  CodexCreditsCmd `cmd:"" help:"Control per-account extra credit spending"`
+	Dots       CodexDotsCmd       `cmd:"" help:"Manage multi-account Dots"`
+	Network    CodexNetworkCmd    `cmd:"" help:"Manage native ChatGPT network routing"`
+	Harness    CodexHarnessCmd    `cmd:"" help:"Manage scoped capability profiles with automatically detected support"`
+	Login      LoginCmd           `cmd:"" help:"Add Codex account"`
+	Accounts   AccountsCmd        `cmd:"" help:"List Codex accounts"`
+	Switch     SwitchCmd          `cmd:"" help:"Switch active Codex account"`
+	Remove     RemoveCmd          `cmd:"" help:"Remove Codex account"`
+	Resets     CodexResetsCmd     `cmd:"" help:"Inspect and use banked reset credits"`
+	Credits    CodexCreditsCmd    `cmd:"" help:"Control per-account extra credit spending"`
+	APICredits CodexAPICreditsCmd `cmd:"" name:"api-credits" help:"Read OpenAI Platform credit balances"`
 }
 
 type CodexResetsCmd struct {
@@ -546,6 +547,10 @@ func dispatch(ctx *kong.Context, cli *CLI) error {
 		return runDefaultCodexCredits("disable", cli.Codex.Credits.Disable.Reference, cli.JSON)
 	case "codex credits status <account-reference>":
 		return runDefaultCodexCredits("status", cli.Codex.Credits.Status.Reference, cli.JSON)
+	case "codex api-credits connect <profile> <organisation>":
+		return runPlatformCredits(context.Background(), cli.Codex.APICredits, true, cli.JSON, os.Stdout, os.Stderr)
+	case "codex api-credits read", "codex api-credits read <profile>":
+		return runPlatformCredits(context.Background(), cli.Codex.APICredits, false, cli.JSON, os.Stdout, os.Stderr)
 	case "codex switch <email>":
 		err := app.RunSwitch(provider.Codex, cli.Codex.Switch.Email, httputil.NewClient(10*time.Second, version))
 		if err == nil {
@@ -705,8 +710,18 @@ func runCheck(cli *CLI) (returnErr error) {
 	}
 	for _, id := range providerIDs {
 		if id == provider.Codex {
-			if eligibilityErr := enrichCodexProxyEligibility(ctx, &report, codexProvider); eligibilityErr != nil {
+			accounts, eligibilityErr := codexProvider.RoutingAccounts(ctx)
+			if eligibilityErr == nil {
+				eligibilityErr = enrichCodexProxyEligibility(ctx, &report, accounts)
+			} else {
+				eligibilityErr = fmt.Errorf("list Codex routing accounts: %w", eligibilityErr)
+			}
+			if eligibilityErr != nil {
 				fmt.Fprintf(os.Stderr, "cq: Codex proxy eligibility unavailable: %v\n", eligibilityErr)
+			}
+			if !cli.JSON {
+				profiles := newPlatformCreditProfiles(fsutil.OSFileSystem{}, roots.State)
+				enrichCodexPlatformCreditDisplay(ctx, &report, accounts, profiles.read)
 			}
 			break
 		}

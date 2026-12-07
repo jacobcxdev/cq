@@ -75,6 +75,7 @@ Manage Codex accounts, banked resets, and validation.
 Commands:
   codex login       Add Codex account
   codex accounts    List Codex accounts
+  codex api-credits Read OpenAI Platform credit balances
   codex switch      Switch active Codex account
   codex remove      Remove Codex account
   codex resets      Inspect and use banked reset credits
