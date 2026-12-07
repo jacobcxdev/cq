@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/provider"
 	"github.com/jacobcxdev/cq/internal/quota"
 )
 
@@ -251,7 +252,7 @@ func (s *Store) UpdateAndGetEstimates(
 			} else if acct.Windows == nil {
 				acct.Windows = make(map[string]*WindowState)
 			}
-			normaliseAccountAllowance(acct, r.RateLimitTier)
+			normaliseAccountAllowance(acct, providerID, r.Plan, r.RateLimitTier)
 
 			for winName, w := range r.Windows {
 				windowKey := string(winName)
@@ -260,6 +261,27 @@ func (s *Store) UpdateAndGetEstimates(
 					// First observation: seed state, no rate sample yet.
 					acct.Windows[windowKey] = &WindowState{
 						EWMARatePctPerS:       0,
+						LastSeenUnix:          nowEpoch,
+						LastRemainingPct:      w.RemainingPct,
+						LastRemainingPctExact: cloneExact(w.RemainingPctExact),
+						LastResetAtUnix:       w.ResetAtUnix,
+						Samples:               1,
+						Recent:                newRecentBurnState(w, nowEpoch),
+					}
+					continue
+				}
+				dt := nowEpoch - prev.LastSeenUnix
+				if dt <= 0 {
+					// Clock went backward or duplicate observation — preserve
+					// prior state unchanged. This is deliberately strict: even
+					// a zero-delta would produce a divide-by-zero below.
+					continue
+				}
+				period := int64(quota.PeriodFor(winName).Seconds())
+				if period > 0 && dt > period {
+					// A gap longer than the window cannot distinguish suspended or
+					// unobserved resets from actual consumption. Cold-start instead.
+					*prev = WindowState{
 						LastSeenUnix:          nowEpoch,
 						LastRemainingPct:      w.RemainingPct,
 						LastRemainingPctExact: cloneExact(w.RemainingPctExact),
@@ -278,31 +300,9 @@ func (s *Store) UpdateAndGetEstimates(
 					prev.AllowanceBaselinePending = false
 					continue
 				}
-
-				dt := nowEpoch - prev.LastSeenUnix
-				if dt <= 0 {
-					// Clock went backward or duplicate observation — preserve
-					// prior state unchanged. This is deliberately strict: even
-					// a zero-delta would produce a divide-by-zero below.
-					continue
-				}
 				updateRecentBurn(prev, w, nowEpoch)
 				if providerID == "codex" && winName == quota.Window7Day {
 					prev.observeWorkloadWindow(r.AccountKey, workload, w, observedAt)
-				}
-				period := int64(quota.PeriodFor(winName).Seconds())
-				if period > 0 && dt > period {
-					// A gap longer than the window cannot distinguish suspended or
-					// unobserved resets from actual consumption. Cold-start instead.
-					*prev = WindowState{
-						LastSeenUnix:          nowEpoch,
-						LastRemainingPct:      w.RemainingPct,
-						LastRemainingPctExact: cloneExact(w.RemainingPctExact),
-						LastResetAtUnix:       w.ResetAtUnix,
-						Samples:               1,
-						Recent:                newRecentBurnState(w, nowEpoch),
-					}
-					continue
 				}
 				if w.ResetAtUnix != prev.LastResetAtUnix || remainingIncreased(prev, w) {
 					// A replacement can discard any residual quota. Start a new
@@ -351,6 +351,9 @@ func (s *Store) UpdateAndGetEstimates(
 		saveErr = err
 	}
 
+	// Cached snapshots cannot advance persisted observations, but returned rates
+	// must still use the allowance basis shown by that snapshot.
+	normaliseAllowances(state, providerResults)
 	rates, estimates := usageEstimates(state, providerResults, workload, nowEpoch, false)
 	return rates, estimates, saveErr
 }
@@ -380,14 +383,17 @@ func normaliseAllowances(state *BurnState, providerResults map[string][]quota.Re
 			}
 			account := state.Accounts[providerID+"\x00"+accountKey]
 			if account != nil {
-				normaliseAccountAllowance(account, result.RateLimitTier)
+				normaliseAccountAllowance(account, providerID, result.Plan, result.RateLimitTier)
 			}
 		}
 	}
 }
 
-func normaliseAccountAllowance(account *AccountState, tier string) {
+func normaliseAccountAllowance(account *AccountState, providerID, plan, tier string) {
 	multiplier, known := quota.ParseMultiplier(tier)
+	if providerID == string(provider.Codex) {
+		multiplier, known = provider.CodexUsageMultiplier(plan, tier)
+	}
 	if !known {
 		return
 	}

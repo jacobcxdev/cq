@@ -210,6 +210,78 @@ func TestReadUsageEstimatesRescalesChangedAllowanceWithoutPersisting(t *testing.
 	}
 }
 
+func TestReadUsageEstimatesUsesCodexPlanWhenTierIsEmpty(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := context.Background()
+	now := int64(1_000_000)
+	reset := now + int64((7 * 24 * time.Hour).Seconds())
+	result := func(remaining int, plan, tier string) map[string][]quota.Result {
+		return map[string][]quota.Result{"codex": {{
+			AccountID: "acct1", Plan: plan, RateLimitTier: tier, Status: quota.StatusOK,
+			Windows: map[quota.WindowName]quota.Window{
+				quota.Window7Day: {RemainingPct: remaining, ResetAtUnix: reset},
+			},
+		}}}
+	}
+	key := BurnRateKey{ProviderID: "codex", AccountKey: "acct1", Window: "7d"}
+
+	if _, _, err := s.UpdateAndGetEstimates(ctx, result(100, "pro", "codex_pro_20x"), now); err != nil {
+		t.Fatal(err)
+	}
+	_, before, err := s.UpdateAndGetEstimates(ctx, result(90, "pro", "codex_pro_20x"), now+3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.ReadUsageEstimates(result(100, "plus", ""), now+7200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := before[key].RatePctPerS * 20
+	if got := preview[key]; math.Abs(got.RatePctPerS-want) > 1e-12 || got.RecentRatePctPerS != nil {
+		t.Fatalf("preview after 20x to Plus = %+v, want rate %.12g with fresh recent baseline", got, want)
+	}
+}
+
+func TestUpdateReturnsRateNormalisedToCachedSnapshotWithoutPersistingIt(t *testing.T) {
+	s, fsys := newTestStore(t)
+	ctx := context.Background()
+	now := int64(1_000_000)
+	reset := now + int64((7 * 24 * time.Hour).Seconds())
+	result := func(remaining int, tier string, cacheAge int64) map[string][]quota.Result {
+		return map[string][]quota.Result{"codex": {{
+			AccountID: "acct1", RateLimitTier: tier, Status: quota.StatusOK, CacheAge: cacheAge,
+			Windows: map[quota.WindowName]quota.Window{
+				quota.Window7Day: {RemainingPct: remaining, ResetAtUnix: reset},
+			},
+		}}}
+	}
+	key := BurnRateKey{ProviderID: "codex", AccountKey: "acct1", Window: "7d"}
+
+	if _, _, err := s.UpdateAndGetEstimates(ctx, result(100, "codex_pro_20x", 0), now); err != nil {
+		t.Fatal(err)
+	}
+	_, before, err := s.UpdateAndGetEstimates(ctx, result(90, "codex_pro_20x", 0), now+3600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.UpdateAndGetEstimates(ctx, result(100, "codex_promax_50x", 0), now+7200); err != nil {
+		t.Fatal(err)
+	}
+	persisted50x, _ := fsys.ReadFile(s.path)
+
+	_, cached20x, err := s.UpdateAndGetEstimates(ctx, result(90, "codex_pro_20x", 60), now+7260)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cached20x[key].RatePctPerS, before[key].RatePctPerS; math.Abs(got-want) > 1e-12 {
+		t.Fatalf("cached 20x snapshot rate = %.12g, want %.12g", got, want)
+	}
+	persistedAfter, _ := fsys.ReadFile(s.path)
+	if string(persisted50x) != string(persistedAfter) {
+		t.Fatal("cached snapshot allowance changed stored burn history")
+	}
+}
+
 func TestStoreReanchorsWindowOmittedDuringAllowanceChange(t *testing.T) {
 	s, _ := newTestStore(t)
 	ctx := context.Background()
@@ -252,6 +324,42 @@ func TestStoreReanchorsWindowOmittedDuringAllowanceChange(t *testing.T) {
 	want := alpha*(1.0/3600.0) + (1-alpha)*scaled
 	if got := after[key5h].RatePctPerS; math.Abs(got-want) > 1e-12 {
 		t.Fatalf("first post-change 5h sample = %.12g, want %.12g from new baseline", got, want)
+	}
+}
+
+func TestStoreColdStartsChangedAllowanceWindowAfterLongAbsence(t *testing.T) {
+	s, _ := newTestStore(t)
+	ctx := context.Background()
+	now := int64(1_000_000)
+	reset5h := now + int64((5 * time.Hour).Seconds())
+	reset7d := now + int64((7 * 24 * time.Hour).Seconds())
+	observe := func(at int64, tier string, remaining5h *int) RateEstimates {
+		t.Helper()
+		windows := map[quota.WindowName]quota.Window{
+			quota.Window7Day: {RemainingPct: 90, ResetAtUnix: reset7d},
+		}
+		if remaining5h != nil {
+			windows[quota.Window5Hour] = quota.Window{RemainingPct: *remaining5h, ResetAtUnix: reset5h}
+		}
+		_, estimates, err := s.UpdateAndGetEstimates(ctx, map[string][]quota.Result{"codex": {{
+			AccountID: "acct1", RateLimitTier: tier, Status: quota.StatusOK, Windows: windows,
+		}}}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return estimates
+	}
+
+	full := 100
+	ninety := 90
+	observe(now, "codex_pro_20x", &full)
+	observe(now+3600, "codex_pro_20x", &ninety)
+	observe(now+7200, "codex_promax_50x", nil)
+	eighty := 80
+	estimates := observe(now+8*3600, "codex_promax_50x", &eighty)
+	key := BurnRateKey{ProviderID: "codex", AccountKey: "acct1", Window: "5h"}
+	if _, ok := estimates[key]; ok {
+		t.Fatal("5h rate survived an observation gap longer than its window")
 	}
 }
 
