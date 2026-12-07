@@ -164,3 +164,73 @@ func TestEnsureEpochFailsClosedOnWriteFailure(t *testing.T) {
 		t.Fatal("EnsureEpoch error = nil")
 	}
 }
+
+func TestEnsureLegacyEpochMirrorIgnoresUnsafeBoundary(t *testing.T) {
+	fs := &unsafeEpochFS{MemFS: fsutil.NewMemFS(), unsafePath: "/local/state"}
+	legacy := "/local/state/compatibility_epoch"
+	if err := ensureLegacyEpochMirror(fs, legacy, CurrentEpoch); err != nil {
+		t.Fatalf("ensureLegacyEpochMirror: %v", err)
+	}
+	if _, err := fs.ReadFile(legacy); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("legacy read error = %v, want os.ErrNotExist", err)
+	}
+}
+
+func TestEnsureLegacyEpochMirrorRejectsNewerSafeFloor(t *testing.T) {
+	fs := fsutil.NewMemFS()
+	legacy := "/local/state/compatibility_epoch"
+	if err := fs.WriteFile(legacy, []byte("5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureLegacyEpochMirror(fs, legacy, CurrentEpoch); !errors.Is(err, ErrIncompatibleEpoch) {
+		t.Fatalf("error = %v, want ErrIncompatibleEpoch", err)
+	}
+}
+
+func TestEnsureOwnerControlledEpochAdvancesAndRejectsOlderBinary(t *testing.T) {
+	fs := &ownerControlledEpochFS{MemFS: fsutil.NewMemFS(), root: "/config/cq"}
+	if err := fs.MkdirAll(fs.root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOwnerControlledEpoch(fs, fs.root, "compatibility_epoch", CurrentEpoch); err != nil {
+		t.Fatalf("advance owner-controlled epoch: %v", err)
+	}
+	data, err := fs.ReadFile(filepath.Join(fs.root, "compatibility_epoch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "4\n" {
+		t.Fatalf("epoch = %q, want 4", data)
+	}
+	if err := ensureOwnerControlledEpoch(fs, fs.root, "compatibility_epoch", CurrentEpoch-1); !errors.Is(err, ErrIncompatibleEpoch) {
+		t.Fatalf("older binary error = %v, want ErrIncompatibleEpoch", err)
+	}
+}
+
+type unsafeEpochFS struct {
+	*fsutil.MemFS
+	unsafePath string
+}
+
+type ownerControlledEpochFS struct {
+	*fsutil.MemFS
+	root string
+}
+
+func (fs *ownerControlledEpochFS) IsDirectCQDirectory(path string) bool {
+	return filepath.Clean(path) == filepath.Clean(fs.root)
+}
+
+func (fs *ownerControlledEpochFS) OpenOwnerControlledCQDirectory(path string) (fsutil.SecureDirectory, error) {
+	if !fs.IsDirectCQDirectory(path) {
+		return nil, fsutil.ErrUnsafeSecurePath
+	}
+	return fs.OpenSecureDirectory(path)
+}
+
+func (fs *unsafeEpochFS) Lstat(name string) (os.FileInfo, error) {
+	if filepath.Clean(name) == filepath.Clean(fs.unsafePath) {
+		return nil, fsutil.ErrUnsafeSecurePath
+	}
+	return fs.MemFS.Lstat(name)
+}
