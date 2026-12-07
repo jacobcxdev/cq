@@ -44,11 +44,13 @@ var creditObserver string
 
 var organizationIDPattern = regexp.MustCompile(`^org[-_][A-Za-z0-9][A-Za-z0-9_-]{0,149}$`)
 
-// Reading is a validated observation from the billing page, with an expiry
-// only when a grant contributing to the remaining balance has one.
+// Reading is a validated observation from the billing page. GrantedMicros is
+// the original value of currently effective grants, including exhausted grants.
+// ExpiresAt only considers grants contributing to the remaining balance.
 type Reading struct {
 	Organization    string    `json:"organization"`
 	AvailableMicros int64     `json:"available_micros"`
+	GrantedMicros   int64     `json:"-"`
 	ObservedAt      time.Time `json:"observed_at"`
 	ExpiresAt       time.Time `json:"expires_at,omitzero"`
 }

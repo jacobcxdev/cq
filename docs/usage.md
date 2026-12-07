@@ -153,7 +153,7 @@ cq codex api-credits read --json
 
 Previously connected billing-only profiles keep working while their sessions are valid. Run `connect` once for each profile to enrol it for automatic renewal. If Platform revokes or expires the refresh credential, or a rotation ends without a confirmed replacement, reconnect that profile. CQ keeps using a verified billing session while it remains valid and withholds the balance when it cannot verify it. An all-profile read reports each profile independently. These commands read billing data. API routing and spending limits belong to the proxy and Platform settings.
 
-`cq check codex` shows verified Platform balances in the matching account headers. The Codex pool header totals the displayed balances once per organisation. Zero is displayed when verified, and missing or stale balances leave the header field empty.
+`cq check codex` shows verified Platform balances in the matching account headers. The Codex pool header totals the displayed balances once per organisation. The wallet uses the share of currently effective grant credit remaining. It is green above 50%, yellow above 20% through 50%, red for positive balances at or below 20%, and bold red at zero. Missing or stale balances leave the header field empty.
 
 #### OpenAI API fallback
 
