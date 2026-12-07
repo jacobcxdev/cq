@@ -183,7 +183,7 @@ retryable_live_failure() {
 			failures++
 			if ($0 ~ /: (Codex app-server reported an error: (responseTooManyFailedAttempts[(]status=429[)]|serverOverloaded) |Codex app-server continuity deadline exceeded: |direct Codex latency sample: direct Codex request deadline exceeded: )/)
 				retry = 1
-			if ($0 ~ /: release executable normal continuity [(]websocket=(false|true)[)]: Codex app-server reported an error: httpConnectionFailed[(]status=502[)] will_retry=false message=status_502$/)
+			if ($0 ~ /: (live Codex normal app-server|release executable normal) continuity [(]websocket=(false|true)[)]: Codex app-server reported an error: httpConnectionFailed[(]status=502[)] will_retry=false message=status_502$/)
 				retry = 1
 			if ($0 ~ /: (live Codex tool continuation|proxied Codex latency sample): Codex task-affinity WebSocket transport fell back/ ||
 			    $0 ~ /: direct Codex latency sample: Codex task-affinity command failed:/)

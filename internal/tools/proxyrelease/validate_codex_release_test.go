@@ -103,6 +103,8 @@ func TestValidateCodexReleaseRetriesOnlyTransientFailedCheck(t *testing.T) {
 		wantSuccess     bool
 	}{
 		{"transient rate limit", "live Codex text turn: Codex app-server reported an error: responseTooManyFailedAttempts(status=429) will_retry=false message=unclassified", false, 2, true},
+		{"transient installed gateway", "live Codex normal app-server continuity (websocket=false): Codex app-server reported an error: httpConnectionFailed(status=502) will_retry=false message=status_502", false, 2, true},
+		{"persistent installed gateway", "live Codex normal app-server continuity (websocket=false): Codex app-server reported an error: httpConnectionFailed(status=502) will_retry=false message=status_502", true, 3, false},
 		{"transient upstream gateway", "release executable normal continuity (websocket=false): Codex app-server reported an error: httpConnectionFailed(status=502) will_retry=false message=status_502", false, 2, true},
 		{"persistent upstream gateway", "release executable normal continuity (websocket=false): Codex app-server reported an error: httpConnectionFailed(status=502) will_retry=false message=status_502", true, 3, false},
 		{"persistent capacity", "live Codex text turn: Codex app-server reported an error: serverOverloaded will_retry=false message=unclassified", true, 3, false},
