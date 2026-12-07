@@ -13,7 +13,7 @@ fail() {
 
 [ "$(uname -s)" = Darwin ] || fail "macOS is required"
 
-for command in gh git go lsof jq; do
+for command in cq gh git go lsof jq; do
 	command -v "$command" >/dev/null 2>&1 || fail "$command is required"
 done
 
@@ -56,6 +56,29 @@ case "$normal_client_auth_file" in
 esac
 [ -f "$normal_client_auth_file" ] || fail "normal client auth file must be a regular file"
 [ -r "$normal_client_auth_file" ] || fail "normal client auth file must be readable"
+routing_account_id=${CQ_CODEX_LIVE_ROUTING_ACCOUNT_ID:-}
+caller_account_id=$(jq -r '.tokens.account_id // .account_id // empty' "$normal_client_auth_file") ||
+	fail "cannot decode normal client account"
+[ -n "$caller_account_id" ] || fail "normal client account is missing"
+if [ -z "$routing_account_id" ]; then
+	routing_account_id=$(
+		cq check codex --json |
+			jq -er --arg caller "$caller_account_id" '
+				[
+					.providers[]
+					| select(.id == "codex")
+					| .results[]
+					| select(.account_id != "" and .account_id != $caller and .status == "ok")
+					| select((.cache_age_s // 0) <= 60)
+					| (.windows["7d"].remaining_pct_exact // .windows["7d"].remaining_pct // 0) as $remaining
+					| select($remaining > 0)
+					| {account_id, remaining: $remaining}
+				]
+				| sort_by(.remaining)
+				| last.account_id
+			'
+	) || fail "cannot select a distinct non-exhausted Codex routing account"
+fi
 sha=$(git rev-parse HEAD)
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
 codexbar_root=${CQ_CODEXBAR_LIVE_ROOT:-$HOME/Library/Application Support/CodexBar}
@@ -211,6 +234,7 @@ for release_test in $release_tests; do
 			CQ_RUN_CODEX_TASK_AFFINITY_ACCEPTANCE=1 \
 			CQ_CODEX_LIVE_AUTH_FILE="$auth_file" \
 			CQ_CODEX_RELEASE_NORMAL_CLIENT_AUTH_FILE="$normal_client_auth_file" \
+			CQ_CODEX_LIVE_ROUTING_ACCOUNT_ID="$routing_account_id" \
 			CQ_CODEXBAR_LIVE_ROOT="$codexbar_root" \
 			CQ_CODEX_ACCEPTANCE_EXECUTABLE="$codex_executable" \
 			CQ_CODEX_PROXY_ACCEPTANCE_EXECUTABLE="$validation_binary" \
