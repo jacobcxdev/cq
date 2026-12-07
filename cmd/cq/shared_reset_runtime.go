@@ -224,7 +224,7 @@ func bindSharedResetRuntime(service *app.CodexResetApp, fs fsutil.DurableFileSys
 		if err != nil {
 			return nil, err
 		}
-		return resetcoord.NewIdentityMap(key, snapshot.Accounts)
+		return resetcoord.NewInventoryIdentityMap(key, snapshot)
 	}
 	service.SharedPlanning = app.NewCodexSharedPlanning(client, identity)
 	service.SharedPlanning.View = sharedResetSchedule(fs, roots)

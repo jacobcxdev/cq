@@ -717,7 +717,7 @@ func runCheck(cli *CLI) (returnErr error) {
 			}
 			if !cli.JSON {
 				profiles := newPlatformCreditProfiles(fsutil.OSFileSystem{}, roots.State)
-				enrichCodexPlatformCreditDisplay(ctx, &report, accounts, profiles.read)
+				enrichCodexPlatformCreditDisplay(&report, accounts, profiles.readDisplayObservations)
 			}
 			break
 		}

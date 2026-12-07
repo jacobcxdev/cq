@@ -180,8 +180,21 @@ func TestWindowsTaskDefinitionSupportsCustomRefreshInterval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if definition.Triggers.LogonTrigger.Repetition == nil || definition.Triggers.LogonTrigger.Repetition.Interval != "PT1M15S" {
-		t.Fatalf("repetition = %#v", definition.Triggers.LogonTrigger.Repetition)
+	clock := definition.Triggers.TimeTrigger
+	if definition.Triggers.LogonTrigger.Repetition != nil || clock == nil || clock.Repetition == nil || clock.Repetition.Interval != "PT1M15S" {
+		t.Fatalf("triggers = %#v", definition.Triggers)
+	}
+	if err := validateWindowsTaskDefinition(definition, windowsRefreshTask, testWindowsSID, `C:\cq\cq.exe`, 75); err != nil {
+		t.Fatal(err)
+	}
+	clock.Enabled = windowsTaskBool(false)
+	if err := validateWindowsTaskDefinition(definition, windowsRefreshTask, testWindowsSID, `C:\cq\cq.exe`, 75); err == nil {
+		t.Fatal("disabled clock accepted")
+	}
+	definition.Triggers.TimeTrigger = nil
+	definition.Triggers.LogonTrigger.Repetition = clock.Repetition
+	if err := validateWindowsTaskDefinition(definition, windowsRefreshTask, testWindowsSID, `C:\cq\cq.exe`, 75); err != nil {
+		t.Fatalf("legacy task must remain readable during upgrade: %v", err)
 	}
 }
 
@@ -1175,9 +1188,25 @@ func hasWindowsTaskCall(calls [][]string, want []string) bool {
 
 func assertWindowsTaskGolden(t *testing.T, kind windowsTaskKind, executable, name string) {
 	t.Helper()
+	start := time.Now().Add(30 * time.Minute).Truncate(time.Second)
 	data, err := renderWindowsTaskDefinition(kind, testWindowsSID, executable, 1800)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if kind == windowsRefreshTask {
+		definition, err := parseWindowsTaskDefinition(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if definition.Triggers.TimeTrigger == nil {
+			t.Fatal("missing refresh time trigger")
+		}
+		boundary := definition.Triggers.TimeTrigger.StartBoundary
+		at, err := time.Parse(time.RFC3339, boundary)
+		if err != nil || at.Before(start) || at.After(time.Now().Add(30*time.Minute)) {
+			t.Fatalf("refresh start boundary = %q", boundary)
+		}
+		data = bytes.Replace(data, []byte(boundary), []byte("REFRESH_START_BOUNDARY"), 1)
 	}
 	want, err := os.ReadFile(filepath.Join("testdata", "windows", name))
 	if err != nil {

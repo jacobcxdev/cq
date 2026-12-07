@@ -388,12 +388,13 @@ func (v codexTTYContext) creditStatus(now int64) (*quota.ResetCreditInventorySum
 			inventory = &merged
 		}
 	}
+	if status.State == "roster_mismatch" {
+		return inventory, redStyle.Render("⚠ Shared account mismatch")
+	}
 	if status.Shadow {
 		return inventory, ""
 	}
 	switch status.State {
-	case "roster_mismatch":
-		return inventory, redStyle.Render("⚠ Shared account mismatch")
 	case "waiting":
 		return inventory, yellowStyle.Render("⚠ Shared plan pending")
 	case "stale":

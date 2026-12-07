@@ -700,6 +700,53 @@ func TestSharedRefreshBlocksDifferentLocalRoster(t *testing.T) {
 	}
 }
 
+func TestSharedRefreshAttestsOnlyACompleteReducedRoster(t *testing.T) {
+	now := time.Unix(16000, 0).UTC()
+	secret := bytes.Repeat([]byte{6}, 32)
+	kept := codex.LogicalAccount{Key: "local", Identity: codex.AccountIdentity{AccountID: "workspace", UserID: "user"}}
+	removed := codex.LogicalAccount{Key: "removed", Identity: codex.AccountIdentity{AccountID: "previous", UserID: "user"}}
+	full, err := resetcoord.NewIdentityMap(secret, []codex.LogicalAccount{kept, removed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, _ := full.Account(kept.Key)
+	old, _ := full.Account(removed.Key)
+	for _, tc := range []struct {
+		name     string
+		accounts []codex.LogicalAccount
+		want     []string
+	}{
+		{"verified subset", []codex.LogicalAccount{kept}, []string{local}},
+		{"unknown physical identity", []codex.LogicalAccount{kept, {Key: "unverified"}}, nil},
+		{"empty inventory", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := resetcoord.State{Accounts: []string{local, old}, Device: "mac", RosterMismatch: true,
+				Devices: []resetcoord.Device{{ID: "mac", RosterMismatch: true, Accounts: []string{local, old}}}}
+			var sent []resetcoord.ObserveRequest
+			client := &remoteObservationPlanner{state: state, observe: func(req resetcoord.ObserveRequest) resetcoord.State {
+				sent = append(sent, req)
+				return state
+			}}
+			store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "shared.json"))
+			planner := CodexSharedPlanning{View: store, client: client, resolve: func(context.Context) (*resetcoord.IdentityMap, error) {
+				return resetcoord.NewIdentityMap(secret, tc.accounts)
+			}}
+			app := CodexResetApp{Schedule: store, Clock: resetTestClock{now: now}}
+			for _, elapsed := range []time.Duration{0, time.Second, sharedObserveInterval} {
+				app.Clock = resetTestClock{now: now.Add(elapsed)}
+				if err := planner.Refresh(t.Context(), &app, false); !errors.Is(err, errSharedRosterMismatch) {
+					t.Fatalf("mismatched roster must block planning: %v", err)
+				}
+			}
+			if len(sent) != 2 || !slices.Equal(sent[0].RosterAccounts, tc.want) || !slices.Equal(sent[1].RosterAccounts, tc.want) ||
+				sent[0].RosterStatus != "mismatch" || len(sent[0].Accounts) != 0 || sent[0].Sequence >= sent[1].Sequence {
+				t.Fatalf("wrong roster attestations: %+v", sent)
+			}
+		})
+	}
+}
+
 func TestSharedOwnerImmediatelyPublishesMaterialFollowerObservation(t *testing.T) {
 	now := time.Unix(16000, 0).UTC()
 	refill := now.Add(2 * time.Hour)

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -205,6 +206,8 @@ type Server struct {
 	CodexLeaseRedistributor   CodexLeaseRedistributor
 	CodexResetCapacityRefresh func(context.Context, codex.AccountKey) error
 	CodexResetScheduler       *CodexResetScheduler
+	// RefreshPlatformCreditDisplay maintains optional dashboard observations.
+	RefreshPlatformCreditDisplay func(context.Context)
 }
 
 type codexWebSocketRoutingProvider interface {
@@ -359,6 +362,7 @@ func (s *Server) serveWithIngress(ctx context.Context, listener net.Listener, wr
 		}
 		defer s.CodexResetScheduler.Stop()
 	}
+	s.startPlatformCreditDisplayRefresh(ctx)
 	fmt.Fprintf(os.Stderr, "cq: proxy listening on %s\n", listener.Addr().String())
 
 	serveErr := srv.Serve(serveListener)
@@ -492,23 +496,55 @@ func (s *Server) RuntimeHandler() (http.Handler, error) {
 		broker.SetRuntimeUpgradeAdmission(gate)
 		compatible = true
 	}
-	return runtimeDrainHandler{Handler: handler, server: s, upgrade: gate, upgradeCompatible: compatible}, nil
+	displayCtx, stopDisplayRefresh := context.WithCancel(context.Background())
+	return runtimeDrainHandler{
+		Handler: handler, server: s, upgrade: gate, upgradeCompatible: compatible,
+		startDisplayRefresh: sync.OnceFunc(func() { s.startPlatformCreditDisplayRefresh(displayCtx) }),
+		stopDisplayRefresh:  stopDisplayRefresh,
+	}, nil
 }
 
 type runtimeDrainHandler struct {
 	http.Handler
-	server            *Server
-	upgrade           *RuntimeUpgradeAdmission
-	upgradeCompatible bool
+	server              *Server
+	upgrade             *RuntimeUpgradeAdmission
+	upgradeCompatible   bool
+	startDisplayRefresh func()
+	stopDisplayRefresh  context.CancelFunc
+}
+
+func (s *Server) startPlatformCreditDisplayRefresh(ctx context.Context) {
+	if s.RefreshPlatformCreditDisplay == nil || s.CodexHTTPStartupValidation != nil || s.CodexCanaryStop != nil || ctx.Err() != nil {
+		return
+	}
+	go func() {
+		defer func() {
+			if recover() != nil {
+				fmt.Fprintln(os.Stderr, "cq: Platform credit display refresh panic")
+			}
+		}()
+		s.RefreshPlatformCreditDisplay(ctx)
+	}()
 }
 
 func (handler runtimeDrainHandler) ActivateBackground(ctx context.Context) error {
-	if handler.server.CodexResetScheduler == nil || handler.server.CodexHTTPStartupValidation != nil || handler.server.CodexCanaryStop != nil {
+	if handler.server.CodexHTTPStartupValidation != nil || handler.server.CodexCanaryStop != nil {
 		return nil
 	}
-	return handler.server.CodexResetScheduler.Activate(ctx, handler.upgrade)
+	if scheduler := handler.server.CodexResetScheduler; scheduler != nil {
+		if err := scheduler.Activate(ctx, handler.upgrade); err != nil {
+			return err
+		}
+	}
+	handler.startDisplayRefresh()
+	return nil
 }
-func (handler runtimeDrainHandler) StopBackground() { handler.server.CodexResetScheduler.Stop() }
+
+func (handler runtimeDrainHandler) StopBackground() {
+	handler.stopDisplayRefresh()
+	handler.server.CodexResetScheduler.Stop()
+}
+
 func (handler runtimeDrainHandler) BeginDrain() {
 	handler.StopBackground()
 	if drainer, ok := handler.server.CodexWebSocketBroker.(interface{ BeginDrain() }); ok {

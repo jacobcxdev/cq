@@ -130,7 +130,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          go test -race -count=1 ./internal/tools/nativepackage
           mkdir -p dist/native
           .github/scripts/resolve-native-network.sh "$GITHUB_REF_NAME" dist/native/native-network-release.json
           .github/scripts/prepare-native-network.sh dist/native/native-network-release.json dist/native --allow-draft
@@ -155,8 +154,27 @@ jobs:
       - name: Verify companion upgrade reconciliation
         run: go test -race -count=1 ./cmd/cq -run '^TestHomebrewCompanionReconciliation$'
 
+  native-package-regressions:
+    needs: [release-source]
+    runs-on: macos-15
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version-file: go.mod
+      - name: Test the tagged native package tooling
+        run: go test -race -count=1 ./internal/tools/nativepackage
+
   draft-build:
-    needs: [native-network, release-regressions]
+    needs: [native-network, native-package-regressions, release-regressions]
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -745,17 +763,18 @@ jobs:
           done
 
   windows-deployed:
+    name: Published Windows ${{ matrix.gate }} (${{ matrix.architecture }})
     needs: [publish, windows-packages]
     strategy:
       fail-fast: false
       matrix:
+        architecture: [amd64, arm64]
+        gate: [package-manager, MSI]
         include:
           - runner: windows-latest
             architecture: amd64
-            winget: true
           - runner: windows-11-arm
             architecture: arm64
-            winget: false
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -768,21 +787,24 @@ jobs:
           go-version-file: go.mod
 
       - uses: actions/download-artifact@v8
-        if: matrix.winget
+        if: matrix.gate == 'package-manager' && matrix.architecture == 'amd64'
         with:
           name: winget-manifests
           path: ${{ runner.temp }}/winget-manifests
 
       - uses: actions/download-artifact@v8
+        if: matrix.gate == 'MSI'
         with:
           name: windows-msi-validation
           path: ${{ runner.temp }}/windows-msi-validation
 
       - name: Refresh release tag inventory
+        if: matrix.gate == 'package-manager'
         shell: pwsh
         run: git fetch --force --tags origin
 
       - name: Resolve previous published release
+        if: matrix.gate == 'package-manager'
         id: previous-release
         shell: pwsh
         env:
@@ -806,6 +828,7 @@ jobs:
           }
           "version=$($previousReleases[0].Version)" >> $env:GITHUB_OUTPUT
 
+      # The WinGet predecessor can also require the verified legacy patch.
       - name: Download and verify public Windows installer assets
         shell: pwsh
         env:
@@ -845,7 +868,7 @@ jobs:
           }
 
       - name: Validate deployed WinGet and Go runner lifecycle
-        if: matrix.winget
+        if: matrix.gate == 'package-manager' && matrix.architecture == 'amd64'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -912,7 +935,7 @@ jobs:
           .\.github\scripts\validate-windows-install.ps1 @validationArguments
 
       - name: Validate deployed ARM64 Go runner lifecycle
-        if: ${{ !matrix.winget }}
+        if: matrix.gate == 'package-manager' && matrix.architecture == 'arm64'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -924,6 +947,7 @@ jobs:
           .\.github\scripts\validate-windows-install.ps1 -SkipWinGet -ExpectedVersion $version -PreviousGoVersion $previousGoVersion
 
       - name: Validate deployed native MSI upgrade
+        if: matrix.gate == 'MSI'
         shell: pwsh
         env:
           RELEASE_TAG: ${{ github.ref_name }}

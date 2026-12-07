@@ -1665,6 +1665,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		CodexTurnReceipts:                codexTurnReceipts,
 		CodexLeaseInvalidator:            codexLeaseInvalidator,
 		CodexLeaseRedistributor:          codexLeaseRedistributor,
+		RefreshPlatformCreditDisplay:     newPlatformCreditProfiles(fsys, roots.State).refreshDisplayObservations,
 		CodexResetCapacityRefresh: func(ctx context.Context, account codexprov.AccountKey) error {
 			if !codexCapacityRefresher.ForceRefresh(ctx, []codexprov.AccountKey{account}) || codexCapacity.Capacity(account, proxy.CapacityBucketBase).State != proxy.CapacityPositive {
 				return errors.New("fresh included quota unavailable")

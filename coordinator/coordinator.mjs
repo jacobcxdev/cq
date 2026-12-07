@@ -134,6 +134,35 @@ function applyRosterChange(state, previous) {
   state.plan = null
 }
 
+function clearRosterReports(state) {
+  for (const device of Object.values(state.devices)) delete device.roster_report
+}
+
+function reconcileRoster(state, accounts, now) {
+  const previous = roster(state)
+  if (sameAccounts(accounts, previous)) return
+  const devices = Object.values(state.devices).filter(device => !device.revoked)
+  if (devices.some(device => !sameAccounts(device.accounts, previous) ||
+      !device.roster_report || device.roster_report.received_at <= now - observationLifetime ||
+      !sameAccounts(device.roster_report.accounts, accounts))) return
+  if (Object.values(state.claims).some(claim =>
+    (claim.state === 'armed' || claim.state === 'indeterminate') && !accounts.includes(claim.account))) return
+
+  for (const device of devices) {
+    device.accounts = accounts
+    device.roster_mismatch = false
+    // Workload scope and reserve evidence were measured against the old portfolio.
+    delete device.burn
+    delete device.reserves
+    delete device.scopes
+  }
+  clearRosterReports(state)
+  applyRosterChange(state, previous)
+  state.observations = {}
+  state.observation_sources = {}
+  state.lease = null
+}
+
 function effectiveETag(state, now) {
   const boundaries = [state.lease?.expires_at, state.plan?.expires_at, state.policy.global_reset_at, state.hint && hintCeiling(state.hint.until)]
   for (const o of Object.values(state.observations)) {
@@ -401,17 +430,27 @@ function storeObservations(state, device, body, now) {
       !Array.isArray(body.accounts) || body.accounts.length > maxObservations) bad('invalid_observation_batch')
   const records = body.accounts.map(record => observation(record, now))
   const status = body.roster_status
+  const reported = body.roster_accounts
   if (status !== undefined && status !== 'matched' && status !== 'mismatch' || status === 'mismatch' && records.length) bad('invalid_roster_status')
+  if (reported !== undefined && (status !== 'mismatch' || !opaqueIDs(reported) || !reported.length ||
+      new Set(reported).size !== reported.length)) bad('invalid_roster_report')
+  const reportedAccounts = reported?.slice().sort()
   if (new Set(records.map(r => r.account)).size !== records.length) bad('duplicate_account')
   if (records.some(r => !device.accounts.includes(r.account))) forbidden()
-  const encoded = JSON.stringify(status ? [status, records] : records)
+  const encoded = JSON.stringify(reportedAccounts ? [status, records, reportedAccounts] : status ? [status, records] : records)
   if (body.sequence < device.sequence || body.sequence === device.sequence && encoded !== device.last_batch) conflict('stale_observations')
   if (body.sequence === device.sequence) return false
+  if (reportedAccounts?.some(account => !device.accounts.includes(account))) forbidden()
   let material = false
-  if (status && !!device.roster_mismatch !== (status === 'mismatch')) {
-    device.roster_mismatch = status === 'mismatch'
-    state.plan = null
-    material = true
+  if (status) {
+    const mismatch = status === 'mismatch' && (!reportedAccounts || !sameAccounts(device.accounts, reportedAccounts))
+    if (!!device.roster_mismatch !== mismatch) {
+      device.roster_mismatch = mismatch
+      state.plan = null
+      material = true
+    }
+    if (mismatch && reportedAccounts) device.roster_report = { accounts: reportedAccounts, received_at: now }
+    else delete device.roster_report
   }
   device.reserves ||= {}
   for (const record of records) {
@@ -444,6 +483,7 @@ function storeObservations(state, device, body, now) {
   if (material) state.observation_generation++
   device.sequence = body.sequence
   device.last_batch = encoded
+  if (device.roster_report && reportedAccounts) reconcileRoster(state, reportedAccounts, now)
   return true
 }
 
@@ -502,6 +542,8 @@ function storePlan(state, device, body, now) {
   const accounts = roster(state)
   const continuation = planContinuation(body, accounts)
   const observations = accounts.map(account => state.observations[account]).filter(Boolean)
+  if (body.actions.length && (observations.length !== accounts.length ||
+      observations.some(o => o.observed_at <= now - observationLifetime || o.reset_at <= now))) conflict('stale_plan_inputs')
   for (const observation of observations) {
     const { windows } = activeObservation(state, observation, now)
     if (Object.values(windows || {}).some(window => window.forecast_until > now && window.forecast_until < body.expires_at)) {
@@ -839,7 +881,7 @@ export function createCoordinator({ operator, now, transact }) {
         if (op !== 'enrol' && !device && !isAdmin) reject(401, 'authentication_required')
         if (['enrolment', 'revoke', 'retire'].includes(op) && !isAdmin || op === 'policy' && !isAdmin && !device?.can_edit_policy) forbidden()
         if ((creditAction || ['activate', 'observations', 'lease', 'plan', 'reserve', 'arm', 'hint'].includes(op)) && !device) forbidden()
-        if (device && (!isAdmin || creditAction) && request.headers.get('CQ-Reset-Instance') !== state.instance_id) conflict('coordinator_instance_mismatch')
+        if (device && (!isAdmin || creditAction || op === 'observations') && request.headers.get('CQ-Reset-Instance') !== state.instance_id) conflict('coordinator_instance_mismatch')
         if (state.retired && !['state', 'retire', 'revoke', 'complete'].includes(op)) conflict('coordinator_retired')
         // Only the instance-bound device enrolment is shared with reset planning.
         if (op === 'api-credit-reserve') return reserveAPICredit(state, device, body, timestamp)
@@ -864,6 +906,7 @@ export function createCoordinator({ operator, now, transact }) {
               id: invite.device, accounts: invite.accounts, preferred: invite.preferred,
               token_hash: enrolHash, last_seen: timestamp, sequence: 0, revoked: false, active: false, can_edit_policy: invite.can_edit_policy
             }
+            clearRosterReports(state)
             applyRosterChange(state, accountsBefore)
             data = { device: invite.device, instance_id: state.instance_id }
             changed = true
@@ -883,6 +926,7 @@ export function createCoordinator({ operator, now, transact }) {
             const accountsBefore = roster(state)
             const generation = state.observation_generation
             target.revoked = true
+            clearRosterReports(state)
             applyRosterChange(state, accountsBefore)
             if (generation === state.observation_generation) state.observation_generation++
             if (state.lease?.device === target.id) state.lease.expires_at = timestamp

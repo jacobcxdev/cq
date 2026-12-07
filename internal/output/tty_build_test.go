@@ -114,6 +114,14 @@ func TestTTYShowsBankedCreditsInlineWithWeeklyPace(t *testing.T) {
 	if !strings.HasSuffix(note, "⚠ Shared plan stale") || strings.Contains(note, "󰖅       1") {
 		t.Fatalf("expected a stale-plan warning without a stale credit count, got %q", note)
 	}
+
+	report.Providers[0].SharedResetPlan.Shadow = true
+	report.Providers[0].SharedResetPlan.State = "roster_mismatch"
+	report.Providers[0].CodexResetCreditInventory = &quota.ResetCreditInventorySummary{Count: &count}
+	note = stripANSI(BuildTTYModel(report, now).Sections[0].WindowRows[0].Note)
+	if !strings.Contains(note, "⚠ Shared account mismatch") || !strings.Contains(note, "󰖅       1") {
+		t.Fatalf("expected a roster warning alongside local credit inventory, got %q", note)
+	}
 }
 
 func TestTTYShowsEarlierCreditAsAnEstimateWithoutActivity(t *testing.T) {

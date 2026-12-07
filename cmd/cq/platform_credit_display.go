@@ -2,17 +2,98 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"math"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/app"
+	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/platformcredits"
 	"github.com/jacobcxdev/cq/internal/provider"
 	codexprov "github.com/jacobcxdev/cq/internal/provider/codex"
 )
 
-func enrichCodexPlatformCreditDisplay(ctx context.Context, report *app.Report, roster []codexprov.RoutingAccount, read func(context.Context, string) ([]platformCreditResult, error)) {
+// Allow a five-minute grace period over the proxy's refresh interval.
+// The shorter live reading age still applies at the billing and spending boundaries.
+const platformCreditDisplayRefreshInterval = 30 * time.Minute
+const platformCreditDisplayAge = 35 * time.Minute
+const platformCreditDisplayFile = "display.json"
+
+type platformCreditDisplayObservation struct {
+	Subject string `json:"subject"`
+	platformcredits.Reading
+	GrantedMicros int64 `json:"granted_micros"`
+}
+
+// The profile lock serialises writes from connect and explicit or scheduled reads.
+// Definitive profile failures clear the observation. A transient outage leaves
+// the last verified balance available until its normal expiry.
+func (p platformCreditProfiles) storeDisplayObservation(dir string, result platformCreditResult) {
+	var observation *platformCreditDisplayObservation
+	switch result.Status {
+	case "available":
+		if result.Subject != "" && result.Reading != nil {
+			observation = &platformCreditDisplayObservation{
+				Subject: result.Subject, Reading: *result.Reading, GrantedMicros: result.Reading.GrantedMicros,
+			}
+		}
+	case "sign_in_required", "wrong_organisation":
+	default:
+		return
+	}
+	if data, err := json.Marshal(observation); err == nil {
+		_ = fsutil.SecureAtomicWrite(p.fs, filepath.Join(dir, platformCreditDisplayFile), data)
+	}
+}
+
+// readDisplayObservations only reads private files. It can read an existing
+// snapshot while the billing session owner is renewing or verifying a profile.
+func (p platformCreditProfiles) readDisplayObservations() ([]platformCreditResult, error) {
+	profiles, err := p.listProfiles()
+	if err != nil {
+		return nil, err
+	}
+	var observations []platformCreditResult
+	for _, profile := range profiles {
+		dir := filepath.Join(p.root, platformCreditProfilePrefix+profile)
+		data, err := fsutil.ReadSecureFile(p.fs, filepath.Join(dir, platformCreditDisplayFile), 4096)
+		if err != nil {
+			continue
+		}
+		var observation platformCreditDisplayObservation
+		if json.Unmarshal(data, &observation) != nil || observation.Subject == "" {
+			continue
+		}
+		account, err := loadPlatformCreditAccount(p.fs, filepath.Join(dir, "account.json"))
+		if err != nil || account.Organization != observation.Organization {
+			continue
+		}
+		observation.Reading.GrantedMicros = observation.GrantedMicros
+		observations = append(observations, platformCreditResult{
+			Profile: profile, Status: "available", Reading: &observation.Reading, Subject: observation.Subject,
+		})
+	}
+	return observations, nil
+}
+
+func (p platformCreditProfiles) refreshDisplayObservations(ctx context.Context) {
+	ticker := time.NewTicker(platformCreditDisplayRefreshInterval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		readCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		_, _ = p.read(readCtx, "")
+		cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func enrichCodexPlatformCreditDisplay(report *app.Report, roster []codexprov.RoutingAccount, read func() ([]platformCreditResult, error)) {
 	for i := range report.Providers {
 		display := &report.Providers[i]
 		if display.ID != provider.Codex {
@@ -22,7 +103,7 @@ func enrichCodexPlatformCreditDisplay(ctx context.Context, report *app.Report, r
 		if len(owners) == 0 {
 			return
 		}
-		observations, err := read(ctx, "")
+		observations, err := read()
 		if err != nil {
 			return
 		}
@@ -79,7 +160,9 @@ func codexDisplayBalances(owners map[string]string, observations []platformCredi
 		email := owners[observation.Subject]
 		reading := observation.Reading
 		if email == "" || observation.Status != "available" || reading == nil || reading.AvailableMicros < 0 || reading.GrantedMicros < 0 ||
-			!platformCreditOrganization.MatchString(reading.Organization) || !platformCreditReadingFresh(*reading, now) {
+			!platformCreditOrganization.MatchString(reading.Organization) ||
+			!reading.ObservedAt.After(now.Add(-platformCreditDisplayAge)) || reading.ObservedAt.After(now) ||
+			(!reading.ExpiresAt.IsZero() && !reading.ExpiresAt.After(now)) {
 			continue
 		}
 		org := organisations[reading.Organization]

@@ -12,6 +12,7 @@ import (
 )
 
 const resetCreditDisplayMaxBytes = 1 << 16
+const resetCreditDisplayDir = "codex-reset-credits"
 
 // ResetCreditDisplayCache retains observations for display only. It stores
 // expiry times, not credentials, credit identifiers, or redemption authority.
@@ -30,7 +31,20 @@ func (c ResetCreditDisplayCache) path(key AccountKey) string {
 		return ""
 	}
 	hash := sha256.Sum256([]byte(key))
-	return filepath.Join(c.Dir, "codex-reset-credits", hex.EncodeToString(hash[:])+".json")
+	return filepath.Join(c.Dir, resetCreditDisplayDir, hex.EncodeToString(hash[:])+".json")
+}
+
+func (c ResetCreditDisplayCache) scoped() (ResetCreditDisplayCache, error) {
+	if native, ok := c.FS.(fsutil.OSFileSystem); ok {
+		// The general quota cache need only be owner-controlled on Windows.
+		// Keep its ACL and require private storage for the credit observations.
+		fs, err := native.WithPrivateDestination(filepath.Join(c.Dir, resetCreditDisplayDir))
+		if err != nil {
+			return c, err
+		}
+		c.FS = fs
+	}
+	return c, nil
 }
 
 func (c ResetCreditDisplayCache) read(path string) resetCreditDisplayObservation {
@@ -47,7 +61,11 @@ func (c ResetCreditDisplayCache) read(path string) resetCreditDisplayObservation
 
 func (c ResetCreditDisplayCache) observe(key AccountKey, at time.Time, inventory *ResetCreditInventory) {
 	path := c.path(key)
-	if path == "" || at.IsZero() || fsutil.EnsureSecureDirectory(c.FS, filepath.Dir(path)) != nil {
+	if path == "" || at.IsZero() {
+		return
+	}
+	c, err := c.scoped()
+	if err != nil || fsutil.EnsureSecureDirectory(c.FS, filepath.Dir(path)) != nil {
 		return
 	}
 	lock, err := fsutil.AcquireExclusiveLock(c.FS, path+".lock")
@@ -89,6 +107,10 @@ func (c ResetCreditDisplayCache) observe(key AccountKey, at time.Time, inventory
 func (c ResetCreditDisplayCache) Get(key AccountKey, now time.Time) *quota.ResetCreditInventorySummary {
 	path := c.path(key)
 	if path == "" {
+		return nil
+	}
+	c, err := c.scoped()
+	if err != nil {
 		return nil
 	}
 	record := c.read(path)

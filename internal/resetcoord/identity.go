@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -18,10 +19,11 @@ var ErrNoVerifiedIdentity = errors.New("reset coordination requires a verified w
 // IdentityMap links a device's inventory keys to the physical identities
 // agreed by the portfolio. The key is shared by enrolled devices only.
 type IdentityMap struct {
-	secret        []byte
-	localToShared map[codex.AccountKey]string
-	sharedToLocal map[string]codex.AccountKey
-	verifiedAll   bool
+	secret              []byte
+	localToShared       map[codex.AccountKey]string
+	sharedToLocal       map[string]codex.AccountKey
+	verifiedAll         bool
+	incompleteInventory bool
 }
 
 func NewIdentityMap(secret []byte, accounts []codex.LogicalAccount) (*IdentityMap, error) {
@@ -59,6 +61,18 @@ func NewIdentityMap(secret []byte, accounts []codex.LogicalAccount) (*IdentityMa
 	return m, nil
 }
 
+// NewInventoryIdentityMap retains source quality for roster removal decisions.
+func NewInventoryIdentityMap(secret []byte, inventory codex.Inventory) (*IdentityMap, error) {
+	m, err := NewIdentityMap(secret, inventory.Accounts)
+	if err != nil {
+		return nil, err
+	}
+	m.incompleteInventory = slices.ContainsFunc(inventory.ExternalSources, func(source codex.ExternalSourceStatus) bool {
+		return source.TopologyInvalid || source.ErrorCode != "" && !source.OptionalAbsent
+	})
+	return m, nil
+}
+
 // MatchesRoster requires the full local inventory, including accounts that
 // could otherwise be silently excluded because their physical identity is unknown.
 func (m *IdentityMap) MatchesRoster(accounts []string) bool {
@@ -71,6 +85,20 @@ func (m *IdentityMap) MatchesRoster(accounts []string) bool {
 		}
 	}
 	return true
+}
+
+// ReducedRoster returns a fully verified, non-empty subset of the enrolled
+// roster. Adding an account still requires explicit enrolment.
+func (m *IdentityMap) ReducedRoster(enrolled []string) []string {
+	if m == nil || !m.verifiedAll || m.incompleteInventory || len(m.sharedToLocal) == 0 || len(m.sharedToLocal) >= len(enrolled) {
+		return nil
+	}
+	for key := range m.sharedToLocal {
+		if !slices.Contains(enrolled, key) {
+			return nil
+		}
+	}
+	return slices.Sorted(maps.Keys(m.sharedToLocal))
 }
 
 func (m *IdentityMap) Account(local codex.AccountKey) (string, bool) {

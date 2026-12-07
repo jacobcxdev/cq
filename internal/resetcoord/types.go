@@ -108,9 +108,10 @@ type Grant struct {
 }
 
 type ObserveRequest struct {
-	Sequence     uint64        `json:"sequence"`
-	Accounts     []Observation `json:"accounts"`
-	RosterStatus string        `json:"roster_status,omitempty"`
+	Sequence       uint64        `json:"sequence"`
+	Accounts       []Observation `json:"accounts"`
+	RosterStatus   string        `json:"roster_status,omitempty"`
+	RosterAccounts []string      `json:"roster_accounts,omitempty"`
 }
 
 type Action struct {

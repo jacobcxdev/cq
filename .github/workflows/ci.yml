@@ -135,7 +135,7 @@ jobs:
           compression-level: 0
 
   validate-codex:
-    needs: [packages, native-network]
+    if: ${{ !inputs.windows_only }}
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -186,32 +186,6 @@ jobs:
           grep -F -- '--- PASS: TestRuntimeSupervisorDegradedRescueRelaysHTTPAndWebSocketOverTransport ' "$test_log"
           grep -F -- '--- PASS: TestNormalProxyTransportWebSocketHardLimitMigratesBeforeLeak ' "$test_log"
 
-      - uses: actions/download-artifact@v8
-        with:
-          name: ci-darwin-packages
-          path: dist
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: native-network-cask
-          path: dist/homebrew/Casks
-
-      - name: Install verified native companion dependency for packaging tests
-        run: .github/scripts/install-native-network-validation.sh dist/homebrew/Casks/cq-network.rb dist/homebrew/Casks/CQNetwork_*_universal.zip
-
-      - name: Format Homebrew Cask before validation
-        run: .github/scripts/format-homebrew-cask.sh dist/homebrew/Casks/cq.rb
-
-      - name: Validate Homebrew Cask quarantine handling
-        run: |
-          case "$(uname -m)" in
-            arm64) archive="$(find "$PWD/dist" -maxdepth 1 -name 'cq_*_darwin_arm64.tar.gz' -print -quit)" ;;
-            x86_64) archive="$(find "$PWD/dist" -maxdepth 1 -name 'cq_*_darwin_amd64.tar.gz' -print -quit)" ;;
-            *) echo "unsupported macOS architecture" >&2; exit 1 ;;
-          esac
-          test -n "$archive"
-          .github/scripts/validate-homebrew-cask.sh "$PWD/dist/homebrew/Casks/cq.rb" "$archive"
-
   homebrew-lifecycle:
     needs: [packages, native-network]
     runs-on: macos-15
@@ -247,6 +221,16 @@ jobs:
 
       - name: Format Homebrew Cask before validation
         run: .github/scripts/format-homebrew-cask.sh dist/homebrew/Casks/cq.rb
+
+      - name: Validate Homebrew Cask quarantine handling
+        run: |
+          case "$(uname -m)" in
+            arm64) archive="$(find "$PWD/dist" -maxdepth 1 -name 'cq_*_darwin_arm64.tar.gz' -print -quit)" ;;
+            x86_64) archive="$(find "$PWD/dist" -maxdepth 1 -name 'cq_*_darwin_amd64.tar.gz' -print -quit)" ;;
+            *) echo "unsupported macOS architecture" >&2; exit 1 ;;
+          esac
+          test -n "$archive"
+          .github/scripts/validate-homebrew-cask.sh "$PWD/dist/homebrew/Casks/cq.rb" "$archive"
 
       - name: Validate real Cask install, upgrade, transport, and uninstall
         env:

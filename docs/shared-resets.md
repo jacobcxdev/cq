@@ -141,11 +141,25 @@ routing eligibility and display scope.
 
 If a device gains or loses a local account, CQ reports the mismatch on its
 next check and suspends shared planning and new credit claims on all enrolled
-devices. An already armed claim remains exclusive and can be reconciled.
-Restore the enrolled account set on that device to resume shared planning.
-To change the portfolio itself, pause and reconcile shared execution, follow
-the handoff procedure below, and enrol the new matching set. Ordinary quota
-and local routing remain available while shared planning is blocked.
+devices. Ordinary quota and local routing remain available.
+
+For account removals, update the coordinator and every enrolled CQ service,
+then bring all enrolled devices online with the same remaining accounts.
+Each device must report the same non-empty, fully verified subset within five
+minutes of the others. CQ normally refreshes observations every 30 seconds.
+After agreement, the coordinator discards the old plan, planner lease, quota
+observations, and workload hint. It keeps policy, activation, and claim
+history. A fresh plan can be published in shadow mode with execution paused.
+If you still need the workload hint, set it again for the reduced portfolio.
+
+An armed or indeterminate claim on a departing account keeps the roster change
+pending until the claim is reconciled. If fresh provider evidence is needed,
+restore access to that account temporarily. Claims on retained accounts stay
+exclusive and can be reconciled from fresh provider evidence.
+
+For a disagreement, restore the enrolled account set on the differing device.
+For additions or replacements, pause and reconcile shared execution, follow
+the handoff procedure below, and enrol the new matching set.
 
 Use `cq need` on either device to set or clear the portfolio’s workload hint.
 The hint retains the captured rates and its original expiry when the planner

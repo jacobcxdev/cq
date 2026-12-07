@@ -457,12 +457,14 @@ type CodexSharedPlanning struct {
 	client  sharedPlanningClient
 	resolve func(context.Context) (*resetcoord.IdentityMap, error)
 
-	mu          sync.Mutex
-	snapshot    resetcoord.State
-	etag        string
-	lastObserve time.Time
-	sequence    uint64
-	localInputs []aggregate.ResetScheduleAccountInput
+	mu                 sync.Mutex
+	snapshot           resetcoord.State
+	etag               string
+	lastObserve        time.Time
+	lastRosterReport   time.Time
+	lastRosterAccounts []string
+	sequence           uint64
+	localInputs        []aggregate.ResetScheduleAccountInput
 }
 
 type sharedPlanningClient interface {
@@ -507,11 +509,25 @@ func (p *CodexSharedPlanning) Refresh(ctx context.Context, app *CodexResetApp, f
 		return err
 	}
 	localMismatch := !ids.MatchesRoster(state.Accounts)
-	state, reportErr := p.reportRoster(ctx, state, localMismatch, now)
-	if localMismatch {
-		return errors.Join(reportErr, errSharedRosterMismatch, updateSharedProjection(ctx, store, initial, sharedProjection{
+	reduced := ids.ReducedRoster(state.Accounts)
+	state, reportErr := p.reportRoster(ctx, state, localMismatch, reduced, now)
+	localMismatch = !ids.MatchesRoster(state.Accounts)
+	markMismatch := func(err error) error {
+		return errors.Join(err, errSharedRosterMismatch, updateSharedProjection(ctx, store, initial, sharedProjection{
 			enabled: state.Policy.Enabled, planError: "account_roster_mismatch",
 		}))
+	}
+	var claimsToReconcile map[string]bool
+	if localMismatch {
+		claimsToReconcile = make(map[string]bool)
+		for _, claim := range state.Claims {
+			if (claim.State == resetcoord.Armed || claim.State == resetcoord.ClaimIndeterminate) && slices.Contains(reduced, claim.Account) {
+				claimsToReconcile[claim.Account] = true
+			}
+		}
+		if reportErr != nil || len(claimsToReconcile) == 0 {
+			return markMismatch(reportErr)
+		}
 	}
 	if reportErr != nil {
 		return reportErr
@@ -538,26 +554,37 @@ func (p *CodexSharedPlanning) Refresh(ctx context.Context, app *CodexResetApp, f
 					break
 				}
 			}
+			if localMismatch {
+				report = slices.DeleteFunc(report, func(observation resetcoord.Observation) bool {
+					return !claimsToReconcile[observation.Account]
+				})
+			}
 			if len(report) > 0 {
-				state, err = p.client.Observe(ctx, resetcoord.ObserveRequest{Sequence: p.nextObservationSequence(now), Accounts: report})
+				updated, err := p.client.Observe(ctx, resetcoord.ObserveRequest{Sequence: p.nextObservationSequence(now), Accounts: report})
 				if err != nil {
+					if localMismatch {
+						return markMismatch(err)
+					}
 					return err
 				}
+				state = updated
 				p.accept(state)
-				state, err = p.reconcileCoordinatorClaims(ctx, state)
+				reconciled, err := p.reconcileCoordinatorClaims(ctx, state)
 				if err != nil {
+					if localMismatch {
+						return markMismatch(err)
+					}
 					return err
 				}
+				state = reconciled
 			}
 			p.lastObserve = now
-		} else if !state.RosterMismatch && !sharedPlanCurrent(state, now) {
+		} else if !localMismatch && !state.RosterMismatch && !sharedPlanCurrent(state, now) {
 			return inputErr
 		}
 	}
-	if state.RosterMismatch {
-		return errors.Join(errSharedRosterMismatch, updateSharedProjection(ctx, store, initial, sharedProjection{
-			enabled: state.Policy.Enabled, planError: "account_roster_mismatch",
-		}))
+	if state.RosterMismatch || !ids.MatchesRoster(state.Accounts) {
+		return markMismatch(nil)
 	}
 
 	// The preferred device renews its term. The alternate acquires only
@@ -610,11 +637,12 @@ func (p *CodexSharedPlanning) Refresh(ctx context.Context, app *CodexResetApp, f
 	return updateSharedProjection(ctx, store, initial, view)
 }
 
-func (p *CodexSharedPlanning) reportRoster(ctx context.Context, state resetcoord.State, mismatch bool, now time.Time) (resetcoord.State, error) {
+func (p *CodexSharedPlanning) reportRoster(ctx context.Context, state resetcoord.State, mismatch bool, reduced []string, now time.Time) (resetcoord.State, error) {
 	reported := slices.ContainsFunc(state.Devices, func(device resetcoord.Device) bool {
 		return device.ID == state.Device && device.RosterMismatch
 	})
-	if mismatch == reported {
+	if !mismatch && !reported || mismatch && reported &&
+		now.Sub(p.lastRosterReport) < sharedObserveInterval && slices.Equal(p.lastRosterAccounts, reduced) {
 		return state, nil
 	}
 	status := "matched"
@@ -622,13 +650,16 @@ func (p *CodexSharedPlanning) reportRoster(ctx context.Context, state resetcoord
 		status = "mismatch"
 	}
 	updated, err := p.client.Observe(ctx, resetcoord.ObserveRequest{
-		Sequence: p.nextObservationSequence(now), Accounts: []resetcoord.Observation{}, RosterStatus: status,
+		Sequence: p.nextObservationSequence(now), RosterStatus: status, RosterAccounts: reduced,
 	})
 	if err != nil {
 		return state, err
 	}
 	p.accept(updated)
-	p.lastObserve = time.Time{}
+	p.lastRosterReport, p.lastRosterAccounts = now, reduced
+	if !mismatch || !slices.Equal(state.Accounts, updated.Accounts) {
+		p.lastObserve = time.Time{}
+	}
 	return updated, nil
 }
 

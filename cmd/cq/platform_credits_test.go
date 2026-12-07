@@ -25,6 +25,7 @@ func TestPlatformCreditCLIPaths(t *testing.T) {
 	}{
 		{[]string{"codex", "api-credits", "connect", "personal", "org-personal"}, "codex api-credits connect <profile> <organisation>"},
 		{[]string{"codex", "api-credits", "connect", "personal", "org-personal", "--clearance"}, "codex api-credits connect <profile> <organisation>"},
+		{[]string{"codex", "api-credits", "connect", "personal", "org-personal", "--clearance-value", "fixture-clearance"}, "codex api-credits connect <profile> <organisation>"},
 		{[]string{"codex", "api-credits", "read", "--json"}, "codex api-credits read"},
 		{[]string{"codex", "api-credits", "read", "personal"}, "codex api-credits read <profile>"},
 	} {
@@ -39,6 +40,26 @@ func TestPlatformCreditCLIPaths(t *testing.T) {
 		}
 		if got := parsed.Command(); got != item.want {
 			t.Errorf("command for %v = %q, want %q", item.args, got, item.want)
+		}
+	}
+}
+
+func TestPlatformCreditClearanceArgumentRejectsInvalidInput(t *testing.T) {
+	value := "fixture-clearance; other=value"
+	for _, test := range []struct {
+		prompt bool
+		want   string
+	}{
+		{false, "invalid Cloudflare clearance cookie"},
+		{true, "choose either --clearance or --clearance-value"},
+	} {
+		opts := CodexAPICreditsCmd{Connect: platformCreditConnectCmd{
+			Clearance: test.prompt, ClearanceValue: &value,
+		}}
+		var output bytes.Buffer
+		err := runPlatformCredits(t.Context(), opts, true, false, &output, &output)
+		if err == nil || err.Error() != test.want || output.Len() != 0 {
+			t.Fatalf("error = %v, output = %q, want %q and no output", err, output.String(), test.want)
 		}
 	}
 }

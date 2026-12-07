@@ -36,6 +36,59 @@ func TestRuntimeHandlerUpgradeWithoutWebSocketBroker(t *testing.T) {
 	}
 }
 
+func TestRuntimeHandlerRefreshesPlatformDisplayOnlyWhileActive(t *testing.T) {
+	started := make(chan struct{}, 2)
+	finished := make(chan struct{}, 2)
+	server := &Server{
+		Config: &Config{ClaudeUpstream: "https://example.test"},
+		RefreshPlatformCreditDisplay: func(ctx context.Context) {
+			started <- struct{}{}
+			<-ctx.Done()
+			finished <- struct{}{}
+		},
+	}
+	handler, err := server.RuntimeHandler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := handler.(runtimeDrainHandler)
+	defer worker.StopBackground()
+	select {
+	case <-started:
+		t.Fatal("unselected worker started a Platform display refresh")
+	default:
+	}
+	activated := make(chan error, 1)
+	go func() { activated <- worker.ActivateBackground(t.Context()) }()
+	select {
+	case err := <-activated:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Platform display refresh blocked worker activation")
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("worker activation did not start the Platform display refresh")
+	}
+	if err := worker.ActivateBackground(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	worker.BeginDrain()
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("worker drain did not cancel the Platform display refresh")
+	}
+	select {
+	case <-started:
+		t.Fatal("worker started a second Platform display refresh")
+	default:
+	}
+}
+
 func TestRuntimeHandlerUpgradeWaitsForPassthroughWebSocketClose(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		connection, err := (&websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}).Upgrade(writer, request, nil)
