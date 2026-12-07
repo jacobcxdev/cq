@@ -19,12 +19,12 @@ type platformCreditSession struct {
 	RetryAfter     time.Time                     `json:"retry_after,omitzero"`
 }
 
-func enrolPlatformCreditSession(ctx context.Context, executable, dir, org string) (platformCreditSession, error) {
+func enrolPlatformCreditSession(ctx context.Context, executable, dir, org, clearance string) (platformCreditSession, error) {
 	profile, err := os.MkdirTemp(dir, "enrol-")
 	if err != nil {
 		return platformCreditSession{}, errors.New("could not create an isolated Platform sign-in directory")
 	}
-	billing, grant, connectErr := platformcredits.ConnectRenewableDashboardSession(ctx, executable, profile, org)
+	billing, grant, connectErr := platformcredits.ConnectRenewableDashboardSessionWithClearance(ctx, executable, profile, org, clearance)
 	// Close the enrolment browser and retire its temporary profile before CQ
 	// takes ownership of the refresh credential.
 	if err := os.RemoveAll(profile); err != nil {

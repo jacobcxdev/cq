@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -21,6 +22,7 @@ func TestPlatformCreditCLIPaths(t *testing.T) {
 		want string
 	}{
 		{[]string{"codex", "api-credits", "connect", "personal", "org-personal"}, "codex api-credits connect <profile> <organisation>"},
+		{[]string{"codex", "api-credits", "connect", "personal", "org-personal", "--clearance"}, "codex api-credits connect <profile> <organisation>"},
 		{[]string{"codex", "api-credits", "read", "--json"}, "codex api-credits read"},
 		{[]string{"codex", "api-credits", "read", "personal"}, "codex api-credits read <profile>"},
 	} {
@@ -39,14 +41,81 @@ func TestPlatformCreditCLIPaths(t *testing.T) {
 	}
 }
 
+func TestPlatformCreditClearanceInput(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+		ok    bool
+	}{
+		{name: "raw value", input: "fixture-clearance_123-abc", want: "fixture-clearance_123-abc", ok: true},
+		{name: "cookie pair", input: "  cf_clearance=fixture-clearance_123-abc\n", want: "fixture-clearance_123-abc", ok: true},
+		{name: "empty", input: "\n"},
+		{name: "cookie header", input: "cf_clearance=fixture; other=value"},
+		{name: "control byte", input: "fixture\x00clearance"},
+		{name: "too long", input: strings.Repeat("x", 4097)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parsePlatformCreditClearance([]byte(tc.input))
+			if tc.ok {
+				if err != nil || got != tc.want {
+					t.Fatalf("clearance = %q, error = %v", got, err)
+				}
+				return
+			}
+			if err == nil || got != "" {
+				t.Fatalf("accepted invalid clearance %q", got)
+			}
+		})
+	}
+}
+
+func TestPlatformCreditClearanceReadDoesNotEchoSecret(t *testing.T) {
+	var diagnostics bytes.Buffer
+	got, err := readPlatformCreditClearance(strings.NewReader("cf_clearance=fixture-clearance-value\n"), &diagnostics)
+	if err != nil || got != "fixture-clearance-value" {
+		t.Fatalf("clearance = %q, error = %v", got, err)
+	}
+	if strings.Contains(diagnostics.String(), "fixture-clearance-value") {
+		t.Fatal("clearance was echoed to diagnostic output")
+	}
+}
+
+func TestPlatformCreditClearanceIsEnrollmentOnly(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "platform-credits")
+	runner := testHeadlessPlatformProfiles(t, root)
+	runner.connectSession = func(_ context.Context, _, _, _, clearance string) (platformCreditSession, error) {
+		if clearance != "fixture-clearance-value" {
+			t.Fatalf("clearance = %q", clearance)
+		}
+		return platformCreditSession{Version: 1, Billing: "fixture-session"}, nil
+	}
+	runner.readSession = func(_ context.Context, org, _ string) (platformcredits.Reading, error) {
+		return platformcredits.Reading{Organization: org, AvailableMicros: 1_000_000, ObservedAt: time.Now()}, nil
+	}
+	if _, err := runner.connect(context.Background(), "personal", "org-personal", filepath.Join(root, "trusted-browser"), "fixture-clearance-value"); err != nil {
+		t.Fatal(err)
+	}
+	account, err := runner.fs.ReadFile(filepath.Join(root, "profile-personal", "account.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(account, []byte("fixture-clearance-value")) {
+		t.Fatal("clearance was persisted in Platform profile settings")
+	}
+}
+
 func TestPlatformCreditProfilesReadSeparateBalances(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "platform-credits")
 	browser := filepath.Join(root, "trusted-browser")
 	profiles := map[string]string{}
 	runner := testHeadlessPlatformProfiles(t, root)
-	runner.connectSession = func(_ context.Context, executable, path, org string) (platformCreditSession, error) {
+	runner.connectSession = func(_ context.Context, executable, path, org, clearance string) (platformCreditSession, error) {
 		if executable != browser {
 			t.Fatalf("browser = %q", executable)
+		}
+		if clearance != "" {
+			t.Fatal("unexpected browser clearance")
 		}
 		profiles[org] = path
 		return platformCreditSession{Version: 1, Billing: "fixture-" + org}, nil
@@ -63,14 +132,14 @@ func TestPlatformCreditProfilesReadSeparateBalances(t *testing.T) {
 	}
 	ctx := context.Background()
 	for _, item := range []struct{ profile, organization string }{{"personal", "org-personal"}, {"work", "org-other"}} {
-		if _, err := runner.connect(ctx, item.profile, item.organization, browser); err != nil {
+		if _, err := runner.connect(ctx, item.profile, item.organization, browser, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if len(profiles) != 2 || profiles["org-personal"] == profiles["org-other"] {
 		t.Fatal("Platform organisations shared a browser profile")
 	}
-	runner.connectSession = func(context.Context, string, string, string) (platformCreditSession, error) {
+	runner.connectSession = func(context.Context, string, string, string, string) (platformCreditSession, error) {
 		t.Fatal("headless balance reads launched the browser")
 		return platformCreditSession{}, nil
 	}
@@ -107,7 +176,7 @@ func TestPlatformCreditProfilesWithholdUnverifiedBalance(t *testing.T) {
 		return reading, nil
 	}
 	ctx := context.Background()
-	if _, err := runner.connect(ctx, "personal", "org-personal", filepath.Join(root, "trusted-browser")); err != nil {
+	if _, err := runner.connect(ctx, "personal", "org-personal", filepath.Join(root, "trusted-browser"), ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, candidate := range []string{"wrong", "stale", "expired", "failed", "browser verification", "session expired"} {
@@ -131,12 +200,12 @@ func TestPlatformCreditProfilesWithholdUnverifiedBalance(t *testing.T) {
 func TestPlatformCreditProfilesRejectTraversalAndFailedEnrollment(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "platform-credits")
 	runner := testHeadlessPlatformProfiles(t, root)
-	runner.connectSession = func(context.Context, string, string, string) (platformCreditSession, error) {
+	runner.connectSession = func(context.Context, string, string, string, string) (platformCreditSession, error) {
 		return platformCreditSession{}, errors.New("sign in failed")
 	}
 	ctx := context.Background()
 	for _, name := range []string{"../sibling", "personal"} {
-		if _, err := runner.connect(ctx, name, "org-personal", filepath.Join(root, "trusted-browser")); err == nil {
+		if _, err := runner.connect(ctx, name, "org-personal", filepath.Join(root, "trusted-browser"), ""); err == nil {
 			t.Fatalf("enrolled %q without a valid reading", name)
 		}
 	}
@@ -156,7 +225,7 @@ func TestPlatformCreditProfileReadsStoredBillingSessionFromRenewableProfile(t *t
 		return platformcredits.Reading{Organization: org, AvailableMicros: 5_000_000, ObservedAt: time.Now()}, nil
 	}
 	ctx := context.Background()
-	if _, err := runner.connect(ctx, "personal", "org-personal", filepath.Join(root, "trusted-browser")); err != nil {
+	if _, err := runner.connect(ctx, "personal", "org-personal", filepath.Join(root, "trusted-browser"), ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := runner.storeSession("personal/org-personal", `{"version":1,"billing":"fixture-owned-session"}`); err != nil {
@@ -181,18 +250,18 @@ func TestPlatformCreditProfilesRenewIndependentlyAfterBillingExpiry(t *testing.T
 	ctx := context.Background()
 	for _, profile := range []string{"personal", "work"} {
 		org := "org-" + profile
-		runner.connectSession = func(context.Context, string, string, string) (platformCreditSession, error) {
+		runner.connectSession = func(context.Context, string, string, string, string) (platformCreditSession, error) {
 			grant := platformcredits.RefreshGrant{Mode: "sdk", Token: "fixture-usable-old-refresh-" + org, Subject: "auth0|" + profile}
 			return platformCreditSession{Version: 1, Billing: "old-" + org, Grant: &grant}, nil
 		}
 		runner.readSession = func(_ context.Context, org, _ string) (platformcredits.Reading, error) {
 			return platformcredits.Reading{Organization: org, ObservedAt: time.Now()}, nil
 		}
-		if _, err := runner.connect(ctx, profile, org, browser); err != nil {
+		if _, err := runner.connect(ctx, profile, org, browser, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	runner.connectSession = func(context.Context, string, string, string) (platformCreditSession, error) {
+	runner.connectSession = func(context.Context, string, string, string, string) (platformCreditSession, error) {
 		t.Fatal("renewal tried to launch the browser")
 		return platformCreditSession{}, nil
 	}
@@ -245,14 +314,14 @@ func TestPlatformCreditProfileDoesNotReplayUncertainRefresh(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "platform-credits")
 	runner := testHeadlessPlatformProfiles(t, root)
 	ctx := context.Background()
-	runner.connectSession = func(context.Context, string, string, string) (platformCreditSession, error) {
+	runner.connectSession = func(context.Context, string, string, string, string) (platformCreditSession, error) {
 		grant := platformcredits.RefreshGrant{Mode: "sdk", Token: "fixture-usable-old-refresh-personal", Subject: "auth0|personal"}
 		return platformCreditSession{Version: 1, Billing: "billing", Grant: &grant}, nil
 	}
 	runner.readSession = func(_ context.Context, org, _ string) (platformcredits.Reading, error) {
 		return platformcredits.Reading{Organization: org, ObservedAt: time.Now()}, nil
 	}
-	if _, err := runner.connect(ctx, "personal", "org-personal", filepath.Join(root, "trusted-browser")); err != nil {
+	if _, err := runner.connect(ctx, "personal", "org-personal", filepath.Join(root, "trusted-browser"), ""); err != nil {
 		t.Fatal(err)
 	}
 	runner.readSession = func(context.Context, string, string) (platformcredits.Reading, error) {
@@ -277,7 +346,7 @@ func testHeadlessPlatformProfiles(t *testing.T, root string) platformCreditProfi
 	return platformCreditProfiles{
 		fs:   testPlatformCreditFS(t, root),
 		root: root,
-		connectSession: func(context.Context, string, string, string) (platformCreditSession, error) {
+		connectSession: func(context.Context, string, string, string, string) (platformCreditSession, error) {
 			return platformCreditSession{Version: 1, Billing: "fixture-session"}, nil
 		},
 		loadSession: func(key string) (string, error) {

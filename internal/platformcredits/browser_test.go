@@ -73,7 +73,7 @@ func TestRenewableBrowserEnrollmentBindsLoginToCreditRead(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
 			_, captured, err := inspectBillingBrowser(ctx, executable, t.TempDir(), "org-expected", true,
-				server.URL+"/billing", server.URL+"/v1/dashboard/billing/credit_grants", browserRenewal)
+				server.URL+"/billing", server.URL+"/v1/dashboard/billing/credit_grants", browserRenewal, "")
 			if tc.storedAccess != accessToken || tc.loginSession != billingSession {
 				if !errors.Is(err, ErrRenewalUnavailable) || captured.Session != "" || captured.Refresh.Token != "" {
 					t.Fatalf("enrolment accepted a grant from a different login or identity (err=%v)", err)
@@ -100,8 +100,58 @@ func TestRenewableEnrollmentRefusesExistingBrowserProfile(t *testing.T) {
 	}
 }
 
+func TestRenewableBrowserEnrollmentUsesImportedClearance(t *testing.T) {
+	executable := browserForTest(t)
+	const (
+		clearance      = "fixture-clearance-value"
+		billingSession = "sess-cq-fixture-credit-billing-session"
+		refreshToken   = "cq-fixture-private-refresh-credential"
+		subject        = "auth0|cq-fixture-owner"
+		deviceID       = "40ceb3a4-0fba-4d5c-986c-f8710002bc83"
+	)
+	now := time.Now()
+	loginPayload := fmt.Sprintf(`{"iss":"https://auth.openai.com","aud":["https://api.openai.com/v1"],"client_id":"app_2SKx67EdpoN0G6j64rFvigXD","sub":%q,"iat":%d,"exp":%d}`, subject, now.Unix(), now.Add(time.Hour).Unix())
+	accessToken := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`)) + "." +
+		base64.RawURLEncoding.EncodeToString([]byte(loginPayload)) + ".fixture-signature-no-real-access"
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /billing", func(w http.ResponseWriter, r *http.Request) {
+		cookie, err := r.Cookie("cf_clearance")
+		if err != nil || cookie.Value != clearance {
+			http.Error(w, "verification required", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprintf(w, `<script>
+			localStorage.setItem("oai-auth:onboard", JSON.stringify({accessToken:%q,refreshToken:%q}));
+			document.cookie = "oai-did=" + %q + "; Path=/";
+			fetch("/v1/dashboard/onboarding/login",{method:"POST",headers:{"Authorization":"Bearer " + %q}})
+				.then(r => r.json())
+				.then(() => fetch("/v1/dashboard/billing/credit_grants",{headers:{"OpenAI-Organization":"org-expected","Authorization":"Bearer " + %q}}));
+		</script>`, accessToken, refreshToken, deviceID, accessToken, billingSession)
+	})
+	mux.HandleFunc("POST /v1/dashboard/onboarding/login", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"user":{"session":{"sensitive_id":%q}}}`, billingSession)
+	})
+	mux.HandleFunc("GET /v1/dashboard/billing/credit_grants", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, grantFixture("12", now.Add(time.Hour)))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	_, captured, err := inspectBillingBrowser(ctx, executable, t.TempDir(), "org-expected", true,
+		server.URL+"/billing", server.URL+"/v1/dashboard/billing/credit_grants", browserRenewal, clearance)
+	if err != nil || captured.Session != billingSession || captured.Refresh.Token != refreshToken {
+		t.Fatalf("imported clearance did not permit enrolment: captured=%+v error=%v", captured, err)
+	}
+}
+
 func readBrowserAt(ctx context.Context, executable, profile, org string, headless bool, billing, grants string) (Reading, error) {
-	reading, _, err := inspectBillingBrowser(ctx, executable, profile, org, headless, billing, grants, browserRead)
+	reading, _, err := inspectBillingBrowser(ctx, executable, profile, org, headless, billing, grants, browserRead, "")
 	return reading, err
 }
 
