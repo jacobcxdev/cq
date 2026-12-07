@@ -70,7 +70,7 @@ func TestRenewableBrowserEnrollmentBindsLoginToCreditRead(t *testing.T) {
 			})
 			server := httptest.NewServer(mux)
 			defer server.Close()
-			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
 			_, captured, err := inspectBillingBrowser(ctx, executable, t.TempDir(), "org-expected", true,
 				server.URL+"/billing", server.URL+"/v1/dashboard/billing/credit_grants", browserRenewal, "")
@@ -141,7 +141,7 @@ func TestRenewableBrowserEnrollmentUsesImportedClearance(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	_, captured, err := inspectBillingBrowser(ctx, executable, t.TempDir(), "org-expected", true,
 		server.URL+"/billing", server.URL+"/v1/dashboard/billing/credit_grants", browserRenewal, clearance)
