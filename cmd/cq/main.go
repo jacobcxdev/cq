@@ -438,11 +438,7 @@ func main() {
 
 func ensureCompatibilityEpoch() error {
 	fs := fsutil.OSFileSystem{}
-	path, err := compat.DefaultEpochPath(fs, os.Getenv)
-	if err != nil {
-		return err
-	}
-	return compat.EnsureEpoch(fs, path, compat.CurrentEpoch)
+	return compat.EnsureDefaultEpoch(fs, os.Getenv, compat.CurrentEpoch)
 }
 
 func runAgent(args []string) error {

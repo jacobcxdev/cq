@@ -95,11 +95,7 @@ func NewManagedStore(fs fsutil.DurableFileSystem) (*ManagedStore, error) {
 	}
 	store := &ManagedStore{FS: fs, Home: home, Random: rand.Reader}
 	store.EnsureEpoch = func() error {
-		path, err := compat.DefaultEpochPath(fs, os.Getenv)
-		if err != nil {
-			return err
-		}
-		return compat.EnsureEpoch(fs, path, compat.CurrentEpoch)
+		return compat.EnsureDefaultEpoch(fs, os.Getenv, compat.CurrentEpoch)
 	}
 	return store, nil
 }

@@ -21,3 +21,11 @@ func DefaultEpochPath(fs fsutil.FileSystem, getenv func(string) string) (string,
 	}
 	return filepath.Join(home, ".config", "cq", "state", "compatibility_epoch"), nil
 }
+
+func EnsureDefaultEpoch(fs fsutil.FileSystem, getenv func(string) string, binaryEpoch int) error {
+	path, err := DefaultEpochPath(fs, getenv)
+	if err != nil {
+		return err
+	}
+	return EnsureEpoch(fs, path, binaryEpoch)
+}
