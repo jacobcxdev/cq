@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -153,6 +155,70 @@ func TestPlatformCreditProfilesReadSeparateBalances(t *testing.T) {
 	}
 }
 
+func TestPlatformCreditProfilesReadAllConcurrentlyInStableOrder(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "platform-credits")
+	runner := testHeadlessPlatformProfiles(t, root)
+	runner.readSession = func(_ context.Context, org, _ string) (platformcredits.Reading, error) {
+		return platformcredits.Reading{Organization: org, ObservedAt: time.Now()}, nil
+	}
+	ctx := context.Background()
+	for _, profile := range []string{"zeta", "alpha", "panic"} {
+		if _, err := runner.connect(ctx, profile, "org-"+profile, filepath.Join(root, "trusted-browser"), ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	entered := make(chan string, 3)
+	release := make(chan struct{})
+	runner.readSession = func(ctx context.Context, org, _ string) (platformcredits.Reading, error) {
+		entered <- org
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return platformcredits.Reading{}, ctx.Err()
+		}
+		switch org {
+		case "org-panic":
+			panic("fixture panic")
+		case "org-zeta":
+			return platformcredits.Reading{}, errors.New("fixture failure")
+		default:
+			return platformcredits.Reading{Organization: org, AvailableMicros: 1_000_000, ObservedAt: time.Now()}, nil
+		}
+	}
+	type readResult struct {
+		results []platformCreditResult
+		err     error
+	}
+	done := make(chan readResult, 1)
+	go func() {
+		results, err := runner.read(ctx, "")
+		done <- readResult{results: results, err: err}
+	}()
+
+	seen := make(map[string]bool)
+	for len(seen) < 3 {
+		select {
+		case org := <-entered:
+			seen[org] = true
+		case <-time.After(time.Second):
+			close(release)
+			<-done
+			t.Fatalf("profile reads were serial; entered %v", seen)
+		}
+	}
+	close(release)
+	read := <-done
+	if read.err != nil {
+		t.Fatal(read.err)
+	}
+	if len(read.results) != 3 || read.results[0].Profile != "alpha" || read.results[0].Status != "available" ||
+		read.results[1].Profile != "panic" || read.results[1].Status != "unavailable" ||
+		read.results[2].Profile != "zeta" || read.results[2].Status != "unavailable" {
+		t.Fatalf("unexpected readings: %+v", read.results)
+	}
+}
+
 func TestPlatformCreditProfilesWithholdUnverifiedBalance(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "platform-credits")
 	var mode string
@@ -265,7 +331,7 @@ func TestPlatformCreditProfilesRenewIndependentlyAfterBillingExpiry(t *testing.T
 		t.Fatal("renewal tried to launch the browser")
 		return platformCreditSession{}, nil
 	}
-	rotated := 0
+	var rotated atomic.Int32
 	runner.rotateGrant = func(_ context.Context, grant platformcredits.RefreshGrant) (platformcredits.RefreshGrant, string, error) {
 		profile, ok := strings.CutPrefix(grant.Subject, "auth0|")
 		if !ok || grant.Token != "fixture-usable-old-refresh-org-"+profile {
@@ -276,7 +342,7 @@ func TestPlatformCreditProfilesRenewIndependentlyAfterBillingExpiry(t *testing.T
 		if err != nil || decodeErr != nil || !state.RefreshPending {
 			t.Fatal("OAuth was called before the pending rotation was stored")
 		}
-		rotated++
+		rotated.Add(1)
 		grant.Token = "fixture-usable-new-refresh-org-" + profile
 		return grant, "access-org-" + profile, nil
 	}
@@ -301,8 +367,8 @@ func TestPlatformCreditProfilesRenewIndependentlyAfterBillingExpiry(t *testing.T
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		readings, err := runner.read(ctx, "")
-		if err != nil || len(readings) != 2 || readings[0].Reading == nil || readings[1].Reading == nil || rotated != 2 {
-			t.Fatalf("unexpected readings %v, rotations %d, error %v", readings, rotated, err)
+		if err != nil || len(readings) != 2 || readings[0].Reading == nil || readings[1].Reading == nil || rotated.Load() != 2 {
+			t.Fatalf("unexpected readings %v, rotations %d, error %v", readings, rotated.Load(), err)
 		}
 		if readings[0].Subject != "auth0|personal" || readings[1].Subject != "auth0|work" {
 			t.Fatal("headless billing reads lost their verified Platform identity")
@@ -343,6 +409,7 @@ func TestPlatformCreditProfileDoesNotReplayUncertainRefresh(t *testing.T) {
 func testHeadlessPlatformProfiles(t *testing.T, root string) platformCreditProfiles {
 	t.Helper()
 	sessions := map[string]string{}
+	var sessionsMu sync.RWMutex
 	return platformCreditProfiles{
 		fs:   testPlatformCreditFS(t, root),
 		root: root,
@@ -350,6 +417,8 @@ func testHeadlessPlatformProfiles(t *testing.T, root string) platformCreditProfi
 			return platformCreditSession{Version: 1, Billing: "fixture-session"}, nil
 		},
 		loadSession: func(key string) (string, error) {
+			sessionsMu.RLock()
+			defer sessionsMu.RUnlock()
 			session, found := sessions[key]
 			if !found {
 				return "", gokeyring.ErrNotFound
@@ -357,6 +426,8 @@ func testHeadlessPlatformProfiles(t *testing.T, root string) platformCreditProfi
 			return session, nil
 		},
 		storeSession: func(key, session string) error {
+			sessionsMu.Lock()
+			defer sessionsMu.Unlock()
 			sessions[key] = session
 			return nil
 		},

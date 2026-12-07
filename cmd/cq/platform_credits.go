@@ -13,7 +13,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/x/term"
@@ -173,11 +175,32 @@ func (p platformCreditProfiles) read(ctx context.Context, profile string) ([]pla
 			}
 		}
 	}
-	for _, name := range profiles {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		result, err := p.readProfile(ctx, name)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sort.Strings(profiles)
+	type profileRead struct {
+		result platformCreditResult
+		err    error
+	}
+	reads := make([]profileRead, len(profiles))
+	var wait sync.WaitGroup
+	for index, name := range profiles {
+		wait.Go(func() {
+			defer func() {
+				if recover() != nil {
+					reads[index].err = errors.New("Platform profile read panic")
+				}
+			}()
+			reads[index].result, reads[index].err = p.readProfile(ctx, name)
+		})
+	}
+	wait.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	for index, name := range profiles {
+		result, err := reads[index].result, reads[index].err
 		if errors.Is(err, os.ErrNotExist) && profile == "" {
 			continue // a profile whose sign-in never completed
 		}
