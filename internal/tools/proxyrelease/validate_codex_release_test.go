@@ -181,18 +181,27 @@ func TestCodexValidationWorkflowsRunHardLimitFailoverGate(t *testing.T) {
 	repositoryRoot := validateCodexReleaseRepositoryRoot(t)
 	const testName = "TestCodexInstalledTaskAffinityUsesHardLimitOnlyFailover"
 	const optIn = `CQ_RUN_CODEX_TASK_AFFINITY_ACCEPTANCE: "1"`
-	for _, relativePath := range []string{".github/workflows/ci.yml", ".github/workflows/release.yml"} {
-		t.Run(relativePath, func(t *testing.T) {
-			data, err := os.ReadFile(filepath.Join(repositoryRoot, relativePath))
-			if err != nil {
-				t.Fatal(err)
-			}
-			contents := string(data)
-			if strings.Count(contents, testName) != 2 || strings.Count(contents, optIn) != 1 ||
-				!strings.Contains(contents, `grep -F -- "--- PASS: ${test_name} " "$test_log"`) {
-				t.Fatalf("%s must opt in, select, and require PASS evidence for %s", relativePath, testName)
-			}
-		})
+	ci, err := os.ReadFile(filepath.Join(repositoryRoot, ".github/workflows/ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciContents := string(ci)
+	if strings.Count(ciContents, testName) != 2 || strings.Count(ciContents, optIn) != 1 ||
+		!strings.Contains(ciContents, `grep -F -- "--- PASS: ${test_name} " "$test_log"`) {
+		t.Fatalf("main CI must opt in, select, and require PASS evidence for %s", testName)
+	}
+
+	release, err := os.ReadFile(filepath.Join(repositoryRoot, ".github/workflows/release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	validator, err := os.ReadFile(filepath.Join(repositoryRoot, ".github/scripts/validate-release-qualification.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(release), "validate-release-qualification.sh") ||
+		!strings.Contains(string(validator), "actions/workflows/ci.yml/runs?head_sha=$source_commit&event=push") {
+		t.Fatal("release workflow must require exact-commit main CI evidence")
 	}
 }
 

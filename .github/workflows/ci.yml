@@ -307,6 +307,7 @@ jobs:
       - run: bash .github/scripts/test-resolve-native-network.sh
       - run: bash .github/scripts/test-winget-permissions.sh
       - run: bash .github/scripts/test-publish-homebrew-casks.sh
+      - run: bash .github/scripts/test-release-qualification.sh
       - run: bash .github/scripts/test-submit-winget-manifest.sh
       - name: Run full race suite and require native transport gates
         shell: bash

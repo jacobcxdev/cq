@@ -27,10 +27,11 @@ environment setup, initial Worker secrets, and device enrolment.
 2. Review the complete diff from the latest published stable release to current
    `origin/main`. Account for every merged component and retain previously shipped
    fixes. Resolve stale drafts explicitly; keep one active attempt per stream.
-3. Merge the reviewed change through the normal PR process. Fetch immediately
-   before tagging and prove the final release commit is the current `origin/main`
-   tip. Do not release a feature branch, pre-merge candidate, stale checkout or a
-   different commit with equivalent changes.
+3. Merge the reviewed change through the normal PR process. Require the exact
+   merged commit's main CI run and commit-bound live routing status to pass. Fetch
+   immediately before tagging and prove the final release commit is the current
+   `origin/main` tip. Do not release a feature branch, pre-merge candidate, stale
+   checkout or a different commit with equivalent changes.
 4. Complete the relevant build/vet/race, platform and installed-client gates.
    Retain the exact source, client version, package inputs and outcomes.
 5. Create signed staging and parent tags at that current main commit, then
@@ -172,9 +173,10 @@ The workflow stages are:
 
 | Stage | Gate/output |
 | --- | --- |
-| `release-source` | Current reviewed main provenance and sequential stable version |
-| `native-network`, `validate-codex` | Build, sign, notarise and verify the tagged native asset in CI; installed Codex normal/compaction/hard-limit/rescue and reviewed corpus gates |
-| `draft-build` | Require the commit-bound live routing status, bind corpus provenance/native manifest/Gemini secret, add CLI packages and verified combined macOS bundles to the existing draft |
+| `release-source` | Current reviewed main provenance, sequential stable version, successful exact-commit main CI and commit-bound live routing status |
+| `native-network` | Build, sign, notarise and verify the tagged native asset |
+| `release-regressions` | Recheck reviewed Codex corpus authority and native companion upgrade reconciliation on the tagged source |
+| `draft-build` | Bind corpus provenance/native manifest/Gemini secret, add CLI packages and verified combined macOS bundles to the existing draft |
 | `release` | macOS Cask formatting, quarantine and actual predecessor-to-candidate lifecycle checks |
 | `windows-packages`, `windows-acceptance` | Build AMD64/ARM64 per-user MSI and manifests, validate package/installer lifecycle |
 | `publish` | Verify the two Scoop ZIP digests, publish the qualified parent release and sign the tap commit with both Homebrew Casks and the Scoop manifest |
