@@ -198,6 +198,22 @@ func TestWindowsTaskDefinitionSupportsCustomRefreshInterval(t *testing.T) {
 	}
 }
 
+func TestWindowsTaskDefinitionLegacyRollbackKeepsLogonRepetition(t *testing.T) {
+	data, err := renderWindowsTaskDefinitionForMSI(windowsRefreshTask, testWindowsSID, `C:\cq\cq.exe`, 1800, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definition, err := parseWindowsTaskDefinition(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This is the shape required by the published executable restored by MSI.
+	repetition := definition.Triggers.LogonTrigger.Repetition
+	if definition.Triggers.TimeTrigger != nil || repetition == nil || repetition.Interval != "PT30M" {
+		t.Fatalf("legacy rollback triggers = %#v", definition.Triggers)
+	}
+}
+
 func TestWindowsTaskDefinitionTemporaryFileUsesUTF16(t *testing.T) {
 	definition, err := renderWindowsTaskDefinition(windowsProxyTask, testWindowsSID, `C:\cq\cq.exe`, 1800)
 	if err != nil {

@@ -125,6 +125,9 @@ func newWindowsLegacyMSIServiceLifecycle(path string) (*serviceLifecycle, error)
 		return nil, err
 	}
 	lifecycle.Version = "0.53.5"
+	// Rollback runs this newer helper on behalf of the pinned older binary.
+	// That binary only recognises a repeating logon trigger for Refresh.
+	lifecycle.Platform.(*windowsTaskServicePlatform).legacyRefreshTrigger = true
 	return lifecycle, nil
 }
 

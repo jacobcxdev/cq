@@ -153,16 +153,17 @@ func (err windowsTaskCommandError) Error() string {
 }
 
 type windowsTaskServicePlatform struct {
-	sid             string
-	executable      string
-	temporaryRoot   string
-	refreshInterval int
-	run             func(context.Context, ...string) ([]byte, error)
-	queryState      func(context.Context, string) (windowsTaskRuntimeState, error)
-	queryFolder     func(context.Context) (windowsTaskFolderState, error)
-	createFolder    func(context.Context, string) error
-	removeFolder    func(context.Context) error
-	inspectProxy    func(context.Context, string) componentStatus
+	sid                  string
+	executable           string
+	temporaryRoot        string
+	refreshInterval      int
+	legacyRefreshTrigger bool
+	run                  func(context.Context, ...string) ([]byte, error)
+	queryState           func(context.Context, string) (windowsTaskRuntimeState, error)
+	queryFolder          func(context.Context) (windowsTaskFolderState, error)
+	createFolder         func(context.Context, string) error
+	removeFolder         func(context.Context) error
+	inspectProxy         func(context.Context, string) componentStatus
 }
 
 func (platform *windowsTaskServicePlatform) Preflight(ctx context.Context, executable string) error {
@@ -421,7 +422,7 @@ func (platform *windowsTaskServicePlatform) reconcile(ctx context.Context, kind 
 	if err != nil {
 		return err
 	}
-	definition, err := renderWindowsTaskDefinition(kind, platform.sid, executable, platform.interval())
+	definition, err := renderWindowsTaskDefinitionForMSI(kind, platform.sid, executable, platform.interval(), platform.legacyRefreshTrigger)
 	if err != nil {
 		return errors.Join(err, platform.removeCreatedTaskFolder(ctx, folderCreated))
 	}
@@ -724,6 +725,10 @@ func isWindowsTaskNotRunning(err error) bool {
 var _ servicePlatform = (*windowsTaskServicePlatform)(nil)
 
 func renderWindowsTaskDefinition(kind windowsTaskKind, sid, executable string, refreshInterval int) ([]byte, error) {
+	return renderWindowsTaskDefinitionForMSI(kind, sid, executable, refreshInterval, false)
+}
+
+func renderWindowsTaskDefinitionForMSI(kind windowsTaskKind, sid, executable string, refreshInterval int, legacyRefreshTrigger bool) ([]byte, error) {
 	if err := validateWindowsSID(sid); err != nil {
 		return nil, err
 	}
@@ -781,6 +786,8 @@ func renderWindowsTaskDefinition(kind windowsTaskKind, sid, executable string, r
 	if kind == windowsProxyTask {
 		definition.Settings.ExecutionTimeLimit = "PT0S"
 		definition.Settings.RestartOnFailure = &windowsTaskRestartPolicy{Interval: "PT1M", Count: 999}
+	} else if legacyRefreshTrigger {
+		definition.Triggers.LogonTrigger.Repetition = &windowsTaskRepetition{Interval: formatWindowsDuration(refreshInterval)}
 	} else {
 		// Running the task during installation does not start repetition on
 		// its logon trigger. Schedule an independent clock for this session.
