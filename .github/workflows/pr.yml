@@ -33,6 +33,20 @@ jobs:
       - run: go vet ./...
       - run: go test -race -count=1 ./...
 
+  release-automation:
+    name: Release and coordinator regressions
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # The native release preflight fixture fetches from local Git history.
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version-file: go.mod
+
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
@@ -58,12 +72,13 @@ jobs:
 
   qualification:
     name: Build, vet and race tests
-    needs: [build-vet-test, harness]
+    needs: [build-vet-test, release-automation, harness]
     if: always()
     runs-on: ubuntu-24.04-arm
     steps:
-      - name: Require Go checks and both native harness clients
+      - name: Require Go, release, coordinator and native harness checks
         env:
           GO_RESULT: ${{ needs.build-vet-test.result }}
+          AUTOMATION_RESULT: ${{ needs.release-automation.result }}
           HARNESS_RESULT: ${{ needs.harness.result }}
-        run: test "$GO_RESULT" = success && test "$HARNESS_RESULT" = success
+        run: test "$GO_RESULT" = success && test "$AUTOMATION_RESULT" = success && test "$HARNESS_RESULT" = success

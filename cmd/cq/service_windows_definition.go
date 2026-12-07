@@ -64,12 +64,19 @@ type windowsTaskRegistrationInfo struct {
 
 type windowsTaskTriggers struct {
 	LogonTrigger windowsTaskLogonTrigger `xml:"LogonTrigger"`
+	TimeTrigger  *windowsTaskTimeTrigger `xml:"TimeTrigger,omitempty"`
 }
 
 type windowsTaskLogonTrigger struct {
 	Repetition *windowsTaskRepetition `xml:"Repetition,omitempty"`
 	Enabled    *bool                  `xml:"Enabled,omitempty"`
 	UserID     string                 `xml:"UserId"`
+}
+
+type windowsTaskTimeTrigger struct {
+	Repetition    *windowsTaskRepetition `xml:"Repetition,omitempty"`
+	StartBoundary string                 `xml:"StartBoundary"`
+	Enabled       *bool                  `xml:"Enabled,omitempty"`
 }
 
 type windowsTaskRepetition struct {
@@ -775,9 +782,12 @@ func renderWindowsTaskDefinition(kind windowsTaskKind, sid, executable string, r
 		definition.Settings.ExecutionTimeLimit = "PT0S"
 		definition.Settings.RestartOnFailure = &windowsTaskRestartPolicy{Interval: "PT1M", Count: 999}
 	} else {
-		definition.Triggers.LogonTrigger.Repetition = &windowsTaskRepetition{
-			Interval:          formatWindowsDuration(refreshInterval),
-			StopAtDurationEnd: false,
+		// Running the task during installation does not start repetition on
+		// its logon trigger. Schedule an independent clock for this session.
+		definition.Triggers.TimeTrigger = &windowsTaskTimeTrigger{
+			StartBoundary: time.Now().UTC().Add(time.Duration(refreshInterval) * time.Second).Format(time.RFC3339),
+			Enabled:       windowsTaskBool(true),
+			Repetition:    &windowsTaskRepetition{Interval: formatWindowsDuration(refreshInterval)},
 		}
 	}
 	encoded, err := xml.MarshalIndent(definition, "", "  ")
@@ -892,11 +902,24 @@ func validateWindowsTaskDefinition(definition windowsTaskDefinition, kind window
 		return conflict("action differs")
 	}
 	if kind == windowsProxyTask {
-		if trigger.Repetition != nil || definition.Settings.ExecutionTimeLimit != "PT0S" || definition.Settings.RestartOnFailure == nil || definition.Settings.RestartOnFailure.Interval != "PT1M" || definition.Settings.RestartOnFailure.Count != 999 {
+		if trigger.Repetition != nil || definition.Triggers.TimeTrigger != nil || definition.Settings.ExecutionTimeLimit != "PT0S" || definition.Settings.RestartOnFailure == nil || definition.Settings.RestartOnFailure.Interval != "PT1M" || definition.Settings.RestartOnFailure.Count != 999 {
 			return conflict("proxy lifetime policy differs")
 		}
-	} else if trigger.Repetition == nil || trigger.Repetition.Interval != formatWindowsDuration(refreshInterval) || definition.Settings.ExecutionTimeLimit != "PT5M" {
-		return conflict("refresh repetition differs")
+	} else {
+		// Recognise the old definition for upgrades, rollback and uninstall.
+		repetition := trigger.Repetition
+		if clock := definition.Triggers.TimeTrigger; clock != nil {
+			if _, err := time.Parse(time.RFC3339, clock.StartBoundary); err != nil {
+				return conflict("refresh start boundary differs")
+			}
+			if repetition != nil || !windowsTaskDefaultTrue(clock.Enabled) {
+				return conflict("refresh clock differs")
+			}
+			repetition = clock.Repetition
+		}
+		if repetition == nil || repetition.Interval != formatWindowsDuration(refreshInterval) || repetition.StopAtDurationEnd || definition.Settings.ExecutionTimeLimit != "PT5M" {
+			return conflict("refresh repetition differs")
+		}
 	}
 	return nil
 }

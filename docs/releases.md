@@ -175,12 +175,12 @@ The workflow stages are:
 | --- | --- |
 | `release-source` | Current reviewed main provenance, sequential stable version, successful exact-commit main CI and commit-bound live routing status |
 | `native-network` | Build, sign, notarise and verify the tagged native asset |
-| `release-regressions` | Recheck reviewed Codex corpus authority and native companion upgrade reconciliation on the tagged source |
+| `release-regressions`, `native-package-regressions` | Check the reviewed Codex corpus, companion upgrade reconciliation and macOS package tooling on the tagged source alongside notarisation |
 | `draft-build` | Bind corpus provenance/native manifest/Gemini secret, add CLI packages and verified combined macOS bundles to the existing draft |
 | `release` | macOS Cask formatting, quarantine and actual predecessor-to-candidate lifecycle checks |
 | `windows-packages`, `windows-acceptance` | Build AMD64/ARM64 per-user MSI and manifests, validate package/installer lifecycle |
 | `publish` | Verify the two Scoop ZIP digests, publish the qualified parent release and sign the tap commit with both Homebrew Casks and the Scoop manifest |
-| `linux-install`, `windows-deployed` | Download public packages and verify deployed installer/lifecycle behaviour |
+| `linux-install`, `windows-deployed` | Verify public packages and installer behaviour, with Windows package-manager lifecycles and native MSI upgrades running on separate runners |
 | `scoop-deployed` | Verify public Scoop installation, upgrade and removal on native Windows AMD64 and ARM64 |
 | `winget-publish` | Submit the community manifest after deployed checks, then account for superseded candidates |
 

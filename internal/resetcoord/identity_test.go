@@ -72,3 +72,39 @@ func TestIdentityMapRejectsCollisionsAndAbsence(t *testing.T) {
 		t.Fatal("no usable identities")
 	}
 }
+
+func TestReducedRosterRequiresCompleteInventory(t *testing.T) {
+	secret := bytes.Repeat([]byte{7}, 32)
+	wanted := logicalAccount("kept", "workspace", "kept-user", "")
+	removed := logicalAccount("removed", "workspace", "removed-user", "")
+	full, err := NewIdentityMap(secret, []codex.LogicalAccount{wanted, removed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, _ := full.Account(wanted.Key)
+	old, _ := full.Account(removed.Key)
+	for _, tc := range []struct {
+		name        string
+		status      codex.ExternalSourceStatus
+		wantReduced bool
+	}{
+		{"healthy", codex.ExternalSourceStatus{}, true},
+		{"optional absent", codex.ExternalSourceStatus{ErrorCode: "external_not_available", OptionalAbsent: true}, true},
+		{"degraded", codex.ExternalSourceStatus{ErrorCode: "fetch_error"}, false},
+		{"broken topology", codex.ExternalSourceStatus{TopologyInvalid: true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := NewInventoryIdentityMap(secret, codex.Inventory{Accounts: []codex.LogicalAccount{wanted}, ExternalSources: []codex.ExternalSourceStatus{tc.status}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !m.MatchesRoster([]string{kept}) {
+				t.Fatal("an existing exact roster must still work")
+			}
+			got := m.ReducedRoster([]string{kept, old})
+			if got != nil && (len(got) != 1 || got[0] != kept) || (got != nil) != tc.wantReduced {
+				t.Fatalf("reduced roster = %v, want attestation: %t", got, tc.wantReduced)
+			}
+		})
+	}
+}

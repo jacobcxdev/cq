@@ -8,13 +8,17 @@
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>S-1-5-21-111111111-222222222-333333333-1001</UserId>
+    </LogonTrigger>
+    <TimeTrigger>
       <Repetition>
         <Interval>PT30M</Interval>
         <StopAtDurationEnd>false</StopAtDurationEnd>
       </Repetition>
+      <StartBoundary>REFRESH_START_BOUNDARY</StartBoundary>
       <Enabled>true</Enabled>
-      <UserId>S-1-5-21-111111111-222222222-333333333-1001</UserId>
-    </LogonTrigger>
+    </TimeTrigger>
   </Triggers>
   <Principals>
     <Principal id="CQUser">

@@ -309,6 +309,149 @@ test('reported account drift suspends shared plans across devices and preserves 
   }
 })
 
+test('fresh matching reduced rosters restore a disabled shadow preview', async () => {
+  const f = fixture()
+  const fourth = 'd'.repeat(64), fifth = 'e'.repeat(64)
+  const enrolled = [account, grant, other, fourth, fifth]
+  const reduced = enrolled.slice(0, 4)
+  for (const [device, token] of [['mac', macToken], ['pc', pcToken]]) {
+    const invite = await f.call('enrolment', operator, { device, accounts: enrolled })
+    assert.equal((await f.call('enrol', '', { code: invite.data.code, token })).status, 200)
+  }
+  const before = await f.call('lease', macToken, {})
+  const attest = (token, sequence, roster_accounts = reduced, headers) => f.call('observations', token,
+    { sequence, accounts: [], roster_status: 'mismatch', roster_accounts }, headers)
+  assert.equal((await attest(macToken, 1, reduced, { 'CQ-Reset-Instance': 'wrong' })).data.error, 'coordinator_instance_mismatch')
+  assert.equal((await attest(macToken, 1)).data.roster_mismatch, true)
+  assert.equal((await f.call('lease', pcToken, {})).data.error, 'account_roster_mismatch')
+  assert.equal((await attest(pcToken, 1, [grant, other, fourth, fifth])).data.roster_mismatch, true)
+  f.advance(301)
+  assert.equal((await attest(pcToken, 2, [...reduced].reverse())).data.roster_mismatch, true)
+  assert.equal((await attest(macToken, 1)).data.roster_mismatch, true, 'retry must not renew expired evidence')
+  f.restart()
+  const agreed = await attest(macToken, 2)
+  assert.equal(agreed.data.roster_mismatch, false)
+  assert.deepEqual(agreed.data.accounts, reduced)
+  assert.deepEqual(agreed.data.policy, before.data.policy)
+  assert.equal(agreed.data.lease, null)
+  assert.equal(agreed.data.plan, null)
+  assert.equal(agreed.data.devices.every(device => !device.active), true)
+  assert.equal((await attest(macToken, 2)).data.roster_mismatch, false, 'successful report is retryable')
+  const observations = await f.call('observations', pcToken, { sequence: 3, accounts: reduced.map(account => ({
+    account, observed_at: f.now(), reset_at: f.now() + 600, remaining: 90, grants: []
+  })) })
+  const lease = await f.call('lease', macToken, {})
+  assert.ok(lease.data.lease.term > before.data.lease.term)
+  const publish = actions => f.call('plan', macToken, {
+    term: lease.data.lease.term, policy_revision: 0, observation_generation: observations.data.observation_generation,
+    expires_at: f.now() + 60, decision: { advice: 'keep_pace' }, actions
+  })
+  assert.equal((await publish([{ account, grant }])).data.error, 'execution_paused')
+  const preview = await publish([])
+  assert.equal(preview.status, 200)
+  assert.deepEqual(Object.keys(preview.data.plan.balances), reduced)
+})
+
+test('reduced roster preserves old claim ownership and fences removal until a dispatched claim settles', async () => {
+  const source = await setUp()
+  const initial = source.saved()
+  initial.devices.mac.accounts.push(other)
+  initial.devices.pc.accounts.push(other)
+  const f = fixture(initial)
+  const claim = (await f.call('reserve', macToken, {
+    revision: initial.plan.revision, account, grant, request_id: 'removed-account-request'
+  })).data.claim
+  assert.ok(claim)
+  assert.equal((await f.call('arm', macToken, { claim_id: claim.id, reset_at: source.resetAt, observed_at: f.now(), remaining: 0 })).status, 200)
+  const attest = (token, sequence, roster_accounts) => f.call('observations', token,
+    { sequence, accounts: [], roster_status: 'mismatch', roster_accounts })
+  assert.equal((await attest(macToken, 2, [other])).data.roster_mismatch, true)
+  assert.equal((await attest(pcToken, 1, [other])).data.roster_mismatch, true)
+  assert.equal((await f.call('lease', pcToken, {})).data.error, 'account_roster_mismatch')
+  const complete = { claim_id: claim.id, outcome: 'not_applied' }
+  assert.equal((await f.call('complete', pcToken, complete)).status, 403)
+  assert.equal((await f.call('complete', macToken, complete)).status, 200)
+  const agreed = await attest(macToken, 3, [other])
+  assert.equal(agreed.data.roster_mismatch, false)
+  assert.equal(agreed.data.policy.enabled, true)
+  assert.deepEqual(agreed.data.accounts, [other])
+  assert.deepEqual(agreed.data.observations, [])
+  assert.equal(agreed.data.claims[0].state, 'completed')
+  assert.equal(agreed.data.claims[0].device, 'mac')
+  assert.equal(agreed.data.plan, null)
+  assert.equal((await f.call('arm', macToken, { claim_id: claim.id })).data.error, 'claim_not_armable')
+})
+
+test('a retained armed claim keeps its fence after a reduced roster takes effect', async () => {
+  const source = await setUp()
+  const initial = source.saved()
+  const kept = 'd'.repeat(64)
+  initial.devices.mac.accounts.push(other, kept)
+  initial.devices.pc.accounts.push(other, kept)
+  const f = fixture(initial)
+  const claim = (await f.call('reserve', macToken, {
+    revision: initial.plan.revision, account, grant, request_id: 'retained-account-request'
+  })).data.claim
+  assert.equal((await f.call('arm', macToken, { claim_id: claim.id, reset_at: source.resetAt, observed_at: f.now(), remaining: 0 })).status, 200)
+  const attest = (token, sequence) => f.call('observations', token,
+    { sequence, accounts: [], roster_status: 'mismatch', roster_accounts: [account, kept] })
+  assert.equal((await attest(macToken, 2)).data.roster_mismatch, true)
+  const agreed = await attest(pcToken, 1)
+  assert.equal(agreed.data.roster_mismatch, false)
+  assert.equal(agreed.data.claims[0].state, 'armed')
+  assert.equal(agreed.data.claims[0].device, 'mac')
+  f.advance(1)
+  const sample = account => ({ account, observed_at: f.now(), reset_at: source.resetAt, remaining: 0,
+    grants: account === kept ? [] : [{ grant: other, expires_at: 100600 }] })
+  const publish = view => f.call('plan', pcToken, {
+    term: view.lease.term, policy_revision: view.policy.revision, observation_generation: view.observation_generation,
+    expires_at: f.now() + 60, decision: {}, actions: [{ account, grant: other, at: f.now() + 5, reset_at: source.resetAt, expires_at: 100600, pinned: false }]
+  })
+  await f.call('observations', pcToken, { sequence: 2, accounts: [sample(account)] })
+  const lease = await f.call('lease', pcToken, {})
+  assert.equal((await publish(lease.data)).data.error, 'stale_plan_inputs')
+  const observed = await f.call('observations', pcToken, { sequence: 3, accounts: [sample(kept)] })
+  const plan = await publish(observed.data)
+  assert.equal(plan.status, 200)
+  const reserve = await f.call('reserve', pcToken, {
+    revision: plan.data.plan.revision, account, grant: other, request_id: 'second-attempt'
+  })
+  assert.equal(reserve.data.error, 'claim_in_progress')
+  const receipt = { claim_id: claim.id, reconciled: true, outcome: 'applied', reset_at: source.resetAt + 3600 }
+  assert.equal((await f.call('complete', pcToken, receipt)).data.error, 'reconciliation_unproven')
+  f.advance(1)
+  await f.call('observations', pcToken, { sequence: 4, accounts: [{ ...sample(account), reset_at: receipt.reset_at, redeemed_grants: [grant] }] })
+  const completed = await f.call('complete', pcToken, receipt)
+  assert.equal(completed.status, 200)
+  assert.equal(completed.data.claim.device, 'mac')
+})
+
+test('only fresh peer reports count after fallback and membership changes', async () => {
+  const f = fixture()
+  const accounts = [account, other]
+  async function enrol(device, token) {
+    const invite = await f.call('enrolment', operator, { device, accounts })
+    assert.equal((await f.call('enrol', '', { code: invite.data.code, token })).status, 200)
+  }
+  const thirdToken = 'T'.repeat(42)
+  await enrol('mac', macToken)
+  await enrol('pc', pcToken)
+  await enrol('third', thirdToken)
+  const attest = (token, sequence, roster_accounts = [account]) => f.call('observations', token,
+    { sequence, accounts: [], roster_status: 'mismatch', roster_accounts })
+  assert.equal((await attest(macToken, 1, [])).data.error, 'invalid_roster_report')
+  assert.equal((await attest(macToken, 1, [account, account])).data.error, 'invalid_roster_report')
+  assert.equal((await attest(macToken, 1, [account, grant])).status, 403)
+  assert.equal((await attest(macToken, 1)).data.roster_mismatch, true)
+  assert.equal((await f.call('observations', macToken, { sequence: 2, accounts: [], roster_status: 'mismatch' })).data.roster_mismatch, true)
+  assert.equal((await attest(pcToken, 1)).data.roster_mismatch, true)
+  assert.equal((await attest(thirdToken, 1)).data.roster_mismatch, true, 'manual mismatch withdrew the earlier reduced report')
+  assert.equal((await f.call('revoke', operator, { device: 'third' })).data.roster_mismatch, true)
+  assert.equal((await attest(thirdToken, 2)).status, 401)
+  assert.equal((await attest(macToken, 3)).data.roster_mismatch, true, 'membership change invalidated the earlier peer report')
+  assert.equal((await attest(pcToken, 2)).data.roster_mismatch, false)
+})
+
 test('legacy mixed-roster state hides its old plan and still permits recovery', async () => {
   const valid = await setUp()
   const before = await valid.call('state', macToken)

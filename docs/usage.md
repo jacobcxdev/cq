@@ -152,17 +152,21 @@ cq codex api-credits read --json
 If Cloudflare repeatedly challenges CQ's one-time browser, copy the
 `cf_clearance` cookie value from a successful Platform Billing Overview visit
 on the same device, then retry with `--clearance`. CQ reads the value through a
-masked terminal prompt or standard input. Never put it in the command line.
+masked terminal prompt or standard input.
 
 ```sh
 cq codex api-credits connect personal org-REPLACE_ME --clearance
 ```
 
+For callers that require a command-line argument, pass `--clearance-value VALUE`
+instead. The value can be visible in process listings and shell history. Use
+`--clearance` when that exposure matters.
+
 `connect` verifies a Credit Grants read for the selected organisation and saves the billing session and its separate Platform refresh credential in the system credential store. The enrolment browser closes and its temporary profile is removed. Use `--browser` on `connect` to choose an absolute executable path. `read` calls Credit Grants directly over HTTPS. If Platform expires the billing session, CQ renews it over HTTPS and verifies the organisation and balance before using it for fallback. The output contains the available USD balance, organisation, observation time, and a grant expiry when CQ can identify one. The JSON amount is in millionths of a US dollar. CQ bounds the amount by the remaining credit in active grants and reports zero when the balance is negative.
 
 Previously connected billing-only profiles keep working while their sessions are valid. Run `connect` once for each profile to enrol it for automatic renewal. If Platform revokes or expires the refresh credential, or a rotation ends without a confirmed replacement, reconnect that profile. CQ keeps using a verified billing session while it remains valid and withholds the balance when it cannot verify it. An all-profile read reports each profile independently. These commands read billing data. API routing and spending limits belong to the proxy and Platform settings.
 
-`cq check codex` shows verified Platform balances in the matching account headers. The Codex pool header totals the displayed balances once per organisation. The wallet uses the share of currently effective grant credit remaining. It is green above 50%, yellow above 20% through 50%, red for positive balances at or below 20%, and bold red at zero. Missing or stale balances leave the header field empty.
+`cq check codex` shows locally stored, verified Platform balances in the matching account headers. The running CQ proxy refreshes them in the background every 30 minutes. To load balances immediately, use `cq codex api-credits read` or connect a profile. The display hides a balance after 35 minutes or when its known grant expiry passes, whichever comes first. The Codex pool header totals the displayed balances once per organisation. The wallet uses the share of currently effective grant credit remaining. It is green above 50%, yellow above 20% through 50%, red for positive balances at or below 20%, and bold red at zero.
 
 #### OpenAI API fallback
 

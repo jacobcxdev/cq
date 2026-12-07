@@ -38,10 +38,11 @@ type CodexAPICreditsCmd struct {
 }
 
 type platformCreditConnectCmd struct {
-	Profile      string `arg:"" help:"Local profile name"`
-	Organization string `arg:"" name:"organisation" help:"OpenAI Platform organisation ID"`
-	Browser      string `help:"Path to the Chrome or Edge executable"`
-	Clearance    bool   `help:"Read a Cloudflare clearance cookie from the terminal or standard input"`
+	Profile        string  `arg:"" help:"Local profile name"`
+	Organization   string  `arg:"" name:"organisation" help:"OpenAI Platform organisation ID"`
+	Browser        string  `help:"Path to the Chrome or Edge executable"`
+	Clearance      bool    `help:"Read a Cloudflare clearance cookie from the terminal or standard input"`
+	ClearanceValue *string `help:"Pass a Cloudflare clearance cookie as an argument (visible in process arguments)"`
 }
 
 type platformCreditReadCmd struct {
@@ -146,39 +147,55 @@ func (p platformCreditProfiles) connect(ctx context.Context, profile, organizati
 	if err := fsutil.SecureAtomicWrite(fsys, path, data); err != nil {
 		return platformCreditResult{}, err
 	}
+	if state.Grant != nil {
+		result.Subject = state.Grant.Subject
+	}
+	p.storeDisplayObservation(dir, result)
 	return result, nil
 }
 
-func (p platformCreditProfiles) read(ctx context.Context, profile string) ([]platformCreditResult, error) {
-	fsys := p.fs
-	results := []platformCreditResult{}
-	if profile != "" && !platformCreditProfileName.MatchString(profile) {
-		return nil, errors.New("invalid Platform profile name")
-	}
-	if err := fsutil.ValidateSecureDirectory(fsys, p.root); err != nil {
-		if profile == "" && errors.Is(err, os.ErrNotExist) {
-			return results, nil
+func (p platformCreditProfiles) listProfiles() ([]string, error) {
+	if err := fsutil.ValidateSecureDirectory(p.fs, p.root); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
 		}
 		return nil, err
 	}
+	entries, err := p.fs.ReadDir(p.root)
+	if err != nil {
+		return nil, err
+	}
 	var profiles []string
-	if profile != "" {
-		profiles = append(profiles, profile)
-	} else {
-		entries, err := fsys.ReadDir(p.root)
+	for _, entry := range entries {
+		if name, ok := strings.CutPrefix(entry.Name(), platformCreditProfilePrefix); ok && entry.IsDir() && platformCreditProfileName.MatchString(name) {
+			profiles = append(profiles, name)
+		}
+	}
+	sort.Strings(profiles)
+	return profiles, nil
+}
+
+func (p platformCreditProfiles) read(ctx context.Context, profile string) ([]platformCreditResult, error) {
+	results := []platformCreditResult{}
+	var profiles []string
+	if profile == "" {
+		var err error
+		profiles, err = p.listProfiles()
 		if err != nil {
 			return nil, err
 		}
-		for _, entry := range entries {
-			if name, ok := strings.CutPrefix(entry.Name(), platformCreditProfilePrefix); ok && entry.IsDir() && platformCreditProfileName.MatchString(name) {
-				profiles = append(profiles, name)
-			}
+	} else {
+		if !platformCreditProfileName.MatchString(profile) {
+			return nil, errors.New("invalid Platform profile name")
 		}
+		if err := fsutil.ValidateSecureDirectory(p.fs, p.root); err != nil {
+			return nil, err
+		}
+		profiles = append(profiles, profile)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sort.Strings(profiles)
 	type profileRead struct {
 		result platformCreditResult
 		err    error
@@ -192,7 +209,7 @@ func (p platformCreditProfiles) read(ctx context.Context, profile string) ([]pla
 					reads[index].err = errors.New("Platform profile read panic")
 				}
 			}()
-			reads[index].result, reads[index].err = p.readProfile(ctx, name)
+			reads[index].result, reads[index].err = p.readProfileWithDisplay(ctx, name, true)
 		})
 	}
 	wait.Wait()
@@ -216,6 +233,10 @@ func (p platformCreditProfiles) read(ctx context.Context, profile string) ([]pla
 }
 
 func (p platformCreditProfiles) readProfile(ctx context.Context, profile string) (platformCreditResult, error) {
+	return p.readProfileWithDisplay(ctx, profile, false)
+}
+
+func (p platformCreditProfiles) readProfileWithDisplay(ctx context.Context, profile string, recordDisplay bool) (observed platformCreditResult, readErr error) {
 	fsys := p.fs
 	dir := filepath.Join(p.root, platformCreditProfilePrefix+profile)
 	if err := fsutil.ValidateSecureDirectory(fsys, dir); err != nil {
@@ -228,6 +249,16 @@ func (p platformCreditProfiles) readProfile(ctx context.Context, profile string)
 	defer lock.Close()
 	account, err := loadPlatformCreditAccount(fsys, filepath.Join(dir, "account.json"))
 	if err != nil {
+		return platformCreditResult{}, err
+	}
+	if recordDisplay {
+		defer func() {
+			if readErr == nil {
+				p.storeDisplayObservation(dir, observed)
+			}
+		}()
+	}
+	if err := ctx.Err(); err != nil {
 		return platformCreditResult{}, err
 	}
 	scope := profile + "/" + account.Organization
@@ -332,7 +363,15 @@ func runPlatformCredits(ctx context.Context, opts CodexAPICreditsCmd, connect, j
 	runner := newPlatformCreditProfiles(fsutil.OSFileSystem{}, roots.State)
 	if connect {
 		clearance := ""
-		if opts.Connect.Clearance {
+		if opts.Connect.ClearanceValue != nil {
+			if opts.Connect.Clearance {
+				return errors.New("choose either --clearance or --clearance-value")
+			}
+			clearance, err = parsePlatformCreditClearance([]byte(*opts.Connect.ClearanceValue))
+			if err != nil {
+				return err
+			}
+		} else if opts.Connect.Clearance {
 			value, err := readPlatformCreditClearance(os.Stdin, diagnostic)
 			if err != nil {
 				return err
@@ -352,7 +391,7 @@ func runPlatformCredits(ctx context.Context, opts CodexAPICreditsCmd, connect, j
 		result, err := runner.connect(ctx, opts.Connect.Profile, opts.Connect.Organization, browser, clearance)
 		if err != nil {
 			if errors.Is(err, platformcredits.ErrBrowserVerificationRequired) {
-				if opts.Connect.Clearance {
+				if clearance != "" {
 					return errors.New("OpenAI Platform rejected the imported browser clearance; copy a fresh cf_clearance value from this device and retry")
 				}
 				return errors.New("OpenAI Platform browser verification did not complete; retry with --clearance and paste the cf_clearance value from this device")
