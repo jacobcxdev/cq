@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sync"
 	"time"
 
@@ -53,8 +54,18 @@ type openAIAPIFallback struct {
 	now         func() time.Time
 }
 
-func configuredOpenAIAPIFallback(fsys fsutil.FileSystem, roots userdirs.Roots, version string) (func(context.Context, []byte) (*http.Response, error), error) {
-	data, err := fsutil.ReadSecureFile(fsys, filepath.Join(roots.Config, "openai-api-fallback.json"), 4096)
+func configuredOpenAIAPIFallback(fsys fsutil.FileSystem, roots userdirs.Roots, version, goos string) (*openAIAPIFallback, error) {
+	const settingsName = "openai-api-fallback.json"
+	directory := roots.Config
+	if goos == "windows" {
+		directory = roots.State
+	}
+	data, err := fsutil.ReadSecureFile(fsys, filepath.Join(directory, settingsName), 4096)
+	if goos == "windows" && errors.Is(err, os.ErrNotExist) {
+		// Legacy Windows settings and keys stay together in the roaming directory.
+		directory = roots.Config
+		data, err = fsutil.ReadSecureFile(fsys, filepath.Join(directory, settingsName), 4096)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -83,12 +94,12 @@ func configuredOpenAIAPIFallback(fsys fsutil.FileSystem, roots userdirs.Roots, v
 	profiles := newPlatformCreditProfiles(fsys, roots.State)
 	client := httputil.NewClient(openAIAPIFallbackTimeout, version)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	fallback := openAIAPIFallback{
+	fallback := &openAIAPIFallback{
 		accounts: settings.Accounts,
 		client:   client,
 		now:      time.Now,
 		readKey: func(profile string) (string, error) {
-			key, err := fsutil.ReadSecureFile(fsys, filepath.Join(roots.Config, "openai-api-"+profile+".key"), 4096)
+			key, err := fsutil.ReadSecureFile(fsys, filepath.Join(directory, "openai-api-"+profile+".key"), 4096)
 			if err != nil {
 				return "", errOpenAIAPICreditUnavailable
 			}
@@ -118,7 +129,7 @@ func configuredOpenAIAPIFallback(fsys fsutil.FileSystem, roots userdirs.Roots, v
 			return coordinator, config.InstanceID, nil
 		},
 	}
-	return fallback.send, nil
+	return fallback, nil
 }
 
 // A nil response means CQ can safely return the original subscription error.
@@ -355,9 +366,12 @@ func (b *openAIAPIFallbackBody) Close() error {
 }
 
 func loadOpenAIAPIFallback(fsys fsutil.FileSystem, roots userdirs.Roots, version string) func(context.Context, []byte) (*http.Response, error) {
-	fallback, err := configuredOpenAIAPIFallback(fsys, roots, version)
+	fallback, err := configuredOpenAIAPIFallback(fsys, roots, version, runtime.GOOS)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cq: %v\n", err)
 	}
-	return fallback
+	if fallback == nil {
+		return nil
+	}
+	return fallback.send
 }
