@@ -13,7 +13,7 @@ fail() {
 
 [ "$(uname -s)" = Darwin ] || fail "macOS is required"
 
-for command in gh git go lsof jq; do
+for command in cq gh git go lsof jq; do
 	command -v "$command" >/dev/null 2>&1 || fail "$command is required"
 done
 
@@ -49,17 +49,69 @@ case "$auth_file" in
 esac
 [ -f "$auth_file" ] || fail "auth file must be a regular file"
 [ -r "$auth_file" ] || fail "auth file must be readable"
-normal_client_auth_file=${CQ_CODEX_RELEASE_NORMAL_CLIENT_AUTH_FILE:-$auth_file}
+codexbar_root=${CQ_CODEXBAR_LIVE_ROOT:-$HOME/Library/Application Support/CodexBar}
+[ "${codexbar_root#/}" != "$codexbar_root" ] || fail "CodexBar root must be absolute"
+normal_client_auth_file=${CQ_CODEX_RELEASE_NORMAL_CLIENT_AUTH_FILE:-}
+normal_client_auth_explicit=false
+if [ -n "$normal_client_auth_file" ]; then
+	normal_client_auth_explicit=true
+fi
 case "$normal_client_auth_file" in
+"") ;;
 /*) ;;
 *) fail "normal client auth file must be absolute" ;;
 esac
-[ -f "$normal_client_auth_file" ] || fail "normal client auth file must be a regular file"
-[ -r "$normal_client_auth_file" ] || fail "normal client auth file must be readable"
+if [ "$normal_client_auth_explicit" = true ]; then
+	[ -f "$normal_client_auth_file" ] || fail "normal client auth file must be a regular file"
+	[ -r "$normal_client_auth_file" ] || fail "normal client auth file must be readable"
+fi
+routing_account_id=$(jq -r '.tokens.account_id // .account_id // empty' "$auth_file") ||
+	fail "cannot decode routing account"
+[ -n "$routing_account_id" ] || fail "routing account is missing"
+if [ -n "${CQ_CODEX_LIVE_ROUTING_ACCOUNT_ID:-}" ] && [ "$CQ_CODEX_LIVE_ROUTING_ACCOUNT_ID" != "$routing_account_id" ]; then
+	fail "routing account does not match live auth file"
+fi
+usage_json=$(cq --refresh check codex --json) || fail "cannot refresh Codex quota for validation"
+available_accounts=$(
+	printf '%s\n' "$usage_json" |
+		jq -ec '
+			[
+				.providers[]
+				| select(.id == "codex")
+				| .results[]
+				| select(.account_id != "" and .status == "ok")
+				| select((has("cache_age_s") | not) or ((.cache_age_s | type) == "number" and .cache_age_s >= 0 and .cache_age_s <= 60))
+				| (.windows["7d"].remaining_pct_exact // .windows["7d"].remaining_pct // 0) as $remaining
+				| select($remaining > 0)
+				| {account_id, remaining: $remaining}
+			]
+			| sort_by(.remaining) | reverse
+		'
+) || fail "cannot decode fresh Codex quota for validation"
+printf '%s\n' "$available_accounts" |
+	jq -e --arg route "$routing_account_id" 'any(.[]; .account_id == $route)' >/dev/null ||
+	fail "live routing account has no fresh weekly quota"
+if [ "$normal_client_auth_explicit" != true ]; then
+	normal_client_account_id=$(
+		printf '%s\n' "$available_accounts" |
+			jq -er --arg route "$routing_account_id" '[.[] | select(.account_id != $route)] | first.account_id'
+	) || fail "cannot select a distinct non-exhausted Codex client account"
+	normal_client_auth_file=
+	for candidate in "$codexbar_root"/managed-codex-homes/*/auth.json; do
+		[ -f "$candidate" ] || continue
+		candidate_account_id=$(jq -r '.tokens.account_id // .account_id // empty' "$candidate" 2>/dev/null || true)
+		[ "$candidate_account_id" = "$normal_client_account_id" ] || continue
+		[ -z "$normal_client_auth_file" ] || fail "multiple managed auth files match normal client account"
+		normal_client_auth_file=$candidate
+	done
+	[ -n "$normal_client_auth_file" ] || fail "cannot find managed auth for normal client account"
+fi
+caller_account_id=$(jq -r '.tokens.account_id // .account_id // empty' "$normal_client_auth_file") ||
+	fail "cannot decode normal client account"
+[ -n "$caller_account_id" ] || fail "normal client account is missing"
+[ "$caller_account_id" != "$routing_account_id" ] || fail "normal client and routing accounts must be distinct"
 sha=$(git rev-parse HEAD)
 repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
-codexbar_root=${CQ_CODEXBAR_LIVE_ROOT:-$HOME/Library/Application Support/CodexBar}
-[ "${codexbar_root#/}" != "$codexbar_root" ] || fail "CodexBar root must be absolute"
 desktop_codex=/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex
 legacy_desktop_codex=/Applications/ChatGPT.app/Contents/Resources/codex
 if [ -n "${CQ_CODEX_ACCEPTANCE_EXECUTABLE:-}" ]; then
@@ -211,6 +263,7 @@ for release_test in $release_tests; do
 			CQ_RUN_CODEX_TASK_AFFINITY_ACCEPTANCE=1 \
 			CQ_CODEX_LIVE_AUTH_FILE="$auth_file" \
 			CQ_CODEX_RELEASE_NORMAL_CLIENT_AUTH_FILE="$normal_client_auth_file" \
+			CQ_CODEX_LIVE_ROUTING_ACCOUNT_ID="$routing_account_id" \
 			CQ_CODEXBAR_LIVE_ROOT="$codexbar_root" \
 			CQ_CODEX_ACCEPTANCE_EXECUTABLE="$codex_executable" \
 			CQ_CODEX_PROXY_ACCEPTANCE_EXECUTABLE="$validation_binary" \

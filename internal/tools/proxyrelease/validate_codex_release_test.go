@@ -46,11 +46,10 @@ func TestValidateCodexReleasePrefersExplicitSystemAuth(t *testing.T) {
 	}
 }
 
-func TestValidateCodexReleaseDefaultsNormalClientAuthToSystemAuth(t *testing.T) {
+func TestValidateCodexReleaseSelectsDistinctManagedNormalClientAuth(t *testing.T) {
 	repositoryRoot := validateCodexReleaseRepositoryRoot(t)
 	home := t.TempDir()
-	want := filepath.Join(home, ".codex", "auth.json")
-	writeValidateCodexReleaseAuth(t, want, 0o600)
+	writeValidateCodexReleaseAuth(t, filepath.Join(home, ".codex", "auth.json"), 0o600)
 	decoy := filepath.Join(t.TempDir(), "decoy-codex-home")
 	writeValidateCodexReleaseAuth(t, filepath.Join(decoy, "auth.json"), 0o600)
 
@@ -58,8 +57,61 @@ func TestValidateCodexReleaseDefaultsNormalClientAuthToSystemAuth(t *testing.T) 
 	if err != nil {
 		t.Fatalf("validate-codex-release: %v", err)
 	}
+	want := filepath.Join(home, "CodexBar", "managed-codex-homes", "fresh", "auth.json")
 	if !strings.Contains(events, "normal-client-auth="+want+"\n") {
 		t.Fatalf("normal client auth was not propagated exactly:\n%s", events)
+	}
+}
+
+func TestValidateCodexReleaseSelectsDistinctAvailableRoutingAccount(t *testing.T) {
+	repositoryRoot := validateCodexReleaseRepositoryRoot(t)
+	home := t.TempDir()
+	auth := filepath.Join(home, ".codex", "auth.json")
+	if err := os.MkdirAll(filepath.Dir(auth), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(auth, []byte(`{"tokens":{"account_id":"caller-account"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	decoy := filepath.Join(t.TempDir(), "decoy-codex-home")
+	writeValidateCodexReleaseAuth(t, filepath.Join(decoy, "auth.json"), 0o600)
+
+	_, events, err := runValidateCodexReleaseShell(t, repositoryRoot, home, decoy, "")
+	if err != nil {
+		t.Fatalf("validate-codex-release: %v", err)
+	}
+	if !strings.Contains(events, "routing-account=caller-account\n") {
+		t.Fatalf("healthy distinct routing account was not propagated:\n%s", events)
+	}
+}
+
+func TestValidateCodexReleaseRejectsMissingDistinctClientBeforeBuild(t *testing.T) {
+	repositoryRoot := validateCodexReleaseRepositoryRoot(t)
+	home := t.TempDir()
+	writeValidateCodexReleaseAuth(t, filepath.Join(home, ".codex", "auth.json"), 0o600)
+	usage := `{"providers":[{"id":"codex","results":[{"account_id":"caller-account","status":"ok","cache_age_s":0,"windows":{"7d":{"remaining_pct":90}}},{"account_id":"exhausted-account","status":"exhausted","cache_age_s":0,"windows":{"7d":{"remaining_pct":0}}}]}]}`
+
+	_, events, err := runValidateCodexReleaseShellOptions(t, repositoryRoot, home, t.TempDir(), "", "", "", "CQ_TEST_CODEX_USAGE_JSON="+usage)
+	if err == nil || !strings.Contains(err.Error(), "cannot select a distinct non-exhausted Codex client account") {
+		t.Fatalf("validate-codex-release = %v, want missing distinct client failure", err)
+	}
+	if events != "" {
+		t.Fatalf("missing distinct client performed status or build work:\n%s", events)
+	}
+}
+
+func TestValidateCodexReleaseRejectsUnavailableRoutingAccountBeforeBuild(t *testing.T) {
+	repositoryRoot := validateCodexReleaseRepositoryRoot(t)
+	home := t.TempDir()
+	writeValidateCodexReleaseAuth(t, filepath.Join(home, ".codex", "auth.json"), 0o600)
+	usage := `{"providers":[{"id":"codex","results":[{"account_id":"caller-account","status":"exhausted","cache_age_s":0,"windows":{"7d":{"remaining_pct":0}}},{"account_id":"missing-age-account","status":"ok","windows":{"7d":{"remaining_pct":72}}}]}]}`
+
+	_, events, err := runValidateCodexReleaseShellOptions(t, repositoryRoot, home, t.TempDir(), "", "", "", "CQ_TEST_CODEX_USAGE_JSON="+usage)
+	if err == nil || !strings.Contains(err.Error(), "live routing account has no fresh weekly quota") {
+		t.Fatalf("validate-codex-release = %v, want unavailable routing account failure", err)
+	}
+	if events != "" {
+		t.Fatalf("unavailable routing account performed status or build work:\n%s", events)
 	}
 }
 
@@ -272,11 +324,16 @@ func validateCodexReleaseRepositoryRoot(t *testing.T) string {
 }
 
 func writeValidateCodexReleaseAuth(t *testing.T, path string, mode os.FileMode) {
+	writeValidateCodexReleaseAuthForAccount(t, path, "caller-account", mode)
+}
+
+func writeValidateCodexReleaseAuthForAccount(t *testing.T, path, accountID string, mode os.FileMode) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("{}\n"), mode); err != nil {
+	body := fmt.Sprintf("{\"tokens\":{\"account_id\":%q}}\n", accountID)
+	if err := os.WriteFile(path, []byte(body), mode); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -302,8 +359,16 @@ func runValidateCodexReleaseShellOptions(t *testing.T, repositoryRoot, home, cod
 	}
 	configPath := filepath.Join(home, ".config", "cq", "proxy.json")
 	if _, err := os.Stat(configPath); errors.Is(err, os.ErrNotExist) {
-		writeValidateCodexReleaseAuth(t, configPath, 0o600)
+		if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(configPath, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
+	writeValidateCodexReleaseAuthForAccount(t,
+		filepath.Join(home, "CodexBar", "managed-codex-homes", "fresh", "auth.json"),
+		"missing-age-account", 0o600)
 	jq, err := exec.LookPath("jq")
 	if err != nil {
 		t.Fatal("jq is required for release validation shell tests")
@@ -345,6 +410,7 @@ case "$1" in
   test)
 	printf 'acceptance-executable=%s\n' "$CQ_CODEX_ACCEPTANCE_EXECUTABLE" >>"$CQ_TEST_EVENTS"
 	printf 'egress-port=%s\n' "$CQ_CODEX_LIVE_EGRESS_PORT" >>"$CQ_TEST_EVENTS"
+	printf 'routing-account=%s\n' "$CQ_CODEX_LIVE_ROUTING_ACCOUNT_ID" >>"$CQ_TEST_EVENTS"
 	[ "${CQ_RUN_CODEX_TASK_AFFINITY_ACCEPTANCE:-}" = 1 ] || {
 	  printf 'hard-limit failover opt-in missing\n' >&2
 	  exit 96
@@ -387,9 +453,20 @@ if [ "${CQ_TEST_LIVE_LISTENER:-}" = 1 ]; then
 fi
 `,
 		"cq": `#!/bin/sh
-printf 'rescue-args=%s\n' "$*" >>"$CQ_TEST_EVENTS"
 case "$*" in
- "proxy rescue status --port 4567") printf '{"mode":"normal"}\n' ;;
+ "--refresh check codex --json")
+  if [ -n "${CQ_TEST_CODEX_USAGE_JSON:-}" ]; then
+    printf '%s\n' "$CQ_TEST_CODEX_USAGE_JSON"
+    exit 0
+  fi
+  cat <<'JSON'
+{"providers":[{"id":"codex","results":[{"account_id":"caller-account","status":"ok","cache_age_s":0,"windows":{"7d":{"remaining_pct":90}}},{"account_id":"exhausted-account","status":"exhausted","cache_age_s":0,"windows":{"7d":{"remaining_pct":0}}},{"account_id":"missing-age-account","status":"ok","windows":{"7d":{"remaining_pct":100}}},{"account_id":"null-age-account","status":"ok","cache_age_s":null,"windows":{"7d":{"remaining_pct":100}}},{"account_id":"negative-age-account","status":"ok","cache_age_s":-1,"windows":{"7d":{"remaining_pct":100}}},{"account_id":"stale-account","status":"ok","cache_age_s":61,"windows":{"7d":{"remaining_pct":99}}},{"account_id":"healthy-routing-account","status":"ok","cache_age_s":0,"windows":{"7d":{"remaining_pct":72}}}]}]}
+JSON
+  ;;
+ "proxy rescue status --port 4567")
+  printf 'rescue-args=%s\n' "$*" >>"$CQ_TEST_EVENTS"
+  printf '{"mode":"normal"}\n'
+  ;;
  *) printf 'unexpected rescue status target\n' >&2; exit 97 ;;
 esac
 `,
