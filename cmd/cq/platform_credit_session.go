@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/auth"
 	"github.com/jacobcxdev/cq/internal/platformcredits"
 )
 
@@ -17,6 +21,60 @@ type platformCreditSession struct {
 	Grant          *platformcredits.RefreshGrant `json:"grant,omitempty"`
 	RefreshPending bool                          `json:"refresh_pending,omitempty"`
 	RetryAfter     time.Time                     `json:"retry_after,omitzero"`
+}
+
+func enrolExistingPlatformBrowser(ctx context.Context, directory, org string, diagnostic io.Writer) (platformCreditSession, error) {
+	directories := []string{directory}
+	browser := auth.ChromiumBrowser(auth.DefaultBrowserID(ctx))
+	if directory == "" {
+		var err error
+		directories, err = platformBrowserDataDirectories()
+		if err != nil {
+			return platformCreditSession{}, err
+		}
+		for _, candidate := range directories {
+			if browser != "" && auth.ChromiumBrowser(candidate) == browser {
+				directories = []string{candidate}
+				break
+			}
+		}
+	} else if chosen := auth.ChromiumBrowser(directory); chosen != "" {
+		browser = chosen
+	}
+	billing, grant, err := platformcredits.ConnectExistingBrowser(ctx, directories, org, func(ctx context.Context) error {
+		return auth.OpenBrowserRemoteInspect(ctx, browser)
+	}, diagnostic)
+	if err != nil {
+		return platformCreditSession{}, err
+	}
+	return platformCreditSession{Version: 1, Billing: billing, Grant: &grant}, nil
+}
+
+func platformBrowserDataDirectories() ([]string, error) {
+	var root string
+	var relative []string
+	switch runtime.GOOS {
+	case "darwin":
+		home, err := os.UserHomeDir()
+		if err == nil {
+			root = filepath.Join(home, "Library", "Application Support")
+		}
+		relative = []string{"Dia/User Data", "Google/Chrome", "Microsoft Edge"}
+	case "windows":
+		root = os.Getenv("LOCALAPPDATA")
+		relative = []string{"Google/Chrome/User Data", "Microsoft/Edge/User Data"}
+	case "linux":
+		root, _ = os.UserConfigDir()
+		relative = []string{"google-chrome", "chromium", "microsoft-edge"}
+	}
+	if !filepath.IsAbs(root) {
+		return nil, errors.New("could not find browser data; specify --browser-data-dir")
+	}
+	directories := make([]string, 0, len(relative))
+	for _, dir := range relative {
+		directories = append(directories, filepath.Join(root, filepath.FromSlash(dir)))
+	}
+	return directories, nil
 }
 
 func enrolPlatformCreditSession(ctx context.Context, executable, dir, org, clearance string) (platformCreditSession, error) {

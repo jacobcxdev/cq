@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,7 +117,7 @@ func TestPlatformCreditClearanceIsEnrollmentOnly(t *testing.T) {
 	runner.readSession = func(_ context.Context, org, _ string) (platformcredits.Reading, error) {
 		return platformcredits.Reading{Organization: org, AvailableMicros: 1_000_000, ObservedAt: time.Now()}, nil
 	}
-	if _, err := runner.connect(context.Background(), "personal", "org-personal", filepath.Join(root, "trusted-browser"), "fixture-clearance-value"); err != nil {
+	if _, err := runner.connect(context.Background(), "personal", "org-personal", filepath.Join(root, "trusted-browser"), "fixture-clearance-value", "", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	account, err := runner.fs.ReadFile(filepath.Join(root, "profile-personal", "account.json"))
@@ -155,7 +156,7 @@ func TestPlatformCreditProfilesReadSeparateBalances(t *testing.T) {
 	}
 	ctx := context.Background()
 	for _, item := range []struct{ profile, organization string }{{"personal", "org-personal"}, {"work", "org-other"}} {
-		if _, err := runner.connect(ctx, item.profile, item.organization, browser, ""); err != nil {
+		if _, err := runner.connect(ctx, item.profile, item.organization, browser, "", "", io.Discard); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -184,7 +185,7 @@ func TestPlatformCreditProfilesReadAllConcurrentlyInStableOrder(t *testing.T) {
 	}
 	ctx := context.Background()
 	for _, profile := range []string{"zeta", "alpha", "panic"} {
-		if _, err := runner.connect(ctx, profile, "org-"+profile, filepath.Join(root, "trusted-browser"), ""); err != nil {
+		if _, err := runner.connect(ctx, profile, "org-"+profile, filepath.Join(root, "trusted-browser"), "", "", io.Discard); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -263,7 +264,7 @@ func TestPlatformCreditProfilesWithholdUnverifiedBalance(t *testing.T) {
 		return reading, nil
 	}
 	ctx := context.Background()
-	if _, err := runner.connect(ctx, "personal", "org-personal", filepath.Join(root, "trusted-browser"), ""); err != nil {
+	if _, err := runner.connect(ctx, "personal", "org-personal", filepath.Join(root, "trusted-browser"), "", "", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	for _, candidate := range []string{"wrong", "stale", "expired", "failed", "browser verification", "session expired"} {
@@ -292,7 +293,7 @@ func TestPlatformCreditProfilesRejectTraversalAndFailedEnrollment(t *testing.T) 
 	}
 	ctx := context.Background()
 	for _, name := range []string{"../sibling", "personal"} {
-		if _, err := runner.connect(ctx, name, "org-personal", filepath.Join(root, "trusted-browser"), ""); err == nil {
+		if _, err := runner.connect(ctx, name, "org-personal", filepath.Join(root, "trusted-browser"), "", "", io.Discard); err == nil {
 			t.Fatalf("enrolled %q without a valid reading", name)
 		}
 	}
@@ -312,7 +313,7 @@ func TestPlatformCreditProfileReadsStoredBillingSessionFromRenewableProfile(t *t
 		return platformcredits.Reading{Organization: org, AvailableMicros: 5_000_000, ObservedAt: time.Now()}, nil
 	}
 	ctx := context.Background()
-	if _, err := runner.connect(ctx, "personal", "org-personal", filepath.Join(root, "trusted-browser"), ""); err != nil {
+	if _, err := runner.connect(ctx, "personal", "org-personal", filepath.Join(root, "trusted-browser"), "", "", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if err := runner.storeSession("personal/org-personal", `{"version":1,"billing":"fixture-owned-session"}`); err != nil {
@@ -344,7 +345,7 @@ func TestPlatformCreditProfilesRenewIndependentlyAfterBillingExpiry(t *testing.T
 		runner.readSession = func(_ context.Context, org, _ string) (platformcredits.Reading, error) {
 			return platformcredits.Reading{Organization: org, ObservedAt: time.Now()}, nil
 		}
-		if _, err := runner.connect(ctx, profile, org, browser, ""); err != nil {
+		if _, err := runner.connect(ctx, profile, org, browser, "", "", io.Discard); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -408,7 +409,7 @@ func TestPlatformCreditProfileDoesNotReplayUncertainRefresh(t *testing.T) {
 	runner.readSession = func(_ context.Context, org, _ string) (platformcredits.Reading, error) {
 		return platformcredits.Reading{Organization: org, ObservedAt: time.Now()}, nil
 	}
-	if _, err := runner.connect(ctx, "personal", "org-personal", filepath.Join(root, "trusted-browser"), ""); err != nil {
+	if _, err := runner.connect(ctx, "personal", "org-personal", filepath.Join(root, "trusted-browser"), "", "", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	runner.readSession = func(context.Context, string, string) (platformcredits.Reading, error) {
@@ -462,4 +463,29 @@ func testPlatformCreditFS(t *testing.T, root string) *fsutil.MemFS {
 		t.Fatal(err)
 	}
 	return fs
+}
+
+func TestPlatformCreditConnectDefaultsToExistingBrowser(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "platform")
+	profiles := testHeadlessPlatformProfiles(t, root)
+	profiles.connectSession = func(context.Context, string, string, string, string) (platformCreditSession, error) {
+		t.Fatal("default enrolment launched an isolated browser")
+		return platformCreditSession{}, nil
+	}
+	profiles.connectBrowser = func(_ context.Context, directory, org string, _ io.Writer) (platformCreditSession, error) {
+		if directory != "" || org != "org-personal" {
+			t.Fatalf("unexpected enrolment arguments: %q, %q", directory, org)
+		}
+		return platformCreditSession{Version: 1, Billing: "fixture-session"}, nil
+	}
+	profiles.readSession = func(_ context.Context, org, _ string) (platformcredits.Reading, error) {
+		return platformcredits.Reading{Organization: org, ObservedAt: time.Now()}, nil
+	}
+	result, err := profiles.connect(t.Context(), "personal", "org-personal", "", "", "", io.Discard)
+	if err != nil || result.Reading == nil {
+		t.Fatalf("default enrolment did not verify the balance: %v", err)
+	}
+	if _, err := profiles.fs.Stat(filepath.Join(root, "profile-personal", "browser")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("default enrolment created a managed browser directory: %v", err)
+	}
 }

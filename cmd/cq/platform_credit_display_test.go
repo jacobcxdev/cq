@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"path/filepath"
 	"testing"
 	"time"
@@ -100,7 +101,7 @@ func TestPlatformCreditDisplayUsesSnapshotWithoutBillingAccess(t *testing.T) {
 			Organization: org, AvailableMicros: balance, GrantedMicros: 10_000_000, ObservedAt: time.Now(),
 		}, nil
 	}
-	if _, err := profiles.connect(t.Context(), "personal", "org-personal", filepath.Join(root, "browser"), ""); err != nil {
+	if _, err := profiles.connect(t.Context(), "personal", "org-personal", filepath.Join(root, "browser"), "", "", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	assertBalance := func(want int64) {
