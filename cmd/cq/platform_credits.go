@@ -55,6 +55,7 @@ type platformCreditProfiles struct {
 	root           string
 	connectSession func(context.Context, string, string, string, string) (platformCreditSession, error)
 	connectBrowser func(context.Context, string, string, io.Writer) (platformCreditSession, error)
+	findBrowser    func() (string, error)
 	readSession    func(context.Context, string, string) (platformcredits.Reading, error)
 	rotateGrant    func(context.Context, platformcredits.RefreshGrant) (platformcredits.RefreshGrant, string, error)
 	openSession    func(context.Context, string, string) (string, error)
@@ -80,6 +81,7 @@ func newPlatformCreditProfiles(fsys fsutil.FileSystem, state string) platformCre
 		root:           filepath.Join(state, "platform-credits"),
 		connectSession: enrolPlatformCreditSession,
 		connectBrowser: enrolExistingPlatformBrowser,
+		findBrowser:    platformCreditBrowser,
 		readSession:    platformcredits.ReadDashboardSession,
 		rotateGrant:    platformcredits.RotatePlatformGrant,
 		openSession:    platformcredits.OpenBillingSession,
@@ -126,12 +128,16 @@ func (p platformCreditProfiles) connect(ctx context.Context, profile, organizati
 		}
 		defer enrolment.Close()
 		state, err = p.connectBrowser(ctx, browserDataDir, account.Organization, diagnostic)
+		if err == nil && account.Browser == "" {
+			// Older CQ builds require this field even for headless reads.
+			account.Browser, _ = p.findBrowser()
+		}
 	} else {
 		if browser != "" {
 			account.Browser = browser
 		}
 		if account.Browser == "" {
-			account.Browser, err = platformCreditBrowser()
+			account.Browser, err = p.findBrowser()
 			if err != nil {
 				return platformCreditResult{}, err
 			}
@@ -346,7 +352,7 @@ func platformCreditBrowser() (string, error) {
 	var candidates []string
 	switch runtime.GOOS {
 	case "darwin":
-		candidates = []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"}
+		candidates = []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "/Applications/Dia.app/Contents/MacOS/Dia"}
 	case "windows":
 		for _, variable := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
 			if root := os.Getenv(variable); filepath.IsAbs(root) {

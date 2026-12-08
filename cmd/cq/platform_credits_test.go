@@ -468,6 +468,9 @@ func testPlatformCreditFS(t *testing.T, root string) *fsutil.MemFS {
 func TestPlatformCreditConnectDefaultsToExistingBrowser(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "platform")
 	profiles := testHeadlessPlatformProfiles(t, root)
+	compatibilityBrowser := filepath.Join(root, "existing-browser")
+	profiles.findBrowser = func() (string, error) { return compatibilityBrowser, nil }
+
 	profiles.connectSession = func(context.Context, string, string, string, string) (platformCreditSession, error) {
 		t.Fatal("default enrolment launched an isolated browser")
 		return platformCreditSession{}, nil
@@ -488,4 +491,9 @@ func TestPlatformCreditConnectDefaultsToExistingBrowser(t *testing.T) {
 	if _, err := profiles.fs.Stat(filepath.Join(root, "profile-personal", "browser")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("default enrolment created a managed browser directory: %v", err)
 	}
+	account, err := loadPlatformCreditAccount(profiles.fs, filepath.Join(root, "profile-personal", "account.json"))
+	if err != nil || account.Browser != compatibilityBrowser || !filepath.IsAbs(account.Browser) {
+		t.Fatal("saved profile is unreadable by CQ versions that require an absolute browser path")
+	}
+
 }
