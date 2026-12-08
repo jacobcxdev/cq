@@ -39,6 +39,21 @@ func OpenBrowserContextWithOutput(ctx context.Context, rawURL string, output io.
 	return openBrowserContext(ctx, rawURL, runtime.GOOS, exec.CommandContext, output)
 }
 
+// DefaultBrowserID returns the current platform's default browser identifier.
+func DefaultBrowserID(ctx context.Context) string {
+	switch runtime.GOOS {
+	case "darwin":
+		return defaultBrowserBundleID(ctx, exec.CommandContext)
+	case "windows":
+		return defaultWindowsBrowserID(ctx, exec.CommandContext)
+	case "linux":
+		out, _ := browserCommandOutput(ctx, exec.CommandContext, "xdg-settings", "get", "default-web-browser")
+		return strings.TrimSpace(string(out))
+	default:
+		return ""
+	}
+}
+
 type browserCommandFactory func(context.Context, string, ...string) *exec.Cmd
 
 func openBrowserContext(ctx context.Context, rawURL, platform string, command browserCommandFactory, output io.Writer) error {
@@ -205,13 +220,10 @@ func copyWindowsBrowserURL(ctx context.Context, command browserCommandFactory, r
 
 // Windows browsers can keep background processes running with no browser window.
 func openBrowserWindows(ctx context.Context, rawURL string, command browserCommandFactory, output io.Writer) error {
-	out, _ := browserCommandOutput(ctx, command, "reg", "query",
-		`HKEY_CURRENT_USER\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice`,
-		"/v", "ProgId")
+	progID := defaultWindowsBrowserID(ctx, command)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	progID := parseRegValue(string(out))
 	if !validBrowserName.MatchString(progID) {
 		progID = ""
 	}
@@ -237,6 +249,13 @@ func openBrowserWindows(ctx context.Context, rawURL string, command browserComma
 		}
 	}
 	return startBrowser(ctx, command, "rundll32", "url.dll,FileProtocolHandler", rawURL)
+}
+
+func defaultWindowsBrowserID(ctx context.Context, command browserCommandFactory) string {
+	out, _ := browserCommandOutput(ctx, command, "reg", "query",
+		`HKEY_CURRENT_USER\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice`,
+		"/v", "ProgId")
+	return parseRegValue(string(out))
 }
 
 func browserCommandOutput(ctx context.Context, command browserCommandFactory, name string, args ...string) ([]byte, error) {

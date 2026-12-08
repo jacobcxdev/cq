@@ -140,7 +140,7 @@ Codex account headers show a green `󱏑` when extra credits are enabled and ava
 
 #### OpenAI Platform API credit balances
 
-Connect each Platform organisation you want CQ to read. Use the organisation ID from Platform settings. During one-time enrolment, sign in through the Chrome or Edge window opened by CQ and select that organisation in Billing Overview.
+Connect each Platform organisation you want CQ to read. Use the organisation ID from Platform settings. During one-time enrolment, CQ opens your browser’s remote-debugging settings if debugging is off. Enable debugging and allow the connection if prompted, then sign in to Platform in the separate window CQ opens in your browser. CQ verifies access to the specified organisation and closes that window automatically.
 
 ```sh
 cq codex api-credits connect personal org-REPLACE_ME
@@ -149,20 +149,17 @@ cq codex api-credits read personal
 cq codex api-credits read --json
 ```
 
-If Cloudflare repeatedly challenges CQ's one-time browser, copy the
-`cf_clearance` cookie value from a successful Platform Billing Overview visit
-on the same device, then retry with `--clearance`. CQ reads the value through a
-masked terminal prompt or standard input.
+Enable remote debugging in the regular browser window at
+`dia://inspect/#remote-debugging` in Dia or `chrome://inspect/#remote-debugging`
+in Chrome if CQ asks. Use a Chromium browser that
+supports this connection. If CQ cannot find the browser's existing data
+directory, pass its absolute path with `--browser-data-dir`.
 
-```sh
-cq codex api-credits connect personal org-REPLACE_ME --clearance
-```
-
-For callers that require a command-line argument, pass `--clearance-value VALUE`
-instead. The value can be visible in process listings and shell history. Use
-`--clearance` when that exposure matters.
-
-`connect` verifies a Credit Grants read for the selected organisation and saves the billing session and its separate Platform refresh credential in the system credential store. The enrolment browser closes and its temporary profile is removed. Use `--browser` on `connect` to choose an absolute executable path. `read` calls Credit Grants directly over HTTPS. If Platform expires the billing session, CQ renews it over HTTPS and verifies the organisation and balance before using it for fallback. The output contains the available USD balance, organisation, observation time, and a grant expiry when CQ can identify one. The JSON amount is in millionths of a US dollar. CQ bounds the amount by the remaining credit in active grants and reports zero when the balance is negative.
+`connect` saves the verified billing session and its Platform refresh credential
+in the system credential store. Subsequent reads and renewals run without a
+browser. Explicit `--browser`, `--clearance`, and `--clearance-value` options
+retain the previous isolated-browser sign-in for existing scripts. A clearance
+passed as an argument can appear in process listings and shell history. `read` calls Credit Grants directly over HTTPS. If Platform expires the billing session, CQ renews it over HTTPS and verifies the organisation and balance before using it for fallback. The output contains the available USD balance, organisation, observation time, and a grant expiry when CQ can identify one. The JSON amount is in millionths of a US dollar. CQ bounds the amount by the remaining credit in active grants and reports zero when the balance is negative.
 
 Previously connected billing-only profiles keep working while their sessions are valid. Run `connect` once for each profile to enrol it for automatic renewal. If Platform revokes or expires the refresh credential, or a rotation ends without a confirmed replacement, reconnect that profile. CQ keeps using a verified billing session while it remains valid and withholds the balance when it cannot verify it. An all-profile read reports each profile independently. These commands read billing data. API routing and spending limits belong to the proxy and Platform settings.
 

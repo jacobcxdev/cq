@@ -33,14 +33,15 @@ var platformCreditProfileName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 var platformCreditOrganization = regexp.MustCompile(`^org-[A-Za-z0-9_-]{1,96}$`)
 
 type CodexAPICreditsCmd struct {
-	Connect platformCreditConnectCmd `cmd:"" help:"Sign in to an isolated Platform profile"`
+	Connect platformCreditConnectCmd `cmd:"" help:"Sign in to Platform in your browser"`
 	Read    platformCreditReadCmd    `cmd:"" help:"Read Platform balances headlessly"`
 }
 
 type platformCreditConnectCmd struct {
 	Profile        string  `arg:"" help:"Local profile name"`
 	Organization   string  `arg:"" name:"organisation" help:"OpenAI Platform organisation ID"`
-	Browser        string  `help:"Path to the Chrome or Edge executable"`
+	BrowserDataDir string  `name:"browser-data-dir" help:"Existing Chromium user data directory if CQ cannot find your browser"`
+	Browser        string  `help:"Use the legacy isolated sign-in with this Chrome or Edge executable"`
 	Clearance      bool    `help:"Read a Cloudflare clearance cookie from the terminal or standard input"`
 	ClearanceValue *string `help:"Pass a Cloudflare clearance cookie as an argument (visible in process arguments)"`
 }
@@ -53,6 +54,8 @@ type platformCreditProfiles struct {
 	fs             fsutil.FileSystem
 	root           string
 	connectSession func(context.Context, string, string, string, string) (platformCreditSession, error)
+	connectBrowser func(context.Context, string, string, io.Writer) (platformCreditSession, error)
+	findBrowser    func() (string, error)
 	readSession    func(context.Context, string, string) (platformcredits.Reading, error)
 	rotateGrant    func(context.Context, platformcredits.RefreshGrant) (platformcredits.RefreshGrant, string, error)
 	openSession    func(context.Context, string, string) (string, error)
@@ -62,7 +65,7 @@ type platformCreditProfiles struct {
 
 type platformCreditAccount struct {
 	Organization string `json:"organization"`
-	Browser      string `json:"browser"`
+	Browser      string `json:"browser,omitempty"`
 }
 
 type platformCreditResult struct {
@@ -77,6 +80,8 @@ func newPlatformCreditProfiles(fsys fsutil.FileSystem, state string) platformCre
 		fs:             fsys,
 		root:           filepath.Join(state, "platform-credits"),
 		connectSession: enrolPlatformCreditSession,
+		connectBrowser: enrolExistingPlatformBrowser,
+		findBrowser:    platformCreditBrowser,
 		readSession:    platformcredits.ReadDashboardSession,
 		rotateGrant:    platformcredits.RotatePlatformGrant,
 		openSession:    platformcredits.OpenBillingSession,
@@ -89,7 +94,7 @@ func newPlatformCreditProfiles(fsys fsutil.FileSystem, state string) platformCre
 	}
 }
 
-func (p platformCreditProfiles) connect(ctx context.Context, profile, organization, browser, clearance string) (platformCreditResult, error) {
+func (p platformCreditProfiles) connect(ctx context.Context, profile, organization, browser, clearance, browserDataDir string, diagnostic io.Writer) (platformCreditResult, error) {
 	if !platformCreditProfileName.MatchString(profile) || !platformCreditOrganization.MatchString(organization) {
 		return platformCreditResult{}, errors.New("enter a lowercase profile name and a Platform organisation ID beginning with org-")
 	}
@@ -105,31 +110,44 @@ func (p platformCreditProfiles) connect(ctx context.Context, profile, organizati
 	defer lock.Close()
 	path := filepath.Join(dir, "account.json")
 	account, err := loadPlatformCreditAccount(fsys, path)
-	if err == nil {
-		if account.Organization != organization {
-			return platformCreditResult{}, errors.New("profile is bound to a different organisation; use a new profile name")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return platformCreditResult{}, err
+	}
+	if err == nil && account.Organization != organization {
+		return platformCreditResult{}, errors.New("profile is bound to a different organisation; use a new profile name")
+	}
+	account.Organization = organization
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+
+	var state platformCreditSession
+	if browser == "" && clearance == "" {
+		enrolment, lockErr := fsutil.AcquireExclusiveLock(fsys, filepath.Join(p.root, "enrolment.lock"))
+		if lockErr != nil {
+			return platformCreditResult{}, fmt.Errorf("lock Platform browser enrolment: %w", lockErr)
 		}
+		defer enrolment.Close()
+		state, err = p.connectBrowser(ctx, browserDataDir, account.Organization, diagnostic)
+		if err == nil && account.Browser == "" {
+			// Older CQ builds require this field even for headless reads.
+			account.Browser, _ = p.findBrowser()
+		}
+	} else {
 		if browser != "" {
 			account.Browser = browser
 		}
-	} else if errors.Is(err, os.ErrNotExist) {
-		if browser == "" {
-			browser, err = platformCreditBrowser()
+		if account.Browser == "" {
+			account.Browser, err = p.findBrowser()
 			if err != nil {
 				return platformCreditResult{}, err
 			}
 		}
-		account = platformCreditAccount{Organization: organization, Browser: browser}
-	} else {
-		return platformCreditResult{}, err
+		profileDir := filepath.Join(dir, "browser")
+		if err := fsutil.EnsureSecureDirectory(fsys, profileDir); err != nil {
+			return platformCreditResult{}, err
+		}
+		state, err = p.connectSession(ctx, account.Browser, profileDir, account.Organization, clearance)
 	}
-	profileDir := filepath.Join(dir, "browser")
-	if err := fsutil.EnsureSecureDirectory(fsys, profileDir); err != nil {
-		return platformCreditResult{}, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	state, err := p.connectSession(ctx, account.Browser, profileDir, account.Organization, clearance)
 	if err != nil {
 		return platformCreditResult{}, fmt.Errorf("could not verify Platform profile %s: %w", profile, err)
 	}
@@ -324,7 +342,7 @@ func loadPlatformCreditAccount(fsys fsutil.FileSystem, path string) (platformCre
 	if err != nil {
 		return account, err
 	}
-	if json.Unmarshal(data, &account) != nil || !platformCreditOrganization.MatchString(account.Organization) || !filepath.IsAbs(account.Browser) {
+	if json.Unmarshal(data, &account) != nil || !platformCreditOrganization.MatchString(account.Organization) || (account.Browser != "" && !filepath.IsAbs(account.Browser)) {
 		return platformCreditAccount{}, errors.New("invalid Platform profile settings")
 	}
 	return account, nil
@@ -334,7 +352,7 @@ func platformCreditBrowser() (string, error) {
 	var candidates []string
 	switch runtime.GOOS {
 	case "darwin":
-		candidates = []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"}
+		candidates = []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "/Applications/Dia.app/Contents/MacOS/Dia"}
 	case "windows":
 		for _, variable := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
 			if root := os.Getenv(variable); filepath.IsAbs(root) {
@@ -362,6 +380,14 @@ func runPlatformCredits(ctx context.Context, opts CodexAPICreditsCmd, connect, j
 	}
 	runner := newPlatformCreditProfiles(fsutil.OSFileSystem{}, roots.State)
 	if connect {
+		if opts.Connect.BrowserDataDir != "" {
+			if !filepath.IsAbs(opts.Connect.BrowserDataDir) {
+				return errors.New("provide an absolute path for --browser-data-dir")
+			}
+			if opts.Connect.Browser != "" || opts.Connect.Clearance || opts.Connect.ClearanceValue != nil {
+				return errors.New("--browser-data-dir applies only to the existing-browser sign-in")
+			}
+		}
 		clearance := ""
 		if opts.Connect.ClearanceValue != nil {
 			if opts.Connect.Clearance {
@@ -387,10 +413,13 @@ func runPlatformCredits(ctx context.Context, opts CodexAPICreditsCmd, connect, j
 				return errors.New("the specified browser executable is unavailable")
 			}
 		}
-		fmt.Fprintln(diagnostic, "Sign in to OpenAI Platform and select the specified organisation in Billing Overview.")
-		result, err := runner.connect(ctx, opts.Connect.Profile, opts.Connect.Organization, browser, clearance)
+		legacy := browser != "" || clearance != ""
+		if legacy {
+			fmt.Fprintln(diagnostic, "Sign in to OpenAI Platform and select the specified organisation in Billing Overview.")
+		}
+		result, err := runner.connect(ctx, opts.Connect.Profile, opts.Connect.Organization, browser, clearance, opts.Connect.BrowserDataDir, diagnostic)
 		if err != nil {
-			if errors.Is(err, platformcredits.ErrBrowserVerificationRequired) {
+			if legacy && errors.Is(err, platformcredits.ErrBrowserVerificationRequired) {
 				if clearance != "" {
 					return errors.New("OpenAI Platform rejected the imported browser clearance; copy a fresh cf_clearance value from this device and retry")
 				}
