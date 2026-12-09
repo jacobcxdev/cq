@@ -13,22 +13,33 @@ import (
 	"github.com/jacobcxdev/cq/internal/dots"
 )
 
-func isWindowsDotsCloudHelper(self, root string, args []string) bool {
-	return filepath.IsAbs(root) && filepath.Clean(root) == root &&
-		strings.EqualFold(filepath.Clean(self), dots.WindowsCloudWrapperPath(root)) &&
-		(len(args) == 0 || args[0] != "__dots")
+func windowsDotsCloudRoot(self, root string, args []string) string {
+	if len(args) != 0 && args[0] == "__dots" {
+		return ""
+	}
+	if root == "" {
+		// Desktop tool workers can launch the staged wrapper without the
+		// launcher's environment. Its installation layout identifies the root.
+		root = filepath.Dir(filepath.Dir(self))
+	}
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root ||
+		!strings.EqualFold(filepath.Clean(self), dots.WindowsCloudWrapperPath(root)) {
+		return ""
+	}
+	return root
 }
 
 func runWindowsDotsCloudEntry(args []string, stdin io.Reader, stdout, stderr io.Writer) (bool, error) {
 	root := os.Getenv(dots.WindowsCloudRootEnv)
-	if root == "" {
-		return false, nil
-	}
 	self, err := os.Executable()
 	if err != nil {
+		if root == "" {
+			return false, nil
+		}
 		return true, errors.New("Dots cloud helper executable path unavailable")
 	}
-	if !isWindowsDotsCloudHelper(self, root, args) {
+	root = windowsDotsCloudRoot(self, root, args)
+	if root == "" {
 		return false, nil
 	}
 	_, stock, err := resolveWindowsHarnessDesktop()
