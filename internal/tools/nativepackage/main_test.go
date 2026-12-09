@@ -474,7 +474,7 @@ func TestNativeParentCaskAndInfoSelectBoundedInstallBundles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{`arch arm: "arm64", intel: "amd64"`, strings.Repeat("c", 64), strings.Repeat("d", 64), `/v#{version}/cq_#{version}_darwin_#{arch}_bundle.tar.gz`, `app "CQNetwork.app"`} {
+	for _, value := range []string{`arch arm: "arm64", intel: "amd64"`, `sha256 arm:   "` + strings.Repeat("c", 64) + `",` + "\n" + `         intel: "` + strings.Repeat("d", 64) + `"`, `/v#{version}/cq_#{version}_darwin_#{arch}_bundle.tar.gz`, `app "CQNetwork.app"`} {
 		if !strings.Contains(string(data), value) {
 			t.Fatalf("bundled cask omitted %q", value)
 		}
