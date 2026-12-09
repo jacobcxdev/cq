@@ -160,6 +160,7 @@ func classifyCodexWSEventType(messageType int, payload []byte) codexWSEventType 
 func knownCodexWSEventType(value string) bool {
 	switch value {
 	case "error",
+		codexWSInterruptEvent,
 		"codex.rate_limits",
 		"codex.response.metadata",
 		"keepalive",

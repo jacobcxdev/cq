@@ -146,6 +146,66 @@ func TestCodexTerminatingWSBrokerReserveGuardsReusedAnchoredSocket(t *testing.T)
 	}
 }
 
+func TestCodexTerminatingWSBrokerRecoversAnchoredTurnAfterQuotaCheckTimeout(t *testing.T) {
+	for _, name := range []string{"transient", "persistent"} {
+		t.Run(name, func(t *testing.T) {
+			coordinator, _, _ := openCodexLeaseRuntimeTestCoordinator(t)
+			planner := &codexWSBrokerPlannerStub{
+				runtime: newCodexLeaseRuntimeTest(t, coordinator),
+				slots:   []CodexLeaseAttemptSlotPlan{{AccountKey: "account-a", CandidateID: "candidate-a", Kind: CodexAttemptSlotDirect}},
+			}
+			first := codexTerminatingWSFrame("turn-a", "")
+			second := codexTerminatingWSFrame("turn-b", `,"previous_response_id":"response-a"`)
+			downstream := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{
+				{messageType: websocket.TextMessage, payload: first},
+				{messageType: websocket.TextMessage, payload: second},
+				{err: io.EOF},
+			}}
+			upstream := newCodexWSBrokerSuccessorConn([]codexWSBrokerRead{
+				{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.created","response":{"id":"response-a"}}`)},
+				{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.completed","response":{"id":"response-a","end_turn":true}}`)},
+				{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.created","response":{"id":"response-b"}}`)},
+				{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.completed","response":{"id":"response-b","end_turn":true}}`)},
+			})
+			reads := 0
+			dialer := &codexWSExtraCreditsDialerStub{
+				codexWSBrokerDialerStub: &codexWSBrokerDialerStub{connections: map[codex.AccountKey][]websocketRelayConn{"account-a": {upstream}}},
+				guard: &CodexExtraCreditsGuard{
+					Policy: extraCreditPolicyFunc(func(codex.AccountKey) (bool, error) { return false, nil }),
+					Usage: extraCreditUsageFunc(func(_ context.Context, _ codex.AccountKey) (codex.UsageObservation, error) {
+						reads++
+						if reads == 2 || (reads == 3 && name == "persistent") {
+							return codex.UsageObservation{}, context.DeadlineExceeded
+						}
+						return codex.ParseUsageObservation([]byte(`{"rate_limit":{"allowed":true,"primary_window":{"used_percent":20,"limit_window_seconds":604800,"reset_at":1800003600}}}`), "", ""), nil
+					}),
+					Now: func() time.Time { return time.Unix(1800000000, 0) },
+				},
+			}
+			broker, err := newCodexTerminatingWSBroker(codexTerminatingWSBrokerConfig{Plans: planner, Upstream: dialer, UpstreamURL: "wss://example.invalid/responses", DownstreamGeneration: 41})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = broker.Serve(context.Background(), downstream)
+			want := [][]byte{first, second}
+			if name == "persistent" {
+				want = [][]byte{first}
+				if !errors.Is(err, errCodexIncludedUsageUnavailable) {
+					t.Fatalf("broker error = %v, want unavailable quota check", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got := upstream.writtenPayloads(); !reflect.DeepEqual(got, want) || len(dialer.accounts) != 1 || reads != 3 {
+				t.Fatalf("inference writes = %q, dials = %v, usage reads = %d", got, dialer.accounts, reads)
+			}
+			if got := downstream.writtenPayloads(); bytes.Contains(bytes.Join(got, nil), []byte("usage_limit_reached")) {
+				t.Fatal("broker sent a usage-limit event after a quota lookup timeout")
+			}
+		})
+	}
+}
+
 func TestCodexTerminatingWSBrokerReserveReroutesReusedPortableSocket(t *testing.T) {
 	coordinator, _, _ := openCodexLeaseRuntimeTestCoordinator(t)
 	planner := &codexWSBrokerPlannerStub{runtime: newCodexLeaseRuntimeTest(t, coordinator), slots: []CodexLeaseAttemptSlotPlan{{AccountKey: "account-a", CandidateID: "candidate-a", Kind: CodexAttemptSlotDirect}, {AccountKey: "account-b", CandidateID: "candidate-b", Kind: CodexAttemptSlotDirect}}}

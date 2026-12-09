@@ -3215,6 +3215,11 @@ func TestNormalProxyTransportWebSocketReusesSocketForResponseAnchorSuccessor(t *
 		t.Fatalf("first socket-bound completion = %q", first)
 	}
 
+	lateInterrupt := []byte(`{"type":"response.interrupt","response_id":"normal-transport-socket-bound-one","mode":"discard_partial_items"}`)
+	if err := connection.WriteMessage(websocket.TextMessage, lateInterrupt); err != nil {
+		t.Fatal(err)
+	}
+
 	secondFrame := normalTransportGateWSFrame(
 		"normal-transport-turn-socket-bound-two",
 		`,"previous_response_id":"normal-transport-socket-bound-one"`,

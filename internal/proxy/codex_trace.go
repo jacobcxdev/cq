@@ -385,6 +385,9 @@ func codexTraceRelayOutcome(err error) string {
 }
 
 func codexTraceErrorReason(err error) string {
+	if errors.Is(err, errCodexIncludedUsageUnavailable) {
+		return "included_quota_check_unavailable"
+	}
 	if err == nil {
 		return ""
 	}
