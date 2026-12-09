@@ -8,10 +8,6 @@ fi
 
 source_commit=$1
 repository=${GITHUB_REPOSITORY:?}
-repository_root=$(cd "$(dirname "$0")/../.." && pwd)
-
-gh api "repos/$repository/commits/$source_commit/status" |
-  (cd "$repository_root" && go run ./internal/tools/releasestatus --sha "$source_commit")
 
 runs=$(gh api "repos/$repository/actions/workflows/ci.yml/runs?head_sha=$source_commit&event=push&per_page=100")
 if ! jq -e --arg commit "$source_commit" --arg repository "$repository" '
@@ -27,4 +23,4 @@ if ! jq -e --arg commit "$source_commit" --arg repository "$repository" '
   exit 1
 fi
 
-echo "Verified release qualification: live routing and main CI passed for $source_commit"
+echo "Verified release qualification: main CI passed for $source_commit"

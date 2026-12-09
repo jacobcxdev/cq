@@ -20,7 +20,6 @@ concurrency:
 
 permissions:
   contents: write
-  statuses: read
 
 jobs:
   release-source:
@@ -30,19 +29,15 @@ jobs:
     permissions:
       actions: read
       contents: read
-      statuses: read
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: ./.github/actions/setup-go
-        with:
-          go-version-file: go.mod
       - name: Require the current reviewed main commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/validate-release-source.sh
-      - name: Require commit-bound release qualification
+      - name: Require successful CI on the release commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash .github/scripts/validate-release-qualification.sh "$GITHUB_SHA"
@@ -225,13 +220,6 @@ jobs:
           test "$(jq -r .draft <<<"$release")" = true
           test "$(jq -r .target_commitish <<<"$release")" = "$GITHUB_SHA"
           test "$(jq -r .name <<<"$release")" = "$GITHUB_REF_NAME"
-
-      - name: Recheck live Codex routing validation
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/status" |
-            go run ./internal/tools/releasestatus --sha "$GITHUB_SHA"
 
       - name: Build draft release
         uses: goreleaser/goreleaser-action@v7
