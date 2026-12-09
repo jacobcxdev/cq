@@ -96,6 +96,9 @@ func newCodexWebSocketBrokerError(stage codexWebSocketFailureStage, reason codex
 }
 
 func classifyCodexWebSocketFailure(err error) codexWebSocketFailure {
+	if errors.Is(err, errCodexIncludedUsageUnavailable) {
+		return codexWebSocketFailure{Stage: "admission", Reason: "included_quota_check_unavailable"}
+	}
 	var planErr *CodexHTTPRequestPlanError
 	if errors.As(err, &planErr) {
 		return codexWebSocketFailure{
@@ -381,6 +384,7 @@ type codexWSActiveUpstream struct {
 	probe                *codexWSPeerProbe
 	conn                 websocketRelayConn
 	account              codex.AccountKey
+	interruptResponseID  string
 	attempt              CandidateAttempt
 	generation           uint64
 	usesCallerCredential bool
@@ -437,6 +441,7 @@ type codexWSDownstreamReader struct {
 	conn     websocketRelayConn
 	cancel   context.CancelFunc
 	frames   <-chan codexWSUpstreamRead
+	deferred *codexWSUpstreamRead
 	terminal <-chan error
 	done     <-chan struct{}
 }
@@ -483,6 +488,7 @@ func (broker *codexTerminatingWSBroker) Serve(ctx context.Context, downstream we
 	}
 	serveCtx, cancelServe := context.WithCancel(ctx)
 	downstreamReader := startCodexWSDownstreamReader(serveCtx, cancelServe, downstream)
+	serveCtx = context.WithValue(serveCtx, codexWSDownstreamReaderKey{}, downstreamReader)
 	defer downstreamReader.close()
 	wsFallback, _ := ctx.Value(codexWSSubscriptionFallbackKey{}).(*codexWSSubscriptionFallback)
 	paidFallback := codexWSOpenAIAPIFallbackFromContext(ctx)
@@ -491,6 +497,7 @@ func (broker *codexTerminatingWSBroker) Serve(ctx context.Context, downstream we
 		paidFallback.plans = broker.config.Plans
 	}
 	var active codexWSActiveUpstream
+	lastFrameStart := CodexTraceStart{Transport: "websocket"}
 	responseSink, _ := ctx.Value(codexWSResponseMetricsSinkKey{}).(codexWSResponseMetricsSink)
 	defer func() {
 		broker.cancelActivePrewarm(&active)
@@ -518,6 +525,13 @@ func (broker *codexTerminatingWSBroker) Serve(ctx context.Context, downstream we
 		if err != nil {
 			return classifyCodexWSDownstreamReadError(err)
 		}
+		if codexWSInterruptResponseID(messageType, encoded) != "" {
+			clearBytes(encoded)
+			emitCodexTrace(withCodexTraceSpan(serveCtx, lastFrameStart), CodexTraceEvent{
+				Phase: "downstream_frame", EventName: codexWSInterruptEvent, Outcome: "ignored", Reason: "no_active_response",
+			})
+			continue
+		}
 		releaseTurn := func() {}
 		if gate := broker.config.UpgradeAdmission; gate != nil {
 			release, err := gate.BeginTurn()
@@ -531,9 +545,16 @@ func (broker *codexTerminatingWSBroker) Serve(ctx context.Context, downstream we
 		pending, err := newCodexWSPendingFrameOwned(messageType, encoded)
 		if err != nil {
 			releaseTurn()
+			failure := classifyCodexWebSocketFailure(err)
+			emitCodexTrace(withCodexTraceSpan(serveCtx, lastFrameStart), CodexTraceEvent{
+				Phase: "downstream_frame", Stage: string(failure.Stage), Outcome: "rejected",
+				Reason: string(failure.Reason), FrameType: string(failure.FrameType),
+				FrameBytes: len(encoded), EventName: string(failure.EventType), ErrorClass: string(failure.FrameDetail),
+			})
 			return err
 		}
-		frameCtx := withCodexTraceSpan(serveCtx, codexTraceStartFromRouteDiagnostics(pending.diagnostics, "websocket"))
+		lastFrameStart = codexTraceStartFromRouteDiagnostics(pending.diagnostics, "websocket")
+		frameCtx := withCodexTraceSpan(serveCtx, lastFrameStart)
 		terminalTrace := &codexWSTerminalTrace{}
 		frameCtx = context.WithValue(frameCtx, codexWSTerminalTraceKey{}, terminalTrace)
 		pending.diagnostics.applyCodexTrace(frameCtx)
@@ -704,6 +725,11 @@ func (reader *codexWSDownstreamReader) readTimed(parent, ctx context.Context, dr
 	if reader == nil {
 		return 0, nil, time.Time{}, ErrCodexLeaseWriterUnavailable
 	}
+	if reader.deferred != nil {
+		frame := reader.deferred
+		reader.deferred = nil
+		return frame.messageType, frame.payload, frame.readAt, nil
+	}
 	select {
 	case <-upgrade:
 		return 0, nil, time.Time{}, errCodexWSUpgrading
@@ -741,6 +767,10 @@ func (reader *codexWSDownstreamReader) close() {
 	reader.cancel()
 	_ = reader.conn.SetReadDeadline(time.Now())
 	<-reader.done
+	if reader.deferred != nil {
+		clearBytes(reader.deferred.payload)
+		reader.deferred = nil
+	}
 	for frame := range reader.frames {
 		clearBytes(frame.payload)
 	}
@@ -830,6 +860,10 @@ func codexWSIdleUpstreamError(active *codexWSActiveUpstream) error {
 		case result, ok := <-active.readFrames:
 			if !ok || result.err != nil {
 				return newCodexWebSocketBrokerError(codexWebSocketFailureStageUpstreamIdle, codexWebSocketFailureReasonUpstreamClosed)
+			}
+			if active.interruptResponseID != "" && codexWSInterruptAcknowledgementID(result) == active.interruptResponseID {
+				active.interruptResponseID = ""
+				continue
 			}
 			if !codexWSIdleMaintenanceFrame(result) {
 				return newCodexWebSocketBrokerError(codexWebSocketFailureStageUpstreamIdle, codexWebSocketFailureReasonUpstreamClosed)
@@ -1829,6 +1863,12 @@ func (broker *codexTerminatingWSBroker) overloadRecoveryCheck(ctx context.Contex
 
 func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context, downstream websocketRelayConn, pending *codexWSPendingFrame, lifecycle *codexWSLifecycle, accounts []CodexFrozenDispatchAccount, accountIndex *int, resetAvailable, replanQuota bool, active *codexWSActiveUpstream, stream *codexWSStreamTrace, attempt *workloadAttempt) (bool, error) {
 	trace := pending.diagnostics.trace
+	reader, _ := ctx.Value(codexWSDownstreamReaderKey{}).(*codexWSDownstreamReader)
+	var activeResponseID string
+	var interruptSent bool
+	if reader != nil {
+		startCodexWSUpstreamReader(ctx, active)
+	}
 	var measurement codexResponseMeasurement
 	if stream != nil && broker.config.traceStallAfter < broker.config.ResponseIdleTimeout {
 		stopWatch := stream.watch(ctx, active.probe, broker.config.traceStallAfter)
@@ -1840,7 +1880,7 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 		readStarted := time.Now()
 		stream.setStage("read", readStarted)
 		readCtx, cancelRead := context.WithTimeout(ctx, broker.config.ResponseIdleTimeout)
-		read := readCodexWSActiveMessage(readCtx, active)
+		read := readCodexWSInterruptibleMessage(readCtx, active, reader, activeResponseID, &interruptSent)
 		stream.setStage("", time.Time{})
 		messageType, frame, err := read.messageType, read.payload, read.err
 		cancelRead()
@@ -1872,6 +1912,12 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			return false, errors.Join(&codexWebSocketBrokerError{failure: codexWebSocketFailure{Stage: codexWebSocketFailureStageUpstreamRead, Reason: codexWebSocketFailureReasonUpstreamOutcomeIndeterminate}, cause: err}, indeterminateErr)
 		}
 		stream.received(read)
+		if id := codexWSInterruptAcknowledgementID(read); id != "" && id == active.interruptResponseID {
+			active.interruptResponseID = ""
+			if id != activeResponseID {
+				continue
+			}
+		}
 		if messageType != websocket.TextMessage {
 			_ = lifecycle.Indeterminate(ctx, active.generation)
 			return false, newCodexWSInvalidFrameErrorWithDetail(codexWSInvalidFrameUpstreamResponse, messageType, frame, codexWSInvalidFrameNonText, nil)
@@ -1885,6 +1931,9 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 		if observeErr != nil {
 			emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_frame", Outcome: "invalid", FrameReadAt: frameReadAt, FrameType: codexTraceWebSocketFrameType(messageType), FrameBytes: len(frame), Reason: codexTraceErrorReason(observeErr), AccountHint: codexTraceAccountHint(active.account)})
 			return false, observeErr
+		}
+		if result.Kind == CodexSSECreated {
+			activeResponseID = result.ResponseID
 		}
 		if result.Kind == CodexSSECreated || result.Kind == CodexSSECompleted {
 			attempt.confirmSpeed(read.readAt, result.observation.ServiceTier)

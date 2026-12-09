@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"math"
 	"strings"
 	"time"
@@ -22,6 +23,10 @@ type CodexExtraCreditsGuard struct {
 	Now       func() time.Time
 	Inventory codex.CredentialInventory
 }
+
+const codexExtraCreditsUsageTimeout = 10 * time.Second
+
+var errCodexIncludedUsageUnavailable = errors.New("Codex included quota check unavailable")
 
 type codexExtraCreditsLimitError struct {
 	*codexReserveLimitError
@@ -77,8 +82,22 @@ func (g *CodexExtraCreditsGuard) Check(ctx context.Context, choice RouteChoice) 
 	if g.Usage == nil || choice.AccountKey == "" {
 		return blocked()
 	}
-	observation, err := g.Usage.Read(ctx, choice.AccountKey)
-	if err != nil || !observation.IncludedUsageValid || !observation.Result.IsUsable() || observation.Result.CacheAge != 0 ||
+	usageCtx, cancel := context.WithTimeout(ctx, codexExtraCreditsUsageTimeout)
+	observation, err := g.Usage.Read(usageCtx, choice.AccountKey)
+	cancel()
+	var timeout interface{ Timeout() bool }
+	if errors.As(err, &timeout) && timeout.Timeout() && ctx.Err() == nil {
+		usageCtx, cancel = context.WithTimeout(ctx, codexExtraCreditsUsageTimeout)
+		observation, err = g.Usage.Read(usageCtx, choice.AccountKey)
+		cancel()
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errCodexIncludedUsageUnavailable
+	}
+	if !observation.IncludedUsageValid || !observation.Result.IsUsable() || observation.Result.CacheAge != 0 ||
 		observation.IncludedUsageAllowed == nil || !*observation.IncludedUsageAllowed ||
 		(observation.LimitReached != nil && *observation.LimitReached) {
 		return blocked()

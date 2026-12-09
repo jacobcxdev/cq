@@ -69,9 +69,6 @@ func TestExtraCreditsGuardFailsClosed(t *testing.T) {
 	for _, guard := range []*CodexExtraCreditsGuard{
 		{Policy: extraCreditPolicyFunc(func(codex.AccountKey) (bool, error) { return false, errors.New("unreadable") })},
 		{Policy: extraCreditPolicyFunc(func(codex.AccountKey) (bool, error) { return false, nil })},
-		{Policy: extraCreditPolicyFunc(func(codex.AccountKey) (bool, error) { return false, nil }), Usage: extraCreditUsageFunc(func(context.Context, codex.AccountKey) (codex.UsageObservation, error) {
-			return codex.UsageObservation{}, errors.New("offline")
-		})},
 	} {
 		var limit *codexReserveLimitError
 		if err := guard.Check(context.Background(), RouteChoice{AccountKey: "firm"}); !errors.As(err, &limit) {
@@ -163,6 +160,32 @@ func TestExtraCreditsLegacyFrameCannotHideModel(t *testing.T) {
 			if err := check(kind, frame); !errors.As(err, &limit) {
 				t.Fatalf("kind=%d frame=%q error=%v", kind, frame, err)
 			}
+		}
+	}
+}
+
+func TestExtraCreditsGuardRecoversFromUsageTimeout(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	for _, recover := range []bool{true, false} {
+		reads := 0
+		guard := &CodexExtraCreditsGuard{
+			Policy: extraCreditPolicyFunc(func(codex.AccountKey) (bool, error) { return false, nil }),
+			Usage: extraCreditUsageFunc(func(ctx context.Context, key codex.AccountKey) (codex.UsageObservation, error) {
+				reads++
+				if _, ok := ctx.Deadline(); !ok || key != "firm" {
+					t.Fatal("usage retry must remain bounded and pinned to the account")
+				}
+				if reads == 2 && recover {
+					return codex.ParseUsageObservation([]byte(`{"rate_limit":{"allowed":true,"limit_reached":false,"primary_window":{"used_percent":20,"limit_window_seconds":604800,"reset_at":1800003600}}}`), "", ""), nil
+				}
+				return codex.UsageObservation{}, context.DeadlineExceeded
+			}),
+			Now: func() time.Time { return now },
+		}
+		err := guard.Check(context.Background(), RouteChoice{AccountKey: "firm", EffectiveModel: "gpt-6-astra"})
+		var limit *CachedUsageLimitError
+		if reads != 2 || (err == nil) != recover || errors.As(err, &limit) || (!recover && !errors.Is(err, errCodexIncludedUsageUnavailable)) {
+			t.Fatalf("recover=%v: usage reads=%d, error=%v, reported quota limit=%v", recover, reads, err, limit != nil)
 		}
 	}
 }

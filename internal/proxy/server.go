@@ -1579,6 +1579,9 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 				s.codexWSHTTPFallback.remember(fallbackKey)
 				closeCode, closeReason = websocket.CloseMessageTooBig, "message too big"
 				diagError = diagnosticsErrorCode("invalid_request_error", "Codex WebSocket request exceeded upstream size limit")
+			} else if errors.Is(err, errCodexIncludedUsageUnavailable) {
+				closeCode, closeReason = websocket.CloseTryAgainLater, "included quota check unavailable"
+				diagError = diagnosticsErrorCode("api_error", closeReason)
 			} else {
 				diagError = diagnosticsErrorCode("api_error", "Codex WebSocket routing failed")
 			}
