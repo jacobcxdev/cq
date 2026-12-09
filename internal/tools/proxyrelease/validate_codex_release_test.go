@@ -252,9 +252,15 @@ func TestCodexValidationWorkflowsRunHardLimitFailoverGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(release), "validate-release-qualification.sh") ||
-		!strings.Contains(string(validator), "actions/workflows/ci.yml/runs?head_sha=$source_commit&event=push") ||
-		strings.Count(string(release), "releasestatus --sha") != 1 {
+		!strings.Contains(string(validator), "actions/workflows/ci.yml/runs?head_sha=$source_commit&event=push") {
 		t.Fatal("release workflow must require exact-commit main CI evidence")
+	}
+	for name, contents := range map[string][]byte{"CI workflow": ci, "release workflow": release, "release qualification": validator} {
+		for _, liveGate := range []string{"releasestatus --sha", "cq/live-normal-routing", "scripts/validate-codex-release"} {
+			if strings.Contains(string(contents), liveGate) {
+				t.Fatalf("%s must not require quota-consuming live validation", name)
+			}
+		}
 	}
 	for _, required := range []string{
 		"test-homebrew-lifecycle.sh",

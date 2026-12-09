@@ -173,7 +173,7 @@ bash .github/scripts/test-close-superseded-winget-prs.sh
 ## Releasing
 
 Follow [the release guide](docs/releases.md). It covers sequential versions,
-reviewed current-main provenance, the live commit-bound routing status, signed
+reviewed current-main provenance, exact-commit main CI, signed
 tags, draft/package checks, native companion pins, publication and deployed
 validation. The [native release guide](docs/native-network-releases.md) owns the
 CI signing, notarisation recovery and immutable native-asset procedure.

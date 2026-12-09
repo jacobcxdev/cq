@@ -28,8 +28,8 @@ environment setup, initial Worker secrets, and device enrolment.
    `origin/main`. Account for every merged component and retain previously shipped
    fixes. Resolve stale drafts explicitly; keep one active attempt per stream.
 3. Merge the reviewed change through the normal PR process. Require the exact
-   merged commit's main CI run and commit-bound live routing status to pass. Fetch
-   immediately before tagging and prove the final release commit is the current
+   merged commit's main CI run to pass. Fetch immediately before tagging and
+   prove the final release commit is the current
    `origin/main` tip. Do not release a feature branch, pre-merge candidate, stale
    checkout or a different commit with equivalent changes.
 4. Complete the relevant build/vet/race, platform and installed-client gates.
@@ -54,7 +54,7 @@ git tag --sort=-v:refname
 `PREVIOUS_STABLE_TAG` is a placeholder to replace after inspecting the inventory.
 Fetching is required again if `main` advances before the tag is created.
 
-## Live Codex qualification
+## Installed Codex qualification
 
 The required **Harness compatibility** workflow first runs every
 `internal/dots` `TestHarnessInstalled*` conformance family against the current
@@ -82,7 +82,10 @@ native contract. Diagnose the failing fixture before publication or deployment.
 The [harness qualification contract](harness-qualification.md) maps the happy
 and unhappy paths to their deciding fixtures and recovery outcomes.
 
-From the final source commit, run the existing release validator:
+### Optional live Codex routing diagnostics
+
+For a deliberate live routing investigation, use the following command. It
+spends Codex subscription quota and does not run during release qualification.
 
 ```sh
 scripts/validate-codex-release
@@ -90,15 +93,13 @@ scripts/validate-codex-release
 
 This performs real upstream calls through isolated proxy listeners using the
 installed Codex client. It covers normal WebSocket, repeated HTTP, compaction
-and rescue traffic, leaves the production listener unchanged and publishes the
-commit-bound `cq/live-normal-routing` status consumed by release preflight.
-Treat that status publication and upstream traffic as part of an authorised
-release qualification run.
+and rescue traffic, leaves the production listener unchanged and records a
+commit-bound `cq/live-normal-routing` diagnostic status.
 
 Checks run in isolated processes. The validator retries only a failed check
 that reports a recognised transient request error, at most twice with backoff.
-Every required check must still pass on the candidate. Hard quota limits,
-missing evidence, and routing assertion failures block qualification.
+Hard quota limits, missing evidence, and routing assertion failures stop the
+diagnostic run.
 
 To qualify with an existing CQ-managed sign-in, set
 `CQ_CODEX_LIVE_AUTH_FILE` to its auth file,
@@ -173,7 +174,7 @@ The workflow stages are:
 
 | Stage | Gate/output |
 | --- | --- |
-| `release-source` | Current reviewed main provenance, sequential stable version, successful exact-commit main CI and commit-bound live routing status |
+| `release-source` | Current reviewed main provenance, sequential stable version and successful exact-commit main CI |
 | `native-network` | Build, sign, notarise and verify the tagged native asset |
 | `release-regressions`, `native-package-regressions` | Check the reviewed Codex corpus, companion upgrade reconciliation and macOS package tooling on the tagged source alongside notarisation |
 | `draft-build` | Bind corpus provenance/native manifest/Gemini secret, add CLI packages and verified combined macOS bundles to the existing draft |
