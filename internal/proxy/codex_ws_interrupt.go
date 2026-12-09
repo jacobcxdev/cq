@@ -86,7 +86,8 @@ func codexWSInterruptAcknowledgementID(frame codexWSUpstreamRead) string {
 		ResponseID string `json:"response_id"`
 	}
 	if json.Unmarshal(frame.payload, &event) != nil ||
-		(event.Type != "response.interrupt.accepted" && event.Type != "response.interrupt.failed") {
+		(event.Type != "response.interrupt.accepted" && event.Type != "response.interrupt.failed") ||
+		validateCodexJSONAuthority(frame.payload, "Codex interrupt acknowledgement", func(_ []string, _ string) bool { return true }) != nil {
 		return ""
 	}
 	return event.ResponseID

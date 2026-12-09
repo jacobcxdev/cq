@@ -504,7 +504,25 @@ func (backend *normalTransportGateBackend) serveWebSocketResponseAnchorSocketBou
 		writeInvalidAnchor()
 		return
 	}
-	backend.writeWebSocketCompletion(connection, firstResponseID)
+	created := []byte(`{"type":"response.created","response":{"id":"` + firstResponseID + `"}}`)
+	if err := connection.WriteMessage(websocket.TextMessage, created); err != nil {
+		backend.recordFailure(err)
+		return
+	}
+	kind, control, err := connection.ReadMessage()
+	if err != nil || codexWSInterruptResponseID(kind, control) != firstResponseID {
+		backend.recordFailure(fmt.Errorf("provider did not receive the active interrupt: %v", err))
+		return
+	}
+	for _, event := range []string{
+		`{"type":"response.interrupt.accepted","response_id":"` + firstResponseID + `","sequence_number":12}`,
+		`{"type":"response.completed","response":{"id":"` + firstResponseID + `","end_turn":true}}`,
+	} {
+		if err := connection.WriteMessage(websocket.TextMessage, []byte(event)); err != nil {
+			backend.recordFailure(err)
+			return
+		}
+	}
 
 	messageType, successorPayload, err := connection.ReadMessage()
 	if err != nil {
@@ -3210,13 +3228,29 @@ func TestNormalProxyTransportWebSocketReusesSocketForResponseAnchorSuccessor(t *
 	if err := connection.WriteMessage(websocket.TextMessage, firstFrame); err != nil {
 		t.Fatal(err)
 	}
-	first := normalTransportGateReadWSCompletion(t, connection)
-	if !bytes.Contains(bytes.Join(first, nil), []byte("normal-transport-socket-bound-one")) {
-		t.Fatalf("first socket-bound completion = %q", first)
+	if err := connection.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	_, created, err := connection.ReadMessage()
+	if err != nil || !bytes.Contains(created, []byte(`"response.created"`)) {
+		t.Fatalf("first response did not start: %q, %v", created, err)
+	}
+	interrupt := []byte(`{"type":"response.interrupt","response_id":"normal-transport-socket-bound-one","mode":"discard_partial_items"}`)
+	if err := connection.WriteMessage(websocket.TextMessage, interrupt); err != nil {
+		t.Fatal(err)
+	}
+	_, acknowledgement, err := connection.ReadMessage()
+	if err != nil || !bytes.Contains(acknowledgement, []byte(`"response.interrupt.accepted"`)) {
+		t.Fatalf("active interrupt acknowledgement = %q, %v", acknowledgement, err)
 	}
 
-	lateInterrupt := []byte(`{"type":"response.interrupt","response_id":"normal-transport-socket-bound-one","mode":"discard_partial_items"}`)
-	if err := connection.WriteMessage(websocket.TextMessage, lateInterrupt); err != nil {
+	_, first, err := connection.ReadMessage()
+	if err != nil || !bytes.Contains(first, []byte(`"type":"response.completed"`)) ||
+		!bytes.Contains(first, []byte("normal-transport-socket-bound-one")) {
+		t.Fatalf("first socket-bound completion = %q, %v", first, err)
+	}
+
+	if err := connection.WriteMessage(websocket.TextMessage, interrupt); err != nil {
 		t.Fatal(err)
 	}
 

@@ -1912,12 +1912,6 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			return false, errors.Join(&codexWebSocketBrokerError{failure: codexWebSocketFailure{Stage: codexWebSocketFailureStageUpstreamRead, Reason: codexWebSocketFailureReasonUpstreamOutcomeIndeterminate}, cause: err}, indeterminateErr)
 		}
 		stream.received(read)
-		if id := codexWSInterruptAcknowledgementID(read); id != "" && id == active.interruptResponseID {
-			active.interruptResponseID = ""
-			if id != activeResponseID {
-				continue
-			}
-		}
 		if messageType != websocket.TextMessage {
 			_ = lifecycle.Indeterminate(ctx, active.generation)
 			return false, newCodexWSInvalidFrameErrorWithDetail(codexWSInvalidFrameUpstreamResponse, messageType, frame, codexWSInvalidFrameNonText, nil)
@@ -1926,6 +1920,16 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			Provider: "codex", RouteKind: "codex_websocket_frame", Direction: "upstream_response",
 			FrameType: codexTraceWebSocketFrameType(messageType), AccountHint: codexTraceAccountHint(active.account), Complete: true,
 		}, frame)
+		if id := codexWSInterruptAcknowledgementID(read); id != "" && id == active.interruptResponseID {
+			active.interruptResponseID = ""
+			if id == activeResponseID {
+				if err := writeCodexWSMessage(ctx, downstream, messageType, frame); err != nil {
+					return false, fmt.Errorf("write Codex interrupt acknowledgement: %w", err)
+				}
+				emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_frame", Outcome: "acknowledged", EventName: codexWSInterruptEvent})
+			}
+			continue
+		}
 		result, observeErr := lifecycle.ObserveFrame(ctx, active.generation, frame)
 		frameReadAt, responseID := stream.processed(read, result)
 		if observeErr != nil {
