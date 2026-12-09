@@ -4,11 +4,14 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,5 +55,30 @@ func TestWindowsMSIProxyProcessChecksLiveListenerAndImage(t *testing.T) {
 	if handle, err := openWindowsMSIProxyProcess(ctx, pid, executable); err == nil {
 		windows.CloseHandle(handle)
 		t.Fatal("accepted a former listener after its port closed")
+	}
+}
+
+// Use a subprocess so a general CLI parse error cannot exit the test runner.
+func TestWindowsMSIProxyDispatchPrecedesCLIParsing(t *testing.T) {
+	if os.Getenv("CQ_MSI_PROXY_DISPATCH_TEST") == "1" {
+		windowsMSIProxyHook = func(args []string) error {
+			if len(args) != 2 || args[0] != "prepare" || args[1] != "{D790DD2F-9076-4771-B711-41D2B0BC43DD}" {
+				return fmt.Errorf("unexpected installer arguments: %v", args)
+			}
+			fmt.Println("MSI proxy hook dispatched")
+			return nil
+		}
+		os.Args = []string{os.Args[0], "__msi-proxy", "prepare", "{D790DD2F-9076-4771-B711-41D2B0BC43DD}"}
+		main()
+		return
+	}
+
+	t.Setenv("CQ_MSI_PROXY_DISPATCH_TEST", "1")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestWindowsMSIProxyDispatchPrecedesCLIParsing$")
+	output, err := command.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "MSI proxy hook dispatched") {
+		t.Fatalf("installer helper dispatch: %v\n%s", err, output)
 	}
 }

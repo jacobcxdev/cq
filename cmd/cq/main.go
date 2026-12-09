@@ -352,6 +352,13 @@ func main() {
 		}
 		return
 	}
+	if windowsMSIProxyHook != nil && len(os.Args) > 1 && os.Args[1] == "__msi-proxy" {
+		if err := windowsMSIProxyHook(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "cq: Windows MSI proxy handoff: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if handled, exitCode, err := runPureGlobalInspection(os.Args[1:], os.Stdout, os.Stderr); handled {
 		if err != nil && !pureInspectionErrorWasRendered(err) {
 			fmt.Fprintf(os.Stderr, "cq: %v\n", err)
@@ -359,13 +366,6 @@ func main() {
 		}
 		if exitCode != 0 {
 			os.Exit(exitCode)
-		}
-		return
-	}
-	if windowsMSIProxyHook != nil && len(os.Args) > 1 && os.Args[1] == "__msi-proxy" {
-		if err := windowsMSIProxyHook(os.Args[2:]); err != nil {
-			fmt.Fprintf(os.Stderr, "cq: Windows MSI proxy handoff: %v\n", err)
-			os.Exit(1)
 		}
 		return
 	}
