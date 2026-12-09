@@ -530,7 +530,7 @@ func verifyInstallArchive(digest, file string) error {
 func renderCask(m manifest) string {
 	download := fmt.Sprintf("  version %q\n  sha256 %q\n\n  url %q", m.Version, m.SHA256, strings.ReplaceAll(m.url(), m.Version, "#{version}"))
 	if m.Bundles != nil {
-		download = fmt.Sprintf("  arch arm: \"arm64\", intel: \"amd64\"\n\n  version %q\n  sha256 arm: %q,\n         intel: %q\n\n  url \"https://github.com/%s/releases/download/v#{version}/cq_#{version}_darwin_#{arch}_bundle.tar.gz\"", m.Version, m.Bundles.ARM64.SHA256, m.Bundles.AMD64.SHA256, repository)
+		download = fmt.Sprintf("  arch arm: \"arm64\", intel: \"amd64\"\n\n  version %q\n  sha256 arm:   %q,\n         intel: %q\n\n  url \"https://github.com/%s/releases/download/v#{version}/cq_#{version}_darwin_#{arch}_bundle.tar.gz\"", m.Version, m.Bundles.ARM64.SHA256, m.Bundles.AMD64.SHA256, repository)
 	}
 	return fmt.Sprintf(`cask "cq-network" do
 %s
