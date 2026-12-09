@@ -186,6 +186,28 @@ function Wait-ServiceStatus {
     throw "CQ $Version services did not become healthy"
 }
 
+function Wait-StandaloneProxy {
+    param([int]$PreviousPID)
+    for ($attempt = 0; $attempt -lt 60; $attempt++) {
+        $listeners = @(Get-NetTCPConnection -LocalAddress "127.0.0.1" -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+        if ($listeners.Count -eq 1 -and $listeners[0].OwningProcess -ne $PreviousPID) {
+            $listenerPID = $listeners[0].OwningProcess
+            $process = Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPID"
+            if ($process -and $process.ExecutablePath -eq $installedCQ -and $process.CommandLine -match ' proxy start$') {
+                try {
+                    if ((Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2).StatusCode -eq 200) {
+                        return $listenerPID
+                    }
+                }
+                catch {
+                }
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    throw "standalone CQ predecessor did not become healthy"
+}
+
 function Get-CQMSIRegistrationCount {
     param([string]$Version)
     $installer = New-Object -ComObject "WindowsInstaller.Installer"
@@ -476,6 +498,32 @@ try {
         }
     }
 
+    if (-not $legacyMigration -and $VerifyDesktopCommit) {
+        # Simulate a recovery launch of the installed CLI outside Task Scheduler.
+        Stop-ScheduledTask -TaskPath $taskPath -TaskName "Proxy"
+        Wait-Process -Id $previous.proxy.pid -Timeout 15 -ErrorAction SilentlyContinue
+        $foregroundProxy = Start-Process -FilePath $installedCQ -ArgumentList @("proxy", "start") -WindowStyle Hidden -PassThru
+        $standalonePID = Wait-StandaloneProxy -PreviousPID $previous.proxy.pid
+        if ($standalonePID -ne $foregroundProxy.Id) {
+            throw "fixture did not start the standalone predecessor"
+        }
+        $priorDigest = (Get-FileHash -LiteralPath $installedCQ -Algorithm SHA256).Hash
+        $rollbackMSI = Join-Path $temporaryRoot "standalone-rollback.msi"
+        $rollbackLog = Join-Path $temporaryRoot "standalone-rollback.log"
+        New-RollbackFixture -Source $CurrentMSI -Destination $rollbackMSI
+        Invoke-MSI -Action install -Path $rollbackMSI -Log $rollbackLog -ExpectedExitCodes 1603
+        if (-not (Select-String -LiteralPath $rollbackLog -Pattern "CQ validation requested installer rollback" -SimpleMatch -Quiet)) {
+            throw "standalone fixture failed before reaching the intentional rollback"
+        }
+        $restoredPID = Wait-StandaloneProxy -PreviousPID $standalonePID
+        if ((Get-FileHash -LiteralPath $installedCQ -Algorithm SHA256).Hash -ne $priorDigest -or
+            (Get-CQMSIRegistrationCount -Version $CurrentVersion) -ne 0) {
+            throw "rollback did not restore the previous MSI payload"
+        }
+        $foregroundProxy = Get-Process -Id $restoredPID
+        Write-Host "MSI rollback restored the standalone CQ predecessor (PID $standalonePID to $restoredPID)."
+    }
+
     $upgradeLog = Join-Path $temporaryRoot "upgrade-current.log"
     Invoke-MSI -Action install -Path $CurrentMSI -Log $upgradeLog
     if ($VerifyDesktopCommit) {
@@ -502,6 +550,9 @@ try {
         throw "previous CQ MSI registration remains after upgrade"
     }
     $status = Assert-Installed -Version $CurrentVersion
+    if ($foregroundProxy -and -not $foregroundProxy.HasExited) {
+        throw "successful MSI upgrade left the standalone predecessor running"
+    }
     if ($status.proxy.pid -eq 0) {
         throw "upgraded proxy has no manager PID"
     }

@@ -1,0 +1,276 @@
+//go:build windows
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/installstate"
+	"github.com/jacobcxdev/cq/internal/userdirs"
+	"golang.org/x/sys/windows"
+)
+
+type msiProxyRecovery struct {
+	Digest     string `json:"digest"`
+	Standalone bool   `json:"standalone"`
+}
+
+func init() {
+	windowsMSIProxyHook = runWindowsMSIProxyHook
+}
+
+func runWindowsMSIProxyHook(args []string) error {
+	if len(args) != 2 {
+		return errors.New("invalid MSI proxy action")
+	}
+	product, err := windows.GUIDFromString(args[1])
+	if err != nil {
+		return fmt.Errorf("invalid MSI product code: %w", err)
+	}
+	roots, err := userdirs.Default()
+	if err != nil {
+		return err
+	}
+	fs := fsutil.OSFileSystem{}
+	name := "msi-proxy-" + product.String() + ".json"
+	recordPath := filepath.Join(roots.State, name)
+	executable := filepath.Join(filepath.Dir(filepath.Dir(roots.State)), "Programs", "cq", "cq.exe")
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	if args[0] == "prepare" {
+		return prepareWindowsMSIProxy(ctx, executable, recordPath)
+	}
+	if args[0] != "restore" && args[0] != "commit" {
+		return errors.New("unknown MSI proxy action")
+	}
+
+	directory, err := fs.OpenSecureDirectory(roots.State)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	data, err := fsutil.ReadSecureFileInDirectory(fs, directory, name, 512)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if args[0] == "restore" {
+		var record msiProxyRecovery
+		if err := json.Unmarshal(data, &record); err != nil {
+			return err
+		}
+		if err := restoreWindowsMSIProxy(ctx, executable, record); err != nil {
+			return err
+		}
+	}
+	return directory.Remove(name)
+}
+
+func prepareWindowsMSIProxy(ctx context.Context, executable, recordPath string) error {
+	digest, err := digestWindowsMSIPredecessor(executable)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	lifecycle, err := windowsServiceLifecycleForExecutable(executable)
+	if err != nil {
+		return err
+	}
+	if err := lifecycle.Store.CheckClaim(installstate.OwnerWinGet, executable); err != nil {
+		return err
+	}
+	// Use the predecessor's normal compatibility and ownership checks before
+	// touching the listener. The candidate must not advance its epoch here.
+	output, err := windowsServiceCommand(ctx, executable, "service", "status", "--json").Output()
+	if err != nil {
+		return fmt.Errorf("predecessor CQ service preflight: %w", err)
+	}
+	var status serviceStatus
+	if err := json.Unmarshal(output, &status); err != nil {
+		return fmt.Errorf("decode predecessor CQ status: %w", err)
+	}
+	runtime := inspectWindowsProxyRuntime(ctx, executable)
+	listenerAbsent := !runtime.Running && runtime.Error == errWindowsProxyListenerAbsent.Error()
+	if listenerAbsent && !status.Proxy.Registered {
+		return nil
+	}
+	if !listenerAbsent && !runtime.Healthy {
+		return fmt.Errorf("cannot verify existing CQ proxy: %s", runtime.Error)
+	}
+	record := msiProxyRecovery{Digest: digest, Standalone: !listenerAbsent && !status.Proxy.Running}
+	if status.Proxy.Running && (!status.Proxy.Healthy || status.Proxy.PID != runtime.PID) {
+		return errors.New("existing listener differs from the scheduled CQ proxy")
+	}
+	if !record.Standalone {
+		installed, err := lifecycle.Store.Load()
+		if err != nil || installed.BinaryDigest != digest {
+			return errors.Join(errors.New("cannot verify ownership of the scheduled CQ proxy"), err)
+		}
+	}
+
+	var process windows.Handle
+	if record.Standalone {
+		process, err = openWindowsMSIProxyProcess(ctx, uint32(runtime.PID), executable)
+		if err != nil {
+			return err
+		}
+		defer windows.CloseHandle(process)
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	if err := fsutil.SecureAtomicWrite(fsutil.OSFileSystem{}, recordPath, data); err != nil {
+		return err
+	}
+	if !record.Standalone {
+		// The predecessor MSI still removes the registered services itself.
+		return nil
+	}
+	if err := windows.TerminateProcess(process, 0); err != nil {
+		wait, waitErr := windows.WaitForSingleObject(process, 0)
+		if waitErr == nil && wait == windows.WAIT_OBJECT_0 {
+			return nil
+		}
+		return fmt.Errorf("stop standalone CQ proxy: %w", err)
+	}
+	wait, err := windows.WaitForSingleObject(process, 10000)
+	if err != nil {
+		return fmt.Errorf("wait for standalone CQ proxy: %w", err)
+	}
+	if wait != windows.WAIT_OBJECT_0 {
+		return errors.New("standalone CQ proxy did not exit")
+	}
+	return nil
+}
+
+func digestWindowsMSIPredecessor(executable string) (string, error) {
+	programs := filepath.Dir(filepath.Dir(executable))
+	for _, path := range []string{programs, filepath.Dir(executable), executable} {
+		name, err := windows.UTF16PtrFromString(path)
+		if err != nil {
+			return "", err
+		}
+		attributes, err := windows.GetFileAttributes(name)
+		if err != nil {
+			return "", &os.PathError{Op: "inspect CQ installation", Path: path, Err: err}
+		}
+		if attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+			return "", fmt.Errorf("CQ installation path is a reparse point: %s", path)
+		}
+	}
+	return installstate.DigestFile(executable)
+}
+
+func openWindowsMSIProxyProcess(ctx context.Context, pid uint32, executable string) (windows.Handle, error) {
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pid)
+	if err != nil {
+		return 0, err
+	}
+	if err := verifyWindowsMSIProxyProcess(ctx, handle, pid, executable); err != nil {
+		return 0, errors.Join(err, windows.CloseHandle(handle))
+	}
+	return handle, nil
+}
+
+func verifyWindowsMSIProxyProcess(ctx context.Context, handle windows.Handle, pid uint32, executable string) error {
+	var token windows.Token
+	if err := windows.OpenProcessToken(handle, windows.TOKEN_QUERY, &token); err != nil {
+		return err
+	}
+	defer token.Close()
+	owner, err := token.GetTokenUser()
+	if err != nil {
+		return err
+	}
+	current, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return err
+	}
+	var session, currentSession uint32
+	if !owner.User.Sid.Equals(current.User.Sid) ||
+		windows.ProcessIdToSessionId(pid, &session) != nil ||
+		windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &currentSession) != nil ||
+		session != currentSession {
+		return errors.New("standalone CQ proxy belongs to another user or session")
+	}
+	// Validate the image on the same handle used for termination. Recheck the
+	// listener afterwards so a stale netstat observation cannot select a PID.
+	image, err := windowsProcessImageFromHandle(handle)
+	if err != nil {
+		return err
+	}
+	listener := inspectWindowsProxyRuntime(ctx, executable)
+	if !sameServiceExecutable(image, executable) || !listener.Healthy || listener.PID != int(pid) {
+		return errors.New("standalone CQ proxy identity changed")
+	}
+	return nil
+}
+
+func restoreWindowsMSIProxy(ctx context.Context, executable string, record msiProxyRecovery) error {
+	digest, err := digestWindowsMSIPredecessor(executable)
+	if err != nil {
+		return err
+	}
+	if digest != record.Digest {
+		return errors.New("MSI rollback executable differs from the predecessor")
+	}
+	if !record.Standalone {
+		lifecycle, err := windowsServiceLifecycleForExecutable(executable)
+		if err != nil {
+			return err
+		}
+		status, err := lifecycle.Platform.Inspect(ctx)
+		if err != nil {
+			return err
+		}
+		if status.Proxy.Healthy && status.Refresh.Healthy {
+			return nil
+		}
+		if err := windowsServiceCommand(ctx, executable, "service", "install", "--owner=winget").Run(); err != nil {
+			return fmt.Errorf("restore previous CQ services: %w", err)
+		}
+		return nil
+	}
+	runtime := inspectWindowsProxyRuntime(ctx, executable)
+	if runtime.Healthy {
+		return nil
+	}
+	if runtime.Error != errWindowsProxyListenerAbsent.Error() {
+		return errors.New("cannot safely restore the standalone CQ listener")
+	}
+	// Do not tie the restored proxy's lifetime to the MSI helper's context.
+	command := windowsServiceCommand(context.Background(), executable, "proxy", "start")
+	if err := command.Start(); err != nil {
+		return fmt.Errorf("restore standalone CQ proxy: %w", err)
+	}
+	defer command.Process.Release()
+	for {
+		runtime = inspectWindowsProxyRuntime(ctx, executable)
+		if runtime.Healthy && runtime.PID == command.Process.Pid {
+			return nil
+		}
+		if runtime.Running && runtime.PID != command.Process.Pid {
+			return errors.New("another process took the CQ proxy listener during rollback")
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("standalone CQ proxy did not recover: %w", ctx.Err())
+		case <-time.After(time.Second):
+		}
+	}
+}

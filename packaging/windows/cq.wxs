@@ -10,7 +10,7 @@
     <SummaryInformation Description="CQ command-line quota and proxy services" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
     <MajorUpgrade
-        Schedule="afterInstallInitialize"
+        Schedule="afterInstallExecute"
         DowngradeErrorMessage="A later version of CQ is already installed." />
     <Property Id="CQLEGACYQUIETPATCH" Secure="yes">
       <RegistrySearch Id="CQLegacyQuietUpgrade" Root="HKCU"
@@ -68,6 +68,14 @@
       <ComponentRef Id="CQNotificationShortcut" />
     </Feature>
 
+    <Binary Id="CQMSIService" SourceFile="$(var.CQMSIService)" />
+    <CustomAction Id="RestoreCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy restore [ProductCode]" Execute="rollback"
+        Impersonate="yes" Return="ignore" />
+    <CustomAction Id="StopCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy prepare [ProductCode]" Execute="deferred"
+        Impersonate="yes" Return="check" />
+    <CustomAction Id="CommitCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy commit [ProductCode]" Execute="commit"
+        Impersonate="yes" Return="ignore" />
+
     <SetProperty Id="RollbackCQServices" Before="RollbackCQServices" Sequence="execute"
         Condition="NOT Installed" Value="&quot;[#CQExe]&quot; service uninstall --owner=winget" />
     <SetProperty Id="InstallCQServices" Before="InstallCQServices" Sequence="execute"
@@ -107,6 +115,12 @@
         Return="ignore" />
 
     <InstallExecuteSequence>
+      <!-- Flush the handoff and its rollback entry before the predecessor's
+           nested uninstall. InstallFinalize runs the remaining file actions. -->
+      <Custom Action="RestoreCQProxy" Sequence="1501" Condition="NOT Installed" />
+      <Custom Action="StopCQProxy" Sequence="1502" Condition="NOT Installed" />
+      <InstallExecute Sequence="1503" Condition="NOT Installed" />
+      <Custom Action="CommitCQProxy" After="InstallCQServices" Condition="NOT Installed" />
       <Custom
           Action="UninstallCQServices"
           Before="RemoveFiles"
@@ -121,7 +135,7 @@
           Condition="NOT Installed" />
       <Custom
           Action="RefreshCQDesktop"
-          After="InstallCQServices"
+          After="CommitCQProxy"
           Condition="NOT Installed AND WIX_UPGRADE_DETECTED" />
     </InstallExecuteSequence>
   </Package>
