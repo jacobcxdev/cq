@@ -189,6 +189,26 @@ func TestWindowsMSIPackageOwnsCompleteLifecycle(t *testing.T) {
 	}
 }
 
+func TestWindowsMSIRecoversUnmanagedProxyBeforeReplacingFiles(t *testing.T) {
+	source, err := os.ReadFile("../../packaging/windows/cq.wxs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{
+		`Action="RestoreCQProxy" Sequence="1501" Condition="NOT Installed"`,
+		`Action="StopCQProxy" Sequence="1502" Condition="NOT Installed"`,
+		`<InstallExecute Sequence="1503" Condition="NOT Installed"`,
+		`Schedule="afterInstallExecute"`,
+		`Id="RestoreCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy restore [ProductCode]" Execute="rollback"`,
+		`Id="StopCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy prepare [ProductCode]" Execute="deferred"`,
+		`Id="CommitCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy commit [ProductCode]" Execute="commit"`,
+	} {
+		if !strings.Contains(string(source), required) {
+			t.Errorf("MSI proxy recovery is missing %s", required)
+		}
+	}
+}
+
 func TestReleaseArchivesContainOnlyCQExecutable(t *testing.T) {
 	releaser, err := os.ReadFile("../../.goreleaser.yml")
 	if err != nil {

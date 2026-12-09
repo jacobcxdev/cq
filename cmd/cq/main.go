@@ -293,6 +293,8 @@ func cliKongOptions() []kong.Option {
 	}
 }
 
+var windowsMSIProxyHook func([]string) error
+
 func main() {
 	if handled, err := runWindowsDotsCloudEntry(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); handled {
 		if err != nil {
@@ -346,6 +348,13 @@ func main() {
 	if isCandidateRuntimeCommand(os.Args[1:]) {
 		if err := runCandidateRuntimeChild(context.Background(), os.Args[3:]); err != nil {
 			fmt.Fprintln(os.Stderr, "cq: candidate runtime failed")
+			os.Exit(1)
+		}
+		return
+	}
+	if windowsMSIProxyHook != nil && len(os.Args) > 1 && os.Args[1] == "__msi-proxy" {
+		if err := windowsMSIProxyHook(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "cq: Windows MSI proxy handoff: %v\n", err)
 			os.Exit(1)
 		}
 		return

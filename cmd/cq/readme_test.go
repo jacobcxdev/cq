@@ -128,6 +128,7 @@ var commandDispatcherCoverageOnly = []commandDispatcherCoverage{
 	{commandDispatcherKey{"proxy.go", "runProxy", "args[1]"}, []string{"invalidate"}},
 	{commandDispatcherKey{"proxy_endpoint_maintenance.go", "isReadOnlyLegacyEndpointInspectCommand", "args[0]"}, []string{"proxy"}},
 	{commandDispatcherKey{"proxy_endpoint_maintenance.go", "isReadOnlyLegacyEndpointInspectCommand", "args[1]"}, []string{"endpoint"}},
+	{commandDispatcherKey{"service_msi_proxy_windows.go", "runWindowsMSIProxyHook", "args[0]"}, []string{"commit", "prepare", "restore"}},
 	{commandDispatcherKey{"shared_resets_cli.go", "changeSharedResetPolicy", "command"}, []string{"allow", "enable", "hold", "pause", "pin", "release-hold"}},
 	{commandDispatcherKey{"shared_resets_cli.go", "runSharedResetCommand", "command"}, []string{"accounts", "activate", "enable", "import-local", "leave", "pause", "status"}},
 }

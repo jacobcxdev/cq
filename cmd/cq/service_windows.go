@@ -437,6 +437,10 @@ func queryWindowsProcessExecutable(pid uint32) (string, error) {
 		return "", err
 	}
 	defer windows.CloseHandle(process)
+	return windowsProcessImageFromHandle(process)
+}
+
+func windowsProcessImageFromHandle(process windows.Handle) (string, error) {
 	buffer := make([]uint16, 32768)
 	size := uint32(len(buffer))
 	if err := windows.QueryFullProcessImageName(process, 0, &buffer[0], &size); err != nil {

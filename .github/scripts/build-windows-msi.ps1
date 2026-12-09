@@ -46,13 +46,37 @@ $wixExtension = "WixToolset.Util.wixext/5.0.2"
 if ($LASTEXITCODE -ne 0) {
     throw "WiX utility extension installation failed with exit code $LASTEXITCODE"
 }
-& $Wix build $source -arch $wixArchitecture -ext $wixExtension `
-    -d "CQVersion=$Version" `
-    -d "CQExecutable=$Executable" `
-    -d "CQComponentGuid=$componentGuid" `
-    -out $Output
-if ($LASTEXITCODE -ne 0) {
-    throw "WiX build failed with exit code $LASTEXITCODE"
+# Deferred actions run before the installed CLI can be replaced. Embed a
+# windowless helper built from the same checkout as the package.
+$helper = Join-Path ([IO.Path]::GetTempPath()) ("cq-msi-service-" + [guid]::NewGuid().ToString("N") + ".exe")
+$oldGOOS = $env:GOOS
+$oldGOARCH = $env:GOARCH
+$oldCGO = $env:CGO_ENABLED
+Push-Location $repositoryRoot
+try {
+    $env:GOOS = "windows"
+    $env:GOARCH = $Architecture
+    $env:CGO_ENABLED = "0"
+    & go build -ldflags "-H=windowsgui -s -w -X main.version=$Version" -o $helper ./cmd/cq
+    if ($LASTEXITCODE -ne 0) {
+        throw "Windows MSI service helper build failed"
+    }
+    & $Wix build $source -arch $wixArchitecture -ext $wixExtension `
+        -d "CQVersion=$Version" `
+        -d "CQExecutable=$Executable" `
+        -d "CQMSIService=$helper" `
+        -d "CQComponentGuid=$componentGuid" `
+        -out $Output
+    if ($LASTEXITCODE -ne 0) {
+        throw "WiX build failed with exit code $LASTEXITCODE"
+    }
+}
+finally {
+    Pop-Location
+    $env:GOOS = $oldGOOS
+    $env:GOARCH = $oldGOARCH
+    $env:CGO_ENABLED = $oldCGO
+    Remove-Item -LiteralPath $helper -ErrorAction SilentlyContinue
 }
 & $Wix msi validate $Output
 if ($LASTEXITCODE -ne 0) {

@@ -273,6 +273,13 @@ MSI service actions in place before the next MSI removes that version. Windows
 qualification checks the original MSI, patch, rollback, and upgrade in that
 order. Later release checks use the same published patch assets.
 
+Before replacing `cq.exe`, the Windows MSI checks the predecessor and stops a
+standalone CQ listener only when its installed image, user, and session match.
+Windows Installer registers recovery before the handoff. On rollback, CQ
+checks the restored executable's digest before restarting the prior listener.
+An invalid configuration authority aborts the upgrade before CQ stops the
+listener.
+
 Each macOS
 `cq_VERSION_darwin_ARCH_bundle.tar.gz` contains `cq` and the signed universal
 `CQNetwork.app`, both at the parent version. The existing CLI-only archive names
