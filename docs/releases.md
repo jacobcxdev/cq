@@ -177,10 +177,12 @@ The workflow stages are:
 | `release-source` | Current reviewed main provenance, sequential stable version and successful exact-commit main CI |
 | `native-network` | Build, sign, notarise and verify the tagged native asset |
 | `release-regressions`, `native-package-regressions` | Check the reviewed Codex corpus, companion upgrade reconciliation and macOS package tooling on the tagged source alongside notarisation |
-| `draft-build` | Bind corpus provenance/native manifest/Gemini secret, add CLI packages and verified combined macOS bundles to the existing draft |
+| `draft-build` | Build all six tagged CLI archives once, alongside native signing |
+| `macos-bundles` | Bind the verified same-version companion to the Cask and bundle each macOS CLI |
 | `release` | macOS Cask formatting, quarantine and actual predecessor-to-candidate lifecycle checks |
-| `windows-packages`, `windows-acceptance` | Build AMD64/ARM64 per-user MSI and manifests, validate package/installer lifecycle |
-| `publish` | Verify the two Scoop ZIP digests, publish the qualified parent release and sign the tap commit with both Homebrew Casks and the Scoop manifest |
+| `windows-acceptance` | Build and test each per-user MSI on its native architecture as soon as CLI archives are ready |
+| `windows-packages` | Validate WinGet manifests against both tested MSIs |
+| `publish` | Verify the combined asset inventory, stage one checksum manifest, publish the qualified draft and sign the package manifests |
 | `linux-install`, `windows-deployed` | Verify public packages and installer behaviour, with Windows package-manager lifecycles and native MSI upgrades running on separate runners |
 | `scoop-deployed` | Verify public Scoop installation, upgrade and removal on native Windows AMD64 and ARM64 |
 | `winget-publish` | Submit the community manifest after deployed checks, then account for superseded candidates |
@@ -287,6 +289,10 @@ and contents remain available for installer compatibility. The `cq` and
 `cq-network` Homebrew receipts remain separate internally; both Casks select the
 same bundle URL and SHA-256 for the host architecture. The companion dependency
 applies on macOS 13 and later, preserving core CQ's macOS 12 support.
+
+CI runs Windows MSI lifecycle checks on fresh runners alongside the Windows
+component tests. The main CI package job and the release draft builder use the
+same macOS runner image so Go compiler outputs can be reused for the same source.
 
 CI tests the current native source and downloads the latest published companion
 as a packaging fixture. The release workflow verifies the new same-version

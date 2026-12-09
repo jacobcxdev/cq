@@ -129,7 +129,8 @@ func TestReleaseBuildsCompletePackageArtifacts(t *testing.T) {
 		`CQ_LINUX_USE_EXISTING_USER_MANAGER: "1"`,
 		"wix --version 5.0.2",
 		`.\.github\scripts\build-windows-msi.ps1`,
-		`@("amd64", "arm64")`,
+		"architecture: amd64",
+		"architecture: arm64",
 		`cq_${version}_windows_${architecture}.msi`,
 		"go run ./internal/tools/wingetmanifest",
 		"gh release upload",
@@ -304,7 +305,7 @@ func TestReleasePublishesHomebrewCaskLifecycle(t *testing.T) {
 	}
 	workflowText := string(workflow)
 	for _, required := range []string{
-		`.github/scripts/format-homebrew-cask.sh dist/homebrew/Casks/cq.rb`,
+		`for token in cq-network cq; do`,
 		`.github/scripts/format-homebrew-cask.sh "$cask"`,
 		`GH_TOKEN="$HOMEBREW_TAP_TOKEN" bash .github/scripts/publish-homebrew-casks.sh "$RUNNER_TEMP/homebrew-cask"`,
 		"secrets.HOMEBREW_TAP_TOKEN",
@@ -496,14 +497,15 @@ func TestReleasePublishesAfterNativePackageProof(t *testing.T) {
 	}
 	text := string(workflow)
 	for _, required := range []string{
-		"args: release --clean",
+		"args: release --clean --skip=publish",
 		`.github/scripts/validate-homebrew-install.sh`,
 		`gh release view "$RELEASE_TAG" --json tagName,isDraft,assets`,
 		`gh release edit "$RELEASE_TAG" --draft=false`,
+		"assemble-release-checksums.py",
 		`false) echo "Release $RELEASE_TAG already public; resuming publication" ;;`,
 		`.github/scripts/format-homebrew-cask.sh "$cask"`,
 		`for arch in amd64 arm64; do`,
-		`needs: [release, windows-packages, windows-acceptance]`,
+		`needs: [release, windows-packages, windows-acceptance, release-regressions, native-package-regressions]`,
 		`needs: [windows-deployed, linux-install]`,
 		`test "$(jq '.assets | length' <<<"$release")" -ge 14`,
 		`git fetch --force --tags origin`,
@@ -548,7 +550,7 @@ func TestReleasePublishesAfterNativePackageProof(t *testing.T) {
 	if releaseStart < 0 || publishStart <= releaseStart || !strings.Contains(text[releaseStart:publishStart], "fetch-depth: 0") {
 		t.Error("release job does not fetch prior tags for upgrade validation")
 	}
-	styleIndex := strings.Index(text, ".github/scripts/format-homebrew-cask.sh dist/homebrew/Casks/cq.rb")
+	styleIndex := strings.Index(text, "- name: Format draft Homebrew Casks before testing")
 	lifecycleIndex := strings.Index(text, ".github/scripts/validate-homebrew-install.sh")
 	if styleIndex < 0 || lifecycleIndex < 0 || styleIndex > lifecycleIndex {
 		t.Error("release workflow does not validate formatted Homebrew Cask bytes")
@@ -558,6 +560,9 @@ func TestReleasePublishesAfterNativePackageProof(t *testing.T) {
 		t.Fatal("release workflow publish job is missing")
 	}
 	publishBlock := text[publishStart : publishStart+1+publishEnd]
+	if strings.Contains(publishBlock, "format-homebrew-cask.sh") {
+		t.Error("publication reformats Cask files after lifecycle validation")
+	}
 	if strings.Contains(publishBlock, `releases/tags/${RELEASE_TAG}`) {
 		t.Error("release workflow queries the public-only tag endpoint before publishing its draft")
 	}
@@ -611,8 +616,8 @@ func TestCICoversSupportedNativePlatforms(t *testing.T) {
 	if !strings.Contains(text, "done < <(git tag --sort=-v:refname)") {
 		t.Error("CI does not use pipe-safe previous-tag selection")
 	}
-	if count := strings.Count(text, "runs-on: macos-15"); count != 3 {
-		t.Fatalf("CI has %d macOS jobs, want native companion, Codex and Homebrew", count)
+	if count := strings.Count(text, "runs-on: macos-15"); count != 4 {
+		t.Fatalf("CI has %d macOS jobs, want native companion, package build, Codex and Homebrew", count)
 	}
 	if count := strings.Count(text, "go test -race -count=1 ./..."); count != 1 {
 		t.Fatalf("full race suite appears in %d job definitions, want Linux matrix only", count)
