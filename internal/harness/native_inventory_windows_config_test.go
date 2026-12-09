@@ -13,7 +13,26 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
+
+func TestNativeInventoryWindowsAppServerUsesNoConsole(t *testing.T) {
+	executable := os.Getenv("CQ_TEST_NATIVE_INVENTORY_CLI")
+	if executable == "" {
+		t.Skip("set CQ_TEST_NATIVE_INVENTORY_CLI to an installed Codex CLI")
+	}
+	home := privateWindowsNativeTestHome(t)
+	writePrivateWindowsNativeConfig(t, home, "")
+	t.Setenv("CODEX_HOME", home)
+	command, _, err := nativeAppServerCommand(t.Context(), executable, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if command.SysProcAttr == nil || command.SysProcAttr.CreationFlags&(windows.DETACHED_PROCESS|windows.CREATE_NO_WINDOW) == 0 {
+		t.Fatal("the pipe-only app-server can open a console")
+	}
+}
 
 func TestNativeInventoryWindowsAppManagedConfig(t *testing.T) {
 	t.Setenv("LOG_FORMAT", "")
