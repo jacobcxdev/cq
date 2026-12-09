@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	"github.com/jacobcxdev/cq/internal/executil"
 )
 
 var validBrowserName = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
@@ -111,6 +113,7 @@ func openBrowserDarwin(ctx context.Context, rawURL string, command browserComman
 }
 
 func runBrowserClipboardCommand(cmd *exec.Cmd, input io.Reader) error {
+	executil.SuppressConsoleWindow(cmd)
 	cmd.WaitDelay = time.Second
 	cmd.Stdin = input
 	return cmd.Run()
@@ -236,6 +239,8 @@ func openBrowserWindows(ctx context.Context, rawURL string, command browserComma
 		}
 		if browserPath := parseBrowserPath(string(cmdOut)); browserPath != "" {
 			probe := command(ctx, "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windowsBrowserWindowProbe)
+			// Windows PowerShell needs a console context to read the input pipe.
+			executil.UseHiddenConsole(probe)
 			probe.Stdin = strings.NewReader(browserPath)
 			probe.WaitDelay = time.Second
 			out, err := probe.Output()
@@ -260,6 +265,7 @@ func defaultWindowsBrowserID(ctx context.Context, command browserCommandFactory)
 
 func browserCommandOutput(ctx context.Context, command browserCommandFactory, name string, args ...string) ([]byte, error) {
 	cmd := command(ctx, name, args...)
+	executil.SuppressConsoleWindow(cmd)
 	// A detection helper's descendant may retain an output pipe after cancellation.
 	cmd.WaitDelay = time.Second
 	return cmd.Output()

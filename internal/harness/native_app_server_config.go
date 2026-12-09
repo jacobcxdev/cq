@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/executil"
 )
 
 const windowsAppManagedConfigField = "computer_use.windows.always_allowed_app_ids"
@@ -30,6 +32,7 @@ func nativeAppServerCommand(ctx context.Context, executable, cwd string) (*exec.
 		args = append(args, "--strict-config")
 	}
 	command := exec.CommandContext(ctx, executable, args...)
+	executil.SuppressConsoleWindow(command)
 	command.Dir = cwd
 	command.Stderr = io.Discard
 	if !allowAppManaged {
@@ -45,6 +48,7 @@ func nativeAppServerCommand(ctx context.Context, executable, cwd string) (*exec.
 
 func nativeAppServerConfigMode(ctx context.Context, executable, cwd string) (bool, error) {
 	command := exec.CommandContext(ctx, executable, "app-server", "--print-startup-config", "--strict-config")
+	executil.SuppressConsoleWindow(command)
 	command.Dir, command.Stderr, command.WaitDelay = cwd, io.Discard, time.Second
 	output := &nativeConfigOutput{}
 	command.Stdout = output
