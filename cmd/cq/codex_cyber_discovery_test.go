@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -63,8 +64,11 @@ func TestDiscoverCyberAccountsUsesExactAccountAndPreservesFailedProbe(t *testing
 		}
 	}
 	first, second := account("account-a", "workspace-a"), account("account-b", "workspace-b")
+	temporarilyUnroutable := account("account-c", "workspace-c")
+	temporarilyUnroutable.Routable = false
+	temporarilyUnroutable.Candidates[0].Routable = false
 	authority := &fakeCodexRegistryAuthority{
-		inventories: []codexprov.Inventory{{Accounts: []codexprov.LogicalAccount{first, second}}},
+		inventories: []codexprov.Inventory{{Accounts: []codexprov.LogicalAccount{first, second, temporarilyUnroutable}}},
 		resolve: func(_ int, planned codexprov.PlannedCandidate) (codexprov.CredentialMaterial, error) {
 			return registryCredentialMaterial(planned.Identity, "token-"+string(planned.Ref.AccountKey)), nil
 		},
@@ -89,7 +93,7 @@ func TestDiscoverCyberAccountsUsesExactAccountAndPreservesFailedProbe(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if requests != 2 || len(all) != 2 || len(observed) != 1 || observed["account-a"].poolState != proxy.CyberAccessEligible || observed["account-b"].models != nil {
+	if requests != 2 || !slices.Equal(all, []codexprov.AccountKey{"account-a", "account-b", "account-c"}) || len(observed) != 1 || observed["account-a"].poolState != proxy.CyberAccessEligible || observed["account-b"].models != nil {
 		t.Fatalf("observed = %#v; all = %v; requests = %d", observed, all, requests)
 	}
 

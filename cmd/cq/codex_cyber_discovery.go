@@ -110,10 +110,16 @@ func discoverCyberAccounts(ctx context.Context, authority codexRegistryCredentia
 	observed := make(map[codexprov.AccountKey]cyberCatalogue)
 	all := make([]codexprov.AccountKey, 0, len(inventory.Accounts))
 	for _, account := range inventory.Accounts {
-		if !account.Routable || account.Key == "" {
+		if account.Key == "" {
 			continue
 		}
+		// A credential can be temporarily unroutable while its account remains
+		// in the inventory. Keep its pool membership until discovery has evidence
+		// of an access change or the account is removed from the inventory.
 		all = append(all, account.Key)
+		if !account.Routable {
+			continue
+		}
 		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		url := strings.TrimRight(baseURL, "/") + "/models"
 		req, requestErr := http.NewRequestWithContext(probeCtx, http.MethodGet, url, nil)
