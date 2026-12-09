@@ -43,6 +43,7 @@ $upstreamProcess = $null
 $foregroundProxy = $null
 $ownsState = $false
 $ownsTasks = $false
+$installerTimedOut = $false
 
 function Invoke-MSI {
     param(
@@ -62,8 +63,18 @@ function Invoke-MSI {
         # Rewrite the per-user registry marker without reinstalling a present executable.
         $arguments += @("REINSTALL=ALL", "REINSTALLMODE=pmus")
     }
-    $process = Start-Process -FilePath "msiexec.exe" -ArgumentList $arguments -Wait -PassThru
-    if ($process.ExitCode -notin $ExpectedExitCodes) {
+    $stage = Split-Path -Leaf $Log
+    Write-Host "Starting MSI $Action ($stage)."
+    $process = Start-Process -FilePath "msiexec.exe" -ArgumentList $arguments -PassThru
+    if (-not $process.WaitForExit(180000)) {
+        $script:installerTimedOut = $true
+        if (Test-Path -LiteralPath $Log -PathType Leaf) {
+            Get-Content -LiteralPath $Log -Tail 80 | Write-Host
+        }
+        throw "MSI $Action ($stage) exceeded 180 seconds. Retained fixture and logs at $temporaryRoot."
+    }
+    Write-Host "Finished MSI $Action ($stage) with exit code $($process.ExitCode)."
+    if ($ExpectedExitCodes.Count -gt 0 -and $process.ExitCode -notin $ExpectedExitCodes) {
         if (Test-Path -LiteralPath $Log -PathType Leaf) {
             Get-Content -LiteralPath $Log -Tail 160 | Write-Error -ErrorAction Continue
         }
@@ -423,7 +434,7 @@ try {
         throw "foreground CQ proxy transport probe failed"
     }
     Stop-Process -Id $foregroundProxy.Id -Force
-    $foregroundProxy.WaitForExit()
+    if (-not $foregroundProxy.WaitForExit(15000)) { throw "Test proxy did not exit after stop" }
     $foregroundProxy = $null
     for ($attempt = 0; $attempt -lt 100; $attempt++) {
         if (-not (Get-NetTCPConnection -LocalAddress "127.0.0.1" -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)) {
@@ -610,10 +621,11 @@ finally {
     if ($upstreamProcess -and -not $upstreamProcess.HasExited) {
         Stop-Process -Id $upstreamProcess.Id -Force -ErrorAction SilentlyContinue
     }
-    if ($ownsTasks) {
+    if ($ownsTasks -and -not $installerTimedOut) {
         foreach ($msi in @($CurrentMSI, $PreviousMSI)) {
             if ($msi -and (Test-Path -LiteralPath $msi -PathType Leaf)) {
-                $process = Start-Process -FilePath "msiexec.exe" -ArgumentList @("/x", ('"' + $msi + '"'), "/qn", "/norestart") -Wait -PassThru
+                $cleanupLog = Join-Path $temporaryRoot ("cleanup-" + (Split-Path -Leaf $msi) + ".log")
+                Invoke-MSI -Action uninstall -Path $msi -Log $cleanupLog -ExpectedExitCodes @()
             }
         }
         Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $installedCQ } | ForEach-Object {
@@ -624,14 +636,14 @@ finally {
         }
         Remove-CQTasks
     }
-    if ($ownsState) {
+    if ($ownsState -and -not $installerTimedOut) {
         foreach ($path in @($codexRoot, $roamingCQ, $localCQ)) {
             if (Test-Path -LiteralPath $path) {
                 Remove-Item -LiteralPath $path -Recurse -Force
             }
         }
     }
-    if (Test-Path -LiteralPath $temporaryRoot) {
+    if (-not $installerTimedOut -and (Test-Path -LiteralPath $temporaryRoot)) {
         Remove-Item -LiteralPath $temporaryRoot -Recurse -Force
     }
 }
