@@ -244,6 +244,10 @@ func (p *CodexSSEParser) dispatch() (CodexSSEObservation, error) {
 }
 
 func classifyCodexSSEData(data []byte) CodexSSEObservation {
+	return classifyCodexSSEDataWithInterruptedResponse(data, "")
+}
+
+func classifyCodexSSEDataWithInterruptedResponse(data []byte, interruptedResponseID string) CodexSSEObservation {
 	observation := CodexSSEObservation{
 		Data: append([]byte(nil), data...),
 	}
@@ -270,6 +274,8 @@ func classifyCodexSSEData(data []byte) CodexSSEObservation {
 	}
 	observation.Type = envelope.Type
 	observation.StreamID = decodeCodexTraceStream(envelope.StreamID)
+	interrupted := envelope.Type == "response.incomplete" &&
+		codexWSInterruptedResponseMatches(envelope.Response, interruptedResponseID)
 	switch {
 	case envelope.Type == "response.metadata" || envelope.Type == "codex.response.metadata":
 		observation.Kind = CodexSSEMetadata
@@ -322,7 +328,7 @@ func classifyCodexSSEData(data []byte) CodexSSEObservation {
 		envelope.Type == "response.reasoning_summary_text.done" ||
 		envelope.Type == "responsesapi.websocket_timing":
 		observation.Kind = CodexSSEIgnored
-	case envelope.Type == "response.completed":
+	case envelope.Type == "response.completed" || interrupted:
 		var response map[string]json.RawMessage
 		if len(envelope.Response) == 0 || json.Unmarshal(envelope.Response, &response) != nil || response == nil {
 			observation.Kind = CodexSSEMalformed
@@ -355,6 +361,10 @@ func classifyCodexSSEData(data []byte) CodexSSEObservation {
 				return observation
 			}
 			observation.EndTurn = &value
+		}
+		if interrupted {
+			ended := false
+			observation.EndTurn = &ended
 		}
 		if rawUsage, ok := codexJSONRawField(response, "usage"); ok {
 			var usage struct {

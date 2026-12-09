@@ -56,3 +56,23 @@ func TestCodexWSIdleIgnoresDelayedInterruptAcknowledgement(t *testing.T) {
 		t.Fatalf("idle socket rejected delayed acknowledgement: %v", err)
 	}
 }
+
+func TestCodexWSInterruptTerminalRequiresMatchingSteeringEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, steeringID, reason string
+		want                     CodexSSEEventKind
+	}{
+		{"matching interruption", "active", "interrupted", CodexSSECompleted},
+		{"no steering", "", "interrupted", CodexSSEError},
+		{"different response", "other", "interrupted", CodexSSEError},
+		{"different reason", "active", "max_output_tokens", CodexSSEError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame := []byte(`{"type":"response.incomplete","response":{"id":"active","status":"incomplete","end_turn":true,"incomplete_details":{"reason":"` + tc.reason + `"}}}`)
+			got := classifyCodexSSEDataWithInterruptedResponse(frame, tc.steeringID)
+			if got.Kind != tc.want || (tc.want == CodexSSECompleted && (got.ResponseID != "active" || got.EndTurn == nil || *got.EndTurn)) {
+				t.Fatalf("interruption classification = %s, anchor = %q, end turn = %v", got.Kind, got.ResponseID, got.EndTurn)
+			}
+		})
+	}
+}

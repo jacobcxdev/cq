@@ -74,20 +74,62 @@ func readCodexWSInterruptibleMessage(ctx context.Context, active *codexWSActiveU
 	return readCodexWSActiveMessage(ctx, active)
 }
 
-// A delayed acknowledgement for a previously forwarded interruption is a
-// maintenance event after that response completes.
-func codexWSInterruptAcknowledgementID(frame codexWSUpstreamRead) string {
+const (
+	codexWSInterruptAccepted     = "response.interrupt.accepted"
+	codexWSInterruptFailed       = "response.interrupt.failed"
+	codexWSOutputItemInterrupted = "response.output_item.interrupted"
+)
+
+func codexWSInterruptProviderEvent(frame codexWSUpstreamRead) (kind, responseID string) {
 	if frame.messageType != websocket.TextMessage || len(frame.payload) > 1024 ||
-		!bytes.Contains(frame.payload, []byte("response.interrupt.")) {
-		return ""
+		!bytes.Contains(frame.payload, []byte("interrupt")) {
+		return "", ""
 	}
 	var event struct {
-		Type       string `json:"type"`
-		ResponseID string `json:"response_id"`
+		Type           string  `json:"type"`
+		ResponseID     string  `json:"response_id"`
+		SequenceNumber *uint64 `json:"sequence_number"`
+		ItemID         string  `json:"item_id"`
+		OutputIndex    *uint64 `json:"output_index"`
 	}
-	if json.Unmarshal(frame.payload, &event) != nil ||
-		(event.Type != "response.interrupt.accepted" && event.Type != "response.interrupt.failed") {
-		return ""
+	if json.Unmarshal(frame.payload, &event) != nil || event.ResponseID == "" ||
+		validateCodexJSONAuthority(frame.payload, "Codex interrupt event", func(_ []string, _ string) bool { return true }) != nil {
+		return "", ""
 	}
-	return event.ResponseID
+	switch event.Type {
+	case codexWSInterruptAccepted, codexWSInterruptFailed:
+		return event.Type, event.ResponseID
+	case codexWSOutputItemInterrupted:
+		if event.ItemID != "" && event.OutputIndex != nil && event.SequenceNumber != nil {
+			return event.Type, event.ResponseID
+		}
+	}
+	return "", ""
+}
+
+func codexWSInterruptAcknowledgementID(frame codexWSUpstreamRead) string {
+	kind, id := codexWSInterruptProviderEvent(frame)
+	if kind == codexWSInterruptAccepted || kind == codexWSInterruptFailed {
+		return id
+	}
+	return ""
+}
+
+func codexWSInterruptedResponseMatches(payload []byte, responseID string) bool {
+	if responseID == "" {
+		return false
+	}
+	var response struct {
+		ID                string `json:"id"`
+		Status            string `json:"status"`
+		IncompleteDetails struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
+	}
+	return json.Unmarshal(payload, &response) == nil && response.ID == responseID &&
+		response.Status == "incomplete" && response.IncompleteDetails.Reason == "interrupted" &&
+		validateCodexJSONAuthority(payload, "Codex interrupted response", func(path []string, key string) bool {
+			return len(path) == 0 && (codexJSONNameEqual(key, "id") || codexJSONNameEqual(key, "status") || codexJSONNameEqual(key, "incomplete_details")) ||
+				len(path) == 1 && codexJSONNameEqual(path[0], "incomplete_details") && codexJSONNameEqual(key, "reason")
+		}) == nil
 }
