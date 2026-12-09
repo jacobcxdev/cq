@@ -516,7 +516,8 @@ func (backend *normalTransportGateBackend) serveWebSocketResponseAnchorSocketBou
 	}
 	for _, event := range []string{
 		`{"type":"response.interrupt.accepted","response_id":"` + firstResponseID + `","sequence_number":12}`,
-		`{"type":"response.completed","response":{"id":"` + firstResponseID + `","end_turn":true}}`,
+		`{"type":"response.output_item.interrupted","response_id":"` + firstResponseID + `","sequence_number":13,"item_id":"steered-item","output_index":0}`,
+		`{"type":"response.incomplete","response":{"id":"` + firstResponseID + `","status":"incomplete","incomplete_details":{"reason":"interrupted"}}}`,
 	} {
 		if err := connection.WriteMessage(websocket.TextMessage, []byte(event)); err != nil {
 			backend.recordFailure(err)
@@ -3244,8 +3245,12 @@ func TestNormalProxyTransportWebSocketReusesSocketForResponseAnchorSuccessor(t *
 		t.Fatalf("active interrupt acknowledgement = %q, %v", acknowledgement, err)
 	}
 
+	_, item, err := connection.ReadMessage()
+	if err != nil || !bytes.Contains(item, []byte(`"response.output_item.interrupted"`)) {
+		t.Fatalf("interrupted output item = %q, %v", item, err)
+	}
 	_, first, err := connection.ReadMessage()
-	if err != nil || !bytes.Contains(first, []byte(`"type":"response.completed"`)) ||
+	if err != nil || !bytes.Contains(first, []byte(`"type":"response.incomplete"`)) ||
 		!bytes.Contains(first, []byte("normal-transport-socket-bound-one")) {
 		t.Fatalf("first socket-bound completion = %q, %v", first, err)
 	}

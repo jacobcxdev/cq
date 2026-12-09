@@ -1865,6 +1865,7 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 	trace := pending.diagnostics.trace
 	reader, _ := ctx.Value(codexWSDownstreamReaderKey{}).(*codexWSDownstreamReader)
 	var activeResponseID string
+	var interruptedResponseID string
 	var interruptSent bool
 	if reader != nil {
 		startCodexWSUpstreamReader(ctx, active)
@@ -1920,24 +1921,34 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 			Provider: "codex", RouteKind: "codex_websocket_frame", Direction: "upstream_response",
 			FrameType: codexTraceWebSocketFrameType(messageType), AccountHint: codexTraceAccountHint(active.account), Complete: true,
 		}, frame)
-		if id := codexWSInterruptAcknowledgementID(read); id != "" && id == active.interruptResponseID {
+		event, id := codexWSInterruptProviderEvent(read)
+		if id != "" && id == active.interruptResponseID && (event == codexWSInterruptAccepted || event == codexWSInterruptFailed) {
 			active.interruptResponseID = ""
-			if id == activeResponseID {
-				if err := writeCodexWSMessage(ctx, downstream, messageType, frame); err != nil {
-					return false, fmt.Errorf("write Codex interrupt acknowledgement: %w", err)
-				}
-				emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_frame", Outcome: "acknowledged", EventName: codexWSInterruptEvent})
+			if id != activeResponseID {
+				continue
 			}
+			if event == codexWSInterruptAccepted {
+				interruptedResponseID = id
+			}
+		} else if event != codexWSOutputItemInterrupted || id != activeResponseID || id != interruptedResponseID {
+			event = ""
+		}
+		if event != "" {
+			if err := writeCodexWSMessage(ctx, downstream, messageType, frame); err != nil {
+				return false, fmt.Errorf("write Codex interrupt event: %w", err)
+			}
+			emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_frame", Outcome: "accepted", EventName: event})
 			continue
 		}
-		result, observeErr := lifecycle.ObserveFrame(ctx, active.generation, frame)
+		result, observeErr := lifecycle.observeFrame(ctx, active.generation, frame, interruptedResponseID)
 		frameReadAt, responseID := stream.processed(read, result)
 		if observeErr != nil {
 			emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_frame", Outcome: "invalid", FrameReadAt: frameReadAt, FrameType: codexTraceWebSocketFrameType(messageType), FrameBytes: len(frame), Reason: codexTraceErrorReason(observeErr), AccountHint: codexTraceAccountHint(active.account)})
 			return false, observeErr
 		}
-		if result.Kind == CodexSSECreated {
+		if result.Kind == CodexSSECreated && result.ResponseID != activeResponseID {
 			activeResponseID = result.ResponseID
+			interruptedResponseID = ""
 		}
 		if result.Kind == CodexSSECreated || result.Kind == CodexSSECompleted {
 			attempt.confirmSpeed(read.readAt, result.observation.ServiceTier)

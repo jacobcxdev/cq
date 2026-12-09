@@ -94,10 +94,14 @@ func (lifecycle *codexWSLifecycle) ObserveUpstreamUpgrade(ctx context.Context, u
 }
 
 func (lifecycle *codexWSLifecycle) ObserveFrame(ctx context.Context, upstreamGeneration uint64, frame []byte) (codexWSLifecycleResult, error) {
+	return lifecycle.observeFrame(ctx, upstreamGeneration, frame, "")
+}
+
+func (lifecycle *codexWSLifecycle) observeFrame(ctx context.Context, upstreamGeneration uint64, frame []byte, interruptedResponseID string) (codexWSLifecycleResult, error) {
 	if err := lifecycle.validateGeneration(upstreamGeneration); err != nil {
 		return codexWSLifecycleResult{}, err
 	}
-	observation := classifyCodexSSEData(frame)
+	observation := classifyCodexSSEDataWithInterruptedResponse(frame, interruptedResponseID)
 	result := codexWSLifecycleResult{observation: observation, Kind: observation.Kind, ResponseID: observation.ResponseID, Error: observation.Error}
 	switch observation.Kind {
 	case CodexSSECreated:
