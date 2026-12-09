@@ -56,7 +56,8 @@ jobs:
 
   packages:
     needs: native-network
-    runs-on: ubuntu-24.04-arm
+    # Match draft-build so it can restore this commit's cross-build cache.
+    runs-on: macos-15
     timeout-minutes: 15
     outputs:
       previous_tag: ${{ steps.candidate.outputs.previous_tag }}
@@ -305,6 +306,7 @@ jobs:
       - run: bash .github/scripts/test-winget-permissions.sh
       - run: bash .github/scripts/test-publish-homebrew-casks.sh
       - run: bash .github/scripts/test-release-qualification.sh
+      - run: bash .github/scripts/test-assemble-release-checksums.sh
       - run: bash .github/scripts/test-submit-winget-manifest.sh
       - name: Run full race suite and require native transport gates
         shell: bash
@@ -345,10 +347,6 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 8.0.x
-
       - run: go build -o cq.exe ./cmd/cq
       - run: go build -o cq-install.exe ./cmd/cq-install
       - run: .\cq.exe --help
@@ -376,6 +374,40 @@ jobs:
       - name: Validate isolated proxy configuration
         if: matrix.architecture == 'amd64'
         run: go test -race -count=1 ./internal/proxy -run '^(TestConfig|TestSaveConfig|TestLoadExistingConfig|TestRescueBootstrap|TestGeneratedConfig|TestCodexEgressRescue|TestWireGuardConfigurationPersists|TestStandaloneCallerIngress)'
+      - name: Validate mapped Windows Dots helper recovery
+        if: matrix.architecture == 'amd64'
+        run: go test -race -count=1 ./internal/dots -run '^(TestDesktopLaunchRetriesMappedHelperAfterReleasingWorkers|TestWindowsDesktopStagesBeforeMappedWatchdog|TestWindowsDotsTaskbarPropertiesUseCQIconAndRelaunch)$'
+      - name: Validate isolated Codex routing
+        if: matrix.architecture == 'amd64'
+        run: go test -race -count=1 ./internal/proxy -run '^(TestCodexInstalledHTTPValidationRuntimeCore|TestCodexInstalledHTTPValidationExercise)'
+
+  windows-msi:
+    # Installer validation needs a fresh user profile. It can run alongside
+    # the Windows component tests on separate hosted runners.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            architecture: amd64
+          - runner: windows-11-arm
+            architecture: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+
       - name: Validate per-user MSI install, upgrade, and uninstall
         shell: pwsh
         env:
@@ -414,10 +446,3 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "failed to build the quiet MSI service helper" }
           .\.github\scripts\build-windows-legacy-patch.ps1 -PreviousMSI $legacyMSI -Executable $quietExecutable -Architecture $architecture -Output $legacyPatch -Wix $wix
           .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $legacyMSI -CurrentMSI $currentMSI -PreviousVersion 0.53.5 -CurrentVersion $version -LegacyPatch $legacyPatch -VerifyLegacyRollback -VerifyDesktopCommit
-      # These tests create the user-local CQ root, which the MSI preflight needs absent.
-      - name: Validate mapped Windows Dots helper recovery
-        if: matrix.architecture == 'amd64'
-        run: go test -race -count=1 ./internal/dots -run '^(TestDesktopLaunchRetriesMappedHelperAfterReleasingWorkers|TestWindowsDesktopStagesBeforeMappedWatchdog|TestWindowsDotsTaskbarPropertiesUseCQIconAndRelaunch)$'
-      - name: Validate isolated Codex routing
-        if: matrix.architecture == 'amd64'
-        run: go test -race -count=1 ./internal/proxy -run '^(TestCodexInstalledHTTPValidationRuntimeCore|TestCodexInstalledHTTPValidationExercise)'

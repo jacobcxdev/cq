@@ -29,6 +29,9 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Check command and installer contracts before the full suite
+        run: go test -race -count=1 ./cmd/cq -run '^(TestCommandDispatcherRosterCoversSource|TestREADMEListsEveryPublicCommandPath|TestWindowsMSIPackageOwnsCompleteLifecycle|TestWindowsMSIRecoversUnmanagedProxyBeforeReplacingFiles)$'
+
       - run: go build ./...
       - run: go vet ./...
       - run: go test -race -count=1 ./...
@@ -60,6 +63,7 @@ jobs:
       - run: bash .github/scripts/test-native-sign-ci.sh
       - run: bash .github/scripts/test-recover-native-notary-request.sh
       - run: bash .github/scripts/test-release-changelog.sh
+      - run: bash .github/scripts/test-assemble-release-checksums.sh
       - run: bash .github/scripts/test-package-macos-bundles.sh
       - run: bash .github/scripts/test-close-superseded-winget-prs.sh
       - run: bash .github/scripts/test-ensure-winget-cla.sh

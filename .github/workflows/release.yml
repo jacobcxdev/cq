@@ -169,9 +169,11 @@ jobs:
         run: go test -race -count=1 ./internal/tools/nativepackage
 
   draft-build:
-    needs: [native-network, native-package-regressions, release-regressions]
+    needs: release-source
     runs-on: macos-15
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v5
         with:
@@ -181,11 +183,6 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - uses: actions/download-artifact@v8
-        with:
-          name: native-network-cask
-          path: ${{ runner.temp }}/native-network
-
       - name: Bind reviewed Codex corpus provenance
         run: echo "CODEX_STAGE11_PROVENANCE_SHA256=$(go run ./.github/scripts/codex-stage11-provenance.go "${GITHUB_REF_NAME#v}" ./internal/proxy/testdata/codex_stage11_reviewed_manifest.json)" >> "$GITHUB_ENV"
 
@@ -194,8 +191,8 @@ jobs:
           GEMINI_ANTIGRAVITY_CLIENT_SECRET: ${{ secrets.GEMINI_ANTIGRAVITY_CLIENT_SECRET }}
         run: test -n "$GEMINI_ANTIGRAVITY_CLIENT_SECRET"
 
-      - name: Bind reviewed native companion to the CQ Cask
-        run: echo "CQ_NATIVE_NETWORK_PIN=$(jq -c . "$RUNNER_TEMP/native-network/native-network-release.json")" >> "$GITHUB_ENV"
+      - name: Mark the offline Cask with the source commit
+        run: echo "CQ_NATIVE_NETWORK_PIN=$(jq -cn --arg source "$GITHUB_SHA" '{unbound_source:$source}')" >> "$GITHUB_ENV"
 
       - name: Bind published stable changelog baseline
         env:
@@ -208,40 +205,95 @@ jobs:
           git merge-base --is-ancestor "$previous_tag" HEAD
           echo "GORELEASER_PREVIOUS_TAG=$previous_tag" >> "$GITHUB_ENV"
 
-      - name: Require the staged parent draft before uploading
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          release_api=$(gh release view "$GITHUB_REF_NAME" --json apiUrl --jq .apiUrl)
-          [[ "$release_api" =~ ^https://api\.github\.com/repos/jacobcxdev/cq/releases/[1-9][0-9]*$ ]]
-          release=$(gh api "${release_api#https://api.github.com/}")
-          test "$(jq -r .tag_name <<<"$release")" = "$GITHUB_REF_NAME"
-          test "$(jq -r .draft <<<"$release")" = true
-          test "$(jq -r .target_commitish <<<"$release")" = "$GITHUB_SHA"
-          test "$(jq -r .name <<<"$release")" = "$GITHUB_REF_NAME"
-
-      - name: Build draft release
+      - name: Build release archives without publishing
         uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
-          args: release --clean
+          args: release --clean --skip=publish
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           GEMINI_ANTIGRAVITY_CLIENT_SECRET: ${{ secrets.GEMINI_ANTIGRAVITY_CLIENT_SECRET }}
 
+      - name: Stage release licence
+        run: cp internal/provider/zai/zcode/third_party/zcode/LICENSE dist/ZCode-LICENSE.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-cli-inputs
+          path: |
+            dist/cq_*_darwin_*.tar.gz
+            dist/cq_*_linux_*.tar.gz
+            dist/cq_*_windows_*.zip
+            dist/ZCode-LICENSE.txt
+            dist/CHANGELOG.md
+            dist/checksums.txt
+            dist/homebrew/Casks/cq.rb
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-inputs-amd64
+          path: |
+            dist/cq_*_windows_amd64.zip
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows-inputs-arm64
+          path: |
+            dist/cq_*_windows_arm64.zip
+            dist/checksums.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  macos-bundles:
+    needs: [draft-build, native-network]
+    runs-on: macos-15
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-cli-inputs
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-network-cask
+          path: ${{ runner.temp }}/native-network
+
+      - name: Bind verified native companion to the offline Cask
+        run: |
+          CQ_NATIVE_NETWORK_PIN=$(jq -c . "$RUNNER_TEMP/native-network/native-network-release.json")
+          pending=$(jq -cn --arg source "$GITHUB_SHA" '{unbound_source:$source}')
+          python3 - dist/homebrew/Casks/cq.rb "$pending" "$CQ_NATIVE_NETWORK_PIN" <<'PYTHON'
+          import pathlib
+          import sys
+
+          cask = pathlib.Path(sys.argv[1])
+          text = cask.read_text()
+          if text.count(sys.argv[2]) != 1:
+              raise SystemExit("offline Cask commit marker is absent or ambiguous")
+          cask.write_text(text.replace(sys.argv[2], sys.argv[3], 1))
+          PYTHON
+
       - name: Assemble and verify shared-version macOS bundles
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
           native_zip="$RUNNER_TEMP/native-network/$(jq -r '.version | "CQNetwork_\(.)_universal.zip"' "$RUNNER_TEMP/native-network/native-network-release.json")"
           test "$(shasum -a 256 "$native_zip" | awk '{print $1}')" = "$(jq -r .sha256 "$RUNNER_TEMP/native-network/native-network-release.json")"
           /usr/bin/ditto -x -k "$native_zip" "$RUNNER_TEMP/native-unpacked"
           .github/scripts/package-macos-bundles.sh "${GITHUB_REF_NAME#v}" dist "$RUNNER_TEMP/native-network/native-network-release.json" "$RUNNER_TEMP/native-unpacked/CQNetwork.app"
-          gh release upload "$GITHUB_REF_NAME" dist/cq_*_darwin_*_bundle.tar.gz dist/macos-bundles.json dist/checksums.txt --clobber
           cp "$native_zip" dist/
           cp "$RUNNER_TEMP/native-network/native-network-release.json" dist/
 
@@ -253,13 +305,15 @@ jobs:
             dist/CQNetwork_*_universal.zip
             dist/native-network-release.json
             dist/bundled-native-network.json
+            dist/macos-bundles.json
+            dist/checksums.txt
             dist/homebrew/Casks/*.rb
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
 
   release:
-    needs: draft-build
+    needs: macos-bundles
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -288,9 +342,13 @@ jobs:
           esac
           .github/scripts/install-native-network-validation.sh dist/homebrew/Casks/cq-network.rb "dist/cq_${GITHUB_REF_NAME#v}_darwin_${architecture}_bundle.tar.gz"
 
-      - name: Format draft Homebrew Cask
+      - name: Format draft Homebrew Casks before testing
         run: |
-          .github/scripts/format-homebrew-cask.sh dist/homebrew/Casks/cq.rb
+          set -euo pipefail
+          for token in cq-network cq; do
+            cask="dist/homebrew/Casks/$token.rb"
+            .github/scripts/format-homebrew-cask.sh "$cask"
+          done
 
       - name: Validate Homebrew Cask quarantine handling
         run: |
@@ -349,54 +407,61 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  windows-packages:
-    # Windows payloads come from the draft, independently of macOS validation.
+  windows-acceptance:
     needs: draft-build
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: amd64
+            runner: windows-latest
+          - architecture: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v5
-
       - uses: ./.github/actions/setup-go
         with:
           go-version-file: go.mod
-
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-windows-inputs-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/cq-release
 
-      - name: Build and stage Windows MSI and migration patch assets
+      - name: Build native Windows MSI and stage the predecessor
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}
+          CQ_WINDOWS_ARCHITECTURE: ${{ matrix.architecture }}
         run: |
           $ErrorActionPreference = "Stop"
           $version = $env:RELEASE_TAG.TrimStart("v")
+          $architecture = $env:CQ_WINDOWS_ARCHITECTURE
           $releaseRoot = Join-Path $env:RUNNER_TEMP "cq-release"
           $wixRoot = Join-Path $env:RUNNER_TEMP "wix"
-          New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
-          gh release download $env:RELEASE_TAG --pattern "cq_${version}_windows_*.zip" --pattern "checksums.txt" --dir $releaseRoot
-          if ($LASTEXITCODE -ne 0) {
-            throw "failed to download Windows release payload"
-          }
           $checksums = Join-Path $releaseRoot "checksums.txt"
           dotnet tool install --tool-path $wixRoot wix --version 5.0.2
           if ($LASTEXITCODE -ne 0) {
             throw "failed to install WiX 5.0.2"
           }
           $wix = Join-Path $wixRoot "wix.exe"
-          $windowsAssets = @()
           $needsLegacyPatch = [version]$version -gt [version]"0.53.5"
           $buildLegacyPatch = $version -eq "0.53.6"
           $legacyPatchRoot = Join-Path $releaseRoot "legacy-patches"
           if ($needsLegacyPatch) {
-            gh release download v0.53.5 --repo jacobcxdev/cq --pattern "cq_0.53.5_windows_amd64.msi" --pattern "cq_0.53.5_windows_arm64.msi" --dir $releaseRoot
+            gh release download v0.53.5 --repo jacobcxdev/cq --pattern "cq_0.53.5_windows_${architecture}.msi" --dir $releaseRoot
             if ($LASTEXITCODE -ne 0) { throw "failed to download the published 0.53.5 MSIs" }
             if (-not $buildLegacyPatch) {
               # A PatchCode always identifies the same published bytes.
               New-Item -ItemType Directory -Path $legacyPatchRoot | Out-Null
-              gh release download v0.53.6 --repo jacobcxdev/cq --pattern "cq_0.53.5_windows_*_quiet-upgrade.msp" --pattern "checksums.txt" --dir $legacyPatchRoot
+              gh release download v0.53.6 --repo jacobcxdev/cq --pattern "cq_0.53.5_windows_${architecture}_quiet-upgrade.msp" --pattern "checksums.txt" --dir $legacyPatchRoot
               if ($LASTEXITCODE -ne 0) { throw "failed to download the published 0.53.6 migration patches" }
               $origin = gh release view v0.53.6 --repo jacobcxdev/cq --json isDraft,isPrerelease,assets | ConvertFrom-Json
               if ($LASTEXITCODE -ne 0 -or $origin.isDraft -or $origin.isPrerelease) { throw "migration patch release is not published and stable" }
@@ -406,66 +471,62 @@ jobs:
               if ($checksumAsset.Count -ne 1 -or $checksumAsset[0].digest -ne "sha256:$checksumDigest") { throw "migration patch checksums differ" }
             }
           }
-          foreach ($architecture in @("amd64", "arm64")) {
-            $archiveName = "cq_${version}_windows_${architecture}.zip"
-            $archive = Join-Path $releaseRoot $archiveName
-            $checksumLine = @(Get-Content -LiteralPath $checksums | Where-Object { $_ -match ("  " + [regex]::Escape($archiveName) + '$') })
-            if ($checksumLine.Count -ne 1) {
-              throw "release checksum is absent or ambiguous for $archiveName"
-            }
-            $expected = ($checksumLine[0] -split '\s+')[0].ToLowerInvariant()
-            $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($actual -ne $expected) {
-              throw "release checksum differs for $archiveName"
-            }
-            $payloadRoot = Join-Path $releaseRoot $architecture
-            Expand-Archive -LiteralPath $archive -DestinationPath $payloadRoot
-            $payload = @(Get-ChildItem -LiteralPath $payloadRoot -Force)
-            if ($payload.Count -ne 1 -or $payload[0].Name -ne "cq.exe") {
-              throw "Windows release archive has unexpected payload"
-            }
-            $metadata = & go version -m $payload[0].FullName
-            $metadataText = $metadata -join "`n"
-            if ($LASTEXITCODE -ne 0 -or $metadataText -notmatch "github.com/jacobcxdev/cq/cmd/cq" -or $metadataText -notmatch ("main.version=" + [regex]::Escape($version)) -or $metadataText -notmatch "GOOS=windows" -or $metadataText -notmatch ("GOARCH=" + [regex]::Escape($architecture))) {
-              throw "Windows release binary metadata differs"
-            }
-            $msi = Join-Path $releaseRoot "cq_${version}_windows_${architecture}.msi"
-            .\.github\scripts\build-windows-msi.ps1 -Executable $payload[0].FullName -Version $version -Architecture $architecture -Output $msi -Wix $wix
-            $windowsAssets += $msi
+          $archiveName = "cq_${version}_windows_${architecture}.zip"
+          $archive = Join-Path $releaseRoot $archiveName
+          $checksumLine = @(Get-Content -LiteralPath $checksums | Where-Object { $_ -match ("  " + [regex]::Escape($archiveName) + '$') })
+          if ($checksumLine.Count -ne 1) {
+            throw "release checksum is absent or ambiguous for $archiveName"
+          }
+          $expected = ($checksumLine[0] -split '\s+')[0].ToLowerInvariant()
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "release checksum differs for $archiveName"
+          }
+          $payloadRoot = Join-Path $releaseRoot $architecture
+          Expand-Archive -LiteralPath $archive -DestinationPath $payloadRoot
+          $payload = @(Get-ChildItem -LiteralPath $payloadRoot -Force)
+          if ($payload.Count -ne 1 -or $payload[0].Name -ne "cq.exe") {
+            throw "Windows release archive has unexpected payload"
+          }
+          $metadata = & go version -m $payload[0].FullName
+          $metadataText = $metadata -join "`n"
+          if ($LASTEXITCODE -ne 0 -or $metadataText -notmatch "github.com/jacobcxdev/cq/cmd/cq" -or $metadataText -notmatch ("main.version=" + [regex]::Escape($version)) -or $metadataText -notmatch "GOOS=windows" -or $metadataText -notmatch ("GOARCH=" + [regex]::Escape($architecture))) {
+            throw "Windows release binary metadata differs"
+          }
+          $msi = Join-Path $releaseRoot "cq_${version}_windows_${architecture}.msi"
+          .\.github\scripts\build-windows-msi.ps1 -Executable $payload[0].FullName -Version $version -Architecture $architecture -Output $msi -Wix $wix
 
-            if ($needsLegacyPatch) {
-              $previousMSI = Join-Path $releaseRoot "cq_0.53.5_windows_${architecture}.msi"
-              $patchName = "cq_0.53.5_windows_${architecture}_quiet-upgrade.msp"
-              $legacyPatch = Join-Path $releaseRoot $patchName
-              if ($buildLegacyPatch) {
-                $quietExecutable = Join-Path $releaseRoot "cq-msi-service-$architecture.exe"
-                $env:GOOS = "windows"
-                $env:GOARCH = $architecture
-                $env:CGO_ENABLED = "0"
-                try {
-                  & go build -trimpath -ldflags "-H=windowsgui -s -w -X main.version=$version" -o $quietExecutable ./cmd/cq
-                  if ($LASTEXITCODE -ne 0) { throw "failed to build the $architecture quiet MSI service helper" }
-                }
-                finally {
-                  Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED
-                }
-                .\.github\scripts\build-windows-legacy-patch.ps1 -PreviousMSI $previousMSI -Executable $quietExecutable -Architecture $architecture -Output $legacyPatch -Wix $wix
+          if ($needsLegacyPatch) {
+            $previousMSI = Join-Path $releaseRoot "cq_0.53.5_windows_${architecture}.msi"
+            $patchName = "cq_0.53.5_windows_${architecture}_quiet-upgrade.msp"
+            $legacyPatch = Join-Path $releaseRoot $patchName
+            if ($buildLegacyPatch) {
+              $quietExecutable = Join-Path $releaseRoot "cq-msi-service-$architecture.exe"
+              $env:GOOS = "windows"
+              $env:GOARCH = $architecture
+              $env:CGO_ENABLED = "0"
+              try {
+                & go build -trimpath -ldflags "-H=windowsgui -s -w -X main.version=$version" -o $quietExecutable ./cmd/cq
+                if ($LASTEXITCODE -ne 0) { throw "failed to build the $architecture quiet MSI service helper" }
               }
-              else {
-                $publishedPatch = Join-Path $legacyPatchRoot $patchName
-                $patchDigest = (Get-FileHash -LiteralPath $publishedPatch -Algorithm SHA256).Hash.ToLowerInvariant()
-                $asset = @($origin.assets | Where-Object { $_.name -ceq $patchName })
-                $line = "$patchDigest  $patchName"
-                if ($asset.Count -ne 1 -or $asset[0].digest -ne "sha256:$patchDigest" -or
-                    @(Get-Content -LiteralPath $verifiedChecksums | Where-Object { $_ -ceq $line }).Count -ne 1) {
-                  throw "published migration patch digest differs for $patchName"
-                }
-                Copy-Item -LiteralPath $publishedPatch -Destination $legacyPatch
+              finally {
+                Remove-Item Env:GOOS, Env:GOARCH, Env:CGO_ENABLED
               }
-              $windowsAssets += $legacyPatch
-              continue
+              .\.github\scripts\build-windows-legacy-patch.ps1 -PreviousMSI $previousMSI -Executable $quietExecutable -Architecture $architecture -Output $legacyPatch -Wix $wix
             }
-
+            else {
+              $publishedPatch = Join-Path $legacyPatchRoot $patchName
+              $patchDigest = (Get-FileHash -LiteralPath $publishedPatch -Algorithm SHA256).Hash.ToLowerInvariant()
+              $asset = @($origin.assets | Where-Object { $_.name -ceq $patchName })
+              $line = "$patchDigest  $patchName"
+              if ($asset.Count -ne 1 -or $asset[0].digest -ne "sha256:$patchDigest" -or
+                  @(Get-Content -LiteralPath $verifiedChecksums | Where-Object { $_ -ceq $line }).Count -ne 1) {
+                throw "published migration patch digest differs for $patchName"
+              }
+              Copy-Item -LiteralPath $publishedPatch -Destination $legacyPatch
+            }
+          }
+          else {
             $previousRoot = Join-Path $releaseRoot "previous-$architecture"
             New-Item -ItemType Directory -Path $previousRoot -Force | Out-Null
             $previousExecutable = Join-Path $previousRoot "cq.exe"
@@ -479,21 +540,62 @@ jobs:
             $previousMSI = Join-Path $releaseRoot "cq_0.0.1_windows_${architecture}.msi"
             .\.github\scripts\build-windows-msi.ps1 -Executable $previousExecutable -Version 0.0.1 -Architecture $architecture -Output $previousMSI -Wix $wix
           }
-          $baseChecksums = @(Get-Content -LiteralPath $checksums | Where-Object {
-            $_ -notmatch 'cq_[0-9]+\.[0-9]+\.[0-9]+_windows_(amd64|arm64)\.msi$' -and
-            $_ -notmatch 'cq_0\.53\.5_windows_(amd64|arm64)_quiet-upgrade\.msp$'
-          })
-          foreach ($path in $windowsAssets) {
-            $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-            $baseChecksums += "$digest  $([IO.Path]::GetFileName($path))"
+
+      - name: Validate native MSI upgrade
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          CQ_WINDOWS_ARCHITECTURE: ${{ matrix.architecture }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:RELEASE_TAG.TrimStart("v")
+          $architecture = $env:CQ_WINDOWS_ARCHITECTURE
+          $root = Join-Path $env:RUNNER_TEMP "cq-release"
+          $currentMSI = Join-Path $root "cq_${version}_windows_${architecture}.msi"
+          if ([version]$version -gt [version]"0.53.5") {
+            $previousMSI = Join-Path $root "cq_0.53.5_windows_${architecture}.msi"
+            $legacyPatch = Join-Path $root "cq_0.53.5_windows_${architecture}_quiet-upgrade.msp"
+            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.53.5 -CurrentVersion $version -LegacyPatch $legacyPatch -VerifyLegacyRollback -VerifyDesktopCommit
           }
-          $checksumText = (($baseChecksums | Sort-Object) -join "`n") + "`n"
-          [IO.File]::WriteAllText($checksums, $checksumText, [Text.UTF8Encoding]::new($false))
-          $checksumBytes = [IO.File]::ReadAllBytes($checksums)
-          if ($checksumBytes.Length -eq 0 -or $checksumBytes[-1] -ne 10 -or $checksumBytes -contains [byte]13) {
-            throw "checksums.txt must use LF-only line endings"
+          else {
+            $previousMSI = Join-Path $root "cq_0.0.1_windows_${architecture}.msi"
+            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.0.1 -CurrentVersion $version -VerifyDesktopCommit
           }
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-msi-${{ matrix.architecture }}
+          path: |
+            ${{ runner.temp }}/cq-release/cq_*_windows_*.msi
+            ${{ runner.temp }}/cq-release/cq_0.53.5_windows_*_quiet-upgrade.msp
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  windows-packages:
+    needs: windows-acceptance
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: windows-msi-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/cq-release
+      - name: Validate WinGet manifests against the tested installers
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = $env:RELEASE_TAG.TrimStart("v")
+          $releaseRoot = Join-Path $env:RUNNER_TEMP "cq-release"
           $x64MSI = Join-Path $releaseRoot "cq_${version}_windows_amd64.msi"
           $arm64MSI = Join-Path $releaseRoot "cq_${version}_windows_arm64.msi"
           $x64Digest = (Get-FileHash -LiteralPath $x64MSI -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -516,24 +618,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "WinGet manifest validation failed"
           }
-          $publicationState = gh release view $env:RELEASE_TAG --json isDraft | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $publicationState.isDraft -ne $true) {
-            throw "refusing to replace assets on a published release"
-          }
-          gh release upload $env:RELEASE_TAG @windowsAssets $checksums --clobber
-          if ($LASTEXITCODE -ne 0) {
-            throw "failed to upload Windows package assets to the release draft"
-          }
-          $release = gh release view $env:RELEASE_TAG --json assets | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0) { throw "failed to read staged Windows package assets" }
-          foreach ($path in $windowsAssets + @($checksums)) {
-            $name = [IO.Path]::GetFileName($path)
-            $asset = @($release.assets | Where-Object { $_.name -eq $name })
-            $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-            if ($asset.Count -ne 1 -or $asset[0].digest -ne "sha256:$digest") {
-              throw "staged release asset is absent or differs from $name"
-            }
-          }
 
       - uses: actions/upload-artifact@v7
         with:
@@ -541,62 +625,6 @@ jobs:
           path: ${{ runner.temp }}/cq-release/winget/manifests
           if-no-files-found: error
           retention-days: 7
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: windows-msi-validation
-          path: |
-            ${{ runner.temp }}/cq-release/cq_*_windows_*.msi
-            ${{ runner.temp }}/cq-release/cq_0.53.5_windows_*_quiet-upgrade.msp
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
-
-  windows-acceptance:
-    needs: windows-packages
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [windows-latest, windows-11-arm]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - uses: ./.github/actions/setup-go
-        with:
-          go-version-file: go.mod
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: windows-msi-validation
-          path: ${{ runner.temp }}/windows-msi-validation
-
-      - name: Validate native MSI upgrade
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $version = $env:RELEASE_TAG.TrimStart("v")
-          $architecture = switch ($env:PROCESSOR_ARCHITECTURE) {
-            "AMD64" { "amd64" }
-            "ARM64" { "arm64" }
-            default { throw "unsupported Windows architecture $env:PROCESSOR_ARCHITECTURE" }
-          }
-          $root = Join-Path $env:RUNNER_TEMP "windows-msi-validation"
-          $currentMSI = Join-Path $root "cq_${version}_windows_${architecture}.msi"
-          if ([version]$version -gt [version]"0.53.5") {
-            $previousMSI = Join-Path $root "cq_0.53.5_windows_${architecture}.msi"
-            $legacyPatch = Join-Path $root "cq_0.53.5_windows_${architecture}_quiet-upgrade.msp"
-            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.53.5 -CurrentVersion $version -LegacyPatch $legacyPatch -VerifyLegacyRollback -VerifyDesktopCommit
-          }
-          else {
-            $previousMSI = Join-Path $root "cq_0.0.1_windows_${architecture}.msi"
-            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.0.1 -CurrentVersion $version -VerifyDesktopCommit
-          }
 
   linux-install:
     needs: publish
@@ -630,7 +658,7 @@ jobs:
           .github/scripts/validate-linux-install.sh "$GITHUB_REF_NAME" "$previous_tag"
 
   publish:
-    needs: [release, windows-packages, windows-acceptance]
+    needs: [release, windows-packages, windows-acceptance, release-regressions, native-package-regressions]
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -652,8 +680,54 @@ jobs:
           name: release-homebrew-inputs
           path: dist
 
-      - name: Update Homebrew
-        run: brew update
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-cli-inputs
+          path: ${{ runner.temp }}/release-cli
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: windows-msi-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-windows
+
+      - name: Stage exact tested assets and one checksum manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          cli="$RUNNER_TEMP/release-cli"
+          windows="$RUNNER_TEMP/release-windows"
+          checksums="$RUNNER_TEMP/checksums.txt"
+          python3 .github/scripts/assemble-release-checksums.py "$version" "$cli" dist "$windows" "$checksums"
+          release=$(gh release view "$GITHUB_REF_NAME" --json tagName,name,targetCommitish,isDraft,isPrerelease,assets)
+          jq -e --arg tag "$GITHUB_REF_NAME" --arg source "$GITHUB_SHA" '
+            .tagName == $tag and .name == $tag and .targetCommitish == $source and .isPrerelease == false
+          ' <<<"$release" >/dev/null
+          grep -q '^## Changelog$' "$cli/CHANGELOG.md"
+          if [[ "$(jq -r .isDraft <<<"$release")" == true ]]; then
+            assets=("$checksums")
+            while read -r _ name; do
+              case "$name" in
+                # The native job uploaded this immutable asset.
+                CQNetwork_*) ;;
+                *_bundle.tar.gz|macos-bundles.json) assets+=("dist/$name") ;;
+                *.msi|*.msp) assets+=("$windows/$name") ;;
+                *) assets+=("$cli/$name") ;;
+              esac
+            done < "$checksums"
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+            gh release edit "$GITHUB_REF_NAME" --notes-file "$cli/CHANGELOG.md"
+            release=$(gh release view "$GITHUB_REF_NAME" --json assets)
+          fi
+          test "$(jq '.assets | length' <<<"$release")" -eq "$(( $(wc -l < "$checksums") + 1 ))"
+          checksum_digest=$(shasum -a 256 "$checksums" | awk '{print $1}')
+          [[ "$checksum_digest" =~ ^[0-9a-f]{64}$ ]]
+          while read -r digest name; do
+            jq -e --arg name "$name" --arg digest "sha256:$digest" '
+              [.assets[] | select(.name == $name)] | length == 1 and .[0].digest == $digest
+            ' <<<"$release" >/dev/null
+          done < <(cat "$checksums"; printf '%s  checksums.txt\n' "$checksum_digest")
 
       - name: Verify the complete parent draft before publishing packages
         env:
@@ -688,7 +762,7 @@ jobs:
           grep -q '^## Changelog$' <<<"$release_notes"
           scoop="$RUNNER_TEMP/scoop-manifest"
           mkdir -p "$scoop"
-          gh release download "$RELEASE_TAG" --pattern checksums.txt --dir "$scoop" --clobber
+          cp "$RUNNER_TEMP/checksums.txt" "$scoop/checksums.txt"
           IFS=. read -r major minor patch <<<"${RELEASE_TAG#v}"
           if (( major > 0 || minor > 53 || (minor == 53 && patch > 5) )); then
             for architecture in amd64 arm64; do
@@ -706,16 +780,14 @@ jobs:
             *) echo "release draft state is invalid: $draft" >&2; exit 1 ;;
           esac
 
-          # Commit the verified package references together through GitHub's signed commit API.
-          for token in cq-network cq; do
-            cask="$RUNNER_TEMP/homebrew-cask/$token.rb"
-            test -f "$cask"
-            .github/scripts/format-homebrew-cask.sh "$cask"
-          done
+          # Commit exactly the Cask files from the Homebrew validation job.
+          test -f "$RUNNER_TEMP/homebrew-cask/cq-network.rb"
           GH_TOKEN="$HOMEBREW_TAP_TOKEN" bash .github/scripts/publish-homebrew-casks.sh "$RUNNER_TEMP/homebrew-cask" "$scoop/cq.json"
 
       - name: Audit published Homebrew Cask
         run: |
+          set -euo pipefail
+          brew update
           brew tap jacobcxdev/tap
           brew trust --cask jacobcxdev/tap/cq
           brew trust --cask jacobcxdev/tap/cq-network
@@ -783,7 +855,7 @@ jobs:
       - uses: actions/download-artifact@v8
         if: matrix.gate == 'MSI'
         with:
-          name: windows-msi-validation
+          name: windows-msi-${{ matrix.architecture }}
           path: ${{ runner.temp }}/windows-msi-validation
 
       - name: Refresh release tag inventory
