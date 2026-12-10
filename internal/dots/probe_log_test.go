@@ -11,7 +11,7 @@ import (
 )
 
 func TestProbeEventLogReclaimsSpaceAtLimit(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "runtime")
+	root := filepath.Join(probeLogTestAnchor(t), "runtime")
 	if err := PrivateDirectory(root); err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestProbeEventLogReclaimsSpaceAtLimit(t *testing.T) {
 }
 
 func TestProbeEventLogRepairsLegacyPermissions(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "runtime")
+	root := filepath.Join(probeLogTestAnchor(t), "runtime")
 	if err := PrivateDirectory(root); err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +37,7 @@ func TestProbeEventLogRepairsLegacyPermissions(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	setLegacyProbeLogPermissions(t, path)
 	if err := appendProbeLog(path, []byte("{}\n"), 32); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,7 @@ func TestProbeEventLogRepairsLegacyPermissions(t *testing.T) {
 }
 
 func TestProbeEventLogSkipsRoutineSuccess(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "runtime")
+	root := filepath.Join(probeLogTestAnchor(t), "runtime")
 	if err := PrivateDirectory(root); err != nil {
 		t.Fatal(err)
 	}

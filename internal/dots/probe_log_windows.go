@@ -8,9 +8,10 @@ import (
 )
 
 func openProbeLog(path string) (*os.File, error) {
-	fsys, err := windowsStateFS(path)
+	root := filepath.Dir(path)
+	fsys, err := windowsStateFS(root)
 	if err != nil {
 		return nil, err
 	}
-	return fsys.OpenPrivateDiagnosticFile(filepath.Dir(path), filepath.Base(path))
+	return fsys.OpenPrivateDiagnosticFile(root, filepath.Base(path))
 }
