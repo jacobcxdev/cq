@@ -174,13 +174,17 @@ func (p *Probe) event(value map[string]any) {
 		p.options.Event(value)
 		return
 	}
-	file, err := os.OpenFile(filepath.Join(p.settings.RuntimeRoot, "events.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
+	// Persist operational events and failures. Routine successful HTTP
+	// requests are available through an explicitly supplied event observer.
+	if status, ok := value["status"].(int); ok && status >= 200 && status < 400 &&
+		value["method"] != nil && value["operation"] == nil && value["error_type"] == nil {
 		return
 	}
-	defer file.Close()
 	value["at"] = float64(p.options.Now().UnixNano()) / 1e9
-	_ = json.NewEncoder(file).Encode(value)
+	record, err := json.Marshal(value)
+	if err == nil {
+		_ = appendProbeLog(filepath.Join(p.settings.RuntimeRoot, "events.jsonl"), append(record, '\n'), 8<<20)
+	}
 }
 
 func probeJSON(w http.ResponseWriter, status int, value any) {

@@ -30,7 +30,7 @@ type GrokCmd struct {
 	Login    GrokLoginCmd     `cmd:"" help:"Sign in to a Grok subscription through the browser"`
 	Accounts AccountsCmd      `cmd:"" help:"List Grok subscription accounts"`
 	Switch   GrokReferenceCmd `cmd:"" help:"Choose CQ's preferred Grok account"`
-	Remove   GrokReferenceCmd `cmd:"" help:"Remove a CQ-owned Grok login"`
+	Remove   GrokRemoveCmd    `cmd:"" help:"Remove CQ-owned Grok logins"`
 	Prime    GrokPrimeCmd     `cmd:"" help:"Prime confirmed dormant subscription windows"`
 	Resets   GrokResetsCmd    `cmd:"" help:"Inspect included-quota reset rewards"`
 }
@@ -40,6 +40,9 @@ type GrokLoginCmd struct {
 }
 type GrokReferenceCmd struct {
 	Reference string `arg:"" help:"Account ID or unique label"`
+}
+type GrokRemoveCmd struct {
+	References []string `arg:"" name:"reference" help:"Account IDs or unique labels"`
 }
 
 type grokCommandDependencies struct {
@@ -183,10 +186,13 @@ func runGrokCommand(ctx context.Context, command string, options GrokCmd, jsonOu
 		}
 		changed = true
 	case "remove <reference>":
-		if err := deps.authority.Remove(ctx, options.Remove.Reference); err != nil {
+		removed, err := removeAccountBatch(options.Remove.References, func(reference string) error {
+			return deps.authority.Remove(ctx, reference)
+		})
+		changed = removed > 0
+		if err != nil {
 			return err
 		}
-		changed = true
 	default:
 		return errors.New("unknown Grok command")
 	}

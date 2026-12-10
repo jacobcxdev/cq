@@ -27,6 +27,7 @@ import (
 	grokprov "github.com/jacobcxdev/cq/internal/provider/grok"
 	zaiprov "github.com/jacobcxdev/cq/internal/provider/zai"
 	"github.com/jacobcxdev/cq/internal/proxy"
+	"github.com/jacobcxdev/cq/internal/quota"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
@@ -40,7 +41,7 @@ type CLI struct {
 	Check     CheckCmd    `cmd:"" default:"withargs" help:"Check provider quota usage"`
 	Claude    ClaudeCmd   `cmd:"" help:"Manage Claude accounts"`
 	Codex     CodexCmd    `cmd:"" help:"Manage Codex accounts"`
-	Gemini    GeminiCmd   `cmd:"" help:"Show Gemini account configuration"`
+	Gemini    GeminiCmd   `cmd:"" help:"Manage Gemini account configuration"`
 	Grok      GrokCmd     `cmd:"" help:"Manage Grok subscription accounts"`
 	OpenCode  OpenCodeCmd `cmd:"" name:"opencode" help:"Manage OpenCode Go accounts"`
 	ZAI       ZAICmd      `cmd:"" help:"Manage Z.ai Coding Plan accounts"`
@@ -147,6 +148,8 @@ type CodexResetsUseCmd struct {
 // GeminiCmd groups Gemini-specific subcommands.
 type GeminiCmd struct {
 	Accounts AccountsCmd `cmd:"" help:"Show Gemini account"`
+	Remove   struct{}    `cmd:"" help:"Disconnect the Antigravity account from CQ"`
+	Connect  struct{}    `cmd:"" help:"Reconnect the Antigravity account to CQ"`
 }
 
 // RefreshCmd refreshes stored provider tokens.
@@ -274,7 +277,7 @@ type SwitchCmd struct {
 
 // RemoveCmd removes a stored account.
 type RemoveCmd struct {
-	Email string `arg:"" help:"Email of account to remove"`
+	Emails []string `arg:"" name:"email" help:"Emails of accounts to remove"`
 }
 
 // version is set at build time via -ldflags. Falls back to "dev".
@@ -533,8 +536,8 @@ func dispatch(ctx *kong.Context, cli *CLI) error {
 		}
 		return err
 	case "claude remove <email>":
-		err := app.RunRemove(provider.Claude, cli.Claude.Remove.Email, httputil.NewClient(10*time.Second, version))
-		if err == nil {
+		removed, err := app.RunRemove(provider.Claude, cli.Claude.Remove.Emails, httputil.NewClient(10*time.Second, version))
+		if removed {
 			invalidateProviderCache(provider.Claude)
 		}
 		return err
@@ -563,8 +566,8 @@ func dispatch(ctx *kong.Context, cli *CLI) error {
 		}
 		return err
 	case "codex remove <email>":
-		err := app.RunRemove(provider.Codex, cli.Codex.Remove.Email, httputil.NewClient(10*time.Second, version))
-		if err == nil {
+		removed, err := app.RunRemove(provider.Codex, cli.Codex.Remove.Emails, httputil.NewClient(10*time.Second, version))
+		if removed {
 			invalidateProviderCache(provider.Codex)
 		}
 		return err
@@ -595,14 +598,16 @@ func dispatch(ctx *kong.Context, cli *CLI) error {
 		return runOpenCodeLogin(context.Background())
 	case "opencode switch <email>":
 		return runOpenCodeSwitch(context.Background(), cli.OpenCode.Switch.Email, cli.JSON)
+	case "opencode remove", "opencode remove <email>":
+		return runOpenCodeRemove(context.Background(), cli.OpenCode.Remove, cli.JSON)
 	case "grok login", "grok accounts", "grok switch <reference>", "grok remove <reference>", "grok resets list", "grok resets list <reference>":
 		deps, err := defaultGrokCommandDependencies()
 		if err != nil {
 			return err
 		}
 		return runGrokCommand(context.Background(), strings.TrimPrefix(ctx.Command(), "grok "), cli.Grok, cli.JSON, deps)
-	case "gemini accounts":
-		return app.RunAccounts(provider.Gemini, cli.JSON)
+	case "gemini accounts", "gemini remove", "gemini connect":
+		return runGeminiCommand(context.Background(), ctx.Command(), cli.JSON)
 	case "zai login", "zai accounts", "zai switch <reference>", "zai remove", "zai remove <reference>", "zai route <reference> <transport>":
 		return runZAICommand(context.Background(), strings.TrimPrefix(ctx.Command(), "zai "), cli.ZAI, cli.JSON, defaultZAICommandDependencies())
 	default:
@@ -656,10 +661,17 @@ func runCheck(cli *CLI) (returnErr error) {
 	if err != nil {
 		return fmt.Errorf("resolve Grok credential sources: %w", err)
 	}
+	var geminiDisconnected bool
+	if slices.Contains(providerIDs, provider.Gemini) {
+		geminiDisconnected, err = geminiAccountDisconnected(fsutil.OSFileSystem{}, roots.Config)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "cq: %v; run cq gemini connect to restore discovery\n", err)
+		}
+	}
 	services := map[provider.ID]provider.Services{
 		provider.Claude: {Usage: claudeprov.New(httpClient)},
 		provider.Codex:  {Usage: codexProvider},
-		provider.Gemini: {Usage: geminiprov.New(httpClient, geminiOAuthClientSecret)},
+		provider.Gemini: {Usage: geminiprov.New(httpClient, geminiOAuthClientSecret), Disabled: geminiDisconnected},
 		provider.Grok:   {Usage: grokprov.New(grokReadAuthority(fsutil.OSFileSystem{}, roots.Config, grokHTTPClient(15*time.Second), os.Getenv, grokHome))},
 		provider.ZAI:    {Usage: zaiprov.NewDiscoveredAccounts(httpClient, fsutil.OSFileSystem{}, os.Getenv, roots.Config)},
 	}
@@ -713,8 +725,9 @@ func runCheck(cli *CLI) (returnErr error) {
 	if err != nil {
 		return err
 	}
-	for _, id := range providerIDs {
-		if id == provider.Codex {
+	filterMainCheckDisplay(&report, cli)
+	for _, section := range report.Providers {
+		if section.ID == provider.Codex {
 			accounts, eligibilityErr := codexProvider.RoutingAccounts(ctx)
 			if eligibilityErr == nil {
 				eligibilityErr = enrichCodexProxyEligibility(ctx, &report, accounts)
@@ -748,6 +761,23 @@ func runCheck(cli *CLI) (returnErr error) {
 		ttyRenderer.Now = report.GeneratedAt
 	}
 	return renderer.Render(ctx, report)
+}
+
+func filterMainCheckDisplay(report *app.Report, cli *CLI) {
+	if cli.JSON || len(cli.Check.Providers) > 0 {
+		return
+	}
+	report.Providers = slices.DeleteFunc(report.Providers, func(section app.ProviderReport) bool {
+		for _, result := range section.Results {
+			// Some credentials need additional setup. Keep diagnostics for accounts
+			// CQ can identify, even when their provider reports not_configured.
+			if result.Status != quota.StatusError || result.Error == nil || result.Error.Code != "not_configured" ||
+				result.AccountID != "" || result.AccountKey != "" || result.Email != "" {
+				return false
+			}
+		}
+		return true
+	})
 }
 
 type checkClientDependencies struct {

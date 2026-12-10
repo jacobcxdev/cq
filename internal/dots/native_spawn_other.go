@@ -23,12 +23,12 @@ func nativeDebugFlagsMatch(flags []string) bool {
 }
 
 func startNativeApp(executable string, args, env []string, input, output *os.File) (*os.Process, error) {
-	null, err := os.Open(os.DevNull)
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer null.Close()
 	return os.StartProcess(executable, append([]string{executable}, args...), &os.ProcAttr{
-		Env: env, Files: []*os.File{null, os.Stdout, os.Stderr, input, output},
+		Env: env, Files: []*os.File{null, null, null, input, output},
 	})
 }

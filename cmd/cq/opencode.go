@@ -20,8 +20,15 @@ import (
 )
 
 type OpenCodeCmd struct {
-	Login  struct{}  `cmd:"" help:"Sign in to OpenCode Go through the browser"`
-	Switch SwitchCmd `cmd:"" help:"Choose the preferred OpenCode Go account"`
+	Login  struct{}          `cmd:"" help:"Sign in to OpenCode Go through the browser"`
+	Switch SwitchCmd         `cmd:"" help:"Choose the preferred OpenCode Go account"`
+	Remove OpenCodeRemoveCmd `cmd:"" help:"Remove saved OpenCode Go accounts"`
+}
+
+type OpenCodeRemoveCmd struct {
+	Emails    []string `arg:"" optional:"" name:"email" help:"Email of each saved account to remove"`
+	All       bool     `help:"Remove all saved browser logins"`
+	Workspace string   `help:"Workspace ID when multiple saved workspaces have the same email"`
 }
 
 func openCodeSessionAuthority(fsys fsutil.FileSystem, configDir string, client httputil.Doer) *opencodego.SessionAuthority {
@@ -144,6 +151,39 @@ func runOpenCodeSwitch(ctx context.Context, email string, jsonOutput bool) error
 	}
 	_, err = fmt.Fprintf(os.Stdout, "Preferred OpenCode Go account is %s.\n", selected.Email)
 	return err
+}
+
+func runOpenCodeRemove(ctx context.Context, cmd OpenCodeRemoveCmd, jsonOutput bool) error {
+	roots, err := userdirs.Default()
+	if err != nil {
+		return fmt.Errorf("resolve CQ directories: %w", err)
+	}
+	authority := opencodego.SessionAuthority{FS: fsutil.OSFileSystem{}, ConfigDir: roots.Config}
+	emails, err := authority.Remove(ctx, cmd.Emails, cmd.Workspace, cmd.All)
+	if errors.Is(err, os.ErrNotExist) {
+		return errors.New("no matching saved OpenCode Go account; check the email and workspace ID")
+	}
+	if err != nil {
+		return err
+	}
+	if jsonOutput {
+		if !cmd.All && len(cmd.Emails) == 1 {
+			return json.NewEncoder(os.Stdout).Encode(struct {
+				Email string `json:"email"`
+			}{Email: emails[0]})
+		}
+		return json.NewEncoder(os.Stdout).Encode(struct {
+			Emails []string `json:"emails"`
+		}{Emails: emails})
+	}
+	if len(emails) == 0 {
+		fmt.Fprintln(os.Stdout, "No saved OpenCode Go accounts to remove.")
+		return nil
+	}
+	for _, email := range emails {
+		fmt.Fprintf(os.Stdout, "Removed %s from OpenCode Go in CQ.\n", email)
+	}
+	return nil
 }
 
 func openCodeOAuthPreference(settings sharedBudgetSettings) error {

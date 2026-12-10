@@ -130,6 +130,90 @@ func (a SessionAuthority) SetPreferred(ctx context.Context, email string) (OAuth
 	return record.Session, nil
 }
 
+// Remove forgets saved logins in one store update without revoking them upstream.
+func (a SessionAuthority) Remove(ctx context.Context, emails []string, workspace string, all bool) ([]string, error) {
+	workspace = strings.TrimSpace(workspace)
+	if all && (len(emails) != 0 || workspace != "") {
+		return nil, errors.New("--all cannot be combined with account emails or --workspace")
+	}
+	if !all && len(emails) == 0 {
+		return nil, errors.New("provide OpenCode Go account emails or --all")
+	}
+	if workspace != "" && len(emails) != 1 {
+		return nil, errors.New("--workspace requires exactly one account email")
+	}
+
+	store, unlock, err := a.lock(ctx)
+	if all && errors.Is(err, os.ErrNotExist) {
+		return []string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	records, err := store.read()
+	if all && errors.Is(err, os.ErrNotExist) {
+		return []string{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	removed := make([]string, 0, len(records))
+	if all {
+		for _, record := range records {
+			removed = append(removed, record.Session.Email)
+		}
+		records = records[:0]
+	} else {
+		selected := make(map[int]bool, len(emails))
+		for _, email := range emails {
+			index, err := removalIndex(records, strings.TrimSpace(email), workspace)
+			if err != nil {
+				return nil, err
+			}
+			if !selected[index] {
+				removed = append(removed, records[index].Session.Email)
+				selected[index] = true
+			}
+		}
+		remaining := records[:0]
+		for i, record := range records {
+			if !selected[i] {
+				remaining = append(remaining, record)
+			}
+		}
+		clear(records[len(remaining):])
+		records = remaining
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := store.write(records); err != nil {
+		return nil, err
+	}
+	return removed, nil
+}
+
+func removalIndex(records []sessionRecord, email, workspace string) (int, error) {
+	index := -1
+	var workspaces []string
+	for i, record := range records {
+		if !strings.EqualFold(record.Session.Email, email) || (workspace != "" && record.Session.WorkspaceID != workspace) {
+			continue
+		}
+		index = i
+		workspaces = append(workspaces, record.Session.WorkspaceID)
+	}
+	if len(workspaces) > 1 {
+		return -1, fmt.Errorf("OpenCode Go email %q matches multiple saved workspaces; specify --workspace with one of %s", email, strings.Join(workspaces, ", "))
+	}
+	if index < 0 {
+		return -1, fmt.Errorf("no matching saved OpenCode Go account for %q; check the email and workspace ID", email)
+	}
+	return index, nil
+}
+
 func (a SessionAuthority) Save(ctx context.Context, session OAuthSession) error {
 	if !validSession(session) || !session.ExpiresAt.After(a.now()) {
 		return errors.New("invalid OpenCode OAuth session")
@@ -405,8 +489,11 @@ func (s sessionStore) read() ([]sessionRecord, error) {
 	} else if file.Session != nil || file.Refresh != "" {
 		return nil, errors.New("invalid OpenCode OAuth session")
 	}
-	if len(records) == 0 {
+	if records == nil {
 		return nil, errors.New("invalid OpenCode OAuth session")
+	}
+	if len(records) == 0 {
+		return nil, os.ErrNotExist
 	}
 	identities := make(map[string]map[string]bool, len(records))
 	preferred := false

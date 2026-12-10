@@ -26,7 +26,7 @@ Commands:
   check       Check provider quota usage
   claude      Manage Claude accounts
   codex       Manage Codex accounts and validation
-  gemini      Show Gemini account
+  gemini      Manage Gemini account
   zai         Manage Z.ai Coding Plan accounts
   grok        Manage Grok subscription accounts
   opencode    Manage OpenCode Go accounts
@@ -61,6 +61,8 @@ native Responses backend in the account's catalogue.
 Commands:
   opencode login           Sign in to OpenCode Go through the browser
   opencode switch <email>  Choose the preferred OpenCode Go account
+  opencode remove <email>...  Remove one or more saved OpenCode Go accounts
+  opencode remove --all      Remove all saved OpenCode Go accounts
 
 Run cq check opencode-go to inspect saved workspaces' allowances.
 `,

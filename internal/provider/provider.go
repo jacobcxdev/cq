@@ -48,5 +48,6 @@ type AccountManager interface {
 
 // Services groups the service implementations for a provider.
 type Services struct {
-	Usage Provider
+	Usage    Provider
+	Disabled bool
 }

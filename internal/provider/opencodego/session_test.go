@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -424,4 +425,85 @@ func sameSession(a, b OAuthSession) bool {
 	return a.AccessToken == b.AccessToken && a.RefreshToken == b.RefreshToken &&
 		a.MemberID == b.MemberID && a.WorkspaceID == b.WorkspaceID && a.Email == b.Email &&
 		a.ExpiresAt.Equal(b.ExpiresAt)
+}
+
+func TestSessionAuthorityRemovesOnlySelectedWorkspace(t *testing.T) {
+	ctx := context.Background()
+	a, _, first, _ := sessionAuthorityFixture(t)
+	second := first
+	second.WorkspaceID = "another-workspace"
+	for _, session := range []OAuthSession{first, second} {
+		if err := a.Save(ctx, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.Remove(ctx, []string{first.Email}, "", false); err == nil {
+		t.Fatal("ambiguous email removed an account")
+	}
+	if _, err := a.Remove(ctx, []string{"missing@example.test"}, "", false); err == nil {
+		t.Fatalf("unknown email: %v", err)
+	}
+	if emails, err := a.Remove(ctx, []string{strings.ToUpper(second.Email)}, second.WorkspaceID, false); err != nil || len(emails) != 1 || emails[0] != second.Email {
+		t.Fatalf("remove workspace: %q, %v", emails, err)
+	}
+	if _, err := a.FreshFor(ctx, second.MemberID, second.WorkspaceID); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removed workspace still available for routing: %v", err)
+	}
+	if _, err := a.SetPreferred(ctx, first.Email); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Remove(ctx, []string{first.Email}, "", false); err != nil {
+		t.Fatalf("remove last account: %v", err)
+	}
+	if _, err := a.ReadAll(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removed accounts remain discoverable: %v", err)
+	}
+	if _, err := a.Preferred(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removed preference remains active: %v", err)
+	}
+	if err := a.Save(ctx, second); err != nil {
+		t.Fatalf("sign in again after removing all accounts: %v", err)
+	}
+	if got, err := a.Read(); err != nil || !sameSession(got, second) {
+		t.Fatalf("read new login: %v", err)
+	}
+}
+
+func TestSessionAuthorityRemovesBatchAtomically(t *testing.T) {
+	ctx := context.Background()
+	a, _, first, _ := sessionAuthorityFixture(t)
+	second := first
+	second.Email = "second@example.test"
+	second.MemberID = "second-member"
+	for _, session := range []OAuthSession{first, second} {
+		if err := a.Save(ctx, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.Remove(ctx, []string{first.Email, "missing@example.test"}, "", false); err == nil {
+		t.Fatal("batch containing a missing account succeeded")
+	}
+	if got, err := a.ReadAll(); err != nil || len(got) != 2 || !sameSession(got[0], first) || !sameSession(got[1], second) {
+		t.Fatalf("failed batch mutated account store: %v", err)
+	}
+	if removed, err := a.Remove(ctx, []string{second.Email, first.Email, strings.ToUpper(first.Email)}, "", false); err != nil || !slices.Equal(removed, []string{second.Email, first.Email}) {
+		t.Fatalf("batch remove returned %v: %v", removed, err)
+	}
+	if _, err := a.ReadAll(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removed logins remain discoverable: %v", err)
+	}
+	for _, session := range []OAuthSession{first, second} {
+		if err := a.Save(ctx, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.Remove(ctx, []string{first.Email}, "", true); err == nil {
+		t.Fatal("--all accepted explicit emails")
+	}
+	if removed, err := a.Remove(ctx, nil, "", true); err != nil || !slices.Equal(removed, []string{first.Email, second.Email}) {
+		t.Fatalf("remove all returned %v: %v", removed, err)
+	}
+	if removed, err := a.Remove(ctx, nil, "", true); err != nil || len(removed) != 0 {
+		t.Fatalf("remove all should be idempotent: %v, %v", removed, err)
+	}
 }

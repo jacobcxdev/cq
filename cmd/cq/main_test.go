@@ -21,6 +21,7 @@ import (
 	"github.com/jacobcxdev/cq/internal/keyring"
 	"github.com/jacobcxdev/cq/internal/provider"
 	codexprov "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/quota"
 )
 
 func TestCacheTTL(t *testing.T) {
@@ -550,4 +551,65 @@ func hasStringLiteral(body *ast.BlockStmt, value string) bool {
 		return true
 	})
 	return found
+}
+
+func TestClaudeAndCodexRemoveAcceptMultipleEmails(t *testing.T) {
+	for _, name := range []string{"claude", "codex"} {
+		t.Run(name, func(t *testing.T) {
+			var cli CLI
+			parser, err := kong.New(&cli, cliKongOptions()...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, second := "first@example.test", "second@example.test"
+			parsed, err := parser.Parse([]string{name, "remove", first, second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			emails := cli.Claude.Remove.Emails
+			if name == "codex" {
+				emails = cli.Codex.Remove.Emails
+			}
+			if parsed.Command() != name+" remove <email>" || len(emails) != 2 || emails[0] != first || emails[1] != second {
+				t.Fatalf("unexpected remove command: %q, %v", parsed.Command(), emails)
+			}
+		})
+	}
+}
+
+func TestFilterMainCheckDisplay(t *testing.T) {
+	notConfigured := quota.ErrorResult("not_configured", "sign in", 0)
+	knownAccount := notConfigured
+	knownAccount.AccountID = "reporting-only"
+	for _, tc := range []struct {
+		name      string
+		json      bool
+		providers []string
+		want      []provider.ID
+	}{
+		{name: "main display", want: []provider.ID{provider.Claude, provider.Codex, provider.Grok}},
+		{name: "explicit check", providers: []string{"gemini"}, want: []provider.ID{provider.Gemini, provider.Claude, provider.Codex, provider.Grok, provider.ZAI}},
+		{name: "JSON", json: true, want: []provider.ID{provider.Gemini, provider.Claude, provider.Codex, provider.Grok, provider.ZAI}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := app.Report{Providers: []app.ProviderReport{
+				{ID: provider.Gemini, Results: []quota.Result{notConfigured}},
+				{ID: provider.Claude, Results: []quota.Result{notConfigured, {Status: quota.StatusOK}}},
+				{ID: provider.Codex, Results: []quota.Result{quota.ErrorResult("auth_expired", "sign in", 0)}},
+				{ID: provider.Grok, Results: []quota.Result{knownAccount}},
+				{ID: provider.ZAI},
+			}}
+			var cli CLI
+			cli.JSON = tc.json
+			cli.Check.Providers = tc.providers
+			filterMainCheckDisplay(&report, &cli)
+			var got []provider.ID
+			for _, section := range report.Providers {
+				got = append(got, section.ID)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("visible providers = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }

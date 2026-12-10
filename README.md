@@ -310,6 +310,8 @@ cq codex validate capture
 cq codex validate http
 cq codex validate websocket
 cq gemini accounts
+cq gemini connect
+cq gemini remove
 cq grok
 cq grok accounts
 cq grok login
@@ -330,6 +332,7 @@ cq models refresh
 cq need
 cq opencode
 cq opencode login
+cq opencode remove
 cq opencode switch
 cq operation
 cq operation recover

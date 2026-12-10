@@ -103,7 +103,7 @@ func startNativeApp(executable string, args, env []string, input, output *os.Fil
 	if err != nil {
 		return nil, err
 	}
-	null, err := os.Open(os.DevNull)
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +137,7 @@ func startNativeApp(executable string, args, env []string, input, output *os.Fil
 	if code := api.disclaim(&attr, true); code != 0 {
 		return nil, syscall.Errno(code)
 	}
-	for target, file := range []*os.File{null, os.Stdout, os.Stderr, input, output} {
+	for target, file := range []*os.File{null, null, null, input, output} {
 		if file == nil {
 			return nil, syscall.EBADF
 		}

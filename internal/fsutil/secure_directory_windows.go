@@ -997,3 +997,54 @@ func deleteWindowsHandle(handle windows.Handle) error {
 		uint32(unsafe.Sizeof(information)),
 	)
 }
+
+// OpenPrivateDiagnosticFile opens a private regular file for in-place log
+// retention. Resolve its name relative to a retained private directory.
+func (fsys OSFileSystem) OpenPrivateDiagnosticFile(root, name string) (*os.File, error) {
+	opened, err := fsys.OpenSecureDirectory(root)
+	if err != nil {
+		return nil, err
+	}
+	defer opened.Close()
+	directory := opened.(*windowsSecureDirectory)
+	result, err := openWindowsRelative(
+		windows.Handle(directory.file.Fd()), name,
+		windows.FILE_GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.WRITE_DAC|windows.SYNCHRONIZE,
+		windowsShareAll, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil,
+	)
+	if errors.Is(err, os.ErrNotExist) {
+		file, err := directory.CreateExclusive(name, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		return WindowsChildOutputFile(file)
+	}
+	if err != nil {
+		return nil, err
+	}
+	info, err := inspectWindowsHandle(windows.Handle(result.file.Fd()), name)
+	if err != nil {
+		return nil, errors.Join(err, result.file.Close())
+	}
+	metadata := info.(windowsSecureFileInfo)
+	if !metadata.Mode().IsRegular() || metadata.identity.Links != 1 {
+		return nil, errors.Join(ErrUnsafeSecurePath, result.file.Close())
+	}
+	if !metadata.security.PrivateDACL {
+		if err := ValidateExternalCacheFile(fsys, metadata); err != nil {
+			return nil, errors.Join(err, result.file.Close())
+		}
+		descriptor, err := windowsPrivateSecurityDescriptor()
+		if err != nil {
+			return nil, errors.Join(err, result.file.Close())
+		}
+		dacl, _, err := descriptor.DACL()
+		if err != nil {
+			return nil, errors.Join(err, result.file.Close())
+		}
+		if err := windows.SetSecurityInfo(windows.Handle(result.file.Fd()), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+			return nil, errors.Join(err, result.file.Close())
+		}
+	}
+	return result.file, nil
+}
