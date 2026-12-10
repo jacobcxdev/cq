@@ -102,6 +102,10 @@ service log files. Do not collect another user's tasks or whole event logs. For
 Dots, prefer status first, then incident-time excerpts from the relevant
 `events.jsonl`, `realtime-events.jsonl`, `cloud-stdio-events.jsonl` or
 `release-ROLE.log` beneath `~/.local/share/cq/dots/runtime` (or the configured root).
+Dots resets `events.jsonl` at 8 MiB and records operational events and failures.
+ChatGPT uses its own logging and no longer writes console output into the CQ
+broker log. Existing broker logs can remain open until the desktop app and its
+child processes exit.
 Private runtime files can contain credentials or conversation data. Proxy traces
 are not a complete record of every native-network or Dots operation.
 

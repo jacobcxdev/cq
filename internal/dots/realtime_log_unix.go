@@ -20,6 +20,11 @@ func openDotsPrivateLog(path string) (*os.File, error) {
 		file.Close()
 		return nil, err
 	}
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil || stat.Nlink != 1 {
+		file.Close()
+		return nil, errors.New("Dots log must have one link")
+	}
 	mode := info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
 	if !info.Mode().IsRegular() || !owned(info) || (mode != 0o600 && mode != 0o644) {
 		file.Close()
@@ -34,4 +39,8 @@ func openDotsPrivateLog(path string) (*os.File, error) {
 		}
 	}
 	return file, nil
+}
+
+func openProbeLog(path string) (*os.File, error) {
+	return openDotsPrivateLog(path)
 }

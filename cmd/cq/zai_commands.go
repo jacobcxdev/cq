@@ -25,7 +25,7 @@ type ZAICmd struct {
 	Login    ZAILoginCmd     `cmd:"" help:"Sign in through the browser; use --api-key for key login"`
 	Accounts AccountsCmd     `cmd:"" help:"List Z.ai accounts without API keys"`
 	Switch   ZAIReferenceCmd `cmd:"" help:"Choose preferred Z.ai account"`
-	Remove   ZAIRemoveCmd    `cmd:"" help:"Remove a stored account or API keys after browser login"`
+	Remove   ZAIRemoveCmd    `cmd:"" help:"Remove stored accounts or API keys after browser login"`
 	Route    ZAIRouteCmd     `cmd:"" help:"Choose an account's native or ZCode gateway route"`
 	ZCode    ZAIZCodeCmd     `cmd:"" name:"zcode" help:"Inspect ZCode login, token plans and reset cards"`
 	Prime    ZAIPrimeCmd     `cmd:"" help:"Manage Z.ai quota-window priming"`
@@ -60,15 +60,15 @@ type ZAIReferenceCmd struct {
 }
 
 type ZAIRemoveCmd struct {
-	Reference string `arg:"" optional:"" help:"Account ID or unique label"`
-	APIKeys   bool   `name:"api-keys" help:"Remove all stored API-key accounts after a saved browser login; keep browser logins"`
+	References []string `arg:"" optional:"" name:"reference" help:"Account IDs or unique labels"`
+	APIKeys    bool     `name:"api-keys" help:"Remove all stored API-key accounts after a saved browser login; keep browser logins"`
 }
 
 func (c ZAIRemoveCmd) Validate() error {
-	if c.APIKeys && c.Reference != "" {
-		return errors.New("choose one account or --api-keys")
+	if c.APIKeys && len(c.References) != 0 {
+		return errors.New("choose accounts or --api-keys")
 	}
-	if !c.APIKeys && c.Reference == "" {
+	if !c.APIKeys && len(c.References) == 0 {
 		return errors.New("provide an account ID, unique label or --api-keys")
 	}
 	return nil
@@ -238,7 +238,14 @@ func runZAICommand(ctx context.Context, command string, options ZAICmd, jsonOutp
 		if options.Remove.APIKeys {
 			err = zaiprov.RemoveAPIKeyAccounts(deps.fs, dir)
 		} else {
-			err = zaiprov.RemoveAccount(deps.fs, dir, options.Remove.Reference)
+			_, err = removeAccountBatch(options.Remove.References, func(reference string) error {
+				return zaiprov.RemoveAccount(deps.fs, dir, reference)
+			})
+			if err != nil {
+				// An account may already have been removed before a later
+				// credential-store operation failed.
+				deps.invalidate()
+			}
 		}
 	case "route <reference> <transport>":
 		err = zaiprov.SetTransport(deps.fs, dir, options.Route.Reference, options.Route.Transport)

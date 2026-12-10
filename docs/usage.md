@@ -74,6 +74,8 @@ cq --json
 cq --json check codex
 cq codex accounts --json
 cq gemini accounts --json
+cq gemini remove
+cq gemini connect
 ```
 
 JSON includes provider results, aggregates, cache age, error codes, proxy eligibility, and an `availability` object for automated consumers:
@@ -105,7 +107,7 @@ A plain `login` adds a stored account; `--activate` also writes its active crede
 cq claude login --activate
 cq claude accounts
 cq claude switch EMAIL
-cq claude remove EMAIL
+cq claude remove EMAIL [EMAIL ...]
 ```
 
 Claude login uses browser OAuth. Stored account credentials support multi-account checks and proxy routing.
@@ -118,7 +120,7 @@ A plain `login` stores the account for CQ. `login --activate` and `switch` expli
 cq codex login --activate
 cq codex accounts
 cq codex switch EMAIL
-cq codex remove EMAIL
+cq codex remove EMAIL [EMAIL ...]
 cq codex credits status EMAIL
 cq codex credits disable EMAIL
 cq codex credits enable EMAIL
@@ -343,9 +345,11 @@ still show a later gap. Reassess pace once the next refill arrives.
 ```bash
 cq gemini accounts
 cq gemini accounts --json
+cq gemini remove
+cq gemini connect
 ```
 
-Sign in through Antigravity first and ensure its project selection is available. Gemini authentication and project selection remain owned by Antigravity. cq reads Keychain service `gemini`, account `antigravity`, plus `~/.gemini/antigravity-cli/cache/default_project_id.txt` when present. It does not provide Gemini login, switch, or removal commands.
+Sign in through Antigravity first and ensure its project selection is available. Gemini authentication and project selection remain owned by Antigravity. cq reads Keychain service `gemini`, account `antigravity`, plus `~/.gemini/antigravity-cli/cache/default_project_id.txt` when present. Run `cq gemini remove` to disconnect the account from CQ while preserving the Antigravity sign-in. Run `cq gemini connect` to enable discovery again.
 
 ### Z.ai Coding Plan
 
@@ -364,7 +368,7 @@ cq zai login
 cq zai login --no-activate
 cq zai accounts
 cq zai switch ACCOUNT_ID           # Prefer this subscription
-cq zai remove ACCOUNT_ID          # Remove one saved account
+cq zai remove ACCOUNT_ID [ACCOUNT_ID ...]  # Remove saved accounts
 cq zai remove --api-keys           # Remove stored API-key entries after browser login
 cq --refresh check zai
 cq models refresh
@@ -1100,6 +1104,13 @@ that account first for portable requests on the Go route when its catalogue
 offers the selected model. This also applies to eligible requests on already
 open WebSockets. A definite pre-generation rejection can still fail over.
 
+Run `cq opencode remove <email>...` to forget one or more saved browser logins
+in CQ, or use `cq opencode remove --all` to forget all saved browser logins.
+For an email saved for several workspaces, remove it individually with
+`--workspace <id>`. CQ checks every email in a batch before removing any
+login. To remove a standalone API key, clear `OPENCODE_API_KEY` or remove the
+locally configured `opencode-go.key` file, depending on how you supplied the key.
+
 When a GLM parent turn falls back from Z.ai to Go, fresh Codex workers using
 the same model inherit that Go account while CQ is running. CQ passes their
 task messages as ordinary text through Go's Responses endpoint.
@@ -1175,7 +1186,7 @@ cq grok login
 cq grok login --label Personal --no-activate
 cq grok accounts
 cq grok switch ACCOUNT
-cq grok remove ACCOUNT
+cq grok remove ACCOUNT [ACCOUNT ...]
 cq check grok
 cq --json check grok
 cq models list --provider grok

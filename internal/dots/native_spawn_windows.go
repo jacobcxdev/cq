@@ -66,7 +66,7 @@ func startNativeApp(executable string, args, env []string, input, output *os.Fil
 	defer windows.CloseHandle(childOutput)
 	flag := "--remote-debugging-io-pipes=" + strconv.FormatUint(uint64(childInput), 10) + "," + strconv.FormatUint(uint64(childOutput), 10)
 	arguments := append(append([]string{executable}, args...), "--remote-debugging-pipe", flag)
-	null, err := os.Open(os.DevNull)
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -77,11 +77,11 @@ func startNativeApp(executable string, args, env []string, input, output *os.Fil
 		if err != nil {
 			return nil, err
 		}
-		return startWindowsPackagedApp(alias, fullName, arguments, env, [3]*os.File{null, os.Stdout, os.Stderr}, childInput, childOutput)
+		return startWindowsPackagedApp(alias, fullName, arguments, env, [3]*os.File{null, null, null}, childInput, childOutput)
 	}
 	return os.StartProcess(executable, arguments, &os.ProcAttr{
 		Env:   env,
-		Files: []*os.File{null, os.Stdout, os.Stderr},
+		Files: []*os.File{null, null, null},
 		Sys:   &syscall.SysProcAttr{AdditionalInheritedHandles: []syscall.Handle{syscall.Handle(childInput), syscall.Handle(childOutput)}},
 	})
 }

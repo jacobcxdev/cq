@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alecthomas/kong"
 	"github.com/jacobcxdev/cq/internal/auth"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/httputil"
@@ -113,12 +114,48 @@ func TestGrokCommandsManageOnlyCQAccounts(t *testing.T) {
 	if len(accounts) != 1 || !accounts[0].Active || accounts[0].Plan != "SuperGrok" {
 		t.Fatalf("accounts: %+v", accounts)
 	}
-	if err := runGrokCommand(context.Background(), "remove <reference>", GrokCmd{Remove: GrokReferenceCmd{Reference: string(accounts[0].ID)}}, false, deps); err != nil {
+	if err := runGrokCommand(context.Background(), "remove <reference>", GrokCmd{Remove: GrokRemoveCmd{References: []string{string(accounts[0].ID)}}}, false, deps); err != nil {
 		t.Fatal(err)
 	}
 	remaining, err := a.Accounts(context.Background())
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("remove: %v %v", remaining, err)
+	}
+}
+
+func TestGrokBatchRemoveReportsMissingAccountAndRemovesOtherAccounts(t *testing.T) {
+	ctx := context.Background()
+	fsys, dir := grokCommandFixtureFS(t)
+	authority := grok.NewAuthority(grok.Store{FS: fsys, ConfigDir: dir}, nil, nil)
+	var refs []string
+	for _, id := range []string{"first", "second"} {
+		account, err := authority.SaveLogin(ctx, grok.Login{
+			Account:     grok.Account{UserID: id, Email: id + "@example.com", Plan: "SuperGrok"},
+			AccessToken: "access-" + id, RefreshToken: "refresh-" + id, IDToken: "id-" + id, ExpiresAt: time.Now().Add(time.Hour),
+		}, id, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		refs = append(refs, string(account.ID))
+	}
+	invalidations := 0
+	deps := grokCommandDependencies{authority: authority, invalidate: func() { invalidations++ }}
+	var options CLI
+	parser, err := kong.New(&options, cliKongOptions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := parser.Parse([]string{"grok", "remove", refs[0], "missing", refs[1]})
+	if err != nil || parsed.Command() != "grok remove <reference>" {
+		t.Fatalf("parse batch removal: %v, %v", parsed, err)
+	}
+	err = runGrokCommand(ctx, strings.TrimPrefix(parsed.Command(), "grok "), options.Grok, false, deps)
+	if err == nil || !strings.Contains(err.Error(), "removed 2 of 3") || !strings.Contains(err.Error(), "argument 2") {
+		t.Fatalf("missing partial result: %v", err)
+	}
+	remaining, err := authority.Accounts(ctx)
+	if err != nil || len(remaining) != 0 || invalidations != 1 {
+		t.Fatalf("remaining=%d invalidations=%d err=%v", len(remaining), invalidations, err)
 	}
 }
 
@@ -145,7 +182,7 @@ func TestRefreshIncludesGrokSubscriptions(t *testing.T) {
 }
 
 func TestGrokCommandAuthority(t *testing.T) {
-	for _, args := range [][]string{{"grok", "login"}, {"grok", "accounts"}, {"grok", "switch", "account"}, {"grok", "remove", "account"}, {"check", "grok"}, {"grok", "resets", "list"}} {
+	for _, args := range [][]string{{"grok", "login"}, {"grok", "accounts"}, {"grok", "switch", "account"}, {"grok", "remove", "first", "second"}, {"check", "grok"}, {"grok", "resets", "list"}} {
 		a, err := ClassifyProxyCommand(args)
 		if err != nil || a.Terminating {
 			t.Fatalf("%v: %+v %v", args, a, err)

@@ -244,6 +244,9 @@ func attachCodexResetCreditInventory(pr *ProviderReport, now time.Time, forecast
 }
 
 func (r *Runner) fetchOne(ctx context.Context, now time.Time, refresh bool, id provider.ID) []quota.Result {
+	if r.Services[id].Disabled {
+		return []quota.Result{quota.ErrorResult("not_configured", "account disconnected from CQ", 0)}
+	}
 	if !refresh && r.Cache != nil {
 		if cached, ok, err := r.Cache.Get(ctx, string(id)); err == nil && ok {
 			cached = markCachedResults(cached, r.cacheAge(ctx, id))

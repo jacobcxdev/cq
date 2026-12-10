@@ -1042,3 +1042,17 @@ func TestRunnerCacheGetErrorFallsThroughToProvider(t *testing.T) {
 		t.Errorf("expected fresh result from provider, got %+v", results)
 	}
 }
+
+func TestDisconnectedProviderIgnoresCachedUsage(t *testing.T) {
+	p := &mockProvider{}
+	r := &Runner{
+		Services: map[provider.ID]provider.Services{provider.Gemini: {Usage: p, Disabled: true}},
+		Cache: &mockCache{data: map[string][]quota.Result{
+			string(provider.Gemini): {{Status: quota.StatusOK, AccountID: "antigravity"}},
+		}},
+	}
+	got := r.fetchOne(context.Background(), time.Time{}, false, provider.Gemini)
+	if p.called || len(got) != 1 || got[0].Error == nil || got[0].Error.Code != "not_configured" {
+		t.Fatalf("disconnected account fetched or displayed: %+v", got)
+	}
+}

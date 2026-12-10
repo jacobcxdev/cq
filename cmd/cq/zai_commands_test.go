@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/alecthomas/kong"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	zaiprov "github.com/jacobcxdev/cq/internal/provider/zai"
 )
@@ -29,6 +30,7 @@ func TestZAICommandClassification(t *testing.T) {
 		{[]string{"zai", "accounts", "--json"}, "zai_accounts"},
 		{[]string{"zai", "switch", "second"}, "zai_switch"},
 		{[]string{"zai", "remove", "second"}, "zai_remove"},
+		{[]string{"zai", "remove", "first", "second"}, "zai_remove"},
 		{[]string{"zai", "remove", "--api-keys"}, "zai_remove"},
 	} {
 		authority, err := ClassifyProxyCommand(test.args)
@@ -88,12 +90,45 @@ func TestZAILoginPreservesExistingAccountAndListsWithoutKeys(t *testing.T) {
 	if key != "new-private-key" {
 		t.Fatal("switch did not change preferred key")
 	}
-	if err := runZAICommand(context.Background(), "remove <reference>", ZAICmd{Remove: ZAIRemoveCmd{Reference: "second"}}, false, deps); err != nil {
+	if err := runZAICommand(context.Background(), "remove <reference>", ZAICmd{Remove: ZAIRemoveCmd{References: []string{"second"}}}, false, deps); err != nil {
 		t.Fatal(err)
 	}
 	key, _ = zaiprov.ReadAPIKey(fsys, deps.getenv, "/config")
 	if key != "original-private-key" {
 		t.Fatal("remove did not preserve original key")
+	}
+}
+
+func TestZAIBatchRemoveReportsMissingAccountAndRemovesOtherAccounts(t *testing.T) {
+	ctx := context.Background()
+	fsys := fsutil.NewMemFS()
+	var out bytes.Buffer
+	deps := zaiTestDependencies(fsys, &out)
+	for _, label := range []string{"first", "second", "keep"} {
+		deps.input = strings.NewReader(label + "-private-key\n")
+		options := ZAICmd{Login: ZAILoginCmd{APIKeyStdin: true, Label: label}}
+		if err := runZAICommand(ctx, "login", options, false, deps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	invalidations := 0
+	deps.invalidate = func() { invalidations++ }
+	var options CLI
+	parser, err := kong.New(&options, cliKongOptions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := parser.Parse([]string{"zai", "remove", "first", "missing", "second"})
+	if err != nil || parsed.Command() != "zai remove <reference>" {
+		t.Fatalf("parse batch removal: %v, %v", parsed, err)
+	}
+	err = runZAICommand(ctx, strings.TrimPrefix(parsed.Command(), "zai "), options.ZAI, false, deps)
+	if err == nil || !strings.Contains(err.Error(), "removed 2 of 3") || !strings.Contains(err.Error(), "argument 2") {
+		t.Fatalf("missing partial result: %v", err)
+	}
+	remaining, err := zaiprov.ReadAccounts(fsys, deps.getenv, "/config")
+	if err != nil || len(remaining) != 1 || remaining[0].Label != "keep" || invalidations != 1 {
+		t.Fatalf("remaining=%d invalidations=%d err=%v", len(remaining), invalidations, err)
 	}
 }
 
@@ -153,6 +188,7 @@ func TestZAICommandRejectsInvalidArguments(t *testing.T) {
 	for _, args := range [][]string{
 		{"zai"}, {"zai", "login", "private-key"}, {"zai", "login", "--api-key", "private-key"},
 		{"zai", "accounts", "extra"}, {"zai", "switch"}, {"zai", "remove"},
+		{"zai", "remove", "--api-keys", "first", "second"},
 	} {
 		authority, err := ClassifyProxyCommand(args)
 		if err != nil || !authority.Terminating || authority.Row != "ordinary_usage_error" {

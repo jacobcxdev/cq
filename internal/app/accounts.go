@@ -236,7 +236,7 @@ func RunSwitch(id provider.ID, email string, client httputil.Doer) error {
 }
 
 // RunRemove removes the matching account for the given provider.
-func RunRemove(id provider.ID, email string, client httputil.Doer) error {
+func RunRemove(id provider.ID, emails []string, client httputil.Doer) (bool, error) {
 	ctx := context.Background()
 	mgr := AccountManager(id, client)
 	var control *codexprov.CredentialControl
@@ -245,29 +245,38 @@ func RunRemove(id provider.ID, email string, client httputil.Doer) error {
 		var err error
 		control, err = codexprov.OpenDefaultCredentialControl(ctx, fsutil.OSFileSystem{})
 		if err != nil {
-			return err
+			return false, err
 		}
 		defer control.Close()
 		codexAccounts = &codexprov.Accounts{FS: fsutil.OSFileSystem{}, Admin: control, Inventory: control}
 		mgr = codexAccounts
 	}
 	if mgr == nil {
-		return fmt.Errorf("account removal not supported for %s", id)
+		return false, fmt.Errorf("account removal not supported for %s", id)
 	}
-	if err := mgr.Remove(ctx, email); err != nil {
-		return err
+	var failures []error
+	removed := false
+	for _, email := range emails {
+		if err := mgr.Remove(ctx, email); err != nil {
+			if len(emails) == 1 {
+				return false, err
+			}
+			failures = append(failures, fmt.Errorf("remove %s: %w", email, err))
+			continue
+		}
+		removed = true
+		if codexAccounts == nil {
+			fmt.Printf("Removed %s\n", email)
+			continue
+		}
+		sources, err := codexAccounts.ExternalSources(ctx, email)
+		if err != nil {
+			fmt.Println(codexRemovalUnverifiedMessage(email))
+			continue
+		}
+		fmt.Println(codexRemovalMessage(email, sources))
 	}
-	if codexAccounts == nil {
-		fmt.Printf("Removed %s\n", email)
-		return nil
-	}
-	sources, err := codexAccounts.ExternalSources(ctx, email)
-	if err != nil {
-		fmt.Println(codexRemovalUnverifiedMessage(email))
-		return nil
-	}
-	fmt.Println(codexRemovalMessage(email, sources))
-	return nil
+	return removed, errors.Join(failures...)
 }
 
 func codexRemovalUnverifiedMessage(email string) string {

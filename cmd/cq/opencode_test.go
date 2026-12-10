@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -148,6 +149,34 @@ func TestOpenCodeAccountsAppearSeparately(t *testing.T) {
 		resolved, err := route.CredentialFor(t.Context(), scope)
 		if err != nil || resolved.Account != credential.Account {
 			t.Fatalf("account-specific credential: %v", err)
+		}
+	}
+}
+
+func TestOpenCodeRemoveCommand(t *testing.T) {
+	for _, tc := range []struct {
+		args      []string
+		emails    []string
+		workspace string
+		all       bool
+		command   string
+	}{
+		{[]string{"account@example.test", "--workspace", "wrk_test"}, []string{"account@example.test"}, "wrk_test", false, "opencode remove <email>"},
+		{[]string{"first@example.test", "second@example.test"}, []string{"first@example.test", "second@example.test"}, "", false, "opencode remove <email>"},
+		{[]string{"--all"}, nil, "", true, "opencode remove"},
+	} {
+		var cli CLI
+		parser, err := kong.New(&cli, cliKongOptions()...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := parser.Parse(append([]string{"opencode", "remove"}, tc.args...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if parsed.Command() != tc.command || !slices.Equal(cli.OpenCode.Remove.Emails, tc.emails) ||
+			cli.OpenCode.Remove.Workspace != tc.workspace || cli.OpenCode.Remove.All != tc.all {
+			t.Fatalf("unexpected remove command: %q, %+v", parsed.Command(), cli.OpenCode.Remove)
 		}
 	}
 }
