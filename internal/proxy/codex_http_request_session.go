@@ -604,6 +604,8 @@ accountsLoop:
 				}
 				var reserveLimit *codexReserveLimitError
 				if errors.As(err, &reserveLimit) {
+					var extraCreditsLimit *codexExtraCreditsLimitError
+					extraCreditsBlocked := errors.As(err, &extraCreditsLimit)
 					at := time.Now()
 					startWorkload(ctx, at, work).finish(at, "blocked")
 					nextAccountIndex, hasReplacement := codexHTTPRequestNextUnavailableAccount(accountIndex, ordinaryAccountCount, len(accounts), result.Lifecycle.EverAdmitted())
@@ -619,6 +621,9 @@ accountsLoop:
 							return session.abandonPrepared(ctx, result, errors.Join(err, unavailableErr))
 						}
 						result.Lifecycle = next
+						if extraCreditsBlocked {
+							result.quotaRejected = append(result.quotaRejected, choice.AccountKey)
+						}
 						if hasReplacement {
 							emitCodexTrace(ctx, CodexTraceEvent{Phase: "failover", Outcome: "account", AccountHint: codexTraceAccountHint(accounts[nextAccountIndex].Choice().AccountKey), Reason: "reserve_protected", Retry: true, Failover: true})
 							continue accountsLoop
@@ -629,7 +634,11 @@ accountsLoop:
 							Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`)),
 						}
 						result.quotaExhausted = true
-						result.reserveProtected = true
+						if extraCreditsBlocked {
+							result.hardQuotaRejected = true
+						} else {
+							result.reserveProtected = true
+						}
 						return result, nil
 					}
 				}
