@@ -185,3 +185,36 @@ func TestNativeRspackDiscoveredExportedCacheFactory(t *testing.T) {
 		t.Fatal("accepted a cache constructor without a matching registered export")
 	}
 }
+
+func TestNativeRspackTernaryChunkLoader(t *testing.T) {
+	chunk := "async/1234.deadbeef.js"
+	source := `export const __rspack_esm_ids=[1234];`
+	for _, tc := range []struct {
+		name    string
+		runtime string
+		ok      bool
+	}{
+		{
+			name:    "template ternary branches",
+			runtime: `n.u=e=>883398===e?` + "`assets/${e}.12d9a6e686.js`" + `:112539===e?` + "`assets/${e}.f463ac7de2.js`" + `:` + "`assets/async/${e}.${({1234:\"deadbeef\"})[e]}.js`",
+			ok:      true,
+		},
+		{
+			name:    "string concat ternary branch",
+			runtime: `n.u=e=>883398===e?"assets/"+e+".12d9a6e686.js":"assets/async/"+e+"."+({1234:"deadbeef"})[e]+".js"`,
+			ok:      true,
+		},
+		{
+			name:    "mismatched hash after ternary",
+			runtime: `n.u=e=>883398===e?` + "`assets/${e}.12d9a6e686.js`" + `:` + "`assets/async/${e}.${({1234:\"cafebabe\"})[e]}.js`",
+			ok:      false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := rspackChunkReference(tc.runtime, chunk, source)
+			if (err == nil) != tc.ok {
+				t.Fatalf("rspackChunkReference() error = %v, want ok=%v", err, tc.ok)
+			}
+		})
+	}
+}

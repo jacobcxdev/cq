@@ -508,7 +508,7 @@ func rspackChunkReference(runtime, name, source string) error {
 	if len(ids) != 1 || ids[0][1] != parts[1] {
 		return errors.New("native Rspack chunk identity changed")
 	}
-	loader := regexp.MustCompile(`\.u=(`+jsIdentifier+`)=>(?:"assets/async/"\+(`+jsIdentifier+`)\+"\."\+\(\{|`+
+	loader := regexp.MustCompile(`\.u=(`+jsIdentifier+`)=>(?:[0-9]+===`+jsIdentifier+`\?(?:"assets/"\+`+jsIdentifier+`\+"\.[a-f0-9]{1,64}\.js"|`+"`"+`assets/\$\{`+jsIdentifier+`\}\.[a-f0-9]{1,64}\.js`+"`"+`):)*(?:"assets/async/"\+(`+jsIdentifier+`)\+"\."\+\(\{|`+
 		"`"+`assets/async/\$\{(`+jsIdentifier+`)\}\.\$\{\(\{)`).FindAllStringSubmatchIndex(runtime, -1)
 	if len(loader) != 1 {
 		return errors.New("native Rspack chunk loader changed")
