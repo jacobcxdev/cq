@@ -1237,6 +1237,13 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		})
 		var reserveLimit *codexReserveLimitError
 		if errors.As(dial.err, &reserveLimit) {
+			var extraCreditsLimit *codexExtraCreditsLimitError
+			extraCreditsBlocked := errors.As(dial.err, &extraCreditsLimit)
+			if extraCreditsBlocked {
+				if paid := codexWSOpenAIAPIFallbackFromContext(ctx); paid != nil {
+					paid.rejected = append(paid.rejected, choice.AccountKey)
+				}
+			}
 			now := time.Now()
 			startWSWorkload(ctx, now, requestFrame, accounts[accountIndex:]).finish(now, "blocked")
 			finishLocalRejection := func(cause error) error {
@@ -1277,6 +1284,13 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 			if prepared.leaseHandle.record.EverAdmitted {
 				if _, err := prepared.leaseHandle.CompleteAccountUnavailableCycleContext(ctx); err != nil {
 					return errors.Join(dial.err, err)
+				}
+			}
+			if extraCreditsBlocked {
+				if paid := codexWSOpenAIAPIFallbackFromContext(ctx); paid != nil &&
+					!prepared.leaseHandle.record.EverAdmitted &&
+					codexAPIFallbackQuotaExhausted(paid.capacity, paid.accounts, paid.rejected) {
+					extraCreditsLimit.openAIAPIFallbackAccounts = paid.accounts
 				}
 			}
 			prepared.receipt.terminal(CodexTurnReceiptRejected)

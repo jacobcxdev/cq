@@ -264,3 +264,73 @@ func TestCodexOpenAIAPIFallbackWebSocketHardExhaustionAndRecovery(t *testing.T) 
 		})
 	}
 }
+
+func TestCodexOpenAIAPIFallbackWebSocketExtraCreditsGuardVsReserve(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		dialErr      error
+		wantFallback bool
+	}{
+		{
+			name:         "extra credits guard exhaustion falls back",
+			dialErr:      &codexExtraCreditsLimitError{&codexReserveLimitError{&CachedUsageLimitError{}}},
+			wantFallback: true,
+		},
+		{
+			name:         "local reserve protection does not fall back",
+			dialErr:      &codexReserveLimitError{CachedUsageLimitError: &CachedUsageLimitError{}},
+			wantFallback: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			coordinator, _, now := openCodexLeaseRuntimeTestCoordinator(t)
+			runtimeLease := newCodexLeaseRuntimeTest(t, coordinator)
+			seed := codexLeaseRuntimeTestPlan("unused", nil)
+			inventory := codex.Inventory{Accounts: []codex.LogicalAccount{
+				frozenDispatchTestLogicalAccount("account-a", frozenDispatchCandidate("account-a", "candidate-a", "revision-a", codex.SourceSystem, false, now.Add(time.Hour))),
+			}}
+			ledger := NewCodexCapacityLedger(func() time.Time { return *now }, time.Hour)
+			factory := &CodexHTTPRequestPlanFactory{
+				Inventory: &codexHTTPRequestPlanTestInventory{inventory: inventory}, Routes: coordinator,
+				Runtime: runtimeLease, DefaultAccountKey: "account-a", Authority: seed.Authority,
+				Now: func() time.Time { return *now }, TransportKind: "websocket", Capacity: ledger,
+			}
+			dialer := &codexWSBrokerDialerStub{
+				outcomes: map[codex.AccountKey][]codexWSBrokerDialOutcome{
+					"account-a": {{err: tc.dialErr, skipDispatch: true}},
+				},
+			}
+			var calls atomic.Int32
+			server := &Server{
+				Config:       &Config{ClaudeUpstream: "https://claude.example", CodexUpstream: "https://codex.example"},
+				CodexRouting: &CodexRoutingRuntime{WebSocket: CodexModeStatus{Configured: CodexRoutingEnforce, Effective: CodexRoutingEnforce}},
+				CodexWebSocketBroker: &codexTerminatingWebSocketHandler{
+					plans: factory, capacity: ledger, upstream: dialer, upstreamURL: "wss://codex.example/responses",
+				},
+				OpenAIAPIFallback: func(_ context.Context, _ []byte) (*http.Response, error) {
+					calls.Add(1)
+					w := httptest.NewRecorder()
+					output := []json.RawMessage{json.RawMessage(`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"paid-ok"}]}`)}
+					writeZAITestSSE(w, "paid-response", output)
+					return w.Result(), nil
+				},
+			}
+			conn := openZAITestWebSocket(t, server, nil)
+			if err := conn.WriteMessage(websocket.TextMessage, codexTerminatingWSFrame("turn-first", "")); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantFallback {
+				if got := readZAITestCompletion(t, conn).Response.ID; got != "paid-response" || calls.Load() != 1 {
+					t.Fatalf("completed response %q, fallback called %d times", got, calls.Load())
+				}
+			} else {
+				var frame struct {
+					Status int `json:"status"`
+				}
+				if err := conn.ReadJSON(&frame); err != nil || frame.Status != http.StatusTooManyRequests || calls.Load() != 0 {
+					t.Fatalf("status %d, fallback called %d times, err %v", frame.Status, calls.Load(), err)
+				}
+			}
+		})
+	}
+}

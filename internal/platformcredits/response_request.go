@@ -32,9 +32,15 @@ type responsePrice struct {
 
 func platformResponsePrice(model string) (responsePrice, bool) {
 	switch model {
-	case "gpt-6.2-sol":
+	case "gpt-5.6-sol":
+		return responsePrice{shortWriteTwice: 13, shortOutput: 30, longWrite: 13, longOutput: 45}, true
+	case "gpt-5.6-terra":
+		return responsePrice{shortWriteTwice: 5, shortOutput: 15, longWrite: 5, longOutput: 23}, true
+	case "gpt-5.6-luna", "gpt-6-luna", "gpt-6.1-terra":
+		return responsePrice{shortWriteTwice: 3, shortOutput: 5, longWrite: 3, longOutput: 8}, true
+	case "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol":
 		return responsePrice{shortWriteTwice: 5, shortOutput: 10, longWrite: 5, longOutput: 15}, true
-	case "gpt-6.2-astra":
+	case "gpt-6-astra", "gpt-6.2-astra":
 		return responsePrice{shortWriteTwice: 20, shortOutput: 40, longWrite: 20, longOutput: 60}, true
 	default:
 		return responsePrice{}, false

@@ -97,6 +97,30 @@ func TestPrepareResponseExplicitlyCapsDefaultAstraOutput(t *testing.T) {
 	}
 }
 
+func TestPrepareResponseSupportsCodexModels(t *testing.T) {
+	for _, tc := range []struct {
+		model     string
+		wantQuote int64
+	}{
+		{model: "gpt-5.6-sol", wantQuote: (100*13+1)/2 + 128_000*30},
+		{model: "gpt-6-sol", wantQuote: (100*5+1)/2 + 128_000*10},
+		{model: "gpt-6.1-sol", wantQuote: (100*5+1)/2 + 128_000*10},
+		{model: "gpt-6.1-terra", wantQuote: (100*3+1)/2 + 128_000*5},
+		{model: "gpt-6-astra", wantQuote: (100*20+1)/2 + 128_000*40},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			prepared, _, err := PrepareResponse([]byte(`{"model":"` + tc.model + `","input":"Hello"}`))
+			if err != nil {
+				t.Fatalf("PrepareResponse(%s) failed: %v", tc.model, err)
+			}
+			got, err := QuoteResponse(prepared, 100)
+			if err != nil || got != tc.wantQuote {
+				t.Fatalf("QuoteResponse(%s, 100) = %d, %v; want %d", tc.model, got, err, tc.wantQuote)
+			}
+		})
+	}
+}
+
 func TestPrepareResponsePreservesNativeClientToolSearch(t *testing.T) {
 	const body = `{
   "model":"gpt-6.2-astra",
