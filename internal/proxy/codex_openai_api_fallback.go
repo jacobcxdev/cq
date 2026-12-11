@@ -46,10 +46,14 @@ func portableOpenAIAPIInput(body []byte) bool {
 		Generate *bool `json:"generate"`
 	}
 	if json.Unmarshal(body, &request) != nil || (request.Generate != nil && !*request.Generate) ||
-		!portableSharedBudgetInput(body) || !standardResponsesAccessPrograms(body) {
+		!standardResponsesAccessPrograms(body) {
 		return false
 	}
-	compact, err := zaiCompactionRequested(body)
+	sanitised, _, err := stripForeignEncryptedHistory(body, nil)
+	if err != nil || !portableSharedBudgetInput(sanitised) {
+		return false
+	}
+	compact, err := zaiCompactionRequested(sanitised)
 	return err == nil && !compact
 }
 
@@ -167,7 +171,7 @@ func newCodexWSOpenAIAPIFallback(client *websocket.Conn, dispatch func(context.C
 // no native-only history. After switching, only this bridge can replay the
 // response IDs it issued, and each continuation has to qualify for spending.
 func (fallback *codexWSOpenAIAPIFallback) tryFrame(ctx context.Context, pending *codexWSPendingFrame) (bool, error) {
-	if fallback == nil || fallback.nativeTurn || !pending.portable || pending.prewarm || pending.request.HasEncryptedState ||
+	if fallback == nil || fallback.nativeTurn || !pending.portable || pending.prewarm ||
 		!portableOpenAIAPIInput(pending.encoded) {
 		return false, nil
 	}

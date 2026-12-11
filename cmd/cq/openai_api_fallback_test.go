@@ -273,3 +273,36 @@ func TestOpenAIAPIFallbackCredentialDirectory(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenAIAPIFallbackDiscoversConnectedPlatformProfiles(t *testing.T) {
+	root := t.TempDir()
+	roots := userdirs.Roots{Config: filepath.Join(root, "config"), State: filepath.Join(root, "state")}
+	fsys := testPlatformCreditFS(t, roots.Config)
+	if err := fsutil.EnsureSecureDirectory(fsys, roots.Config); err != nil {
+		t.Fatal(err)
+	}
+	profileDir := filepath.Join(roots.State, "platform-credits", "profile-icloud")
+	if err := fsutil.EnsureSecureDirectory(fsys, profileDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsutil.SecureAtomicWrite(fsys, filepath.Join(profileDir, "account.json"), []byte(`{"organization":"org-icloud","project_id":"proj_icloud"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	fallback, err := configuredOpenAIAPIFallback(fsys, roots, "test", "darwin")
+	if err != nil || fallback == nil {
+		t.Fatalf("expected connected platform profile to enable fallback, got fallback=%v err=%v", fallback, err)
+	}
+	if len(fallback.accounts) != 1 || fallback.accounts[0].Profile != "icloud" || fallback.accounts[0].ProjectID != "proj_icloud" {
+		t.Fatalf("unexpected discovered accounts: %+v", fallback.accounts)
+	}
+
+	// Explicit empty openai-api-fallback.json still disables fallback.
+	if err := fsutil.SecureAtomicWrite(fsys, filepath.Join(roots.Config, "openai-api-fallback.json"), []byte(`{"accounts":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := configuredOpenAIAPIFallback(fsys, roots, "test", "darwin")
+	if err != nil || disabled != nil {
+		t.Fatalf("expected explicit empty config to disable fallback, got fallback=%v err=%v", disabled, err)
+	}
+}

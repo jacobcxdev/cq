@@ -17,11 +17,12 @@ import (
 
 func TestCodexOpenAIAPIFallbackHTTP(t *testing.T) {
 	for _, tc := range []struct {
-		name, extra                           string
+		name, extra, bodyOverride             string
 		qualified, decline                    bool
 		responseStatus, wantStatus, wantCalls int
 	}{
 		{name: "qualified", qualified: true, responseStatus: 200, wantStatus: 200, wantCalls: 1},
+		{name: "qualified compacted history", qualified: true, bodyOverride: `{"model":"gpt-6.2-sol","input":[{"type":"compaction","encrypted_content":"gAAAAABrOpenAI"},{"type":"reasoning","summary":[],"encrypted_content":"gAAAAABrReason"},{"type":"message","role":"user","content":"continue"}]}`, responseStatus: 200, wantStatus: 200, wantCalls: 1},
 		{name: "declined", qualified: true, decline: true, wantStatus: 429, wantCalls: 1},
 		{name: "paid stream failed", qualified: true, responseStatus: 502, wantStatus: 502, wantCalls: 1},
 		{name: "unqualified limit", wantStatus: 429},
@@ -41,6 +42,9 @@ func TestCodexOpenAIAPIFallbackHTTP(t *testing.T) {
 			}
 			var calls int
 			body := `{"model":"gpt-5.6-sol","input":"full readable turn"` + tc.extra + `}`
+			if tc.bodyOverride != "" {
+				body = tc.bodyOverride
+			}
 			server := &Server{Config: &Config{}, CodexNativeHTTP: handler}
 			server.OpenAIAPIFallback = func(_ context.Context, payload []byte) (*http.Response, error) {
 				calls++

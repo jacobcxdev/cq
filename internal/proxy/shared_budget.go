@@ -213,6 +213,10 @@ func (s *Server) sharedBudgetResponse(ctx context.Context, selected *sharedBudge
 	if err != nil {
 		return nil, nil, sharedBudgetRouteError{400, "invalid CQ compaction input"}
 	}
+	body, _, err = stripForeignEncryptedHistory(body, s.sharedBudgetBindings.hasOpaque)
+	if err != nil {
+		return nil, nil, sharedBudgetRouteError{400, "invalid " + route.Name + " request"}
+	}
 	if route.PlaintextCollaboration {
 		body, err = normaliseSubscriptionAgentMessages(body, route.Name)
 		if errors.Is(err, errEncryptedSubscriptionAgentMessage) {
@@ -532,6 +536,10 @@ func (s *Server) streamSharedBudget(ctx context.Context, downstream *websocket.C
 	// The bridge can replay a CQ summary from an earlier turn on this socket.
 	// Restore it before checking for provider- or account-bound state.
 	body, _, err := normaliseCQCompactionInput(body, s.cqCompactionToken())
+	if err != nil {
+		return "", nil, err
+	}
+	body, _, err = stripForeignEncryptedHistory(body, s.sharedBudgetBindings.hasOpaque)
 	if err != nil {
 		return "", nil, err
 	}

@@ -36,8 +36,9 @@ var (
 )
 
 type openAIAPIFallbackAccount struct {
-	Profile   string `json:"profile"`
-	ProjectID string `json:"project_id"`
+	Profile      string `json:"profile"`
+	ProjectID    string `json:"project_id"`
+	Organization string `json:"-"`
 }
 
 type openAIAPICreditLedger interface {
@@ -66,8 +67,13 @@ func configuredOpenAIAPIFallback(fsys fsutil.FileSystem, roots userdirs.Roots, v
 		directory = roots.Config
 		data, err = fsutil.ReadSecureFile(fsys, filepath.Join(directory, settingsName), 4096)
 	}
+	profiles := newPlatformCreditProfiles(fsys, roots.State)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		discovered := discoverConnectedPlatformFallbackAccounts(profiles)
+		if len(discovered) == 0 {
+			return nil, nil
+		}
+		return newKeychainOpenAIAPIFallback(discovered, profiles, roots, version), nil
 	}
 	if err != nil {
 		return nil, errors.New("cannot read private OpenAI API fallback settings")
@@ -91,7 +97,6 @@ func configuredOpenAIAPIFallback(fsys fsutil.FileSystem, roots userdirs.Roots, v
 		seen[account.Profile] = true
 	}
 
-	profiles := newPlatformCreditProfiles(fsys, roots.State)
 	client := httputil.NewClient(openAIAPIFallbackTimeout, version)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	fallback := &openAIAPIFallback{
@@ -130,6 +135,80 @@ func configuredOpenAIAPIFallback(fsys fsutil.FileSystem, roots userdirs.Roots, v
 		},
 	}
 	return fallback, nil
+}
+
+func discoverConnectedPlatformFallbackAccounts(profiles platformCreditProfiles) []openAIAPIFallbackAccount {
+	if profiles.root == "" || profiles.root == "platform-credits" {
+		return nil
+	}
+	names, err := profiles.listProfiles()
+	if err != nil || len(names) == 0 {
+		return nil
+	}
+	var accounts []openAIAPIFallbackAccount
+	for _, name := range names {
+		account, loadErr := loadPlatformCreditAccount(profiles.fs, filepath.Join(profiles.root, platformCreditProfilePrefix+name, "account.json"))
+		if loadErr != nil || !openAIAPIProjectID.MatchString(account.ProjectID) {
+			continue
+		}
+		accounts = append(accounts, openAIAPIFallbackAccount{
+			Profile:      name,
+			ProjectID:    account.ProjectID,
+			Organization: account.Organization,
+		})
+		if len(accounts) >= 8 {
+			break
+		}
+	}
+	return accounts
+}
+
+func newKeychainOpenAIAPIFallback(accounts []openAIAPIFallbackAccount, profiles platformCreditProfiles, roots userdirs.Roots, version string) *openAIAPIFallback {
+	orgs := make(map[string]string, len(accounts))
+	for _, account := range accounts {
+		orgs[account.Profile] = account.Organization
+	}
+	client := httputil.NewClient(openAIAPIFallbackTimeout, version)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &openAIAPIFallback{
+		accounts: accounts,
+		client:   client,
+		now:      time.Now,
+		readKey: func(profile string) (string, error) {
+			org := orgs[profile]
+			if org == "" || profiles.loadAPIKey == nil {
+				return "", errOpenAIAPICreditUnavailable
+			}
+			key, err := profiles.loadAPIKey(profile + "/" + org)
+			if err != nil {
+				return "", errOpenAIAPICreditUnavailable
+			}
+			trimmed := bytes.TrimSpace([]byte(key))
+			defer clear(trimmed)
+			if !openAIAPIProjectKey.Match(trimmed) {
+				return "", errOpenAIAPICreditUnavailable
+			}
+			return string(trimmed), nil
+		},
+		readBalance: func(ctx context.Context, profile string) (platformcredits.Reading, error) {
+			result, err := profiles.readProfile(ctx, profile)
+			if err != nil || result.Status != "available" || result.Reading == nil {
+				return platformcredits.Reading{}, errOpenAIAPICreditUnavailable
+			}
+			return *result.Reading, nil
+		},
+		authority: func() (openAIAPICreditLedger, string, error) {
+			config, err := loadSharedResetConfig(roots)
+			if err != nil || config == nil {
+				return nil, "", errOpenAIAPICreditUnavailable
+			}
+			coordinator, err := config.Client(nil)
+			if err != nil {
+				return nil, "", errOpenAIAPICreditUnavailable
+			}
+			return coordinator, config.InstanceID, nil
+		},
+	}
 }
 
 // A nil response means CQ can safely return the original subscription error.
@@ -366,12 +445,17 @@ func (b *openAIAPIFallbackBody) Close() error {
 }
 
 func loadOpenAIAPIFallback(fsys fsutil.FileSystem, roots userdirs.Roots, version string) func(context.Context, []byte) (*http.Response, error) {
-	fallback, err := configuredOpenAIAPIFallback(fsys, roots, version, runtime.GOOS)
-	if err != nil {
+	if _, err := configuredOpenAIAPIFallback(fsys, roots, version, runtime.GOOS); err != nil {
 		fmt.Fprintf(os.Stderr, "cq: %v\n", err)
 	}
-	if fallback == nil {
-		return nil
+	client := httputil.NewClient(openAIAPIFallbackTimeout, version)
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return func(ctx context.Context, body []byte) (*http.Response, error) {
+		fallback, err := configuredOpenAIAPIFallback(fsys, roots, version, runtime.GOOS)
+		if err != nil || fallback == nil {
+			return nil, errOpenAIAPICreditUnavailable
+		}
+		fallback.client = client
+		return fallback.send(ctx, body)
 	}
-	return fallback.send
 }

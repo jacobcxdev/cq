@@ -1262,8 +1262,8 @@ func TestOpenCodeGoHTTPSwitchWithCompactedHistory(t *testing.T) {
 		status                          int
 	}{
 		{"CQ compaction", string(portable), "", "", http.StatusOK},
-		{"foreign compaction", opaque, "", "encrypted chat history requires the original provider", http.StatusConflict},
-		{"mixed histories", string(portable) + "," + opaque, "", "encrypted chat history requires the original provider", http.StatusConflict},
+		{"foreign compaction with readable turn", opaque, "", "", http.StatusOK},
+		{"mixed histories", string(portable) + "," + opaque, "", "", http.StatusOK},
 		{"unknown response ID", string(portable), `,"previous_response_id":"unknown"`, "retry with full readable input", http.StatusConflict},
 		{"invalid CQ compaction", `{"type":"compaction","encrypted_content":"` + zaiCompactionPrefix + `invalid"}`, "", "", http.StatusBadRequest},
 		{"ambiguous access programme", string(portable), `,"access_programs":true,"access_programs":{}`, "access programme", http.StatusBadRequest},
@@ -1283,9 +1283,15 @@ func TestOpenCodeGoHTTPSwitchWithCompactedHistory(t *testing.T) {
 					var request struct {
 						Input json.RawMessage
 					}
-					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !bytes.Contains(request.Input, []byte(summary)) ||
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil ||
 						!bytes.Contains(request.Input, []byte("Latest user turn.")) || bytes.Contains(request.Input, []byte("encrypted_content")) {
 						t.Errorf("upstream did not receive readable history: %s (%v)", request.Input, err)
+					}
+					if strings.Contains(tt.input, zaiCompactionPrefix) && !bytes.Contains(request.Input, []byte(summary)) {
+						t.Errorf("upstream lost CQ compaction summary: %s", request.Input)
+					}
+					if strings.Contains(tt.input, "openai-opaque-state") && !bytes.Contains(request.Input, []byte(foreignCompactionNotice)) {
+						t.Errorf("upstream missing foreign compaction notice: %s", request.Input)
 					}
 					res := httptest.NewRecorder()
 					res.Header().Set("Content-Type", "application/json")

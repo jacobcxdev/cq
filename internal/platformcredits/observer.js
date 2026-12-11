@@ -2,6 +2,7 @@ function watchPlatformCredits(pageOrigin, creditURL, loginURL, expectedOrg, mode
   if (window.top !== window || location.origin !== pageOrigin) return;
 
   const enrollRenewal = mode === "renew";
+  const matchesOrg = org => (expectedOrg ? org === expectedOrg : /^org[-_][A-Za-z0-9][A-Za-z0-9_-]{0,149}$/.test(org || ""));
   let result, login, sequence = 0;
   Object.defineProperty(window, "__cqPlatformCredits", { value: () => {
     if (result) return result;
@@ -73,7 +74,7 @@ function watchPlatformCredits(pageOrigin, creditURL, loginURL, expectedOrg, mode
       const method = (init?.method || input?.method || "GET").toUpperCase();
       const loginOrganisation = url.searchParams.get("target_org_id");
       if (enrollRenewal && method === "POST" && url.origin + url.pathname === loginURL &&
-          !url.username && !url.password && !url.hash && (!loginOrganisation || loginOrganisation === expectedOrg)) {
+          !url.username && !url.password && !url.hash && (!loginOrganisation || matchesOrg(loginOrganisation))) {
         const authorization = new Headers(init?.headers || input?.headers).get("Authorization") || "";
         if (/^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(authorization)) {
           const reply = fetch.apply(this, arguments);
@@ -85,7 +86,7 @@ function watchPlatformCredits(pageOrigin, creditURL, loginURL, expectedOrg, mode
       if (eligible) {
         const headers = new Headers(init?.headers || input?.headers);
         organisation = headers.get("OpenAI-Organization");
-        if (enrollRenewal && organisation === expectedOrg) {
+        if (enrollRenewal && matchesOrg(organisation)) {
           const authorization = headers.get("Authorization") || "";
           if (/^Bearer sess-[A-Za-z0-9_-]{20,200}$/.test(authorization)) session = authorization.slice(7);
         }
@@ -103,7 +104,7 @@ function watchPlatformCredits(pageOrigin, creditURL, loginURL, expectedOrg, mode
       if (reply.redirected || reply.url !== creditURL) publish({ error: "unavailable" });
       else if (reply.status === 401) publish({ error: "login" });
       else if (!reply.ok || !organisation) publish({ error: "unavailable" });
-      else if (organisation !== expectedOrg) publish({ error: "organisation" });
+      else if (!matchesOrg(organisation)) publish({ error: "organisation" });
       else if (enrollRenewal) {
         if (!session) {
           publish({ error: "login" });

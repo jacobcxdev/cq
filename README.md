@@ -228,6 +228,7 @@ cq claude switch
 cq codex
 cq codex accounts
 cq codex api-credits connect
+cq codex api-credits disconnect
 cq codex api-credits read
 cq codex canary
 cq codex canary start

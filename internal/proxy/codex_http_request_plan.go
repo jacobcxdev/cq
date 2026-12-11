@@ -783,17 +783,21 @@ func (factory *CodexHTTPRequestPlanFactory) buildOnce(ctx context.Context, input
 	if boundQuotaProbe {
 		dispatchInput.UnavailableAccountKeys = excludeCodexHTTPRequestAccountKeys(dispatchUnavailable, []codex.AccountKey{boundAccountKey})
 	}
-	allowOpenAIAPIFallback := boundAccountKey == "" && factory.PinnedAccountKey == "" &&
-		expectedBound == nil && boundSnapshot.BoundAccountKey == "" && !boundSnapshot.HistoricalAuthoritative &&
-		!snapshot.AffinityRequiresAccount && policyDecision.Status == PolicyDecisionUnbound &&
-		!policyDecision.daybreakBound && !protocol.CyberEnabled() && !protocol.HasEncryptedState &&
+	allowOpenAIAPIFallback := factory.PinnedAccountKey == "" &&
+		policyDecision.Status == PolicyDecisionUnbound &&
+		!policyDecision.daybreakBound && !protocol.CyberEnabled() &&
 		metadata.RequestKind == CodexRequestTurn && codexHTTPRequestAccountUnavailablePortable(protocol)
 	dispatch, err := factory.buildDispatch(ctx, dispatchInput)
 	if err != nil {
 		var limit *CachedUsageLimitError
-		if allowOpenAIAPIFallback && errors.As(err, &limit) &&
-			codexAPIFallbackQuotaExhausted(factory.Capacity, limit.weeklyRefillAccounts, nil) {
-			limit.openAIAPIFallbackAccounts = limit.weeklyRefillAccounts
+		if allowOpenAIAPIFallback && errors.As(err, &limit) {
+			poolAccounts := limit.weeklyRefillAccounts
+			if len(poolAccounts) == 0 {
+				poolAccounts = codexHTTPRequestPlanAccountKeys(inventory)
+			}
+			if codexAPIFallbackQuotaExhausted(factory.Capacity, poolAccounts, nil) {
+				limit.openAIAPIFallbackAccounts = poolAccounts
+			}
 		}
 		if errors.As(err, &limit) && len(limit.weeklyRefillAccounts) != 0 && policyDecision.Status == PolicyDecisionSelected {
 			_, _, active, policyErr := factory.SessionPolicy.capabilityPolicy(policyDecision.PoolID, policyDecision.PolicyRevision)
@@ -981,7 +985,7 @@ func (factory *CodexHTTPRequestPlanFactory) buildOnce(ctx context.Context, input
 	// After ordinary accounts reject, allow one fresh plan to probe an account
 	// excluded by an earlier request. A recovery probe cannot renew this budget.
 	dispatch.quotaRecoveryRetry = len(snapshot.QuotaExhaustedAccountKeys) > 0 && !quotaExhaustionProbe
-	if !allowOpenAIAPIFallback || expectedBound != nil {
+	if !allowOpenAIAPIFallback {
 		dispatch.openAIAPIFallbackAccounts = nil
 	}
 	result.Dispatch = dispatch

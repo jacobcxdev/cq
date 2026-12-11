@@ -101,6 +101,10 @@ func zaiCompactionRequested(body []byte) (bool, error) {
 
 func (s *Server) compactZAI(ctx context.Context, header http.Header, body []byte) (zaiCompactResponse, error) {
 	var empty zaiCompactResponse
+	body, _, err := stripForeignEncryptedHistory(body, nil)
+	if err != nil {
+		return empty, err
+	}
 	encoded, err := prepareCQCompactionRequest(body, true)
 	if err != nil {
 		return empty, err

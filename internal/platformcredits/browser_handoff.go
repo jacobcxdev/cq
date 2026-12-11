@@ -32,9 +32,20 @@ func ConnectExistingBrowser(ctx context.Context, directories []string, organisat
 	if !organizationIDPattern.MatchString(organisation) {
 		return "", RefreshGrant{}, ErrWrongOrganization
 	}
+	res, err := ConnectExistingBrowserAuto(ctx, directories, organisation, openInspect, diagnostic)
+	return res.Billing, res.Grant, err
+}
+
+// ConnectExistingBrowserAuto signs in inside an isolated context in the user's
+// running browser and discovers the default organisation and active projects
+// automatically when organisation is empty.
+func ConnectExistingBrowserAuto(ctx context.Context, directories []string, organisation string, openInspect func(context.Context) error, diagnostic io.Writer) (ConnectResult, error) {
+	if organisation != "" && !organizationIDPattern.MatchString(organisation) {
+		return ConnectResult{}, ErrWrongOrganization
+	}
 	address, err := waitForBrowserEndpoint(ctx, directories, openInspect, diagnostic)
 	if err != nil {
-		return "", RefreshGrant{}, err
+		return ConnectResult{}, err
 	}
 	allocator, stop := remote.NewAllocator(ctx, address, remote.WithDialTimeout(90*time.Second))
 	defer stop()
@@ -42,11 +53,11 @@ func ConnectExistingBrowser(ctx context.Context, directories []string, organisat
 	defer detach()
 	fmt.Fprintln(diagnostic, "If prompted, allow CQ to connect to your browser.")
 	if _, err := chromedp.Targets(browser); err != nil {
-		return "", RefreshGrant{}, errors.New("could not connect to your browser; allow the browser connection and retry")
+		return ConnectResult{}, errors.New("could not connect to your browser; allow the browser connection and retry")
 	}
 	signIn, dispose, err := openPlatformSignInWindow(browser, billingPageURL)
 	if err != nil {
-		return "", RefreshGrant{}, err
+		return ConnectResult{}, err
 	}
 	defer func() { _ = dispose() }()
 	fmt.Fprintln(diagnostic, "Sign in to Platform in the window CQ opened.")
@@ -54,20 +65,26 @@ func ConnectExistingBrowser(ctx context.Context, directories []string, organisat
 	defer detachTab()
 	observation, err := waitForPlatformGrant(tabCtx)
 	if err != nil {
-		return "", RefreshGrant{}, err
+		return ConnectResult{}, err
 	}
-	billing, err := OpenBillingSession(ctx, organisation, observation.AccessToken)
+	details, err := OpenBillingSessionWithDetails(ctx, organisation, observation.AccessToken)
 	if err != nil {
-		return "", RefreshGrant{}, err
+		return ConnectResult{}, err
 	}
-	if _, err := ReadDashboardSession(ctx, organisation, billing); err != nil {
-		return "", RefreshGrant{}, err
+	if _, err := ReadDashboardSession(ctx, details.Organization, details.Session); err != nil {
+		return ConnectResult{}, err
 	}
 	detachTab()
 	if err := dispose(); err != nil {
-		return "", RefreshGrant{}, errors.New("could not close the isolated Platform sign-in window")
+		return ConnectResult{}, errors.New("could not close the isolated Platform sign-in window")
 	}
-	return billing, observation.Refresh, nil
+	return ConnectResult{
+		Billing:      details.Session,
+		Organization: details.Organization,
+		Email:        details.Email,
+		Projects:     details.Projects,
+		Grant:        observation.Refresh,
+	}, nil
 }
 
 func platformChromeEndpoint(data []byte) (string, error) {

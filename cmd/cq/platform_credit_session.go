@@ -21,6 +21,11 @@ type platformCreditSession struct {
 	Grant          *platformcredits.RefreshGrant `json:"grant,omitempty"`
 	RefreshPending bool                          `json:"refresh_pending,omitempty"`
 	RetryAfter     time.Time                     `json:"retry_after,omitzero"`
+
+	// Ephemeral enrolment details discovered during connect; never persisted to Keychain.
+	discoveredOrg      string                            `json:"-"`
+	discoveredEmail    string                            `json:"-"`
+	discoveredProjects []platformcredits.PlatformProject `json:"-"`
 }
 
 func enrolExistingPlatformBrowser(ctx context.Context, directory, org string, diagnostic io.Writer) (platformCreditSession, error) {
@@ -41,13 +46,21 @@ func enrolExistingPlatformBrowser(ctx context.Context, directory, org string, di
 	} else if chosen := auth.ChromiumBrowser(directory); chosen != "" {
 		browser = chosen
 	}
-	billing, grant, err := platformcredits.ConnectExistingBrowser(ctx, directories, org, func(ctx context.Context) error {
+	res, err := platformcredits.ConnectExistingBrowserAuto(ctx, directories, org, func(ctx context.Context) error {
 		return auth.OpenBrowserRemoteInspect(ctx, browser)
 	}, diagnostic)
 	if err != nil {
 		return platformCreditSession{}, err
 	}
-	return platformCreditSession{Version: 1, Billing: billing, Grant: &grant}, nil
+	grant := res.Grant
+	return platformCreditSession{
+		Version:            1,
+		Billing:            res.Billing,
+		Grant:              &grant,
+		discoveredOrg:      res.Organization,
+		discoveredEmail:    res.Email,
+		discoveredProjects: res.Projects,
+	}, nil
 }
 
 func platformBrowserDataDirectories() ([]string, error) {
@@ -82,7 +95,7 @@ func enrolPlatformCreditSession(ctx context.Context, executable, dir, org, clear
 	if err != nil {
 		return platformCreditSession{}, errors.New("could not create an isolated Platform sign-in directory")
 	}
-	billing, grant, connectErr := platformcredits.ConnectRenewableDashboardSessionWithClearance(ctx, executable, profile, org, clearance)
+	res, connectErr := platformcredits.ConnectRenewableDashboardSessionAuto(ctx, executable, profile, org, clearance)
 	// Close the enrolment browser and retire its temporary profile before CQ
 	// takes ownership of the refresh credential.
 	if err := os.RemoveAll(profile); err != nil {
@@ -91,10 +104,18 @@ func enrolPlatformCreditSession(ctx context.Context, executable, dir, org, clear
 	if connectErr != nil {
 		return platformCreditSession{}, connectErr
 	}
-	if !grant.Valid() {
+	if !res.Grant.Valid() {
 		return platformCreditSession{}, errors.New("the Platform sign-in did not provide a usable refresh credential")
 	}
-	return platformCreditSession{Version: 1, Billing: billing, Grant: &grant}, nil
+	grant := res.Grant
+	return platformCreditSession{
+		Version:            1,
+		Billing:            res.Billing,
+		Grant:              &grant,
+		discoveredOrg:      res.Organization,
+		discoveredEmail:    res.Email,
+		discoveredProjects: res.Projects,
+	}, nil
 }
 
 func decodePlatformCreditSession(value string) (platformCreditSession, error) {

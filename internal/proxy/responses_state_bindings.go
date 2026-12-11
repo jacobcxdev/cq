@@ -90,3 +90,15 @@ func (b *responsesStateBindings[S]) hasReferences() bool {
 	defer b.mu.Unlock()
 	return len(b.responses) != 0 || len(b.opaque) != 0
 }
+
+func (b *responsesStateBindings[S]) hasOpaque(encrypted string) bool {
+	if encrypted == "" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(encrypted))
+	key := hex.EncodeToString(sum[:])
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, ok := b.opaque[key]
+	return ok
+}
