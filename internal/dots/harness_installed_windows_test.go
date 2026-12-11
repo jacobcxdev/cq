@@ -80,7 +80,7 @@ func TestHarnessWindowsNativeProfileContract(t *testing.T) {
 			entry.mcp = entry.mcp || tool.Name == "mcp__probe"
 		}
 		for _, item := range request.Input {
-			entry.skillMarkers += bytes.Count(item, []byte("CQ_WINDOWS_SKILL_MARKER"))
+			entry.skillMarkers += max(bytes.Count(item, []byte("CQ_WINDOWS_SKILL_MARKER")), bytes.Count(item, []byte("probe/SKILL.md"))+bytes.Count(item, []byte(`probe\\SKILL.md`)))
 		}
 		observed <- entry
 		item := map[string]any{"id": "probe_message", "type": "message", "role": "assistant", "status": "completed", "content": []map[string]any{{"type": "output_text", "text": "CQ_WINDOWS_REPLY", "annotations": []any{}}}}

@@ -227,14 +227,14 @@ func runHarnessInstalledChatCapabilityIsolation(t *testing.T, bridgeEnabled, sel
 		}
 		for _, item := range request.Input {
 			text := string(item)
-			observation.SkillCatalogueItems += strings.Count(text, "CQ_HARNESS_SKILL_MARKER")
-			observation.PluginCatalogueItems += strings.Count(text, "CQ_HARNESS_PLUGIN_SKILL_MARKER")
+			observation.SkillCatalogueItems += strings.Count(text, "probe-skill/SKILL.md")
+			observation.PluginCatalogueItems += strings.Count(text, "skills/plugin-skill/SKILL.md")
 			observation.FirstUser = observation.FirstUser || strings.Contains(text, "CQ_HARNESS_FIRST_USER")
 			observation.FirstReply = observation.FirstReply || strings.Contains(text, "CQ_HARNESS_REPLY")
 			if observation.Markers == nil {
 				observation.Markers = make(map[string]int)
 			}
-			for name, marker := range map[string]string{"research": "CQ_HARNESS_SKILL_MARKER", "research-plugin": "CQ_HARNESS_PLUGIN_SKILL_MARKER", "design": "CQ_HARNESS_DESIGN_SKILL_MARKER", "design-plugin": "CQ_HARNESS_DESIGN_PLUGIN_SKILL_MARKER", "curation": "CQ_HARNESS_CURATION_SKILL_MARKER", "developer": "CQ_HARNESS_DEVELOPER_MARKER", "dependency": "CQ_HARNESS_DEPENDENCY_SKILL_MARKER"} {
+			for name, marker := range map[string]string{"research": "probe-skill/SKILL.md", "research-plugin": "skills/plugin-skill/SKILL.md", "design": "design-skill/SKILL.md", "design-plugin": "skills/design-plugin-skill/SKILL.md", "curation": "curate-harness/SKILL.md", "developer": "CQ_HARNESS_DEVELOPER_MARKER", "dependency": "bundle-dependent/SKILL.md"} {
 				observation.Markers[name] += strings.Count(text, marker)
 			}
 		}

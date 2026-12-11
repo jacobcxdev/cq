@@ -661,31 +661,34 @@ func TestHarnessInstalledGatewayReload(t *testing.T) {
 					}
 				}
 				retained := paths[filepath.Join(root, "codex/skills/retain-curation/SKILL.md")] && paths[filepath.Join(root, "codex/skills/retain-goal/SKILL.md")]
+				qual := paths[filepath.Join(root, "codex/skills/qualification/SKILL.md")]
+				fresh := paths[filepath.Join(root, "codex/skills/fresh-disabled/SKILL.md")]
+				newSkillPath := paths[filepath.Join(root, "codex/skills/new-qualification/SKILL.md")]
 				if label == "first" || label == "sibling-first" {
-					if !retained || !strings.Contains(host, "CQ_QUALIFICATION_SKILL_MARKER") {
+					if !retained || !qual {
 						t.Fatal("positive full skill catalogue baseline missing")
 					}
 				}
 				if label == "skills-two" {
-					if len(paths) != 2 || !retained || strings.Contains(host, "CQ_FRESH_DISABLED_SKILL_MARKER") || strings.Contains(host, "CQ_QUALIFICATION_SKILL_MARKER") || strings.Contains(host, "CQ_QUALIFICATION_NEW_SKILL_MARKER") {
+					if len(paths) != 2 || !retained || fresh || qual || newSkillPath {
 						t.Fatalf("current catalogue was not exactly retained two paths: paths=%v block=%s", paths, host)
 					}
 					t.Logf("CURRENT SKILLS TWO PASSED codeMode=%v exactPaths=%d freshDisabledAbsent=true", codeMode, len(paths))
 				}
 				if label == "skills-restored" {
-					if len(paths) <= 2 || !retained || !strings.Contains(host, "CQ_FRESH_DISABLED_SKILL_MARKER") {
+					if len(paths) <= 2 || !retained || !fresh {
 						t.Fatalf("current skill catalogue did not restore: paths=%v block=%s", paths, host)
 					}
 					t.Logf("CURRENT SKILLS RESTORED codeMode=%v paths=%d", codeMode, len(paths))
 				}
 				if label == "sibling-after-cycles" {
-					if len(paths) <= 2 || !retained || !strings.Contains(host, "CQ_QUALIFICATION_SKILL_MARKER") {
+					if len(paths) <= 2 || !retained || !qual {
 						t.Fatal("target skill selection leaked into sibling")
 					}
 				}
 				history := strings.Contains(string(raw), "CQ_QUALIFICATION_HISTORY")
 				reply := strings.Contains(string(raw), "CQ_QUALIFICATION_REPLY")
-				newSkill := strings.Contains(string(raw), "CQ_QUALIFICATION_NEW_SKILL_MARKER")
+				newSkill := strings.Contains(string(raw), "new-qualification/SKILL.md")
 				if hasMCP != wantMCP || newSkill != wantNewSkill || !history || (id == target && label != "first" && !strings.Contains(string(raw), longHistory)) {
 					t.Fatalf("native turn %s mismatch MCP=%t newSkill=%t history=%t", label, hasMCP, newSkill, history)
 				}
