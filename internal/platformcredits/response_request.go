@@ -329,6 +329,8 @@ func validResponseLocalToolLeaf(tool responseObject) bool {
 	}
 }
 
+const foreignCompactionNotice = "Earlier conversation history was compacted by another provider and is unreadable here. Continuing from the remaining readable messages."
+
 func portableResponseInput(value json.RawMessage) (json.RawMessage, error) {
 	if _, ok := responseString(value); ok {
 		return value, nil
@@ -338,10 +340,32 @@ func portableResponseInput(value json.RawMessage) (json.RawMessage, error) {
 		return nil, ErrResponseNotEligible
 	}
 	projected := make([]responseObject, 0, len(items))
+	insertedNotice := false
+	readableItems := 0
 	for _, raw := range items {
 		item, ok := responseMap(raw)
-		if !ok || !responseNull(item["encrypted_content"]) ||
-			!responseNull(item["encrypted_arguments"]) || !responseNull(item["encrypted_function_args"]) {
+		if !ok || !responseNull(item["encrypted_arguments"]) || !responseNull(item["encrypted_function_args"]) {
+			return nil, ErrResponseNotEligible
+		}
+		if responseOneOf(item["type"], "compaction") {
+			if !responseNull(item["encrypted_content"]) {
+				if !insertedNotice {
+					notice, _ := json.Marshal([]responseObject{
+						{"type": json.RawMessage(`"input_text"`), "text": json.RawMessage(`"` + foreignCompactionNotice + `"`)},
+					})
+					projected = append(projected, responseObject{
+						"type":    json.RawMessage(`"message"`),
+						"role":    json.RawMessage(`"assistant"`),
+						"phase":   json.RawMessage(`"commentary"`),
+						"content": notice,
+					})
+					insertedNotice = true
+				}
+				continue
+			}
+			return nil, ErrResponseNotEligible
+		}
+		if !responseNull(item["encrypted_content"]) && !responseOneOf(item["type"], "reasoning") {
 			return nil, ErrResponseNotEligible
 		}
 		delete(item, "id")
@@ -354,7 +378,11 @@ func portableResponseInput(value json.RawMessage) (json.RawMessage, error) {
 		}
 		if len(item) > 0 {
 			projected = append(projected, item)
+			readableItems++
 		}
+	}
+	if len(items) > 0 && readableItems == 0 {
+		return nil, ErrResponseNotEligible
 	}
 	return json.Marshal(projected)
 }

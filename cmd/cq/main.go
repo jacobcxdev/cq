@@ -89,7 +89,7 @@ type CodexCmd struct {
 	Remove     RemoveCmd          `cmd:"" help:"Remove Codex account"`
 	Resets     CodexResetsCmd     `cmd:"" help:"Inspect and use banked reset credits"`
 	Credits    CodexCreditsCmd    `cmd:"" help:"Control per-account extra credit spending"`
-	APICredits CodexAPICreditsCmd `cmd:"" name:"api-credits" help:"Read OpenAI Platform credit balances"`
+	APICredits CodexAPICreditsCmd `cmd:"" name:"api-credits" help:"Manage OpenAI Platform API credits"`
 }
 
 type CodexResetsCmd struct {
@@ -555,10 +555,12 @@ func dispatch(ctx *kong.Context, cli *CLI) error {
 		return runDefaultCodexCredits("disable", cli.Codex.Credits.Disable.Reference, cli.JSON)
 	case "codex credits status <account-reference>":
 		return runDefaultCodexCredits("status", cli.Codex.Credits.Status.Reference, cli.JSON)
-	case "codex api-credits connect <profile> <organisation>":
-		return runPlatformCredits(context.Background(), cli.Codex.APICredits, true, cli.JSON, os.Stdout, os.Stderr)
+	case "codex api-credits connect", "codex api-credits connect <profile>", "codex api-credits connect <profile> <organisation>":
+		return runPlatformCreditsAction(context.Background(), cli.Codex.APICredits, "connect", cli.JSON, os.Stdout, os.Stderr)
+	case "codex api-credits disconnect", "codex api-credits disconnect <profile>":
+		return runPlatformCreditsAction(context.Background(), cli.Codex.APICredits, "disconnect", cli.JSON, os.Stdout, os.Stderr)
 	case "codex api-credits read", "codex api-credits read <profile>":
-		return runPlatformCredits(context.Background(), cli.Codex.APICredits, false, cli.JSON, os.Stdout, os.Stderr)
+		return runPlatformCreditsAction(context.Background(), cli.Codex.APICredits, "read", cli.JSON, os.Stdout, os.Stderr)
 	case "codex switch <email>":
 		err := app.RunSwitch(provider.Codex, cli.Codex.Switch.Email, httputil.NewClient(10*time.Second, version))
 		if err == nil {

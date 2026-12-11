@@ -177,6 +177,32 @@ func TestQuoteResponseUsesMatchingInputAndDefensibleRates(t *testing.T) {
 	}
 }
 
+func TestPrepareResponseStripsForeignCompactionAndEncryptedReasoning(t *testing.T) {
+	raw := []byte(`{
+		"model":"gpt-6.2-sol",
+		"input":[
+			{"type":"compaction","id":"cmp_1","encrypted_content":"gAAAAABrOpenAICompaction"},
+			{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"gAAAAABrEmptyReason"},
+			{"type":"reasoning","id":"rs_2","summary":[{"type":"summary_text","text":"Visible summary."}],"encrypted_content":"gAAAAABrReasonWithSummary"},
+			{"type":"message","role":"user","content":[{"type":"input_text","text":"Continue from here."}]}
+		]
+	}`)
+	prepared, cost, err := PrepareResponse(raw)
+	if err != nil || cost <= 0 {
+		t.Fatalf("PrepareResponse failed: cost=%d err=%v", cost, err)
+	}
+	if strings.Contains(string(prepared), "gAAAAABr") || strings.Contains(string(prepared), "encrypted_content") {
+		t.Fatalf("encrypted content leaked into prepared response: %s", prepared)
+	}
+	if !strings.Contains(string(prepared), foreignCompactionNotice) || !strings.Contains(string(prepared), "Visible summary.") || !strings.Contains(string(prepared), "Continue from here.") {
+		t.Fatalf("prepared response lost expected content: %s", prepared)
+	}
+	// Compaction-only with no readable turns remains ineligible.
+	if _, _, err := PrepareResponse([]byte(`{"model":"gpt-6.2-sol","input":[{"type":"compaction","encrypted_content":"gAAAAABrOnly"}]}`)); err == nil {
+		t.Fatal("accepted compaction-only input with no readable turns")
+	}
+}
+
 func TestPrepareResponseRefusesUnboundedOrUnportableRequests(t *testing.T) {
 	const base = `"model":"gpt-6.2-sol","input":"Hello"`
 	for _, item := range []struct{ name, body string }{

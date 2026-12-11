@@ -161,53 +161,148 @@ func rotatePlatformGrant(ctx context.Context, client httputil.Doer, endpoint str
 	return replacement, tokens.AccessToken, nil
 }
 
+// PlatformProject identifies an active project inside an OpenAI Platform organisation.
+type PlatformProject struct {
+	ID        string `json:"id"`
+	Title     string `json:"title,omitempty"`
+	IsDefault bool   `json:"is_default,omitempty"`
+}
+
+// BillingLoginDetails holds the dashboard session and account metadata returned
+// by OpenAI Platform's onboarding login endpoint.
+type BillingLoginDetails struct {
+	Session      string
+	Organization string
+	Email        string
+	Projects     []PlatformProject
+}
+
 // OpenBillingSession exchanges valid Platform access for a dashboard session
 // scoped to organisation. The caller must verify that organisation with Credit
 // Grants before using or publishing the session.
 func OpenBillingSession(ctx context.Context, organisation, access string) (string, error) {
-	return openBillingSession(ctx, dashboardBalanceClient, platformBillingLogin, organisation, access)
+	details, err := openBillingSessionWithDetails(ctx, dashboardBalanceClient, platformBillingLogin, organisation, access)
+	if err != nil {
+		return "", err
+	}
+	return details.Session, nil
+}
+
+// OpenBillingSessionWithDetails exchanges valid Platform access for a dashboard
+// session and discovers the default organisation, email, and projects when
+// organisation is omitted.
+func OpenBillingSessionWithDetails(ctx context.Context, organisation, access string) (BillingLoginDetails, error) {
+	return openBillingSessionWithDetails(ctx, dashboardBalanceClient, platformBillingLogin, organisation, access)
 }
 
 func openBillingSession(ctx context.Context, client httputil.Doer, endpoint, organisation, access string) (string, error) {
-	if !organizationIDPattern.MatchString(organisation) {
-		return "", ErrWrongOrganization
+	details, err := openBillingSessionWithDetails(ctx, client, endpoint, organisation, access)
+	if err != nil {
+		return "", err
+	}
+	return details.Session, nil
+}
+
+func openBillingSessionWithDetails(ctx context.Context, client httputil.Doer, endpoint, organisation, access string) (BillingLoginDetails, error) {
+	if organisation != "" && !organizationIDPattern.MatchString(organisation) {
+		return BillingLoginDetails{}, ErrWrongOrganization
 	}
 	if _, valid := ValidatePlatformAccess(access, time.Now()); !valid {
-		return "", ErrLoginRequired
+		return BillingLoginDetails{}, ErrLoginRequired
 	}
 	address, err := url.Parse(endpoint)
 	if err != nil {
-		return "", ErrBalanceUnavailable
+		return BillingLoginDetails{}, ErrBalanceUnavailable
 	}
-	query := address.Query()
-	query.Set("target_org_id", organisation)
-	address.RawQuery = query.Encode()
+	if organisation != "" {
+		query := address.Query()
+		query.Set("target_org_id", organisation)
+		address.RawQuery = query.Encode()
+	}
 	req, err := newPlatformSessionPost(ctx, address.String(), []byte(`{"app":"api"}`))
 	if err != nil {
-		return "", ErrBalanceUnavailable
+		return BillingLoginDetails{}, ErrBalanceUnavailable
 	}
 	req.Header.Set("Authorization", "Bearer "+access)
 	status, response, err := doPlatformSessionPost(client, req)
 	if errors.Is(err, ErrBrowserVerificationRequired) {
-		return "", err
+		return BillingLoginDetails{}, err
 	}
 	if status == http.StatusUnauthorized {
-		return "", ErrLoginRequired
+		return BillingLoginDetails{}, ErrLoginRequired
 	}
 	if err != nil || status != http.StatusOK {
-		return "", ErrBalanceUnavailable
+		return BillingLoginDetails{}, ErrBalanceUnavailable
 	}
 	var data struct {
 		User struct {
+			Email   string `json:"email"`
 			Session struct {
 				ID string `json:"sensitive_id"`
 			} `json:"session"`
+			Orgs struct {
+				Data []struct {
+					ID        string `json:"id"`
+					IsDefault bool   `json:"is_default"`
+					Projects  struct {
+						Data []struct {
+							ID         string  `json:"id"`
+							Title      string  `json:"title"`
+							IsDefault  bool    `json:"is_default"`
+							ArchivedAt *string `json:"archived_at"`
+						} `json:"data"`
+					} `json:"projects"`
+				} `json:"data"`
+			} `json:"orgs"`
 		} `json:"user"`
 	}
 	if json.Unmarshal(response, &data) != nil || !dashboardSessionPattern.MatchString(data.User.Session.ID) {
-		return "", ErrBalanceUnavailable
+		return BillingLoginDetails{}, ErrBalanceUnavailable
 	}
-	return data.User.Session.ID, nil
+
+	resolvedOrg := organisation
+	var projects []PlatformProject
+	selectedIndex := -1
+	for i, org := range data.User.Orgs.Data {
+		if !organizationIDPattern.MatchString(org.ID) {
+			continue
+		}
+		if resolvedOrg != "" && org.ID == resolvedOrg {
+			selectedIndex = i
+			break
+		}
+		if resolvedOrg == "" && (org.IsDefault || selectedIndex < 0) {
+			selectedIndex = i
+			if org.IsDefault {
+				break
+			}
+		}
+	}
+	if selectedIndex >= 0 {
+		chosen := data.User.Orgs.Data[selectedIndex]
+		if resolvedOrg == "" {
+			resolvedOrg = chosen.ID
+		}
+		for _, proj := range chosen.Projects.Data {
+			if proj.ArchivedAt != nil || !projectIDPattern.MatchString(proj.ID) {
+				continue
+			}
+			projects = append(projects, PlatformProject{
+				ID:        proj.ID,
+				Title:     strings.TrimSpace(proj.Title),
+				IsDefault: proj.IsDefault,
+			})
+		}
+	}
+	if resolvedOrg == "" {
+		return BillingLoginDetails{}, ErrWrongOrganization
+	}
+	return BillingLoginDetails{
+		Session:      data.User.Session.ID,
+		Organization: resolvedOrg,
+		Email:        strings.TrimSpace(data.User.Email),
+		Projects:     projects,
+	}, nil
 }
 
 func newPlatformSessionPost(ctx context.Context, endpoint string, body []byte) (*http.Request, error) {

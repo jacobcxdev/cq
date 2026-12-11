@@ -142,14 +142,17 @@ Codex account headers show a green `󱏑` when extra credits are enabled and ava
 
 #### OpenAI Platform API credit balances
 
-Connect each Platform organisation you want CQ to read. Use the organisation ID from Platform settings. During one-time enrolment, CQ opens your browser’s remote-debugging settings if debugging is off. Enable debugging and allow the connection if prompted, then sign in to Platform in the separate window CQ opens in your browser. CQ verifies access to the specified organisation and closes that window automatically.
+Connect each Platform account you want CQ to read and use for fallback. During one-time enrolment, CQ opens your browser’s remote-debugging settings if debugging is off. Enable debugging and allow the connection if prompted, then sign in to Platform in the separate window CQ opens in your browser. CQ discovers your default organisation and associates it with the matching Codex login automatically, attempts to create a dedicated project-scoped API key (falling back to prompting for one if Platform declines), and closes that window automatically.
 
 ```sh
-cq codex api-credits connect personal org-REPLACE_ME
-cq codex api-credits connect work org-REPLACE_ME
-cq codex api-credits read personal
+cq codex api-credits connect
+cq codex api-credits read
 cq codex api-credits read --json
+cq codex api-credits disconnect
+cq codex api-credits disconnect --all
 ```
+
+Optional positional arguments (`[profile]` and `[organisation]`) and flags (`--project-id`, `--api-key`, `--no-fallback`) remain supported when you want to pick a specific profile name, organisation, or key manually.
 
 Enable remote debugging in the regular browser window at
 `dia://inspect/#remote-debugging` in Dia or `chrome://inspect/#remote-debugging`
@@ -1123,9 +1126,10 @@ from its local history. CQ omits Codex's standard access programme on Go
 requests and rejects other programme selections before dispatch to Go.
 
 CQ can carry its own compacted summaries across model switches on the same
-local proxy. A chat with a checkpoint encrypted by another provider needs that
-provider to continue. To switch providers in that case, start a new chat with
-a readable summary of the earlier work.
+local proxy. When switching providers on a chat containing unreadable compaction
+or encrypted reasoning blobs from another provider, CQ omits the unreadable
+foreign ciphertext with a brief notice and continues from the remaining readable
+history.
 
 Use `cq check opencode-go` to inspect each account's 5h, 7d and monthly
 allowance windows. CQ shows the remaining percentages and reset times supplied

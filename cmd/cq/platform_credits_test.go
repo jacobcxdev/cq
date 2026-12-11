@@ -24,9 +24,15 @@ func TestPlatformCreditCLIPaths(t *testing.T) {
 		args []string
 		want string
 	}{
+		{[]string{"codex", "api-credits", "connect"}, "codex api-credits connect"},
+		{[]string{"codex", "api-credits", "connect", "personal"}, "codex api-credits connect <profile>"},
+		{[]string{"codex", "api-credits", "connect", "org-personal"}, "codex api-credits connect <profile>"},
 		{[]string{"codex", "api-credits", "connect", "personal", "org-personal"}, "codex api-credits connect <profile> <organisation>"},
 		{[]string{"codex", "api-credits", "connect", "personal", "org-personal", "--clearance"}, "codex api-credits connect <profile> <organisation>"},
 		{[]string{"codex", "api-credits", "connect", "personal", "org-personal", "--clearance-value", "fixture-clearance"}, "codex api-credits connect <profile> <organisation>"},
+		{[]string{"codex", "api-credits", "disconnect"}, "codex api-credits disconnect"},
+		{[]string{"codex", "api-credits", "disconnect", "personal"}, "codex api-credits disconnect <profile>"},
+		{[]string{"codex", "api-credits", "disconnect", "--all"}, "codex api-credits disconnect"},
 		{[]string{"codex", "api-credits", "read", "--json"}, "codex api-credits read"},
 		{[]string{"codex", "api-credits", "read", "personal"}, "codex api-credits read <profile>"},
 	} {
@@ -496,4 +502,153 @@ func TestPlatformCreditConnectDefaultsToExistingBrowser(t *testing.T) {
 		t.Fatal("saved profile is unreadable by CQ versions that require an absolute browser path")
 	}
 
+}
+
+func TestPlatformCreditConnectAutoDiscoversOrgProfileAndProvisionsKey(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "platform")
+	profiles := testHeadlessPlatformProfiles(t, root)
+	storedKeys := map[string]string{}
+	profiles.loadAPIKey = func(scope string) (string, error) {
+		if k, ok := storedKeys[scope]; ok {
+			return k, nil
+		}
+		return "", gokeyring.ErrNotFound
+	}
+	profiles.storeAPIKey = func(scope, key string) error {
+		storedKeys[scope] = key
+		return nil
+	}
+	profiles.codexEmailForSubject = func(_ context.Context, subject string) string {
+		if subject == "auth0|codex-owner" {
+			return "me@jacobcx.dev"
+		}
+		return ""
+	}
+	profiles.connectBrowser = func(_ context.Context, _, org string, _ io.Writer) (platformCreditSession, error) {
+		if org != "" {
+			t.Fatalf("expected empty org for auto-discovery, got %q", org)
+		}
+		grant := platformcredits.RefreshGrant{Mode: "sdk", Token: "fixture-refresh-token-12345678", Subject: "auth0|codex-owner"}
+		return platformCreditSession{
+			Version:            1,
+			Billing:            "sess-1234567890123456789012345",
+			Grant:              &grant,
+			discoveredOrg:      "org-auto123",
+			discoveredProjects: []platformcredits.PlatformProject{{ID: "proj_auto123", IsDefault: true}},
+		}, nil
+	}
+	profiles.readSession = func(_ context.Context, org, _ string) (platformcredits.Reading, error) {
+		return platformcredits.Reading{Organization: org, AvailableMicros: 42_000_000, ObservedAt: time.Now()}, nil
+	}
+	profiles.provisionKey = func(_ context.Context, org, billing, preferred string, _ []platformcredits.PlatformProject) (platformcredits.ProvisionedAPIKey, error) {
+		if org != "org-auto123" || billing != "sess-1234567890123456789012345" || preferred != "proj_auto123" {
+			t.Fatalf("unexpected provision args: org=%q preferred=%q", org, preferred)
+		}
+		return platformcredits.ProvisionedAPIKey{ProjectID: "proj_auto123", Key: "sk-proj-autoKeyFixture"}, nil
+	}
+
+	result, err := profiles.connectWithOptions(t.Context(), platformCreditConnectOptions{}, nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Profile != "me-jacobcx-dev" || result.ProjectID != "proj_auto123" || !result.FallbackEnabled {
+		t.Fatalf("unexpected connect result: %+v", result)
+	}
+	if storedKeys["me-jacobcx-dev/org-auto123"] != "sk-proj-autoKeyFixture" {
+		t.Fatalf("API key was not stored under expected scope: %v", storedKeys)
+	}
+}
+
+func TestPlatformCreditConnectFallsBackToPromptWhenProvisioningBlocked(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "platform")
+	profiles := testHeadlessPlatformProfiles(t, root)
+	storedKeys := map[string]string{}
+	profiles.loadAPIKey = func(scope string) (string, error) {
+		if k, ok := storedKeys[scope]; ok {
+			return k, nil
+		}
+		return "", gokeyring.ErrNotFound
+	}
+	profiles.storeAPIKey = func(scope, key string) error {
+		storedKeys[scope] = key
+		return nil
+	}
+	profiles.connectBrowser = func(_ context.Context, _, _ string, _ io.Writer) (platformCreditSession, error) {
+		grant := platformcredits.RefreshGrant{Mode: "sdk", Token: "fixture-refresh-token-12345678", Subject: "auth0|user"}
+		return platformCreditSession{
+			Version:            1,
+			Billing:            "sess-1234567890123456789012345",
+			Grant:              &grant,
+			discoveredOrg:      "org-fallback",
+			discoveredProjects: []platformcredits.PlatformProject{{ID: "proj_fallback", IsDefault: true}},
+		}, nil
+	}
+	profiles.readSession = func(_ context.Context, org, _ string) (platformcredits.Reading, error) {
+		return platformcredits.Reading{Organization: org, AvailableMicros: 10_000_000, ObservedAt: time.Now()}, nil
+	}
+	profiles.provisionKey = func(context.Context, string, string, string, []platformcredits.PlatformProject) (platformcredits.ProvisionedAPIKey, error) {
+		return platformcredits.ProvisionedAPIKey{}, platformcredits.ErrAPIKeyProvisioningBlocked
+	}
+	profiles.promptAPIKey = promptPlatformAPIKey
+
+	var diag bytes.Buffer
+	result, err := profiles.connectWithOptions(t.Context(), platformCreditConnectOptions{}, strings.NewReader("sk-proj-manualPromptKey\n"), &diag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.FallbackEnabled || result.ProjectID != "proj_fallback" {
+		t.Fatalf("expected fallback enabled from prompt, got %+v", result)
+	}
+	if strings.Contains(diag.String(), "sk-proj-manualPromptKey") {
+		t.Fatal("API key leaked into diagnostic output")
+	}
+	if storedKeys[result.Profile+"/org-fallback"] != "sk-proj-manualPromptKey" {
+		t.Fatalf("prompted API key not stored: %v", storedKeys)
+	}
+}
+
+func TestPlatformCreditDisconnectRemovesSessionsKeysAndDirs(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "platform")
+	profiles := testHeadlessPlatformProfiles(t, root)
+	var deletedSessions, deletedKeys []string
+	profiles.deleteSession = func(scope string) error {
+		deletedSessions = append(deletedSessions, scope)
+		return nil
+	}
+	profiles.deleteAPIKey = func(scope string) error {
+		deletedKeys = append(deletedKeys, scope)
+		return nil
+	}
+	profiles.readSession = func(_ context.Context, org, _ string) (platformcredits.Reading, error) {
+		return platformcredits.Reading{Organization: org, AvailableMicros: 5_000_000, ObservedAt: time.Now()}, nil
+	}
+	profiles.connectBrowser = func(_ context.Context, _, org string, _ io.Writer) (platformCreditSession, error) {
+		return platformCreditSession{Version: 1, Billing: "sess-1234567890123456789012345", discoveredEmail: org + "@example.com"}, nil
+	}
+	for _, p := range []struct{ name, org string }{{"personal", "org-personal"}, {"work", "org-work"}} {
+		if _, err := profiles.connect(t.Context(), p.name, p.org, "", "", "", io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Ambiguous without profile when >1 connected.
+	if _, err := profiles.disconnect(t.Context(), "", false); err == nil {
+		t.Fatal("expected error when multiple profiles connected and no target given")
+	}
+	// Disconnect by org ID.
+	removed, err := profiles.disconnect(t.Context(), "org-personal", false)
+	if err != nil || len(removed) != 1 || removed[0] != "personal" {
+		t.Fatalf("disconnect by org = %v, err=%v", removed, err)
+	}
+	// Now only one profile left — zero-arg disconnect removes it.
+	removed, err = profiles.disconnect(t.Context(), "", false)
+	if err != nil || len(removed) != 1 || removed[0] != "work" {
+		t.Fatalf("zero-arg disconnect = %v, err=%v", removed, err)
+	}
+	if len(deletedSessions) != 2 || len(deletedKeys) != 2 {
+		t.Fatalf("deleted sessions=%v keys=%v", deletedSessions, deletedKeys)
+	}
+	remaining, err := profiles.listProfiles()
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("remaining profiles = %v, err=%v", remaining, err)
+	}
 }

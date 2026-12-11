@@ -75,14 +75,16 @@ Remove the synthetic override or replace its model ID with an available compatib
 ### OpenAI API fallback
 
 On each device, connect its own [Platform billing
-profile](usage.md#openai-platform-api-credit-balances) and enrol it in the same
-shared reset coordinator instance. The coordinator must support API credit
-reservations. It receives an opaque organisation identity, the credit amounts,
-and reservation timestamps. Platform sign-ins and API keys stay local.
+profile](usage.md#openai-platform-api-credit-balances) with `cq codex api-credits connect`
+and enrol it in the same shared reset coordinator instance. During `connect`, CQ
+tries to provision a project-scoped API key automatically (or prompts for one if
+Platform declines), stores it in the system credential store, and enables
+fallback automatically without manual JSON configuration.
 
-Create `openai-api-fallback.json` with an `accounts` array. On macOS and
-Linux, use the CQ configuration directory. On Windows, use the private
-CQ state directory under Local AppData. See [Important paths](#important-paths).
+To override ordering or disable fallback explicitly, create `openai-api-fallback.json`
+with an `accounts` array. On macOS and Linux, use the CQ configuration directory.
+On Windows, use the private CQ state directory under Local AppData. See
+[Important paths](#important-paths).
 
 ```json
 {

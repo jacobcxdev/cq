@@ -90,6 +90,11 @@ func (s *Server) tryHandleZAI(w http.ResponseWriter, r *http.Request) (bool, str
 	if RouteModelWithCatalog(model, s.Catalog) != ProviderZAI {
 		return false, ""
 	}
+	decodedBody, _, err = stripForeignEncryptedHistory(decodedBody, nil)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid Z.ai request")
+		return true, model
+	}
 	compact, err := zaiCompactionRequested(decodedBody)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
@@ -293,6 +298,10 @@ func (s *Server) serveZAIWebSocket(ctx context.Context, downstream *websocket.Co
 func (s *Server) streamZAIWebSocketResponse(ctx context.Context, downstream *websocket.Conn, header http.Header, body []byte) (string, []json.RawMessage, error) {
 	s.observeHarness(header, extractModel(body), body)
 	body, _, err := normaliseCQCompactionInput(body, s.cqCompactionToken())
+	if err != nil {
+		return "", nil, err
+	}
+	body, _, err = stripForeignEncryptedHistory(body, nil)
 	if err != nil {
 		return "", nil, err
 	}

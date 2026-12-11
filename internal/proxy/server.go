@@ -1467,6 +1467,12 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if firstKind == websocket.TextMessage && sharedBudgetEnabled {
+			if s.routeCodexModel(extractCodexWebSocketFrameModel(firstFrame)) == ProviderSharedBudget {
+				firstFrame, _, err = stripForeignEncryptedHistory(firstFrame, s.sharedBudgetBindings.hasOpaque)
+				if err != nil {
+					return
+				}
+			}
 			_, found, complete, unreadableCompaction := s.sharedBudgetRequestBinding(firstFrame)
 			if found || (!complete && s.routeCodexModel(extractCodexWebSocketFrameModel(firstFrame)) == ProviderSharedBudget) {
 				_ = clientConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, sharedBudgetContinuationError(unreadableCompaction).Error()), time.Now().Add(time.Second))

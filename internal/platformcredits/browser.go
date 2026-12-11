@@ -72,6 +72,16 @@ const (
 	browserRenewal browserBillingMode = "renew"
 )
 
+// ConnectResult captures the verified Platform billing session, resolved
+// organisation, and discovered project metadata from browser sign-in.
+type ConnectResult struct {
+	Billing      string
+	Organization string
+	Email        string
+	Projects     []PlatformProject
+	Grant        RefreshGrant
+}
+
 // ConnectRenewableDashboardSession acquires a renewable grant from a new
 // CQ-owned Chromium profile which will be discarded after this call.
 func ConnectRenewableDashboardSession(ctx context.Context, executable, profileDir, expectedOrg string) (string, RefreshGrant, error) {
@@ -82,19 +92,37 @@ func ConnectRenewableDashboardSession(ctx context.Context, executable, profileDi
 // clearance to the disposable CQ profile before its first Platform request.
 // The caller remains responsible for discarding the profile after enrolment.
 func ConnectRenewableDashboardSessionWithClearance(ctx context.Context, executable, profileDir, expectedOrg, clearance string) (string, RefreshGrant, error) {
+	res, err := ConnectRenewableDashboardSessionAuto(ctx, executable, profileDir, expectedOrg, clearance)
+	return res.Billing, res.Grant, err
+}
+
+// ConnectRenewableDashboardSessionAuto acquires a renewable grant and discovers
+// the active Platform organisation automatically when expectedOrg is empty.
+func ConnectRenewableDashboardSessionAuto(ctx context.Context, executable, profileDir, expectedOrg, clearance string) (ConnectResult, error) {
 	if info, err := os.Lstat(profileDir); err != nil || !filepath.IsAbs(profileDir) || !info.IsDir() {
-		return "", RefreshGrant{}, fmt.Errorf("%w: enrolment requires a dedicated browser profile", ErrRenewalUnavailable)
+		return ConnectResult{}, fmt.Errorf("%w: enrolment requires a dedicated browser profile", ErrRenewalUnavailable)
 	}
 	entries, err := os.ReadDir(profileDir)
 	if err != nil || len(entries) != 0 {
-		return "", RefreshGrant{}, fmt.Errorf("%w: enrolment requires an empty browser profile", ErrRenewalUnavailable)
+		return ConnectResult{}, fmt.Errorf("%w: enrolment requires an empty browser profile", ErrRenewalUnavailable)
 	}
 	_, captured, err := inspectBillingBrowser(ctx, executable, profileDir, expectedOrg, false, billingPageURL, creditGrantURL, browserRenewal, clearance)
-	return captured.Session, captured.Refresh, err
+	if err != nil {
+		return ConnectResult{}, err
+	}
+	org := expectedOrg
+	if org == "" {
+		org = captured.Organisation
+	}
+	return ConnectResult{
+		Billing:      captured.Session,
+		Organization: org,
+		Grant:        captured.Refresh,
+	}, nil
 }
 
 func inspectBillingBrowser(ctx context.Context, executable, profileDir, expectedOrg string, headless bool, pageURL, grantURL string, mode browserBillingMode, clearance string) (Reading, browserObservation, error) {
-	if !filepath.IsAbs(executable) || !filepath.IsAbs(profileDir) || !organizationIDPattern.MatchString(expectedOrg) {
+	if !filepath.IsAbs(executable) || !filepath.IsAbs(profileDir) || (expectedOrg != "" && !organizationIDPattern.MatchString(expectedOrg)) {
 		return Reading{}, browserObservation{}, fmt.Errorf("%w: invalid browser, profile, or organisation", ErrBalanceUnavailable)
 	}
 	if info, err := os.Lstat(profileDir); err != nil || !info.IsDir() {
@@ -202,7 +230,8 @@ func inspectBillingBrowser(ctx context.Context, executable, profileDir, expected
 	for {
 		observation, err := chromedp.Run(browser, chromedp.Evaluate[*browserObservation](waitForReading))
 		if err == nil && observation != nil {
-			if mode == browserRenewal && observation.Error == "" && observation.Organisation == expectedOrg {
+			orgMatched := (expectedOrg == "" && organizationIDPattern.MatchString(observation.Organisation)) || (expectedOrg != "" && observation.Organisation == expectedOrg)
+			if mode == browserRenewal && observation.Error == "" && orgMatched {
 				if !dashboardSessionPattern.MatchString(observation.Session) {
 					return Reading{}, browserObservation{}, ErrLoginRequired
 				}

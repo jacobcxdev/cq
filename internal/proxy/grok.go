@@ -353,6 +353,10 @@ func (s *Server) grokResponse(ctx context.Context, header http.Header, body []by
 	if err != nil {
 		return empty, grokRouteError{400, err.Error()}
 	}
+	body, _, err = stripForeignEncryptedHistory(body, s.grokBindings.hasOpaque)
+	if err != nil {
+		return empty, grokRouteError{400, "invalid Grok request"}
+	}
 	if len(body) > maxRequestBody {
 		return empty, grokRouteError{413, "Grok request body exceeds 10 MiB"}
 	}

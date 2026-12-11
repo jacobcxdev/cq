@@ -80,6 +80,18 @@ func (s *Server) tryHandleProviderResponsesEncoded(w http.ResponseWriter, r *htt
 			return true, model
 		}
 	}
+	if provider == ProviderSharedBudget {
+		decoded, _, err = normaliseCQCompactionInput(decoded, s.cqCompactionToken())
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid CQ compaction input")
+			return true, model
+		}
+		decoded, _, err = stripForeignEncryptedHistory(decoded, s.sharedBudgetBindings.hasOpaque)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid subscription request input")
+			return true, model
+		}
+	}
 	if s.serveSharedBudgetContinuation(w, r, decoded, model) {
 		return true, model
 	}
