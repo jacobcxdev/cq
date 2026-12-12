@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -24,11 +25,12 @@ import (
 
 // Account credentials stay in memory and are never part of persisted JSON.
 type Account struct {
-	Alias     string          `json:"alias"`
-	AccountID string          `json:"account_id"`
-	Token     string          `json:"-"`
-	ViewerIDs map[string]bool `json:"-"`
-	Email     string          `json:"email,omitempty"`
+	Alias        string          `json:"alias"`
+	AccountID    string          `json:"account_id"`
+	Token        string          `json:"-"`
+	ViewerIDs    map[string]bool `json:"-"`
+	Email        string          `json:"email,omitempty"`
+	accessExpiry float64
 }
 
 type AccountOutcome struct {
@@ -196,7 +198,7 @@ func ParseCredential(data []byte, now time.Time) (Account, error) {
 		return Account{}, fmt.Errorf("owner viewer identity unavailable")
 	}
 	email, _ := identity["email"].(string)
-	return Account{Alias: AccountAlias(owner), AccountID: owner, Token: accessToken, ViewerIDs: viewers, Email: email}, nil
+	return Account{Alias: AccountAlias(owner), AccountID: owner, Token: accessToken, ViewerIDs: viewers, Email: email, accessExpiry: expires}, nil
 }
 
 func privateSource(path string, declared bool) error {
@@ -319,16 +321,24 @@ func (c *CatalogueClient) Inventory() (Inventory, error) {
 		return Inventory{}, fmt.Errorf("system credential principal changed")
 	}
 	result := Inventory{System: system, Accounts: []Account{system}, Failures: []AccountOutcome{}}
-	accounts, aliases := map[string]bool{system.AccountID: true}, map[string]string{system.Alias: system.AccountID}
+	positions := map[string]int{system.AccountID: 0}
+	aliases := map[string]string{system.Alias: system.AccountID}
 	add := func(account Account) error {
 		if owner, exists := aliases[account.Alias]; exists && owner != account.AccountID {
 			return &IdentityCollision{"account alias collision"}
 		}
 		aliases[account.Alias] = account.AccountID
-		if !accounts[account.AccountID] {
-			accounts[account.AccountID] = true
-			result.Accounts = append(result.Accounts, account)
+		if index, exists := positions[account.AccountID]; exists {
+			// Never replace the native principal or switch viewers in a shared
+			// workspace. Equal expiry preserves the original source order.
+			current := result.Accounts[index]
+			if index != 0 && account.accessExpiry > current.accessExpiry && maps.Equal(account.ViewerIDs, current.ViewerIDs) {
+				result.Accounts[index] = account
+			}
+			return nil
 		}
+		positions[account.AccountID] = len(result.Accounts)
+		result.Accounts = append(result.Accounts, account)
 		return nil
 	}
 	if _, err := os.Lstat(s.CQAccounts); err == nil {

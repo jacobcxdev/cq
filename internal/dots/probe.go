@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -240,6 +241,26 @@ func (p *Probe) validateFixture(f *CatalogueFixture) (map[string]Account, error)
 		configured[dot.ProfileID] = dot
 		aliases[dot.OwnerAlias] = true
 	}
+	for _, id := range f.UnavailableProfiles {
+		dot, ok := configured[id]
+		if p.settings.IntegrationMode != "native" || !ok || dot.OwnerAlias == p.settings.SystemAlias {
+			return nil, fmt.Errorf("invalid unavailable Dot profile")
+		}
+		for _, resource := range append([]string{id, dot.RootThreadID}, f.unavailableResources[id]...) {
+			if _, claimed := f.Owners[resource]; claimed {
+				return nil, fmt.Errorf("unavailable Dot resource claimed")
+			}
+		}
+		delete(configured, id)
+		delete(aliases, dot.OwnerAlias)
+	}
+	if len(f.UnavailableProfiles) > 0 {
+		for _, owner := range f.Owners {
+			if !aliases[owner.Alias] {
+				return nil, fmt.Errorf("unavailable Dot owner retained")
+			}
+		}
+	}
 	if len(f.Profiles) != len(configured) {
 		return nil, fmt.Errorf("catalogue profiles differ from configured Dot IDs")
 	}
@@ -289,7 +310,11 @@ func (p *Probe) publishRoots(f *CatalogueFixture) error {
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("native roots must not be a symlink")
 	}
-	data, _ := json.Marshal(map[string]any{"version": 1, "roots": roots})
+	snapshot := map[string]any{"version": 1, "roots": roots}
+	if len(f.UnavailableProfiles) > 0 {
+		snapshot["unavailable_profiles"] = f.UnavailableProfiles
+	}
+	data, _ := json.Marshal(snapshot)
 	return launchWrite(path, data, 0o600)
 }
 
@@ -333,18 +358,22 @@ func (p *Probe) resourceOwner(path string, f *CatalogueFixture) (*Account, error
 			break
 		}
 	}
-	if f == nil {
+	if f == nil || len(f.UnavailableProfiles) > 0 {
 		// Cached native profiles can request details before the first aggregate
 		// catalogue response has established authenticated resource ownership.
 		// Forwarding a known secondary resource as primary creates a false 404
 		// and a persisted native access denial. Wait for the verified snapshot.
 		for _, dot := range p.settings.Dots {
-			if dot.OwnerAlias != p.settings.SystemAlias &&
-				(field == "id" && dot.ProfileID == id || field == "active_root_thread_id" && dot.RootThreadID == id) {
+			if dot.OwnerAlias == p.settings.SystemAlias || f != nil && !slices.Contains(f.UnavailableProfiles, dot.ProfileID) {
+				continue
+			}
+			if field == "id" && dot.ProfileID == id || field == "active_root_thread_id" && dot.RootThreadID == id || f != nil && slices.Contains(f.unavailableResources[dot.ProfileID], id) {
 				return nil, fmt.Errorf("secondary resource ownership is still loading")
 			}
 		}
-		return nil, nil
+		if f == nil {
+			return nil, nil
+		}
 	}
 	count := 0
 	var profile map[string]any
@@ -472,6 +501,9 @@ func (p *Probe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if owner == nil && (r.Method == "GET" || r.Method == "HEAD") {
 		owner = p.downloadOwner(path, fixture)
 		fileDownload = owner != nil
+		if _, granted := p.files[path]; granted && owner == nil && fixture != nil && len(fixture.UnavailableProfiles) > 0 {
+			err = fmt.Errorf("download ownership unavailable")
+		}
 	}
 	p.mu.Unlock()
 	if err != nil {

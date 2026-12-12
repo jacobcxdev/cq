@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"syscall"
@@ -425,6 +426,51 @@ func TestControllerWatcherSyncPreservesExistingNativeProcess(t *testing.T) {
 				if row.PID != worker.Process.Pid && row.PID != process.Pid {
 					t.Fatalf("watcher replaced an existing PID: %#v", rows)
 				}
+			}
+		})
+	}
+}
+
+func TestStatusRequiresExactNativeRosterWithDeclaredOmissions(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("native process enumeration")
+	}
+	c, s := controllerFixture(t)
+	const owner = "profile-fixture-owner"
+	const secondary = "profile-fixture-secondary"
+	const other = "profile-other"
+	handle := StableHandle("other", other)
+	s.Dots[handle] = Dot{OwnerAlias: AccountAlias("other"), OwnerAccountID: "other", ProfileID: other, RootThreadID: "root-other", DisplayName: "Other"}
+	if err := SaveJSON(filepath.Join(c.Root, "settings.json"), s); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		primary string
+		missing []any
+		valid   bool
+	}{
+		{"one unavailable", owner, []any{other}, true},
+		{"missing primary", other, []any{other}, false},
+		{"secondary claiming primary", secondary, []any{other}, false},
+		{"wrong identity", owner, []any{"foreign"}, false},
+		{"duplicate", owner, []any{secondary}, false},
+		{"undeclared", owner, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := controllerReadyStatus()
+			v["primary"] = tc.primary
+			v["unavailable"] = tc.missing
+			c.Native = nativeEvaluationFunc(func(context.Context, string) ([]any, error) { return []any{v}, nil })
+			result, err := c.Status(context.Background())
+			if !tc.valid {
+				if err == nil {
+					t.Fatal("accepted inconsistent catalogue")
+				}
+				return
+			}
+			if err != nil || result["profiles"] != 2 || result["native_catalog_ready"] != true || !reflect.DeepEqual(result["unavailable_dots"], []string{handle}) {
+				t.Fatalf("status %v, err %v", result, err)
 			}
 		})
 	}

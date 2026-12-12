@@ -3,9 +3,11 @@ package dots
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -49,7 +51,7 @@ func (c Controller) Status(ctx context.Context) (map[string]any, error) {
 	if err := c.statusAppCheck(s); err != nil {
 		return nil, err
 	}
-	expression := nativeAsset(`(async()=>{if(document.querySelector('[data-testid="onboarding-progress-bar"]'))return {native_catalog_ready:false,onboarding_required:true};const m=await import('app://-/assets/MODULE_ASSET_PLACEHOLDER');const c=await m.Ymr.safeGet('/tbo');const p=await m.Ymr.safeGet('/tbo/primary');return {profiles:c.items.map(x=>x.id),primary:p.profile?.id,available:p.selection?.available,workspaceError:[...document.querySelectorAll('aside[role="status"][aria-live="polite"] h3')].some(el=>el.textContent.trim().replace(/’/g,"'")==="Couldn't load workspace settings")};})()`, s)
+	expression := nativeAsset(`(async()=>{if(document.querySelector('[data-testid="onboarding-progress-bar"]'))return {native_catalog_ready:false,onboarding_required:true};const m=await import('app://-/assets/MODULE_ASSET_PLACEHOLDER');const c=await m.Ymr.safeGet('/tbo');const p=await m.Ymr.safeGet('/tbo/primary');return {profiles:c.items.map(x=>x.id),unavailable:c.cq_unavailable_profiles??[],primary:p.profile?.id,available:p.selection?.available,workspaceError:[...document.querySelectorAll('aside[role="status"][aria-live="polite"] h3')].some(el=>el.textContent.trim().replace(/’/g,"'")==="Couldn't load workspace settings")};})()`, s)
 	values, err := c.evaluator(s).EvaluateAll(ctx, expression)
 	if err != nil {
 		return nil, errNativeStatusUnavailable
@@ -63,27 +65,36 @@ func (c Controller) Status(ctx context.Context) (map[string]any, error) {
 			return map[string]any{"native_catalog_ready": false, "onboarding_required": true}, nil
 		}
 		profiles, ok := value["profiles"].([]any)
-		if !ok || len(profiles) != len(s.Dots) || value["workspaceError"] != false {
+		if !ok || value["workspaceError"] != false {
 			continue
 		}
-		expected := map[string]bool{}
-		for _, dot := range s.Dots {
-			expected[dot.ProfileID] = true
+		unavailable, array := value["unavailable"].([]any)
+		if (!array && value["unavailable"] != nil) || len(profiles)+len(unavailable) != len(s.Dots) || (len(unavailable) > 0 && s.IntegrationMode != "native") {
+			continue
+		}
+		expected := map[string]string{}
+		for handle, dot := range s.Dots {
+			expected[dot.ProfileID] = handle
 		}
 		primary, ok := value["primary"].(string)
-		if !ok || !expected[primary] || (s.IntegrationMode != "native" && value["available"] != true) {
+		if !ok || expected[primary] == "" || (s.IntegrationMode != "native" && value["available"] != true) || (len(unavailable) > 0 && s.Dots[expected[primary]].OwnerAlias != s.SystemAlias) {
 			continue
 		}
-		valid := true
 		for _, profile := range profiles {
-			id, ok := profile.(string)
-			if !ok || !expected[id] {
-				valid = false
-				break
-			}
+			id, _ := profile.(string)
 			delete(expected, id)
 		}
-		if !valid || len(expected) > 0 {
+		var omitted []string
+		for _, profile := range unavailable {
+			id, _ := profile.(string)
+			handle, exists := expected[id]
+			if !exists || s.Dots[handle].OwnerAlias == s.SystemAlias {
+				break
+			}
+			omitted = append(omitted, handle)
+			delete(expected, id)
+		}
+		if len(expected) != 0 || len(omitted) != len(unavailable) {
 			continue
 		}
 		rows, err := RuntimeProcesses(ctx, s)
@@ -91,7 +102,12 @@ func (c Controller) Status(ctx context.Context) (map[string]any, error) {
 			return nil, err
 		}
 		workers, missing := workerReadiness(s, rows)
-		return map[string]any{"native_catalog_ready": true, "profiles": len(s.Dots), "research_components": processRoles(rows), "workers_ready": workers, "missing_workers": missing, "controller_runtime": "go", "system_app_modified": false}, nil
+		result := map[string]any{"native_catalog_ready": true, "profiles": len(profiles), "research_components": processRoles(rows), "workers_ready": workers, "missing_workers": missing, "controller_runtime": "go", "system_app_modified": false}
+		if len(omitted) > 0 {
+			slices.Sort(omitted)
+			result["unavailable_dots"] = omitted
+		}
+		return result, nil
 	}
 	return nil, errors.New("Native catalogue or workspace status not ready")
 }
@@ -167,11 +183,18 @@ func (c Controller) finishStart(ctx context.Context, s *Settings, ready map[stri
 	for key, value := range watch {
 		ready[key] = value
 	}
-	if _, err = InstallNativeRoomCache(ctx, s, c.evaluator(s)); err != nil {
+	visible := *s
+	if handles, ok := ready["unavailable_dots"].([]string); ok {
+		visible.Dots = maps.Clone(s.Dots)
+		for _, h := range handles {
+			delete(visible.Dots, h)
+		}
+	}
+	if _, err = InstallNativeRoomCache(ctx, &visible, c.evaluator(s)); err != nil {
 		return nil, err
 	}
-	if nativeDotHubSupported(s) {
-		ready["native_dot_hub_ready"] = enableNativeDotHub(ctx, s, c.evaluator(s))
+	if nativeDotHubSupported(&visible) {
+		ready["native_dot_hub_ready"] = enableNativeDotHub(ctx, &visible, c.evaluator(s))
 	}
 	// The watcher's first sync reconciles optional setup after workers are
 	// live. Setup must never consume the desktop launcher's startup budget.

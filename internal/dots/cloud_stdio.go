@@ -285,6 +285,7 @@ type cloudBridge struct {
 	cfg           *Settings
 	deps          cloudStdioDependencies
 	owners        map[string]Account
+	rosterPending bool // stdin routing loop only, until missing secondaries are confirmed
 	credentialsMu sync.Mutex
 	credentials   map[string]Account
 	output        io.Writer
@@ -514,7 +515,7 @@ func runCloudStdio(ctx context.Context, cfg *Settings, accounts []Account, argum
 					b.fail(request, "Owner cloud routing verification unavailable")
 					continue
 				}
-				if _, ok := b.owners[alias]; !ok {
+				if _, ok := b.owners[alias]; !ok || b.rosterPending {
 					b.fail(request, "Owner cloud routing verification unavailable")
 					continue
 				}
@@ -699,21 +700,19 @@ func (b *cloudBridge) loadOwners(accounts []Account) {
 		}
 		b.owners[account.Alias] = account
 	}
-	for alias := range expected {
-		if _, ok := b.owners[alias]; !ok {
-			valid = false
-		}
-	}
 	if system, ok := b.owners[b.cfg.SystemAlias]; !ok || (b.cfg.SystemAccountID != "" && system.AccountID != b.cfg.SystemAccountID) {
 		valid = false
 	}
 	for _, dot := range b.cfg.Dots {
-		if owner, ok := b.owners[dot.OwnerAlias]; !ok || (dot.OwnerAccountID != "" && owner.AccountID != dot.OwnerAccountID) {
+		if owner, ok := b.owners[dot.OwnerAlias]; !ok {
+			b.rosterPending = true
+		} else if dot.OwnerAccountID != "" && owner.AccountID != dot.OwnerAccountID {
 			valid = false
 		}
 	}
 	if !valid {
 		b.owners = map[string]Account{}
+		b.rosterPending = false
 		b.event(map[string]any{"owner_inventory_failure_type": "validation"})
 	}
 }
@@ -766,15 +765,19 @@ func (b *cloudBridge) threadOwner(resource string) string {
 	}
 	b.rootsMu.Lock()
 	defer b.rootsMu.Unlock()
-	if alias := b.roots[resource]; alias != "" {
-		return alias
+	if b.roots[resource] == "" || b.rosterPending {
+		b.refreshRoots()
 	}
+	return b.roots[resource]
+}
+
+func (b *cloudBridge) refreshRoots() {
 	data, err := b.deps.readRoots(filepath.Join(b.cfg.RuntimeRoot, "native-roots.json"), b.cfg.RuntimeRoot)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			b.event(map[string]any{"native_root_snapshot_failure_type": "validation"})
 		}
-		return ""
+		return
 	}
 	var snapshot struct {
 		Version int `json:"version"`
@@ -783,34 +786,64 @@ func (b *cloudBridge) threadOwner(resource string) string {
 			ProfileID    string `json:"profile_id"`
 			RootThreadID string `json:"root_thread_id"`
 		} `json:"roots"`
+		UnavailableProfiles []string `json:"unavailable_profiles"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&snapshot) != nil || snapshot.Version != 1 || len(snapshot.Roots) != len(b.cfg.ProfileIDs()) {
+	if decoder.Decode(&snapshot) != nil || snapshot.Version != 1 || len(snapshot.Roots)+len(snapshot.UnavailableProfiles) != len(b.cfg.Dots) {
 		b.event(map[string]any{"native_root_snapshot_failure_type": "validation"})
-		return ""
+		return
 	}
 	var extra any
 	if decoder.Decode(&extra) != io.EOF {
 		b.event(map[string]any{"native_root_snapshot_failure_type": "validation"})
-		return ""
+		return
 	}
-	expected, aliases, roots := b.cfg.ProfileIDs(), map[string]bool{}, map[string]string{}
-	for _, row := range snapshot.Roots {
-		if profile, ok := expected[row.OwnerAlias]; !ok || aliases[row.OwnerAlias] || row.ProfileID != profile || row.RootThreadID == "" || len(row.RootThreadID) > 128 || roots[row.RootThreadID] != "" {
+	// Each configured profile must occur exactly once, either as a verified
+	// root or as an explicitly unavailable secondary.
+	profiles := b.cfg.ProfileIDs()
+	if len(profiles) != len(b.cfg.Dots) || profiles[b.cfg.SystemAlias] == "" {
+		b.event(map[string]any{"native_root_snapshot_failure_type": "validation"})
+		return
+	}
+	expected := make(map[string]string, len(profiles))
+	for alias, id := range profiles {
+		if id == "" || alias == "" || expected[id] != "" {
 			b.event(map[string]any{"native_root_snapshot_failure_type": "validation"})
-			return ""
+			return
+		}
+		expected[id] = alias
+	}
+	for _, id := range snapshot.UnavailableProfiles {
+		if alias := expected[id]; alias == "" || alias == b.cfg.SystemAlias {
+			b.event(map[string]any{"native_root_snapshot_failure_type": "validation"})
+			return
+		}
+		delete(expected, id)
+	}
+	roots := map[string]string{}
+	for _, row := range snapshot.Roots {
+		if alias, ok := expected[row.ProfileID]; !ok || alias != row.OwnerAlias || row.RootThreadID == "" || len(row.RootThreadID) > 128 || roots[row.RootThreadID] != "" {
+			b.event(map[string]any{"native_root_snapshot_failure_type": "validation"})
+			return
 		}
 		if previous := b.roots[row.RootThreadID]; previous != "" && previous != row.OwnerAlias {
 			b.event(map[string]any{"native_root_snapshot_failure_type": "validation"})
-			return ""
+			return
 		}
-		aliases[row.OwnerAlias], roots[row.RootThreadID] = true, row.OwnerAlias
+		delete(expected, row.ProfileID)
+		roots[row.RootThreadID] = row.OwnerAlias
 	}
+	// Keep missing owners' roots pinned so they cannot fall through to the
+	// local account. Resume routing only once every active owner is present.
+	pending := false
 	for root, alias := range roots {
 		b.roots[root] = alias
+		if _, ok := b.owners[alias]; !ok && b.rosterPending {
+			pending = true
+		}
 	}
-	return b.roots[resource]
+	b.rosterPending = pending
 }
 
 func (b *cloudBridge) ownerWorker(alias string, queue <-chan cloudWork) {

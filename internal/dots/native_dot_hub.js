@@ -57,6 +57,60 @@
   const marker = Symbol.for(teamHub ? 'cq.dot-hub.30607.v1' : 'cq.dot-hub.29803.v1');
   const reachable = () => profiles.every(profile => scope.get(hub[CQ_DOT_REACHABILITY_EXPORT], profile.id) === true);
   if (binding?.[marker]) return {enabled: enabled === true && reachable()};
+  if (!store && teamHub && binding && enabled === false) {
+    const graph = scope.node.graph;
+    const cache = scope.node.cachedBindings;
+    const groups = scope.get(hub.Ur);
+    const groupCell = cache.get(hub.Ur);
+    const members = groupCell?.deps?.dep;
+    const source = cache.get(catalogue);
+    if (!graph || !source || !members || groupCell.deps.nextDep ||
+        members.deps?.dep !== source || members.deps.nextDep ||
+        !Array.isArray(groups?.mine) || !Array.isArray(groups.shared)) return {enabled: false};
+    const shared = graph.get(members);
+    const nativeGroups = [...groups.mine, ...groups.shared];
+    if (!Array.isArray(shared) || shared.length !== nativeGroups.length ||
+        shared.some(p => p.scope !== 'shared' || !nativeGroups.includes(p))) return {enabled: false};
+
+    // These renderer builds cache derived cells. Attach one local signal to
+    // the two existing selectors so their subscribers update together.
+    const cells = [members, binding];
+    const original = cells.map(cell => cell.getter);
+    if (cells.some(cell => cell.kind !== 'derived' || typeof cell.getter !== 'function' ||
+        !Object.getOwnPropertyDescriptor(cell, 'getter')?.writable || !Object.isExtensible(cell))) return {enabled: false};
+    const active = graph.signal$(null, false);
+    const dirty = 16;
+    function refresh(cell) {
+      cell.flags |= dirty;
+      graph.get(cell);
+    }
+    function restore() {
+      graph.set(active, false);
+      delete binding[marker];
+      cells.forEach((cell, i) => { cell.getter = original[i]; refresh(cell); });
+    }
+    try {
+      members.getter = () => {
+        const value = original[0].call(members);
+        if (!graph.get(active)) return value;
+        const current = graph.get(source);
+        return Array.isArray(current) ? current.filter(p => p.scope === 'shared' ||
+          (expected.has(p.id) && p.status === 'active')) : value;
+      };
+      binding.getter = () => graph.get(active) || original[1].call(binding);
+      cells.forEach(refresh);
+      graph.set(active, true);
+      const current = scope.get(hub.Ur);
+      const ids = new Set([...current.mine, ...current.shared].map(p => p.id));
+      if (ids.size === expected.size && profiles.every(p => ids.has(p.id)) &&
+          scope.get(gate) === true && reachable()) {
+        Object.defineProperty(binding, marker, {value: {restore}, configurable: true});
+        return {enabled: true};
+      }
+    } catch {}
+    restore();
+    return {enabled: false};
+  }
   if (!binding || enabled !== false || store.get(binding) !== false ||
       'init' in binding || 'write' in binding || !Object.isExtensible(binding)) return {enabled: false};
 

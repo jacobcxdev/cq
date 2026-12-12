@@ -221,7 +221,9 @@ func (p *Probe) observePrimary(ctx context.Context, headers http.Header, data []
 			profiles[index] = updated
 		}
 	}
-	next := &CatalogueFixture{System: f.System, Profiles: profiles, Owners: owners, Summary: f.Summary}
+	updatedFixture := *f
+	updatedFixture.Profiles, updatedFixture.Owners = profiles, owners
+	next := &updatedFixture
 	if err := p.publishRoots(next); err != nil {
 		return err
 	}
@@ -290,6 +292,24 @@ func (p *Probe) collectOwnerResults(ctx context.Context, accounts []Account, ope
 		}
 	}
 	return completed
+}
+
+// Retain only identities, never credentials, for previously observed rooms
+// and rotated roots. Their cached requests must not fall through to primary.
+func (f *Catalogue) rememberUnavailable(previous *Catalogue) {
+	if previous == nil || len(f.UnavailableProfiles) == 0 {
+		return
+	}
+	f.unavailableResources = make(map[string][]string, len(f.UnavailableProfiles))
+	for _, id := range f.UnavailableProfiles {
+		f.unavailableResources[id] = previous.unavailableResources[id]
+		for _, profile := range previous.Profiles {
+			if profile["id"] == id {
+				f.unavailableResources[id] = []string{probeString(profile["active_root_thread_id"]), probeString(profile["messaging_room_id"])}
+				break
+			}
+		}
+	}
 }
 
 func (p *Probe) transform(r *http.Request, response *http.Response, data []byte, owner *Account, f *CatalogueFixture, generation uint64, message, inspected bool) ([]byte, error) {
@@ -375,6 +395,9 @@ func (p *Probe) transform(r *http.Request, response *http.Response, data []byte,
 		result := results[p.settings.SystemAlias]
 		if result.err == nil {
 			refreshed, _ = result.value.(*CatalogueFixture)
+			if refreshed != nil {
+				refreshed.rememberUnavailable(f)
+			}
 			if _, err := p.validateFixture(refreshed); err != nil {
 				refreshed = nil
 			}
@@ -415,7 +438,12 @@ func (p *Probe) transform(r *http.Request, response *http.Response, data []byte,
 				}
 			}
 		}
+		_, supplied := envelope["cq_unavailable_profiles"]
+		delete(envelope, "cq_unavailable_profiles")
 		if f != nil {
+			if len(f.UnavailableProfiles) > 0 {
+				envelope["cq_unavailable_profiles"] = f.UnavailableProfiles
+			}
 			ordered, orderErr := orderedSidebarProfiles(&p.settings, f.Profiles)
 			if orderErr != nil {
 				p.event(map[string]any{"sidebar_order_invalid": true})
@@ -423,6 +451,8 @@ func (p *Probe) transform(r *http.Request, response *http.Response, data []byte,
 			}
 			envelope["items"] = ordered
 			envelope["cursor"] = nil
+		}
+		if f != nil || supplied {
 			data, err = json.Marshal(envelope)
 			if err != nil {
 				return nil, err
@@ -523,7 +553,7 @@ func (p *Probe) transform(r *http.Request, response *http.Response, data []byte,
 		if native {
 			resolver = resolve
 		}
-		v["websocket_url"], err = p.options.Celsius.Issue(r.Context(), urls, f.Owners, resolver)
+		v["websocket_url"], err = p.options.Celsius.IssueAvailable(r.Context(), urls, f.Owners, resolver, f.UnavailableProfiles)
 		if err != nil {
 			return nil, err
 		}
