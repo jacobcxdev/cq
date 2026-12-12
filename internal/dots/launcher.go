@@ -274,7 +274,20 @@ func installLauncherAt(home, root, app, executable string) error {
 			return err
 		}
 	}
-	script := "#!/bin/sh\nexec " + shellQuote(executable) + " __dots desktop-launch " + shellQuote(root) + "\n"
+	// Keep the local helper opt-in across launcher regeneration. Check the app
+	// again on launch because ChatGPT can update independently of CQ.
+	script := "#!/bin/sh\n"
+	if original["CFBundleVersion"] == "39845" {
+		script += `cq_history_helper="$HOME/.local/share/cq/history-compat-39845/Codex Computer Use.app"
+if [ -d "$cq_history_helper" ] &&
+   [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' ` + shellQuote(filepath.Join(app, "Contents", "Info.plist")) + ` 2>/dev/null)" = 39845 ] &&
+   [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$cq_history_helper/Contents/Info.plist" 2>/dev/null)" = 1002225 ] &&
+   /usr/bin/codesign --verify --strict --deep -R '=anchor apple generic and identifier "com.openai.sky.CUAService" and certificate leaf[subject.OU] = "2DC432GLL2" and cdhash H"5140f486e5260539b876725de1fcd55e87a97bd6"' "$cq_history_helper" 2>/dev/null; then
+    export CODEX_ELECTRON_COMPUTER_USE_APP_PATH="$cq_history_helper"
+fi
+`
+	}
+	script += "exec " + shellQuote(executable) + " __dots desktop-launch " + shellQuote(root) + "\n"
 	if err := launcherWrite(files[1], []byte(script), 0o700); err != nil {
 		return err
 	}
