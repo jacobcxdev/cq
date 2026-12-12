@@ -83,6 +83,7 @@ Commands:
   codex resets      Inspect and use banked reset credits
   codex validate    Validate installed Codex routing
   codex canary      Manage Codex routing canary
+  codex desktop     Manage the ChatGPT desktop runtime
   codex dots        Manage multi-account Dots
   codex network     Manage native ChatGPT network routing
   codex harness     Manage harness capability profiles

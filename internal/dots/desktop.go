@@ -107,7 +107,7 @@ func runDesktopLaunch(ctx context.Context, s *Settings, c Controller, deps deskt
 		return errors.New("Spotlight launcher requires a native Dots installation")
 	}
 	failure := func(action string) error {
-		return fmt.Errorf("CQ could not %s. Run cq codex dots status to check the adapter", action)
+		return fmt.Errorf("CQ could not %s. Run cq codex desktop status to check the adapter", action)
 	}
 	openCurrent := func() error {
 		app := s.AppPath
@@ -212,7 +212,7 @@ func runDesktopLaunch(ctx context.Context, s *Settings, c Controller, deps deskt
 	}
 	if result["started"] == false {
 		stopWatchdog = recoverNow()
-		return errors.New("No active Dots are available. Run cq codex dots status for details.")
+		return errors.New("No active Dots are available. Run cq codex desktop status for details.")
 	}
 	if err := openCurrent(); err != nil {
 		stopWatchdog = recoverNow()

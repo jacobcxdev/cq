@@ -178,6 +178,8 @@ func TestDotsCommandParsing(t *testing.T) {
 		want string
 	}{
 		{[]string{"codex", "dots", "install"}, "codex dots install"},
+		{[]string{"codex", "desktop", "install", "--mode", "native"}, "codex desktop install"},
+		{[]string{"--json", "codex", "desktop", "status", "--root", "/private/dots"}, "codex desktop status"},
 		{[]string{"codex", "dots", "launch"}, "codex dots launch"},
 		{[]string{"codex", "dots", "launch", "--root", "/private/dots"}, "codex dots launch"},
 		{[]string{"--json", "codex", "dots", "--root", "/private/dots", "status"}, "codex dots status"},
@@ -445,5 +447,16 @@ func TestDotsPreparationFailureNeverExecutes(t *testing.T) {
 		if err == nil || stage != "mode" && !errors.Is(err, failure) {
 			t.Fatalf("stage %s error %v", stage, err)
 		}
+	}
+}
+
+func TestDesktopEntrySeparatesRuntimeFromSidebar(t *testing.T) {
+	var out strings.Builder
+	handled, err := runCodexDotsEntry([]string{"--json", "codex", "desktop", "--help"}, &out, io.Discard)
+	if !handled || err != nil || !strings.Contains(out.String(), "cq codex desktop") || !strings.Contains(out.String(), "status") || strings.Contains(out.String(), "broadcast") {
+		t.Fatalf("desktop help: %v %v %s", handled, err, out.String())
+	}
+	if handled, err := runCodexDotsEntry([]string{"codex", "desktop", "broadcast", "test"}, io.Discard, io.Discard); !handled || err == nil {
+		t.Fatal("desktop accepted a sidebar command")
 	}
 }

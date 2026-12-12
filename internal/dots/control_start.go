@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+var errNativeStatusUnavailable = errors.New("Native Dot status unavailable")
+
 const nativeStartupTimeout = 90 * time.Second
 
 func workerReadiness(s *Settings, rows []RuntimeProcess) (bool, []string) {
@@ -50,7 +52,7 @@ func (c Controller) Status(ctx context.Context) (map[string]any, error) {
 	expression := nativeAsset(`(async()=>{if(document.querySelector('[data-testid="onboarding-progress-bar"]'))return {native_catalog_ready:false,onboarding_required:true};const m=await import('app://-/assets/MODULE_ASSET_PLACEHOLDER');const c=await m.Ymr.safeGet('/tbo');const p=await m.Ymr.safeGet('/tbo/primary');return {profiles:c.items.map(x=>x.id),primary:p.profile?.id,available:p.selection?.available,workspaceError:[...document.querySelectorAll('aside[role="status"][aria-live="polite"] h3')].some(el=>el.textContent.trim().replace(/’/g,"'")==="Couldn't load workspace settings")};})()`, s)
 	values, err := c.evaluator(s).EvaluateAll(ctx, expression)
 	if err != nil {
-		return nil, errors.New("Native Dot status unavailable")
+		return nil, errNativeStatusUnavailable
 	}
 	for _, raw := range values {
 		value, ok := raw.(map[string]any)

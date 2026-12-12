@@ -237,6 +237,11 @@ cq codex canary stop
 cq codex credits disable
 cq codex credits enable
 cq codex credits status
+cq codex desktop install
+cq codex desktop launch
+cq codex desktop start
+cq codex desktop status
+cq codex desktop stop
 cq codex dots board
 cq codex dots broadcast
 cq codex dots install
