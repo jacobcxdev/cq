@@ -16,7 +16,6 @@ import (
 )
 
 func TestRelayCodexAcceptedHTTPResponseRelaysSSETerminalOutcomes(t *testing.T) {
-	t.Parallel()
 	tests := []struct {
 		name         string
 		body         string
@@ -47,7 +46,7 @@ func TestRelayCodexAcceptedHTTPResponseRelaysSSETerminalOutcomes(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
+			before := codexProcessRuntimeObservability.snapshot().CompletedResponses
 			calls := &codexHTTPObserverLifecycleCalls{}
 			lifecycle := &codexHTTPObserverLifecycle{calls: calls, generation: 1}
 			body := newCodexHTTPObserverBody([]string{test.body[:1], test.body[1:7], test.body[7:]}, nil, calls)
@@ -77,6 +76,13 @@ func TestRelayCodexAcceptedHTTPResponseRelaysSSETerminalOutcomes(t *testing.T) {
 				t.Fatal("SSE relay did not flush")
 			}
 
+			want := before
+			if test.wantKind == "completed" {
+				want++
+			}
+			if got := codexProcessRuntimeObservability.snapshot().CompletedResponses; got != want {
+				t.Fatalf("completed responses = %d, want %d", got, want)
+			}
 			got := calls.snapshot()
 			if got.terminalKind != test.wantKind || got.endTurn != test.wantEndTurn || got.terminalCalls != 1 || got.drainCalls != 1 {
 				t.Fatalf("lifecycle calls = %#v", got)

@@ -58,6 +58,7 @@ func TestCodexTerminatingWSBrokerDrainClosesIdleSocket(t *testing.T) {
 }
 
 func TestCodexTerminatingWSBrokerDrainFinishesActiveTurn(t *testing.T) {
+	before := codexProcessRuntimeObservability.snapshot().CompletedResponses
 	coordinator, _, _ := openCodexLeaseRuntimeTestCoordinator(t)
 	planner := &codexWSBrokerPlannerStub{runtime: newCodexLeaseRuntimeTest(t, coordinator), slots: []CodexLeaseAttemptSlotPlan{{AccountKey: "account-a", CandidateID: "candidate-a", Kind: CodexAttemptSlotDirect}}}
 	drain := make(chan struct{})
@@ -109,6 +110,9 @@ func TestCodexTerminatingWSBrokerDrainFinishesActiveTurn(t *testing.T) {
 	}
 	if payloads := downstream.writtenPayloads(); len(payloads) != 2 || !bytes.Equal(payloads[1], completed) {
 		t.Fatalf("active turn lost completion: %q", payloads)
+	}
+	if got := codexProcessRuntimeObservability.snapshot().CompletedResponses; got != before+1 {
+		t.Fatalf("completed responses = %d, want %d", got, before+1)
 	}
 }
 

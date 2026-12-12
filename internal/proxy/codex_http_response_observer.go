@@ -264,6 +264,7 @@ func (observer *codexHTTPResponseObserver) finish(cause error) {
 		outcome = codexHTTPResponseOutcomeUnknown
 	}
 	if outcome == codexHTTPResponseOutcomeCompleted {
+		codexProcessRuntimeObservability.recordCompletion()
 		observer.workload.finish(time.Now(), "served")
 	} else if outcome == codexHTTPResponseOutcomeFailed && observer.quotaRejected {
 		observer.workload.finish(time.Now(), "blocked")

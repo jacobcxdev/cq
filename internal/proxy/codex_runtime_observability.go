@@ -21,6 +21,7 @@ const (
 type codexRuntimeObservability struct {
 	mu sync.Mutex
 
+	completedResponses uint64
 	affinityReuse      uint64
 	fairnessSelect     uint64
 	terminalDefault    uint64
@@ -40,6 +41,7 @@ type codexRuntimeObservability struct {
 }
 
 type codexRuntimeObservabilitySnapshot struct {
+	CompletedResponses uint64 `json:"completed_responses"`
 	AffinityReuse      uint64 `json:"affinity_reuse"`
 	FairnessSelect     uint64 `json:"fairness_select"`
 	TerminalDefault    uint64 `json:"terminal_default"`
@@ -62,6 +64,12 @@ type codexRuntimeObservabilitySnapshot struct {
 }
 
 var codexProcessRuntimeObservability codexRuntimeObservability
+
+func (observability *codexRuntimeObservability) recordCompletion() {
+	observability.mu.Lock()
+	observability.completedResponses++
+	observability.mu.Unlock()
+}
 
 func (observability *codexRuntimeObservability) recordDecision(ctx context.Context, decision codexRuntimeDecision) {
 	name := decision.name()
@@ -126,6 +134,7 @@ func (observability *codexRuntimeObservability) snapshot() codexRuntimeObservabi
 	runtime.ReadMemStats(&memory)
 	observability.mu.Lock()
 	snapshot := codexRuntimeObservabilitySnapshot{
+		CompletedResponses: observability.completedResponses,
 		AffinityReuse:      observability.affinityReuse,
 		FairnessSelect:     observability.fairnessSelect,
 		TerminalDefault:    observability.terminalDefault,
