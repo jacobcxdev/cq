@@ -104,11 +104,30 @@ func celsiusAliases(primary string, owners map[string]Account) []string {
 
 // Issue grants one native fan-out session. Secondary URL lookup may be deferred
 // so a slow owner cannot delay the primary's native connection.
-func (b *CelsiusBroker) Issue(_ context.Context, urls map[string]string, owners map[string]Account, resolve CelsiusURLResolver) (string, error) {
+func (b *CelsiusBroker) Issue(ctx context.Context, urls map[string]string, owners map[string]Account, resolve CelsiusURLResolver) (string, error) {
+	return b.IssueAvailable(ctx, urls, owners, resolve, nil)
+}
+
+// IssueAvailable limits fan-out to the catalogue's verified owners.
+func (b *CelsiusBroker) IssueAvailable(_ context.Context, urls map[string]string, owners map[string]Account, resolve CelsiusURLResolver, unavailable []string) (string, error) {
 	aliases := celsiusAliases(b.Settings.SystemAlias, owners)
 	expected := map[string]bool{b.Settings.SystemAlias: true}
+	omitted := make(map[string]bool)
+	for _, id := range unavailable {
+		if id == "" || omitted[id] || b.Settings.IntegrationMode != "native" {
+			return "", errors.New("Invalid unavailable profile")
+		}
+		omitted[id] = true
+	}
 	for _, dot := range b.Settings.Dots {
+		if omitted[dot.ProfileID] && dot.OwnerAlias != b.Settings.SystemAlias {
+			delete(omitted, dot.ProfileID)
+			continue
+		}
 		expected[dot.OwnerAlias] = true
+	}
+	if len(omitted) > 0 {
+		return "", errors.New("Invalid unavailable profile")
 	}
 	if len(aliases) != len(expected) {
 		return "", errors.New("Configured owner URLs required")

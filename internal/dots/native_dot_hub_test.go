@@ -42,11 +42,23 @@ func TestNativeDotHubPinsAndTeamModes(t *testing.T) {
 		s.AppVersion, s.AppBuild = "26.1201.5006.0", "5006"
 		s.ModuleAsset, s.ASARSHA256 = "348410.814aad19a5.js", "8b134f495f406732c14870888991317c06739df93534d17987a3dc7b5521901f"
 	}
+	darwin39845 := func(s *Settings) {
+		s.AppVersion, s.AppBuild = "26.1209.32027", "39845"
+		s.ModuleAsset, s.ASARSHA256 = "348410.b8dde5fe54.js", "20ec22a75d2fd7fee6a13358617716437887a77d1f9dfb48c1615d561db40947"
+	}
+	windows2770 := func(s *Settings) {
+		s.AppVersion, s.AppBuild = "26.1209.2770.0", "2770"
+		s.ModuleAsset, s.ASARSHA256 = "348410.c259594015.js", "6dbc1c26cdf43ab72d04519807f1935386ab509bdded4fa2f56b72831ccd03ee"
+	}
 	for _, test := range []struct {
 		name            string
 		edit            func(*Settings)
 		supported, team bool
 	}{
+		{"qualified darwin 39845", darwin39845, runtime.GOOS == "darwin", true},
+		{"wrong renderer 39845", func(s *Settings) { darwin39845(s); s.ASARSHA256 = windowsHash }, false, false},
+		{"qualified windows 2770", windows2770, runtime.GOOS == "windows", true},
+		{"wrong renderer 2770", func(s *Settings) { windows2770(s); s.ASARSHA256 = windowsHash }, false, false},
 		{"qualified Windows", func(*Settings) {}, runtime.GOOS == "windows", true},
 		{"qualified Windows build 6357", windows6357, runtime.GOOS == "windows", true},
 		{"Windows build 6357 with old archive", func(s *Settings) { windows6357(s); s.ASARSHA256 = windowsHash }, false, false},
@@ -82,7 +94,7 @@ func TestNativeDotHubPinsAndTeamModes(t *testing.T) {
 				if !strings.Contains(expression, "const teamHub = "+strconv.FormatBool(test.team)+";") {
 					t.Fatalf("wrong Team Hub mode for %s", test.name)
 				}
-				if (cfg.AppBuild == "5006" || cfg.AppBuild == "33981") && !strings.Contains(expression, `hub["Jm"]`) {
+				if (cfg.AppBuild == "5006" || cfg.AppBuild == "33981" || cfg.AppBuild == "39845" || cfg.AppBuild == "2770") && !strings.Contains(expression, `hub["Jm"]`) {
 					t.Fatalf("build %s needs its renamed reachability export", cfg.AppBuild)
 				}
 				return []any{map[string]any{"enabled": true}}, nil
@@ -101,15 +113,18 @@ func TestNativeDotHubRendererOverride(t *testing.T) {
 	}
 	for _, teamHub := range []bool{false, true} {
 		t.Run(strconv.FormatBool(teamHub), func(t *testing.T) {
-			testNativeDotHubRendererOverride(t, node, teamHub, "bb")
+			testNativeDotHubRendererOverride(t, node, teamHub, "bb", false)
 		})
 	}
 	t.Run("renamed reachability export", func(t *testing.T) {
-		testNativeDotHubRendererOverride(t, node, true, "Jm")
+		testNativeDotHubRendererOverride(t, node, true, "Jm", false)
+	})
+	t.Run("signal graph", func(t *testing.T) {
+		testNativeDotHubRendererOverride(t, node, true, "Jm", true)
 	})
 }
 
-func testNativeDotHubRendererOverride(t *testing.T, node string, teamHub bool, reachabilityExport string) {
+func testNativeDotHubRendererOverride(t *testing.T, node string, teamHub bool, reachabilityExport string, graphMode bool) {
 	t.Helper()
 	mode := strconv.FormatBool(teamHub)
 	expression := strings.NewReplacer(
@@ -172,6 +187,18 @@ const scope = {
     }
   },
 };
+if (` + strconv.FormatBool(graphMode) + `) {
+  delete scope.node.store;
+  Object.assign(binding, {kind: 'derived', getter: original});
+  Object.assign(members, {kind: 'derived', getter: () => originalMembers(store.get), deps: {dep: catalogueBinding}});
+  groups.deps = {dep: members};
+  scope.node.graph = {
+    signal$: (_, initial) => ({last: initial}),
+    get: cell => cell.getter ? cell.getter() : cell.read ? cell.read(store.get) : cell.last,
+    set(cell, next) { cell.last = next; value = binding.getter(); writes++; },
+  };
+  store.get = scope.node.graph.get;
+}
 const root = {'__reactContainer$fixture': {current: {memoizedProps: {scope}}}};
 const document = {getElementById: () => root};
 const enable = () => ` + expression + `;
@@ -190,6 +217,7 @@ const enable = () => ` + expression + `;
   assert.equal(binding.read, original);
   assert.equal('write' in binding, false);
   assert.equal(members.read, originalMembers);
+  if (binding.getter) assert.equal(binding.getter, original);
 
   routeAvailable = true;
   const baseline = writes;
@@ -208,6 +236,7 @@ const enable = () => ` + expression + `;
   assert.equal(value, false);
   assert.equal(binding.read, original);
   assert.equal(members.read, originalMembers);
+  if (binding.getter) assert.equal(binding.getter, original);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 `
 	if output, err := exec.CommandContext(t.Context(), node, "-e", script).CombinedOutput(); err != nil {

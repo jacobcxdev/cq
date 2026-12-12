@@ -15,7 +15,7 @@ var probeComputerRemoval = regexp.MustCompile(`^/backend-api/computers/([A-Za-z0
 // owner lists, not projected installation IDs or the selected sidebar row.
 func (p *Probe) computerRemovalOwner(ctx context.Context, path string, headers http.Header, f *CatalogueFixture) (*Account, error) {
 	match := probeComputerRemoval.FindStringSubmatch(path)
-	if match == nil || f == nil {
+	if match == nil || f == nil || len(f.UnavailableProfiles) != 0 {
 		return nil, fmt.Errorf("computer ownership unavailable")
 	}
 	if _, err := p.validateFixture(f); err != nil {

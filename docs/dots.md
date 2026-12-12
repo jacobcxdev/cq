@@ -209,6 +209,8 @@ Posts start a brief acknowledgement turn in the shared chat. CQ refuses to post 
 
 The running account watcher checks source metadata every five seconds. When accounts or declared credentials change, it requests discovery again. A changed normal-profile catalogue requires the user to quit the app and run `cq codex desktop start`; existing tasks and transports remain alive until then. Isolated mode can restart its research app automatically. Adding an already-onboarded owner can trigger that owner's first setup attempt once the updated catalogue starts. Removing an owner closes its old runtime sessions on that restart. CQ rechecks cached access denials for active, configured Dots through the owner's native profile query. A successful recheck restores the sidebar entry without restarting ChatGPT; genuine denials retry at most once a minute, and deleted profiles remain untouched.
 
+When CQ and CodexBar list the same secondary account with identical viewer identities, CQ prefers the valid sign-in with the later expiry. The system account remains pinned. If a secondary is unavailable, the native catalogue can show the remaining Dots. Desktop status lists omitted handles in `unavailable_dots`. Missing primary profiles and conflicting identities still block startup.
+
 Failed discovery remains visible as an account availability outcome; a temporary upstream outage can preserve a previously known profile. Temporary backend failures retry with a delay capped at one minute. Invalid local credentials wait for source changes instead.
 
 Request immediate reconciliation, or control the installation manually:

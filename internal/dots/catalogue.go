@@ -54,10 +54,12 @@ type RootOwner struct {
 }
 
 type Catalogue struct {
-	System   Account
-	Profiles []map[string]any
-	Owners   map[string]Account
-	Summary  []map[string]any
+	UnavailableProfiles  []string
+	unavailableResources map[string][]string
+	System               Account
+	Profiles             []map[string]any
+	Owners               map[string]Account
+	Summary              []map[string]any
 }
 
 type CatalogueFixture = Catalogue
@@ -302,6 +304,9 @@ func (c *CatalogueClient) Fixture(ctx context.Context, headers http.Header, prim
 		}(index, account)
 	}
 	pending.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	for index, account := range inventory.Accounts {
 		profileID, exists := profiles[account.Alias]
 		if !exists {
@@ -310,8 +315,18 @@ func (c *CatalogueClient) Fixture(ctx context.Context, headers http.Header, prim
 		items := results[index].items
 		isSystem := account.AccountID == inventory.System.AccountID
 		if results[index].err != nil {
+			var status *CatalogueHTTPError
+			if c.Settings.IntegrationMode == "native" && !isSystem && errors.As(results[index].err, &status) {
+				switch status.Status {
+				case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+					continue
+				}
+			}
 			return nil, results[index].err
 		}
+		// A successful fetch must still contain the configured profile. Only
+		// absent credentials and explicit availability failures can be omitted.
+		delete(profiles, account.Alias)
 		summary := []map[string]any{}
 		for _, profile := range items {
 			if profile["id"] != profileID {
@@ -341,6 +356,12 @@ func (c *CatalogueClient) Fixture(ctx context.Context, headers http.Header, prim
 			result.Profiles = append(result.Profiles, profile)
 		}
 		result.Summary = append(result.Summary, map[string]any{"owner_alias": account.Alias, "system": isSystem, "requested_secondary": !isSystem, "profiles": summary})
+	}
+	if c.Settings.IntegrationMode == "native" {
+		for _, id := range profiles {
+			result.UnavailableProfiles = append(result.UnavailableProfiles, id)
+		}
+		sort.Strings(result.UnavailableProfiles)
 	}
 	return result, nil
 }

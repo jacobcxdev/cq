@@ -10,6 +10,8 @@ import (
 
 // Restrict each renderer override to the qualified app bytes.
 const (
+	dotHubArchive39845 = "20ec22a75d2fd7fee6a13358617716437887a77d1f9dfb48c1615d561db40947"
+	dotHubArchive2770  = "6dbc1c26cdf43ab72d04519807f1935386ab509bdded4fa2f56b72831ccd03ee"
 	dotHubArchive29803 = "b9e516de7c5ef608bf83a6313c815f5a7ef8819e4f08aef04c69744ecfc59cf8"
 	dotHubArchive30607 = "e60f32facfaebf94310f18b95e4883799506541356204b9589ac373e192897e6"
 	dotHubArchive30866 = "c6488597167abbbeff5a2422cdbe63f7466143b9770a224c9bc6ac2168631f13"
@@ -28,7 +30,10 @@ func teamDotHubSupported(s *Settings) bool {
 		(s.AppBuild == "30866" && s.ASARSHA256 == dotHubArchive30866) ||
 		(s.AppBuild == "33106" && s.ASARSHA256 == dotHubArchive33106) ||
 		(s.AppBuild == "33981" && s.ASARSHA256 == dotHubArchive33981) ||
-		(runtime.GOOS == "windows" && ((s.AppVersion == "26.1120.5083.0" &&
+		(runtime.GOOS == "darwin" && s.AppVersion == "26.1209.32027" && s.AppBuild == "39845" &&
+			s.ModuleAsset == "348410.b8dde5fe54.js" && s.ASARSHA256 == dotHubArchive39845) ||
+		(runtime.GOOS == "windows" && ((s.AppVersion == "26.1209.2770.0" && s.AppBuild == "2770" &&
+			s.ModuleAsset == "348410.c259594015.js" && s.ASARSHA256 == dotHubArchive2770) || (s.AppVersion == "26.1120.5083.0" &&
 			s.AppBuild == "5083" && s.ModuleAsset == "348410.477a16d4d9.js" && s.ASARSHA256 == dotHubArchive5083) ||
 			(s.AppVersion == "26.1120.6357.0" && s.AppBuild == "6357" &&
 				s.ModuleAsset == "348410.f0081c7d18.js" && s.ASARSHA256 == dotHubArchive6357) ||
@@ -55,7 +60,7 @@ func enableNativeDotHub(ctx context.Context, s *Settings, e NativeEvaluator) boo
 	}
 	sort.Strings(profiles)
 	reachabilityExport := "bb"
-	if s.AppBuild == "5006" || s.AppBuild == "33981" {
+	if s.AppBuild == "5006" || s.AppBuild == "33981" || s.AppBuild == "39845" || s.AppBuild == "2770" {
 		reachabilityExport = "Jm"
 	}
 	expression := strings.NewReplacer(

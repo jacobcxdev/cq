@@ -708,3 +708,20 @@ func TestCelsiusUnsolicitedPongCannotHideMatchingPong(t *testing.T) {
 		t.Fatal("keepalive reader did not stop")
 	}
 }
+
+func TestCelsiusPartialRoster(t *testing.T) {
+	b := celsiusTestBroker()
+	b.Settings.Dots["worker"] = Dot{ProfileID: "other", OwnerAlias: "worker"}
+	b.Settings.Dots["main"] = Dot{ProfileID: "main", OwnerAlias: "primary"}
+	urls := map[string]string{"primary": "wss://ws.chatgpt.com/primary"}
+	for _, tt := range []struct {
+		missing []string
+		valid   bool
+	}{
+		{[]string{"other"}, true}, {nil, false}, {[]string{"main"}, false}, {[]string{"other", "unknown"}, false}, {[]string{"other", "other"}, false},
+	} {
+		if _, err := b.IssueAvailable(context.Background(), urls, nil, nil, tt.missing); (err == nil) != tt.valid {
+			t.Errorf("missing %v: %v", tt.missing, err)
+		}
+	}
+}

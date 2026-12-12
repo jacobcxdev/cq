@@ -400,6 +400,37 @@ func TestCloudMissingInventoryPreservesLocalAndFailsDot(t *testing.T) {
 	}
 }
 
+func TestCloudMissingSecondaryNeedsExplicitSnapshot(t *testing.T) {
+	h := newCloudTestHarness(t)
+	h.cfg.Dots["offline"] = Dot{OwnerAlias: "33333333", ProfileID: "offline-profile", RootThreadID: "offline-root"}
+	h.start()
+	h.initialize()
+	h.send(2, "thread/resume", "secondary-root")
+	if h.await(2)["error"] == nil {
+		t.Fatal("unconfirmed partial inventory allowed")
+	}
+	const snapshot = `{"version":1,"roots":[{"owner_alias":"11111111","profile_id":"primary-profile","root_thread_id":"primary-root"},{"owner_alias":"22222222","profile_id":"secondary-profile","root_thread_id":"secondary-root"}],"unavailable_profiles":["offline-profile"]}`
+	stale := strings.Replace(snapshot, `],"unavailable_profiles":["offline-profile"]`, `,{"owner_alias":"33333333","profile_id":"offline-profile","root_thread_id":"offline-root"}]`, 1)
+	if err := os.WriteFile(filepath.Join(h.cfg.RuntimeRoot, "native-roots.json"), []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.send(5, "thread/resume", "secondary-root")
+	if h.await(5)["error"] == nil {
+		t.Fatal("stale full snapshot allowed incomplete inventory")
+	}
+	if err := os.WriteFile(filepath.Join(h.cfg.RuntimeRoot, "native-roots.json"), []byte(snapshot), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.send(3, "thread/resume", "secondary-root")
+	if h.await(3)["error"] != nil {
+		t.Fatal("healthy secondary remained unavailable after verified partial snapshot")
+	}
+	h.send(4, "thread/resume", "offline-root")
+	if h.await(4)["error"] == nil || len(h.localMessages()) != 2 || h.socketCount() != 1 {
+		t.Fatal("missing owner escaped to another route")
+	}
+}
+
 func TestCloudOwnerConnectDoesNotBlockPrimaryAndQueueIsBounded(t *testing.T) {
 	h := newCloudTestHarness(t)
 	started, release := make(chan struct{}), make(chan struct{})
@@ -575,6 +606,38 @@ func TestCloudNativeRootSnapshotValidationAndHistory(t *testing.T) {
 	publish(snapshot)
 	if b.threadOwner("fresh-secondary") != "22222222" || b.threadOwner("old-root") != "22222222" || b.threadOwner("unpublished") != "" {
 		t.Fatal("root rotation lost verified ownership")
+	}
+}
+
+func TestCloudNativeRootPartialSnapshot(t *testing.T) {
+	h := newCloudTestHarness(t)
+	h.cfg.Dots["offline"] = Dot{OwnerAlias: "33333333", ProfileID: "offline-profile"}
+	b := &cloudBridge{cfg: h.cfg, deps: h.deps, roots: map[string]string{"old-root": "33333333"}}
+	const primary = `{"owner_alias":"11111111","profile_id":"primary-profile","root_thread_id":"fresh-primary"}`
+	const secondary = `{"owner_alias":"22222222","profile_id":"secondary-profile","root_thread_id":"fresh-secondary"}`
+	const snapshot = `{"version":1,"roots":[` + primary + "," + secondary + `],"unavailable_profiles":["offline-profile"]}`
+	publish := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(h.cfg.RuntimeRoot, "native-roots.json"), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, invalid := range []string{
+		`{"version":1,"roots":[` + primary + "," + secondary + `]}`,
+		`{"version":1,"roots":[` + secondary + `],"unavailable_profiles":["primary-profile","offline-profile"]}`,
+		`{"version":1,"roots":[` + primary + `],"unavailable_profiles":["offline-profile","offline-profile"]}`,
+		strings.Replace(snapshot, "offline-profile", "secondary-profile", 1),
+		strings.Replace(snapshot, "offline-profile", "foreign-profile", 1),
+		strings.Replace(snapshot, "fresh-secondary", "old-root", 1),
+	} {
+		publish(invalid)
+		if b.threadOwner("fresh-secondary") != "" || len(b.roots) != 1 {
+			t.Fatalf("invalid partial snapshot accepted: %s", invalid)
+		}
+	}
+	publish(snapshot)
+	if b.threadOwner("fresh-secondary") != "22222222" || b.threadOwner("fresh-primary") != "11111111" || b.threadOwner("old-root") != "33333333" {
+		t.Fatal("explicitly unavailable secondary blocked healthy roots or lost historical ownership")
 	}
 }
 
