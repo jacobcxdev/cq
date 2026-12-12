@@ -149,7 +149,7 @@ func projectProxySnapshot(snapshot proxy.ProxySnapshot) proxySnapshotProjectionV
 	clientBearerBarrier := proxy.UnavailableFact[struct{}]("client_bearer_barrier_unavailable")
 	if snapshot.Service.Status == proxy.FactKnown && snapshot.Service.Value != nil {
 		services = append(services, proxyServiceProjectionV1{Manager: snapshot.Service.Value.Manager, State: snapshot.Service.Value.State})
-		if snapshot.Service.Value.Manager == "homebrew" {
+		if snapshot.Service.Value.Manager == "homebrew" || snapshot.Service.Value.Manager == "task-scheduler" {
 			instance = proxy.AbsentFact[struct{}]()
 			authority = proxy.AbsentFact[struct{}]()
 			routing = proxy.AbsentFact[struct{}]()

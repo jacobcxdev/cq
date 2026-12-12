@@ -768,8 +768,10 @@ cq proxy status --instance-state-root PATH
 `GET /health` proves runtime reachability only; strict status checks broader ownership and runtime facts.
 
 On Windows, reconciled status checks the registered proxy task, its listener,
-and local health. A healthy local proxy still reports a degraded result in
-strict mode without separate proof that Codex traffic passes through it.
+and local health. After a proxy restart, strict status stays degraded until
+the running proxy observes a completed Codex HTTP or WebSocket response.
+The process keeps only a count for this check. No synthetic request is sent.
+A failed health check or a change of listener ownership still blocks a healthy verdict.
 
 ### Client routing
 

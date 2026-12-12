@@ -21,6 +21,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/httputil"
 	"github.com/jacobcxdev/cq/internal/installer"
 	"github.com/jacobcxdev/cq/internal/installstate"
 	"github.com/jacobcxdev/cq/internal/proxy"
@@ -453,9 +454,17 @@ func windowsProcessImageFromHandle(process windows.Handle) (string, error) {
 }
 
 func checkWindowsProxyHTTPHealth(ctx context.Context, address string) error {
+	response, err := windowsProxyHealthResponse(ctx, address)
+	if err == nil {
+		response.Body.Close()
+	}
+	return err
+}
+
+func windowsProxyHealthResponse(ctx context.Context, address string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+address+"/health", http.NoBody)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	client := &http.Client{
 		Timeout: 5 * time.Second,
@@ -465,13 +474,36 @@ func checkWindowsProxyHTTPHealth(ctx context.Context, address string) error {
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return err
+		return nil, err
+	}
+
+	if response.StatusCode != http.StatusOK {
+		response.Body.Close()
+		return nil, fmt.Errorf("proxy health returned %s", response.Status)
+	}
+	return response, nil
+}
+
+func probeWindowsProxyHealth(ctx context.Context, address string) (bool, error) {
+	response, err := windowsProxyHealthResponse(ctx, address)
+	if err != nil {
+		return false, err
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("proxy health returned %s", response.Status)
+	body, err := httputil.ReadBody(response.Body)
+	if err != nil {
+		return false, err
 	}
-	return nil
+	var health struct {
+		Status  string `json:"status"`
+		Runtime struct {
+			Completed uint64 `json:"completed_responses"`
+		} `json:"codex_runtime_observability"`
+	}
+	if err := json.Unmarshal(body, &health); err != nil || health.Status != "ok" {
+		return false, errors.New("proxy health response unhealthy or invalid")
+	}
+	return health.Runtime.Completed > 0, nil
 }
 
 func ensureAgent() {}

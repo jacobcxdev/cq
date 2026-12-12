@@ -18,7 +18,7 @@ type windowsProxyInspectionDependencies struct {
 	port       func() (int, error)
 	task       func(context.Context, string) (componentStatus, windowsTaskRuntimeState, error)
 	listener   func(context.Context, int) (uint32, string, error)
-	health     func(context.Context, string) error
+	health     func(context.Context, string) (bool, error)
 }
 
 func init() {
@@ -32,7 +32,7 @@ func windowsProxyInspectionTarget(instanceRoot string) ProxyInspectionTarget {
 		port:       loadWindowsProxyPort,
 		task:       inspectRegisteredWindowsProxy,
 		listener:   observeWindowsProxyListener,
-		health:     checkWindowsProxyHTTPHealth,
+		health:     probeWindowsProxyHealth,
 	})
 }
 
@@ -121,7 +121,8 @@ func collectWindowsProxyInspectionFacts(ctx context.Context, instanceRoot string
 	}
 	service.Executable = image
 	facts.Listener = proxy.KnownFact(listener)
-	if err := dependencies.health(ctx, address); err != nil {
+	proven, err := dependencies.health(ctx, address)
+	if err != nil {
 		facts.Runtime = proxy.KnownFact(proxy.RuntimeIdentity{Health: "unhealthy"})
 		return facts
 	}
@@ -129,6 +130,9 @@ func collectWindowsProxyInspectionFacts(ctx context.Context, instanceRoot string
 	if err != nil || currentPID != pid || !equalWindowsPath(currentImage, image) {
 		facts.Runtime = proxy.UnavailableFact[proxy.RuntimeIdentity]("listener_changed_during_probe")
 		return facts
+	}
+	if proven {
+		facts.DataPlane = proxy.KnownFact(proxy.DataPlaneProof{Proven: true})
 	}
 	facts.Runtime = proxy.KnownFact(proxy.RuntimeIdentity{
 		Reachable: true, PID: int(pid), Executable: image, Health: "healthy",

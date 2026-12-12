@@ -1971,6 +1971,7 @@ func (broker *codexTerminatingWSBroker) readUpstreamRequest(ctx context.Context,
 		case result.HardUsageLimit:
 			attempt.finish(read.readAt, "blocked")
 		case result.Kind == CodexSSECompleted:
+			codexProcessRuntimeObservability.recordCompletion()
 			attempt.finish(read.readAt, "served")
 		case result.Kind == CodexSSEError:
 			attempt.finish(read.readAt, "failed")
