@@ -134,6 +134,17 @@ func TestNativeRspackModuleScanExcludedNestedMethods(t *testing.T) {
 	}
 }
 
+func TestNativeRspackModuleScanRecognisesForOfRegExp(t *testing.T) {
+	body := "{for(let item of/`{2,3}|~~~/u.test(text)?first:second)collect(item)}"
+	if got, ok := rspackBody(body+",next(){return 1}", 0); !ok || got != body {
+		t.Fatalf("scanned body %q, valid %t", got, ok)
+	}
+	division := "{for(let of=24;of/2;of--)collect(of)}"
+	if got, ok := rspackBody(division+",next(){return 1}", 0); !ok || got != division {
+		t.Fatalf("scanned body %q, valid %t", got, ok)
+	}
+}
+
 func TestNativeRspackModuleScanWrappedFactories(t *testing.T) {
 	const asset = "async/911644.abcdef0123.js"
 	chunk := `var e,t,n,u={ignored:(function(e,t){t.A={}}),actual:(function(e,t,n){n.d(t,{},{account:f(e.authenticatedAccountId)})}),plain(e,t,n){n.d(t,{},{account:f(e.authenticatedAccountId)})}};export{u as __webpack_require__};`

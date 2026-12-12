@@ -19,6 +19,20 @@ import (
 	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
+// CodexDesktopCmd controls the ChatGPT desktop runtime.
+type CodexDesktopCmd struct {
+	Root    string              `help:"Private desktop runtime directory" placeholder:"ABS_PATH"`
+	Install CodexDotsInstallCmd `cmd:"" help:"Install the ChatGPT desktop runtime"`
+	Launch  CodexDotsActionCmd  `cmd:"" help:"Launch ChatGPT via CQ"`
+	Start   CodexDotsActionCmd  `cmd:"" help:"Start the desktop runtime"`
+	Stop    CodexDotsActionCmd  `cmd:"" help:"Stop the runtime after quitting ChatGPT"`
+	Status  CodexDotsActionCmd  `cmd:"" help:"Check desktop runtime and Dots readiness"`
+}
+
+func (d CodexDesktopCmd) options() *CodexDotsCmd {
+	return &CodexDotsCmd{Root: d.Root, Install: d.Install}
+}
+
 // CodexDotsCmd manages the Dots adapter and its private state.
 type CodexDotsCmd struct {
 	Root      string                `help:"Private Dots installation directory (default ~/.local/share/cq/dots)" placeholder:"ABS_PATH"`
@@ -163,11 +177,16 @@ func runCodexDotsEntry(args []string, stdout, stderr io.Writer) (bool, error) {
 			filtered = append(filtered, arg)
 		}
 	}
-	if len(filtered) < 2 || filtered[0] != "codex" || filtered[1] != "dots" {
+	if len(filtered) < 2 || filtered[0] != "codex" || (filtered[1] != "dots" && filtered[1] != "desktop") {
 		return false, nil
 	}
-	var options struct{ CodexDotsCmd }
-	parser, err := kong.New(&options, kong.Name("cq codex dots"), kong.Writers(stdout, stderr), kong.Exit(func(int) {}))
+	var options CodexDotsCmd
+	var desktop CodexDesktopCmd
+	var target any = &options
+	if filtered[1] == "desktop" {
+		target = &desktop
+	}
+	parser, err := kong.New(target, kong.Name("cq codex "+filtered[1]), kong.Writers(stdout, stderr), kong.Exit(func(int) {}))
 	if err != nil {
 		return true, err
 	}
@@ -183,7 +202,10 @@ func runCodexDotsEntry(args []string, stdout, stderr io.Writer) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	return true, defaultDotsRunner().execute(context.Background(), &options.CodexDotsCmd, parsed.Command(), jsonOutput, stdout, stderr)
+	if filtered[1] == "desktop" {
+		options = *desktop.options()
+	}
+	return true, defaultDotsRunner().execute(context.Background(), &options, parsed.Command(), jsonOutput, stdout, stderr)
 }
 
 func (runner dotsRunner) execute(ctx context.Context, options *CodexDotsCmd, command string, _ bool, stdout, stderr io.Writer) error {

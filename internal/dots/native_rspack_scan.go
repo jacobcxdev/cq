@@ -1,6 +1,11 @@
 package dots
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
+
+var rspackForOfDeclaration = regexp.MustCompile(`\bfor\s*\(\s*(?:const|let|var)\s+` + jsIdentifier + `\s+of$`)
 
 // rspackBody scans delimiters without executing renderer code.
 func rspackBody(source string, start int) (string, bool) {
@@ -145,6 +150,11 @@ func rspackBalancedDepth(s string, start, nesting int) (int, bool) {
 			}
 			word := s[i:j]
 			regexAllowed = word == "return" || word == "throw" || word == "case" || word == "typeof" || word == "void" || word == "delete" || word == "new"
+			if word == "of" {
+				// The right-hand expression in a for-of declaration may start
+				// with a regexp. Elsewhere of is an ordinary identifier.
+				regexAllowed = rspackForOfDeclaration.MatchString(s[max(start, i-256):j])
+			}
 			i = j
 			continue
 		}

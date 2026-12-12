@@ -80,6 +80,7 @@ type ClaudeCmd struct {
 
 // CodexCmd groups Codex-specific subcommands.
 type CodexCmd struct {
+	Desktop    CodexDesktopCmd    `cmd:"" help:"Manage the ChatGPT desktop runtime"`
 	Dots       CodexDotsCmd       `cmd:"" help:"Manage multi-account Dots"`
 	Network    CodexNetworkCmd    `cmd:"" help:"Manage native ChatGPT network routing"`
 	Harness    CodexHarnessCmd    `cmd:"" help:"Manage scoped capability profiles with automatically detected support"`
@@ -487,6 +488,9 @@ func dispatch(ctx *kong.Context, cli *CLI) error {
 	}
 	if strings.HasPrefix(ctx.Command(), "codex harness ") {
 		return defaultCodexHarnessRunner().execute(strings.TrimPrefix(ctx.Command(), "codex harness "), cli.Codex.Harness, cli.JSON, os.Stdout)
+	}
+	if strings.HasPrefix(ctx.Command(), "codex desktop ") {
+		return defaultDotsRunner().execute(context.Background(), cli.Codex.Desktop.options(), strings.TrimPrefix(ctx.Command(), "codex desktop "), cli.JSON, os.Stdout, os.Stderr)
 	}
 	if strings.HasPrefix(ctx.Command(), "codex dots ") {
 		return defaultDotsRunner().execute(context.Background(), &cli.Codex.Dots, strings.TrimPrefix(ctx.Command(), "codex dots "), cli.JSON, os.Stdout, os.Stderr)

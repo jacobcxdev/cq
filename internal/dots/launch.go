@@ -143,6 +143,13 @@ func prepareLaunch(s *Settings, baseURL, executable string, env []string) ([]str
 		if runtime.GOOS == "windows" && environmentValue(env, "CODEX_HOME") != "" {
 			env = setEnvironment(env, "CODEX_HOME", normalHome)
 		}
+		if runtime.GOOS == "darwin" {
+			// An isolated launch can leave this override in the parent
+			// environment. On macOS it also hides the native update menu.
+			env = slices.DeleteFunc(env, func(entry string) bool {
+				return entry == "CODEX_SPARKLE_ENABLED=false"
+			})
+		}
 	}
 	portData, err := ReadOwned(filepath.Join(s.RuntimeRoot, "port"), s.RuntimeRoot)
 	if err != nil {
@@ -218,10 +225,29 @@ func prepareLaunch(s *Settings, baseURL, executable string, env []string) ([]str
 		// certificates the user approved in macOS Keychain.
 		caVariable = "CODEX_CA_CERTIFICATE"
 	}
+	temporaryBundle := false
 	if native && runtime.GOOS == "darwin" {
 		// A relaunch can inherit the old launcher's generated override.
 		env = slices.DeleteFunc(env, func(entry string) bool {
-			return entry == "SSL_CERT_FILE="+trustPath
+			path, ok := strings.CutPrefix(entry, "SSL_CERT_FILE=")
+			if !ok || path == "" {
+				return false
+			}
+			if path == trustPath {
+				return true
+			}
+			// A parent proxy can delete its temporary bundle before relaunch.
+			// Preserve live bundles and fail closed on missing custom paths.
+			name := filepath.Base(path)
+			if filepath.Dir(path) != filepath.Clean(os.TempDir()) || !strings.HasPrefix(name, "proxy_cert_") || !strings.HasSuffix(name, ".pem") {
+				return false
+			}
+			if _, err := strconv.ParseUint(name[len("proxy_cert_"):len(name)-len(".pem")], 10, 64); err != nil {
+				return false
+			}
+			_, err := os.Lstat(path)
+			temporaryBundle = err == nil
+			return errors.Is(err, os.ErrNotExist)
 		})
 	}
 	public, err := launchPublicTrust(env, caVariable)
@@ -242,6 +268,11 @@ func prepareLaunch(s *Settings, baseURL, executable string, env []string) ([]str
 	}
 	if err = launchWrite(filepath.Join(s.RuntimeRoot, "native-extra-ca.pem"), additional, 0o600); err != nil {
 		return nil, nil, err
+	}
+	if temporaryBundle {
+		// The validated CA now lives in native-trust.pem. Do not pass
+		// the short-lived path to helpers or the next app update.
+		env = slices.DeleteFunc(env, func(entry string) bool { return matchesEnvironmentKey(entry, "SSL_CERT_FILE") })
 	}
 	env = setEnvironment(env, caVariable, trustPath)
 	env = setEnvironment(env, "NODE_EXTRA_CA_CERTS", filepath.Join(s.RuntimeRoot, "native-extra-ca.pem"))

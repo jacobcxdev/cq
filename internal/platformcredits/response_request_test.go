@@ -273,3 +273,79 @@ func TestPrepareResponseRefusesUnboundedOrUnportableRequests(t *testing.T) {
 		})
 	}
 }
+
+func TestPrepareResponseReplaysReadableMultimodalHistory(t *testing.T) {
+	const image = `{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","detail":"original"}`
+	body := []byte(`{"model":"gpt-5.6-sol","max_output_tokens":16,"input":[
+		{"type":"function_call","name":"inspect","call_id":"f","arguments":"{}","encrypted_content":"private"},
+		{"type":"function_call_output","call_id":"f","output":[` + image + `]},
+		{"type":"custom_tool_call","call_id":"c","name":"show","input":"code","encrypted_content":"private"},
+		{"type":"custom_tool_call_output","call_id":"c","output":[{"type":"input_text","text":"preview"},` + image + `]},
+		{"type":"agent_message","author":"/root","recipient":"/root/worker","content":[{"type":"input_text","text":"worker instruction"}],"encrypted_content":"private"},
+		{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"},` + image + `],"encrypted_content":"private"}
+	]}`)
+	prepared, _, err := PrepareResponse(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count, err := CountResponseInput(prepared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := responseMap(prepared)
+	c, _ := responseMap(count)
+	if string(c["input"]) != string(p["input"]) {
+		t.Fatal("charged and generated histories differ")
+	}
+	history := string(c["input"])
+	for _, marker := range []string{"encrypted_content", "private", "agent_message", "/root"} {
+		if strings.Contains(history, marker) {
+			t.Errorf("retained %s", marker)
+		}
+	}
+	for _, marker := range []string{`"arguments":"{}"`, `"input":"code"`, "preview", "worker instruction", "continue"} {
+		if !strings.Contains(history, marker) {
+			t.Errorf("lost %s", marker)
+		}
+	}
+	if strings.Count(history, "data:image/png;base64,") != 3 || strings.Count(history, `"detail":"original"`) != 3 || strings.Count(history, `"role":"user"`) != 2 {
+		t.Fatal("missing image, detail or message")
+	}
+	if quote, err := QuoteResponse(prepared, 272001); err != nil || quote != 272001*13+16*45 {
+		t.Fatalf("long-context quote %d, %v", quote, err)
+	}
+}
+
+func TestPrepareResponseRefusesUnreadableHistoryAndUnstableImages(t *testing.T) {
+	for _, item := range []string{
+		`{"type":"message","role":"assistant","encrypted_content":"opaque","content":[]}`,
+		`{"type":"agent_message","encrypted_content":"opaque","content":""}`,
+		`{"type":"agent_message","content":[{"type":"input_text","text":"header"},{"type":"encrypted_content","encrypted_content":"opaque"}]}`,
+		`{"type":"custom_tool_call","call_id":"x","name":"show","input":"","encrypted_content":"opaque"}`,
+		`{"type":"function_call","call_id":"x","name":"call","encrypted_content":"opaque"}`,
+		`{"type":"message","role":"assistant","encrypted_content":{},"content":"hello"}`,
+		`{"type":"message","role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,not-valid"}]}`,
+		`{"type":"function_call_output","call_id":"x","output":[{"type":"input_image","image_url":"https://example.com/a.png"}]}`,
+		`{"type":"custom_tool_call_output","call_id":"x","output":[{"type":"input_image","file_id":"prior"}]}`,
+	} {
+		body := []byte(`{"model":"gpt-5.6-sol","input":[` + item + `,{"role":"user","content":"continue"}]}`)
+		if prepared, cost, err := PrepareResponse(body); err == nil || prepared != nil || cost != 0 {
+			t.Errorf("accepted %s", item)
+		}
+	}
+}
+
+func TestAstra63StandardReservation(t *testing.T) {
+	prepared, _, err := PrepareResponse([]byte(`{"model":"gpt-6.3-astra","input":"test","reasoning":{"effort":"max"},"max_output_tokens":64}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for tokens, want := range map[int64]int64{272000: 272000*10 + 64*40, 272001: 272001*20 + 64*60} {
+		if got, err := QuoteResponse(prepared, tokens); err != nil || got != want {
+			t.Fatalf("%d tokens: %d, %v, want %d", tokens, got, err, want)
+		}
+	}
+	if _, _, err := PrepareResponse([]byte(`{"model":"gpt-6.3-astra","input":"test","reasoning":{"effort":"persistent"}}`)); err == nil {
+		t.Fatal("persistent request downgraded")
+	}
+}

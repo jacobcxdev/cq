@@ -111,7 +111,7 @@ func (c Controller) statusAppCheck(s *Settings) error {
 			return err
 		}
 		if pin.AppPath != s.AppPath || pin.AppVersion != s.AppVersion || pin.AppBuild != s.AppBuild || pin.ASARSHA256 != s.ASARSHA256 || pin.ModuleAsset != s.ModuleAsset || AppCheck(s) != nil {
-			return errors.New("Native app updated; quit it when ready, then run cq codex dots start to refresh compatibility")
+			return errors.New("Native app updated; quit it when ready, then run cq codex desktop start to refresh compatibility")
 		}
 		return nil
 	}
@@ -121,7 +121,7 @@ func (c Controller) statusAppCheck(s *Settings) error {
 	if _, err := qualifiedAppPin(s.AppPath, qualifiedAppPins); err != nil {
 		return err
 	}
-	return errors.New("Native app updated; quit it when ready, then run cq codex dots start to refresh compatibility")
+	return errors.New("Native app updated; quit it when ready, then run cq codex desktop start to refresh compatibility")
 }
 
 func (c Controller) client(s *Settings) *CatalogueClient {
@@ -211,7 +211,18 @@ func (c Controller) Execute(ctx context.Context, r Request) (map[string]any, err
 		}
 		return map[string]any{"stopped": true, "system_app_modified": false}, nil
 	case "status":
-		return c.Status(ctx)
+		result, err := c.Status(ctx)
+		if errors.Is(err, errNativeStatusUnavailable) && s.IntegrationMode == "native" {
+			if rows, probeErr := RuntimeProcesses(ctx, s); probeErr == nil {
+				for _, row := range rows {
+					if row.Role == "app" {
+						return nil, errors.New("ChatGPT via CQ is running but its desktop connection is unavailable. Quit ChatGPT when ready and run cq codex desktop launch")
+					}
+				}
+				return nil, errors.New("CQ desktop runtime is not attached. Quit ChatGPT if open and run cq codex desktop launch")
+			}
+		}
+		return result, err
 	case "sync":
 		return c.Sync(ctx, r.Watcher)
 	case "list":
@@ -316,7 +327,7 @@ func (c Controller) pending(ctx context.Context, s *Settings) (map[string]any, e
 	watcher["installed"] = true
 	watcher["started"] = false
 	watcher["restart_required"] = true
-	watcher["reason"] = "Quit the normal desktop app, then run cq codex dots start; CQ will not interrupt running work"
+	watcher["reason"] = "Quit the normal desktop app, then run cq codex desktop start; CQ will not interrupt running work"
 	watcher["system_app_modified"] = false
 	return watcher, nil
 }

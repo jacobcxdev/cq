@@ -23,6 +23,8 @@ func TestCodexOpenAIAPIFallbackHTTP(t *testing.T) {
 	}{
 		{name: "qualified", qualified: true, responseStatus: 200, wantStatus: 200, wantCalls: 1},
 		{name: "qualified compacted history", qualified: true, bodyOverride: `{"model":"gpt-6.2-sol","input":[{"type":"compaction","encrypted_content":"gAAAAABrOpenAI"},{"type":"reasoning","summary":[],"encrypted_content":"gAAAAABrReason"},{"type":"message","role":"user","content":"continue"}]}`, responseStatus: 200, wantStatus: 200, wantCalls: 1},
+		{name: "readable annotated history", qualified: true, bodyOverride: `{"model":"gpt-5.6-sol","input":[{"type":"function_call","call_id":"a","name":"f","arguments":"{}","encrypted_content":"private"},{"type":"function_call_output","call_id":"a","output":"done"},{"type":"agent_message","content":[{"type":"input_text","text":"continue"}],"encrypted_content":"private"}]}`, responseStatus: 200, wantStatus: 200, wantCalls: 1},
+		{name: "opaque call", qualified: true, bodyOverride: `{"model":"gpt-5.6-sol","input":[{"type":"function_call","name":"f","call_id":"a","encrypted_content":"private"}]}`, wantStatus: 429},
 		{name: "declined", qualified: true, decline: true, wantStatus: 429, wantCalls: 1},
 		{name: "paid stream failed", qualified: true, responseStatus: 502, wantStatus: 502, wantCalls: 1},
 		{name: "unqualified limit", wantStatus: 429},
@@ -91,7 +93,7 @@ func TestCodexOpenAIAPIFallbackWebSocket(t *testing.T) {
 			OpenAIAPIFallback: func(_ context.Context, payload []byte) (*http.Response, error) {
 				calls.Add(1)
 				var body map[string]json.RawMessage
-				if json.Unmarshal(payload, &body) != nil || body["type"] != nil || string(body["stream"]) != "true" {
+				if json.Unmarshal(payload, &body) != nil || body["type"] != nil || string(body["stream"]) != "true" || !strings.Contains(string(body["input"]), "input_image") {
 					t.Error("fallback did not receive a standard Responses request")
 				}
 				w := httptest.NewRecorder()
@@ -100,7 +102,9 @@ func TestCodexOpenAIAPIFallbackWebSocket(t *testing.T) {
 			},
 		}
 		conn := openZAITestWebSocket(t, server, nil)
-		if err := conn.WriteMessage(websocket.TextMessage, codexTerminatingWSFrame("turn-first", "")); err != nil {
+		const history = `[{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"},{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}],"encrypted_content":"private"}]`
+		frame := strings.Replace(string(codexTerminatingWSFrame("turn-first", "")), `"input":[]`, `"input":`+history, 1)
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {
 			t.Fatal(err)
 		}
 		if qualified {
@@ -131,6 +135,7 @@ func TestCodexOpenAIAPIFallbackAfterHTTPHardRejection(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			choice := codexHTTPSessionChoice("account-a")
+			choice.RequestedModel, choice.EffectiveModel = "gpt-5.6-sol", "gpt-5.6-sol"
 			frozen, encoded := newCodexHTTPSessionFrozenRequest(t, choice)
 			events := []string{}
 			lifecycle := &codexHTTPSessionLifecycle{

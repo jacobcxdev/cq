@@ -47,13 +47,12 @@ type openAIAPICreditLedger interface {
 }
 
 type openAIAPIFallback struct {
-	accounts       []openAIAPIFallbackAccount
-	readKey        func(string) (string, error)
-	resolveAccount func(context.Context, openAIAPIFallbackAccount) (openAIAPIFallbackAccount, string, error)
-	readBalance    func(context.Context, string) (platformcredits.Reading, error)
-	authority      func() (openAIAPICreditLedger, string, error)
-	client         httputil.Doer
-	now            func() time.Time
+	accounts    []openAIAPIFallbackAccount
+	readKey     func(string) (string, error)
+	readBalance func(context.Context, string) (platformcredits.Reading, error)
+	authority   func() (openAIAPICreditLedger, string, error)
+	client      httputil.Doer
+	now         func() time.Time
 }
 
 func configuredOpenAIAPIFallback(fsys fsutil.FileSystem, roots userdirs.Roots, version, goos string) (*openAIAPIFallback, error) {
@@ -71,7 +70,7 @@ func configuredOpenAIAPIFallback(fsys fsutil.FileSystem, roots userdirs.Roots, v
 	profiles := newPlatformCreditProfiles(fsys, roots.State)
 	if errors.Is(err, os.ErrNotExist) {
 		discovered := discoverConnectedPlatformFallbackAccounts(profiles)
-		if len(discovered) == 0 {
+		if discovered == nil {
 			return nil, nil
 		}
 		return newKeychainOpenAIAPIFallback(discovered, profiles, roots, version), nil
@@ -118,7 +117,7 @@ func configuredOpenAIAPIFallback(fsys fsutil.FileSystem, roots userdirs.Roots, v
 		},
 		readBalance: func(ctx context.Context, profile string) (platformcredits.Reading, error) {
 			result, err := profiles.readProfile(ctx, profile)
-			if err != nil || result.Status != "available" || result.Reading == nil {
+			if err != nil || result.FallbackDisabled || result.Status != "available" || result.Reading == nil {
 				return platformcredits.Reading{}, errOpenAIAPICreditUnavailable
 			}
 			return *result.Reading, nil
@@ -147,13 +146,17 @@ func discoverConnectedPlatformFallbackAccounts(profiles platformCreditProfiles) 
 		return nil
 	}
 	var accounts []openAIAPIFallbackAccount
+	var missingProject bool
 	for _, name := range names {
 		account, loadErr := loadPlatformCreditAccount(profiles.fs, filepath.Join(profiles.root, platformCreditProfilePrefix+name, "account.json"))
 		if loadErr != nil || !platformCreditOrganization.MatchString(account.Organization) {
 			continue
 		}
-		if !openAIAPIProjectID.MatchString(account.ProjectID) &&
-			(profiles.loadSession == nil || profiles.provisionKey == nil || profiles.storeAPIKey == nil) {
+		if account.FallbackDisabled {
+			continue
+		}
+		if !openAIAPIProjectID.MatchString(account.ProjectID) {
+			missingProject = true
 			continue
 		}
 		accounts = append(accounts, openAIAPIFallbackAccount{
@@ -165,18 +168,16 @@ func discoverConnectedPlatformFallbackAccounts(profiles platformCreditProfiles) 
 			break
 		}
 	}
+	if len(accounts) == 0 && missingProject {
+		return []openAIAPIFallbackAccount{}
+	}
 	return accounts
 }
 
 func newKeychainOpenAIAPIFallback(accounts []openAIAPIFallbackAccount, profiles platformCreditProfiles, roots userdirs.Roots, version string) *openAIAPIFallback {
-	var provisionMu sync.Mutex
-	resolvedProjects := make(map[string]string, len(accounts))
 	orgs := make(map[string]string, len(accounts))
 	for _, account := range accounts {
 		orgs[account.Profile] = account.Organization
-		if openAIAPIProjectID.MatchString(account.ProjectID) {
-			resolvedProjects[account.Profile] = account.ProjectID
-		}
 	}
 	readStoredKey := func(profile string) (string, error) {
 		org := orgs[profile]
@@ -201,61 +202,9 @@ func newKeychainOpenAIAPIFallback(accounts []openAIAPIFallbackAccount, profiles 
 		client:   client,
 		now:      time.Now,
 		readKey:  readStoredKey,
-		resolveAccount: func(ctx context.Context, account openAIAPIFallbackAccount) (openAIAPIFallbackAccount, string, error) {
-			provisionMu.Lock()
-			projectID := resolvedProjects[account.Profile]
-			provisionMu.Unlock()
-			if openAIAPIProjectID.MatchString(projectID) {
-				if key, err := readStoredKey(account.Profile); err == nil {
-					account.ProjectID = projectID
-					return account, key, nil
-				}
-			}
-			if profiles.loadSession == nil || profiles.provisionKey == nil || profiles.storeAPIKey == nil {
-				return account, "", errOpenAIAPICreditUnavailable
-			}
-			provisionMu.Lock()
-			defer provisionMu.Unlock()
-			if projectID = resolvedProjects[account.Profile]; openAIAPIProjectID.MatchString(projectID) {
-				if key, err := readStoredKey(account.Profile); err == nil {
-					account.ProjectID = projectID
-					return account, key, nil
-				}
-			}
-			org := orgs[account.Profile]
-			if !platformCreditOrganization.MatchString(org) {
-				return account, "", errOpenAIAPICreditUnavailable
-			}
-			scope := account.Profile + "/" + org
-			rawSession, err := profiles.loadSession(scope)
-			if err != nil {
-				return account, "", errOpenAIAPICreditUnavailable
-			}
-			state, err := decodePlatformCreditSession(rawSession)
-			if err != nil || state.Billing == "" {
-				return account, "", errOpenAIAPICreditUnavailable
-			}
-			provisioned, err := profiles.provisionKey(ctx, org, state.Billing, projectID, nil)
-			if err != nil || !openAIAPIProjectID.MatchString(provisioned.ProjectID) || !openAIAPIProjectKey.MatchString(provisioned.Key) {
-				return account, "", errOpenAIAPICreditUnavailable
-			}
-			if err := profiles.storeAPIKey(scope, provisioned.Key); err != nil {
-				return account, "", errOpenAIAPICreditUnavailable
-			}
-			resolvedProjects[account.Profile] = provisioned.ProjectID
-			account.ProjectID = provisioned.ProjectID
-			accountPath := filepath.Join(profiles.root, platformCreditProfilePrefix+account.Profile, "account.json")
-			if stored, loadErr := loadPlatformCreditAccount(profiles.fs, accountPath); loadErr == nil {
-				stored.ProjectID = provisioned.ProjectID
-				if data, marshalErr := json.Marshal(stored); marshalErr == nil {
-					_ = fsutil.SecureAtomicWrite(profiles.fs, accountPath, data)
-				}
-			}
-			return account, provisioned.Key, nil
-		},
 		readBalance: func(ctx context.Context, profile string) (platformcredits.Reading, error) {
 			result, err := profiles.readProfile(ctx, profile)
-			if err != nil || result.Status != "available" || result.Reading == nil {
+			if err != nil || result.FallbackDisabled || result.Status != "available" || result.Reading == nil {
 				return platformcredits.Reading{}, errOpenAIAPICreditUnavailable
 			}
 			return *result.Reading, nil
@@ -277,6 +226,9 @@ func newKeychainOpenAIAPIFallback(accounts []openAIAPIFallbackAccount, profiles 
 // A nil response means CQ can safely return the original subscription error.
 // A non-nil response means dispatch was attempted, even if the result is unknown.
 func (f openAIAPIFallback) send(ctx context.Context, body []byte) (*http.Response, error) {
+	if len(f.accounts) == 0 {
+		return nil, proxy.ErrFallbackProjectKey
+	}
 	prepared, _, err := platformcredits.PrepareResponse(body)
 	if err != nil {
 		return nil, err
@@ -287,45 +239,33 @@ func (f openAIAPIFallback) send(ctx context.Context, body []byte) (*http.Respons
 	}
 	ledger, instance, err := f.authority()
 	if err != nil || ledger == nil || instance == "" {
-		return nil, errOpenAIAPICreditUnavailable
+		return nil, proxy.ErrFallbackCoordinator
 	}
 	preflight, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 
+	reason := proxy.ErrFallbackProjectKey
 	for _, account := range f.accounts {
 		if preflight.Err() != nil {
 			break
 		}
-		var (
-			key     string
-			balance platformcredits.Reading
-			err     error
-		)
-		if f.resolveAccount != nil {
-			balance, err = f.readBalance(preflight, account.Profile)
-			if err != nil || !validFallbackReading(balance, f.now()) {
-				continue
-			}
-			account, key, err = f.resolveAccount(preflight, account)
-			if err != nil {
-				continue
-			}
-		} else {
-			key, err = f.readKey(account.Profile)
-			if err != nil {
-				continue
-			}
-			balance, err = f.readBalance(preflight, account.Profile)
-			if err != nil || !validFallbackReading(balance, f.now()) {
-				continue
-			}
+		key, err := f.readKey(account.Profile)
+		if err != nil {
+			continue
+		}
+		balance, err := f.readBalance(preflight, account.Profile)
+		if err != nil || !validFallbackReading(balance, f.now()) || (account.Organization != "" && account.Organization != balance.Organization) {
+			reason = proxy.ErrFallbackBalance
+			continue
 		}
 		inputTokens, err := f.countInput(preflight, account, balance.Organization, key, countBody)
 		if err != nil {
+			reason = proxy.ErrFallbackCount
 			continue
 		}
 		cost, err := platformcredits.QuoteResponse(prepared, inputTokens)
 		if err != nil || cost > balance.AvailableMicros || !validFallbackReading(balance, f.now()) {
+			reason = proxy.ErrFallbackBalance
 			continue
 		}
 		var nonce [10]byte
@@ -346,6 +286,7 @@ func (f openAIAPIFallback) send(ctx context.Context, body []byte) (*http.Respons
 		err = ledger.ReserveAPICredit(reserveCtx, reservation)
 		stopReserve()
 		if err != nil {
+			reason = proxy.ErrFallbackReservation
 			continue
 		}
 		if ctx.Err() != nil || !validFallbackReading(balance, f.now()) {
@@ -353,7 +294,7 @@ func (f openAIAPIFallback) send(ctx context.Context, body []byte) (*http.Respons
 		}
 		return f.dispatch(ctx, req, prepared, ledger, reservation), nil
 	}
-	return nil, errOpenAIAPICreditUnavailable
+	return nil, reason
 }
 
 func validFallbackReading(reading platformcredits.Reading, now time.Time) bool {
@@ -532,7 +473,7 @@ func loadOpenAIAPIFallback(fsys fsutil.FileSystem, roots userdirs.Roots, version
 	return func(ctx context.Context, body []byte) (*http.Response, error) {
 		fallback, err := configuredOpenAIAPIFallback(fsys, roots, version, runtime.GOOS)
 		if err != nil || fallback == nil {
-			return nil, errOpenAIAPICreditUnavailable
+			return nil, proxy.ErrFallbackConfiguration
 		}
 		fallback.client = client
 		return fallback.send(ctx, body)

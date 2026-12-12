@@ -77,9 +77,10 @@ Remove the synthetic override or replace its model ID with an available compatib
 On each device, connect its own [Platform billing
 profile](usage.md#openai-platform-api-credit-balances) with `cq codex api-credits connect`
 and enrol it in the same shared reset coordinator instance. During `connect`, CQ
-tries to provision a project-scoped API key automatically (or prompts for one if
-Platform declines), stores it in the system credential store, and enables
-fallback automatically without manual JSON configuration.
+reuses a linked project key or prompts for one. Organisation administrators can
+use `connect --service-account` to create a project key interactively. CQ stores
+the project key in the system credential store. Billing access alone cannot enable
+paid fallback.
 
 To override ordering or disable fallback explicitly, create `openai-api-fallback.json`
 with an `accounts` array. On macOS and Linux, use the CQ configuration directory.
@@ -100,8 +101,8 @@ For each profile, put its project-scoped key in a separate private file named
 the settings and key files. The project and key must belong to the organisation
 connected to that profile. CQ tries profiles in the listed order up to the
 first admitted request. Restart the proxy after changing the settings. An empty
-`accounts` array disables fallback. With no settings in any supported directory,
-fallback stays off. CQ uses the key spend limits already configured at OpenAI.
+`accounts` array disables fallback. Without an explicit settings file, CQ discovers linked
+project keys and ignores profiles connected with `--no-fallback`. CQ uses the key spend limits already configured at OpenAI.
 
 On Windows, CQ reads legacy settings and keys from the roaming configuration
 directory only when the state settings file is absent. CQ reads keys from the

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -76,81 +75,35 @@ func TestOpenBillingSessionWithDetailsDiscoversDefaultOrgAndProjects(t *testing.
 }
 
 func TestProvisionProjectAPIKey(t *testing.T) {
-	const (
-		org     = "org-primary"
-		session = "sess-1234567890123456789012345"
-		keyVal  = "sk-proj-fixtureKey123456"
-	)
-
-	t.Run("discovers project and creates key", func(t *testing.T) {
-		var paths []string
-		client := apiKeyTestHTTP(func(req *http.Request) (*http.Response, error) {
-			paths = append(paths, req.Method+" "+req.URL.Path)
-			if req.Header.Get("Authorization") != "Bearer "+session || req.Header.Get("OpenAI-Organization") != org {
-				t.Fatal("missing dashboard auth headers")
+	const ok = `{"object":"organization.project.service_account","api_key":{"value":"sk-svcacct-fixture"}}`
+	for _, tc := range []struct {
+		name, admin, body string
+		status            int
+		want              bool
+	}{
+		{"service account", "sk-admin-test", ok, 201, true},
+		{"never use billing", "sess-test", ok, 0, false},
+		{"denied", "sk-admin-test", "private", 403, false},
+		{"malformed", "sk-admin-test", `{"api_key":{"value":"sk-svcacct-fixture"}}`, 200, false},
+		{"missing key", "sk-admin-test", `{"object":"organization.project.service_account"}`, 200, false},
+		{"redirect", "sk-admin-test", ok, 307, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			client := apiKeyTestHTTP(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if tc.status == 0 || calls != 1 || r.Method != "POST" || r.URL.String() != "https://api.openai.com/v1/organization/projects/proj_fixture/service_accounts" || r.Header.Get("Authorization") != "Bearer "+tc.admin || r.Header.Get("OpenAI-Organization") != "org-fixture" {
+					t.Fatal("wrong target, authorisation or retry")
+				}
+				return &http.Response{StatusCode: tc.status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})
+			key, err := provisionProjectAPIKey(t.Context(), client, "org-fixture", "proj_fixture", []byte(tc.admin))
+			if (err == nil) != tc.want || tc.want && key != "sk-svcacct-fixture" || !tc.want && key != "" {
+				t.Fatal("incorrect outcome")
 			}
-			switch req.URL.Path {
-			case "/v1/dashboard/projects":
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     http.Header{"Content-Type": {"application/json"}},
-					Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"proj_arch","archived_at":"2026-01-01"},{"id":"proj_def","is_default":true}]}`)),
-				}, nil
-			case "/v1/dashboard/projects/proj_def/api_keys":
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     http.Header{"Content-Type": {"application/json"}},
-					Body:       io.NopCloser(strings.NewReader(`{"key":{"sensitive_id":"` + keyVal + `"}}`)),
-				}, nil
-			default:
-				t.Fatalf("unexpected path %s", req.URL.Path)
-				return nil, nil
+			if err != nil && (strings.Contains(err.Error(), tc.admin) || strings.Contains(err.Error(), "private")) {
+				t.Fatal("leaked secret")
 			}
 		})
-
-		got, err := provisionProjectAPIKey(context.Background(), client, "https://api.openai.com", org, session, "", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.ProjectID != "proj_def" || got.Key != keyVal {
-			t.Fatalf("got %+v", got)
-		}
-		if strings.Join(paths, ",") != "GET /v1/dashboard/projects,POST /v1/dashboard/projects/proj_def/api_keys" {
-			t.Fatalf("paths = %v", paths)
-		}
-	})
-
-	t.Run("uses known default project without listing", func(t *testing.T) {
-		client := apiKeyTestHTTP(func(req *http.Request) (*http.Response, error) {
-			if req.URL.Path != "/v1/dashboard/projects/proj_known/api_keys" {
-				t.Fatalf("unexpected path %s", req.URL.Path)
-			}
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"sensitive_id":"` + keyVal + `"}`)),
-			}, nil
-		})
-		got, err := provisionProjectAPIKey(context.Background(), client, "https://api.openai.com", org, session, "", []PlatformProject{
-			{ID: "proj_other"},
-			{ID: "proj_known", IsDefault: true},
-		})
-		if err != nil || got.ProjectID != "proj_known" || got.Key != keyVal {
-			t.Fatalf("got %+v, err=%v", got, err)
-		}
-	})
-
-	t.Run("returns blocked error on 403 or challenge", func(t *testing.T) {
-		client := apiKeyTestHTTP(func(req *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusForbidden,
-				Header:     http.Header{"Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"insufficient permissions"}}`)),
-			}, nil
-		})
-		_, err := provisionProjectAPIKey(context.Background(), client, "https://api.openai.com", org, session, "proj_known", nil)
-		if !errors.Is(err, ErrAPIKeyProvisioningBlocked) {
-			t.Fatalf("err = %v, want ErrAPIKeyProvisioningBlocked", err)
-		}
-	})
+	}
 }

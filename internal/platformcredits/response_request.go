@@ -2,10 +2,13 @@ package platformcredits
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
+	"net/http"
 	"slices"
+	"strings"
 )
 
 var ErrResponseNotEligible = errors.New("request is not eligible for OpenAI Platform credit fallback")
@@ -23,6 +26,7 @@ const (
 // explicit cache breakpoints, higher service tiers, or separately billed tools.
 // https://developers.openai.com/api/docs/models/gpt-6.2-sol
 // https://developers.openai.com/api/docs/models/gpt-6.2-astra
+// https://developers.openai.com/api/docs/models/gpt-6.3-astra
 type responsePrice struct {
 	shortWriteTwice int64 // Sol's $2.50/M requires half-microdollar precision.
 	shortOutput     int64
@@ -40,7 +44,7 @@ func platformResponsePrice(model string) (responsePrice, bool) {
 		return responsePrice{shortWriteTwice: 3, shortOutput: 5, longWrite: 3, longOutput: 8}, true
 	case "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol":
 		return responsePrice{shortWriteTwice: 5, shortOutput: 10, longWrite: 5, longOutput: 15}, true
-	case "gpt-6-astra", "gpt-6.2-astra":
+	case "gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra":
 		return responsePrice{shortWriteTwice: 20, shortOutput: 40, longWrite: 20, longOutput: 60}, true
 	default:
 		return responsePrice{}, false
@@ -371,7 +375,11 @@ func portableResponseInput(value json.RawMessage) (json.RawMessage, error) {
 			}
 			return nil, ErrResponseNotEligible
 		}
-		if !responseNull(item["encrypted_content"]) && !responseOneOf(item["type"], "reasoning") {
+		// Some Codex items carry an opaque annotation alongside complete
+		// readable input. Never treat the annotation itself as a payload.
+		annotated := !responseNull(item["encrypted_content"])
+		if annotated && (!nonemptyResponseString(item["encrypted_content"]) ||
+			!responseOneOf(item["type"], "reasoning", "message", "agent_message", "function_call", "custom_tool_call")) {
 			return nil, ErrResponseNotEligible
 		}
 		delete(item, "id")
@@ -379,7 +387,7 @@ func portableResponseInput(value json.RawMessage) (json.RawMessage, error) {
 		delete(item, "encrypted_arguments")
 		delete(item, "encrypted_function_args")
 		delete(item, "internal_chat_message_metadata_passthrough")
-		if !portableResponseItem(item) {
+		if !portableResponseItem(item, annotated) {
 			return nil, ErrResponseNotEligible
 		}
 		if len(item) > 0 {
@@ -393,8 +401,19 @@ func portableResponseInput(value json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(projected)
 }
 
-func portableResponseItem(item responseObject) bool {
+func portableResponseItem(item responseObject, annotated bool) bool {
 	switch {
+	case responseOneOf(item["type"], "agent_message"):
+		if !onlyResponseFields(item, "type", "author", "recipient", "content", "status") ||
+			!setResponseParts(item, "content", true, "input_text") {
+			return false
+		}
+		// As on the subscription adapters, agent deliveries are user input.
+		delete(item, "author")
+		delete(item, "recipient")
+		item["type"] = json.RawMessage(`"message"`)
+		item["role"] = json.RawMessage(`"user"`)
+		return true
 	case responseOneOf(item["type"], "message") || (item["type"] == nil && item["role"] != nil):
 		if responseOneOf(item["phase"], "partial_answer") {
 			item["phase"] = json.RawMessage(`"commentary"`)
@@ -404,15 +423,15 @@ func portableResponseItem(item responseObject) bool {
 			!optionalResponseEnum(item["phase"], "commentary", "final_answer") {
 			return false
 		}
-		return setResponseText(item, "content", "input_text", "output_text")
+		return setResponseParts(item, "content", annotated, "input_text", "output_text", "input_image")
 	case responseOneOf(item["type"], "reasoning"):
 		if !onlyResponseFields(item, "type", "summary", "content", "status") {
 			return false
 		}
 		// Public reasoning IDs and encrypted reasoning are provider-specific.
 		// Retell only the readable summary/content as an assistant message.
-		summary, ok := responseText(item["summary"], "summary_text")
-		content, valid := responseText(item["content"], "reasoning_text", "text")
+		summary, ok := responseParts(item["summary"], "summary_text")
+		content, valid := responseParts(item["content"], "reasoning_text", "text")
 		if !ok || !valid {
 			return false
 		}
@@ -430,8 +449,8 @@ func portableResponseItem(item responseObject) bool {
 		if responseOneOf(item["type"], "custom_tool_call") {
 			field = "input"
 		}
-		_, text := responseString(item[field])
-		return text && nonemptyResponseString(item["name"]) && nonemptyResponseString(item["call_id"]) &&
+		text, ok := responseString(item[field])
+		return ok && (!annotated || strings.TrimSpace(text) != "") && nonemptyResponseString(item["name"]) && nonemptyResponseString(item["call_id"]) &&
 			onlyResponseFields(item, "type", "call_id", "name", "namespace", field, "status")
 	case responseOneOf(item["type"], "function_call_output", "custom_tool_call_output"):
 		if responseOneOf(item["type"], "custom_tool_call_output") {
@@ -439,7 +458,7 @@ func portableResponseItem(item responseObject) bool {
 			delete(item, "name")
 		}
 		return nonemptyResponseString(item["call_id"]) && onlyResponseFields(item, "type", "call_id", "name", "namespace", "output", "status") &&
-			setResponseText(item, "output", "input_text")
+			setResponseParts(item, "output", false, "input_text", "input_image")
 	case responseOneOf(item["type"], "additional_tools"):
 		return responseOneOf(item["role"], "developer") && onlyResponseFields(item, "type", "role", "tools") &&
 			validResponseLocalToolList(item["tools"], false)
@@ -454,20 +473,26 @@ func portableResponseItem(item responseObject) bool {
 	}
 }
 
-func setResponseText(item responseObject, field string, types ...string) bool {
+func setResponseParts(item responseObject, field string, requireContent bool, types ...string) bool {
 	value := item[field]
-	if _, ok := responseString(value); ok {
-		return true
+	if text, ok := responseString(value); ok {
+		return !requireContent || strings.TrimSpace(text) != ""
 	}
-	parts, ok := responseText(value, types...)
+	parts, ok := responseParts(value, types...)
 	if !ok || responseNull(value) {
+		return false
+	}
+	if requireContent && !slices.ContainsFunc(parts, func(part responseObject) bool {
+		text, _ := responseString(part["text"])
+		return part["image_url"] != nil || strings.TrimSpace(text) != ""
+	}) {
 		return false
 	}
 	item[field], _ = json.Marshal(parts)
 	return true
 }
 
-func responseText(value json.RawMessage, types ...string) ([]responseObject, bool) {
+func responseParts(value json.RawMessage, types ...string) ([]responseObject, bool) {
 	parts := []responseObject{}
 	if responseNull(value) {
 		return parts, true
@@ -477,16 +502,39 @@ func responseText(value json.RawMessage, types ...string) ([]responseObject, boo
 		return nil, false
 	}
 	for _, raw := range rawParts {
-		part, ok := responseFields(raw, "type", "text", "annotations", "logprobs")
+		part, ok := responseMap(raw)
 		if !ok || !responseOneOf(part["type"], types...) {
 			return nil, false
 		}
-		if _, ok := responseString(part["text"]); !ok {
+		if responseOneOf(part["type"], "input_image") {
+			if !validResponseImage(part) {
+				return nil, false
+			}
+			parts = append(parts, part)
+			continue
+		}
+		if _, ok := responseString(part["text"]); !ok || !onlyResponseFields(part, "type", "text", "annotations", "logprobs") {
 			return nil, false
 		}
 		parts = append(parts, responseObject{"type": json.RawMessage(`"input_text"`), "text": part["text"]})
 	}
 	return parts, true
+}
+
+// Only inline images are stable between input_tokens and generation. A
+// remote URL can change after quoting, and file IDs belong to another project.
+func validResponseImage(part responseObject) bool {
+	if !onlyResponseFields(part, "type", "image_url", "detail") ||
+		!optionalResponseEnum(part["detail"], "low", "high", "auto", "original") {
+		return false
+	}
+	url, ok := responseString(part["image_url"])
+	prefix, payload, found := strings.Cut(url, ";base64,")
+	if !ok || !found || !slices.Contains([]string{"data:image/png", "data:image/jpeg", "data:image/webp", "data:image/gif"}, prefix) {
+		return false
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(payload)
+	return err == nil && "data:"+http.DetectContentType(data) == prefix
 }
 
 func responseFields(raw json.RawMessage, fields ...string) (responseObject, bool) {

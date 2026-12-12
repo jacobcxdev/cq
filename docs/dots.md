@@ -16,11 +16,13 @@ instead. The multi-account adapter is not required for that single-Dot use case.
 Primary onboarding remains OpenAI's normal native or web flow; the combined
 catalogue requires the system Dot to be onboarded before it starts.
 
-`cq codex dots` defaults to the normal native app, using its existing profile, local tasks and signed-in account. Existing account-owned Dots share that app's sidebar. The packaged CQ binary includes the Go controller and runtime; installation creates private adapter state and loopback certificates. Python, pip and virtual environments are not needed. It uses the installed app bundle without patching or re-signing it. Account credential sources and CQ services remain unchanged.
+Use `cq codex desktop` for installation, launch, and runtime status. Use `cq codex dots` for account discovery and sidebar actions. Existing `cq codex dots` runtime commands remain available for compatibility. `cq codex harness` manages capability profiles.
+
+`cq codex desktop` defaults to the normal native app, using its existing profile, local tasks and signed-in account. Existing account-owned Dots share that app's sidebar. The packaged CQ binary includes the Go controller and runtime; installation creates private adapter state and loopback certificates. Python, pip and virtual environments are not needed. It uses the installed app bundle without patching or re-signing it. Account credential sources and CQ services remain unchanged.
 
 On Windows, installation adds **ChatGPT via CQ** to the current user's Start
 Menu. On macOS, installation creates `~/Applications/ChatGPT via CQ.app` for
-Raycast, Spotlight or Finder. On either platform, `cq codex dots launch` opens a
+Raycast, Spotlight or Finder. On either platform, `cq codex desktop launch` opens a
 session through the adapter. The launcher uses the existing ChatGPT profile.
 
 On Windows, pin **ChatGPT via CQ** from the Start Menu to group its windows
@@ -83,21 +85,21 @@ For an account without an onboarded Dot, choose one of these routes:
   catalogue and ownership bindings belong to the original system account.
 
 ```sh
-cq codex dots install
+cq codex desktop install
 cq codex dots list
-cq codex dots status
+cq codex desktop status
 ```
 
 Installation stages a private copy of the Go CQ executable as `cq-desktop-runtime` (`cq-desktop-runtime.exe` on Windows). This runtime powers CQ’s instrumentation of ChatGPT Desktop, including the multi-account Dot catalogue. Existing installations adopt the renamed runtime when ChatGPT next starts through CQ. Installation discovers existing Dots, then starts the normal app when it is closed. The signed-in system account must have an onboarded Dot before the combined catalogue can start. If discovery finds no onboarded Dots, installation keeps account discovery running without starting the app; onboard the system Dot, then run `cq codex dots sync`.
 
 If CQ is already installed when you finish onboarding another account, run
 `cq codex dots sync`. When it reports `restart_required`, quit ChatGPT at a
-suitable break and reopen **ChatGPT via CQ**, or run `cq codex dots start` after
+suitable break and reopen **ChatGPT via CQ**, or run `cq codex desktop start` after
 quitting. The new account's Dot can then join the combined sidebar. Do not
 restart from the original app icon and assume the multi-account adapter is
 active; normal launching and the CQ launcher are separate paths.
 
-On macOS, use `cq codex dots install --mode isolated` for disposable research. This mode creates a separate app-data directory and Codex home. If its fresh window shows welcome or role onboarding, complete the native flow through the role stage. The window stays open while CQ setup messages and the relay pause. The watcher resumes them when the native workspace is ready. On macOS, existing installations without a mode use the isolated profile until you reinstall them.
+On macOS, use `cq codex desktop install --mode isolated` for disposable research. This mode creates a separate app-data directory and Codex home. If its fresh window shows welcome or role onboarding, complete the native flow through the role stage. The window stays open while CQ setup messages and the relay pause. The watcher resumes them when the native workspace is ready. On macOS, existing installations without a mode use the isolated profile until you reinstall them.
 
 The default installation root is `~/.local/share/cq/dots` on macOS and
 `%LOCALAPPDATA%\cq\state\dots` on Windows. Account discovery reads
@@ -157,7 +159,7 @@ Use your own exact, unambiguous display names or stable handles from `cq codex d
 
 When CQ has `codex_wireguard_profile` or a remote `codex_egress_proxy` configured, the adapter's Dot control-plane HTTP and WebSocket connections use the supervisor's existing private egress broker. This covers discovery, messaging, live updates, owner cloud sessions and computer signalling. Dots do not read the WireGuard profile or start another tunnel. The CQ service must be running; a missing broker or failed tunnel blocks these requests without direct fallback. Each new connection reads the current broker descriptor so a service restart does not leave the adapter using an obsolete socket.
 
-This applies only while the compatible Dots adapter is running and the desktop app was launched through CQ. The launcher's ordinary-app recovery path does not provide Dots egress. Check `cq codex dots status` after an app update. Local IPC, unrelated desktop hosts and independently launched child processes retain their existing networking. CQ does not change system VPN, DNS or routing settings.
+This applies only while the compatible Dots adapter is running and the desktop app was launched through CQ. The launcher's ordinary-app recovery path does not provide Dots egress. Check `cq codex desktop status` after an app update. Local IPC, unrelated desktop hosts and independently launched child processes retain their existing networking. CQ does not change system VPN, DNS or routing settings.
 
 ## Setup and manual reminders
 
@@ -205,7 +207,7 @@ Posts start a brief acknowledgement turn in the shared chat. CQ refuses to post 
 
 ## Account changes and lifecycle
 
-The running account watcher checks source metadata every five seconds. When accounts or declared credentials change, it requests discovery again. A changed normal-profile catalogue requires the user to quit the app and run `cq codex dots start`; existing tasks and transports remain alive until then. Isolated mode can restart its research app automatically. Adding an already-onboarded owner can trigger that owner's first setup attempt once the updated catalogue starts. Removing an owner closes its old runtime sessions on that restart. CQ rechecks cached access denials for active, configured Dots through the owner's native profile query. A successful recheck restores the sidebar entry without restarting ChatGPT; genuine denials retry at most once a minute, and deleted profiles remain untouched.
+The running account watcher checks source metadata every five seconds. When accounts or declared credentials change, it requests discovery again. A changed normal-profile catalogue requires the user to quit the app and run `cq codex desktop start`; existing tasks and transports remain alive until then. Isolated mode can restart its research app automatically. Adding an already-onboarded owner can trigger that owner's first setup attempt once the updated catalogue starts. Removing an owner closes its old runtime sessions on that restart. CQ rechecks cached access denials for active, configured Dots through the owner's native profile query. A successful recheck restores the sidebar entry without restarting ChatGPT; genuine denials retry at most once a minute, and deleted profiles remain untouched.
 
 Failed discovery remains visible as an account availability outcome; a temporary upstream outage can preserve a previously known profile. Temporary backend failures retry with a delay capped at one minute. Invalid local credentials wait for source changes instead.
 
@@ -213,9 +215,9 @@ Request immediate reconciliation, or control the installation manually:
 
 ```sh
 cq codex dots sync
-cq codex dots stop
-cq codex dots start
-cq codex dots status --json
+cq codex desktop stop
+cq codex desktop start
+cq codex desktop status --json
 ```
 
 The watcher runs with the adapter. After account changes made while stopped, run `sync` to refresh discovery and resume operation. `start` resumes the saved catalogue and its watcher. Changes made only on the remote service, such as onboarding without changing local account metadata, require `sync`. Credential expiry or revocation still needs the account's normal sign-in flow; this runtime does not refresh credential sources.
@@ -250,4 +252,4 @@ go test -race -count=1 ./...
 
 The retired Python implementation and its tests have been removed. Existing setup, relay, board and executor state keeps the same schema and identity hashes.
 
-To migrate an existing Python installation, quit ChatGPT, then run `cq codex dots stop` and `cq codex dots install`. Installation preserves the declared account source and existing setup records. Reopen subsequent sessions through ChatGPT via CQ.
+To migrate an existing Python installation, quit ChatGPT, then run `cq codex desktop stop` and `cq codex desktop install`. Installation preserves the declared account source and existing setup records. Reopen subsequent sessions through ChatGPT via CQ.

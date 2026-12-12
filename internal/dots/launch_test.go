@@ -79,7 +79,7 @@ func TestPrepareLaunchKeepsMacOSNativeTrust(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS native trust")
 	}
-	for _, inherited := range []string{"none", "previous CQ bundle", "custom bundle"} {
+	for _, inherited := range []string{"none", "live temporary proxy", "expired temporary proxy", "previous CQ bundle", "custom bundle"} {
 		t.Run(inherited, func(t *testing.T) {
 			_, s := preparedInstallationFixture(t)
 			env, configured, _ := launchFixtureEnvironment(t, s)
@@ -92,6 +92,17 @@ func TestPrepareLaunchKeepsMacOSNativeTrust(t *testing.T) {
 			switch inherited {
 			case "none":
 				env = setEnvironment(env, "CODEX_CA_CERTIFICATE", custom)
+			case "live temporary proxy":
+				t.Setenv("TMPDIR", t.TempDir())
+				path := filepath.Join(os.TempDir(), "proxy_cert_123.pem")
+				if err := os.WriteFile(path, configured, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				env = setEnvironment(env, "SSL_CERT_FILE", path)
+			case "expired temporary proxy":
+				t.Setenv("TMPDIR", t.TempDir())
+				env = setEnvironment(env, "SSL_CERT_FILE", filepath.Join(os.TempDir(), "proxy_cert_437703350.pem"))
+				wantConfigured = 0
 			case "previous CQ bundle":
 				wantConfigured = 0
 				oldBundle := filepath.Join(s.RuntimeRoot, "native-trust.pem")
@@ -160,6 +171,9 @@ func TestPrepareLaunchTrustBundlesStayedStableAcrossRelaunches(t *testing.T) {
 func TestPrepareLaunchPreservedNormalProfileTrustAndCQRouting(t *testing.T) {
 	_, s := preparedInstallationFixture(t)
 	input, public, extra := launchFixtureEnvironment(t, s)
+	if runtime.GOOS == "darwin" {
+		input = append(input, "CODEX_SPARKLE_ENABLED=false")
+	}
 	before := slices.Clone(input)
 	args, env, err := prepareLaunch(s, "http://127.0.0.1:12345", "/stable/cq link", input)
 	if err != nil {

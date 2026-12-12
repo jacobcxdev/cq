@@ -540,14 +540,17 @@ func TestPlatformCreditConnectAutoDiscoversOrgProfileAndProvisionsKey(t *testing
 	profiles.readSession = func(_ context.Context, org, _ string) (platformcredits.Reading, error) {
 		return platformcredits.Reading{Organization: org, AvailableMicros: 42_000_000, ObservedAt: time.Now()}, nil
 	}
-	profiles.provisionKey = func(_ context.Context, org, billing, preferred string, _ []platformcredits.PlatformProject) (platformcredits.ProvisionedAPIKey, error) {
-		if org != "org-auto123" || billing != "sess-1234567890123456789012345" || preferred != "proj_auto123" {
-			t.Fatalf("unexpected provision args: org=%q preferred=%q", org, preferred)
+	created := 0
+	profiles.provisionKey = func(_ context.Context, org, project string, _ io.Reader, _ io.Writer) (string, error) {
+		created++
+		if org != "org-auto123" || project != "proj_auto123" {
+			t.Fatal("wrong project scope")
 		}
-		return platformcredits.ProvisionedAPIKey{ProjectID: "proj_auto123", Key: "sk-proj-autoKeyFixture"}, nil
+		return "sk-proj-autoKeyFixture", nil
 	}
-
-	result, err := profiles.connectWithOptions(t.Context(), platformCreditConnectOptions{}, nil, io.Discard)
+	opts := platformCreditConnectOptions{ServiceAccount: true}
+	profiles.promptAPIKey = promptPlatformAPIKey
+	result, err := profiles.connectWithOptions(t.Context(), platformCreditConnectOptions{}, strings.NewReader("create\n"), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,9 +560,31 @@ func TestPlatformCreditConnectAutoDiscoversOrgProfileAndProvisionsKey(t *testing
 	if storedKeys["me-jacobcx-dev/org-auto123"] != "sk-proj-autoKeyFixture" {
 		t.Fatalf("API key was not stored under expected scope: %v", storedKeys)
 	}
+
+	again, err := profiles.connectWithOptions(t.Context(), opts, nil, io.Discard)
+	if err != nil || !again.FallbackEnabled || created != 1 {
+		t.Fatalf("reconnect: created=%d err=%v", created, err)
+	}
+	disabled, err := profiles.connectWithOptions(t.Context(), platformCreditConnectOptions{NoFallback: true}, nil, io.Discard)
+	if err != nil || disabled.FallbackEnabled || !disabled.FallbackDisabled || len(discoverConnectedPlatformFallbackAccounts(profiles)) != 0 {
+		t.Fatalf("billing only: %+v err=%v", disabled, err)
+	}
+	again, err = profiles.connectWithOptions(t.Context(), opts, nil, io.Discard)
+	if err != nil || !again.FallbackEnabled || created != 1 {
+		t.Fatal("reconnect lost the existing key")
+	}
+	old := profiles.connectBrowser
+	profiles.connectBrowser = func(ctx context.Context, data, org string, out io.Writer) (platformCreditSession, error) {
+		state, err := old(ctx, data, org, out)
+		state.Grant.Subject = "auth0|different"
+		return state, err
+	}
+	if _, err := profiles.connectWithOptions(t.Context(), opts, nil, io.Discard); err == nil || created != 1 {
+		t.Fatal("reused another login's key")
+	}
 }
 
-func TestPlatformCreditConnectFallsBackToPromptWhenProvisioningBlocked(t *testing.T) {
+func TestPlatformCreditConnectPromptsForMissingProjectKey(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "platform")
 	profiles := testHeadlessPlatformProfiles(t, root)
 	storedKeys := map[string]string{}
@@ -586,8 +611,12 @@ func TestPlatformCreditConnectFallsBackToPromptWhenProvisioningBlocked(t *testin
 	profiles.readSession = func(_ context.Context, org, _ string) (platformcredits.Reading, error) {
 		return platformcredits.Reading{Organization: org, AvailableMicros: 10_000_000, ObservedAt: time.Now()}, nil
 	}
-	profiles.provisionKey = func(context.Context, string, string, string, []platformcredits.PlatformProject) (platformcredits.ProvisionedAPIKey, error) {
-		return platformcredits.ProvisionedAPIKey{}, platformcredits.ErrAPIKeyProvisioningBlocked
+	profiles.provisionKey = func(context.Context, string, string, io.Reader, io.Writer) (string, error) {
+		t.Fatal("unexpected service account creation")
+		return "", nil
+	}
+	if _, err := profiles.connectWithOptions(t.Context(), platformCreditConnectOptions{ServiceAccount: true, ProjectID: "proj_other"}, nil, io.Discard); err == nil {
+		t.Fatal("accepted unrelated project")
 	}
 	profiles.promptAPIKey = promptPlatformAPIKey
 
@@ -650,5 +679,15 @@ func TestPlatformCreditDisconnectRemovesSessionsKeysAndDirs(t *testing.T) {
 	remaining, err := profiles.listProfiles()
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("remaining profiles = %v, err=%v", remaining, err)
+	}
+}
+
+func TestPlatformCreditBalanceOnlyReportsMissingKey(t *testing.T) {
+	var out bytes.Buffer
+	if err := writePlatformCredits(&out, []platformCreditResult{{Profile: "work", Status: "available", Reading: &platformcredits.Reading{Organization: "org-work", AvailableMicros: 1_000_000}}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "cq codex api-credits connect work --api-key") {
+		t.Fatalf("missing recovery command: %s", out.String())
 	}
 }

@@ -180,6 +180,9 @@ func TestControllerStatusReportedOnboardingAndSanitisedNativeFailure(t *testing.
 	if _, err := c.Status(context.Background()); err == nil || err.Error() != "Native Dot status unavailable" {
 		t.Fatalf("native failure exposed: %v", err)
 	}
+	if _, err := c.Execute(t.Context(), Request{Operation: "status"}); err == nil || !strings.Contains(err.Error(), "cq codex desktop launch") || strings.Contains(err.Error(), "private native") {
+		t.Fatalf("expected safe recovery command: %v", err)
+	}
 }
 
 func TestControllerRefreshRetainedUnavailableOwnerThenPropagatedRename(t *testing.T) {
