@@ -186,3 +186,22 @@ func requireCodexTraceEvent(t *testing.T, events []CodexTraceEvent, match func(C
 	}
 	t.Fatalf("missing trace event %s; available: %s", description, strings.Join(available, ", "))
 }
+
+func TestOpenAIAPIFallbackTraceClassifiesWithoutSecretErrors(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "trace.jsonl")
+	w, err := OpenDiagnosticsWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := withCodexTrace(t.Context(), w, nil, CodexTraceStart{Transport: "http"})
+	for _, failure := range []error{ErrFallbackProjectKey, os.ErrPermission} {
+		dispatchOpenAIAPIFallback(ctx, nil, func(context.Context, []byte) (*http.Response, error) { return nil, failure })
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	events := readCodexTraceEvents(t, path)
+	if len(events) != 2 || events[0].Reason != "project_key_unavailable" || events[1].Reason != "" {
+		t.Fatalf("unexpected reasons %+v", events)
+	}
+}

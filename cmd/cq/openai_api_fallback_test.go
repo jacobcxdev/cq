@@ -307,7 +307,7 @@ func TestOpenAIAPIFallbackDiscoversConnectedPlatformProfiles(t *testing.T) {
 	}
 }
 
-func TestOpenAIAPIFallbackLazilyProvisionsLegacyProfile(t *testing.T) {
+func TestOpenAIAPIFallbackMissingKeyDeclinesBeforeBilling(t *testing.T) {
 	root := t.TempDir()
 	roots := userdirs.Roots{Config: filepath.Join(root, "config"), State: filepath.Join(root, "state")}
 	fsys := testPlatformCreditFS(t, roots.Config)
@@ -319,55 +319,15 @@ func TestOpenAIAPIFallbackLazilyProvisionsLegacyProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var storedKey string
-	var provisionCalls int
-	profiles := platformCreditProfiles{
-		fs:   fsys,
-		root: filepath.Join(roots.State, "platform-credits"),
-		loadSession: func(scope string) (string, error) {
-			if scope != "icloud/org-icloud" {
-				t.Fatalf("unexpected session scope %q", scope)
-			}
-			return `{"version":1,"billing":"sess-valid-1234567890"}`, nil
-		},
-		loadAPIKey: func(scope string) (string, error) {
-			if storedKey == "" {
-				return "", errors.New("not found")
-			}
-			return storedKey, nil
-		},
-		storeAPIKey: func(scope, key string) error {
-			if scope != "icloud/org-icloud" {
-				t.Fatalf("unexpected api key scope %q", scope)
-			}
-			storedKey = key
-			return nil
-		},
-		provisionKey: func(_ context.Context, org, session, _ string, _ []platformcredits.PlatformProject) (platformcredits.ProvisionedAPIKey, error) {
-			provisionCalls++
-			if org != "org-icloud" || session != "sess-valid-1234567890" {
-				t.Fatalf("unexpected provision args org=%q session=%q", org, session)
-			}
-			return platformcredits.ProvisionedAPIKey{ProjectID: "proj_auto123", Key: "sk-proj-provisioned123"}, nil
-		},
+	fallback, err := configuredOpenAIAPIFallback(fsys, roots, "test", "darwin")
+	if err != nil || fallback == nil {
+		t.Fatalf("missing diagnostic: %v", err)
 	}
-
-	accounts := discoverConnectedPlatformFallbackAccounts(profiles)
-	if len(accounts) != 1 || accounts[0].Profile != "icloud" || accounts[0].ProjectID != "" {
-		t.Fatalf("expected legacy profile to be discovered, got %+v", accounts)
+	fallback.readBalance = func(context.Context, string) (platformcredits.Reading, error) {
+		t.Fatal("unexpected billing read")
+		return platformcredits.Reading{}, nil
 	}
-	fallback := newKeychainOpenAIAPIFallback(accounts, profiles, roots, "test")
-	resolved, key, err := fallback.resolveAccount(context.Background(), accounts[0])
-	if err != nil || resolved.ProjectID != "proj_auto123" || key != "sk-proj-provisioned123" || provisionCalls != 1 {
-		t.Fatalf("resolveAccount = (%+v, %q, %v), provisionCalls=%d", resolved, key, err, provisionCalls)
-	}
-	// Second call reuses the cached project ID and stored Keychain key without re-provisioning.
-	resolved2, key2, err := fallback.resolveAccount(context.Background(), accounts[0])
-	if err != nil || resolved2.ProjectID != "proj_auto123" || key2 != "sk-proj-provisioned123" || provisionCalls != 1 {
-		t.Fatalf("second resolveAccount = (%+v, %q, %v), provisionCalls=%d", resolved2, key2, err, provisionCalls)
-	}
-	persisted, err := loadPlatformCreditAccount(fsys, filepath.Join(profileDir, "account.json"))
-	if err != nil || persisted.ProjectID != "proj_auto123" {
-		t.Fatalf("expected persisted project_id, got %+v err=%v", persisted, err)
+	if response, err := fallback.send(t.Context(), []byte(`{"model":"gpt-6.2-sol","input":"hello","max_output_tokens":16}`)); response != nil || !errors.Is(err, proxy.ErrFallbackProjectKey) {
+		t.Fatalf("missing project: %v", err)
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,7 +46,8 @@ type platformCreditConnectCmd struct {
 	Profile        string  `arg:"" optional:"" help:"Optional local profile name (or Platform organisation ID)"`
 	Organization   string  `arg:"" name:"organisation" optional:"" help:"Optional OpenAI Platform organisation ID"`
 	ProjectID      string  `name:"project-id" help:"Optional OpenAI Platform project ID for API fallback"`
-	APIKey         bool    `name:"api-key" help:"Enter an existing project-scoped OpenAI API key instead of auto-provisioning"`
+	ServiceAccount bool    `name:"service-account" help:"Create a project service account using a one-time interactive admin key"`
+	APIKey         bool    `name:"api-key" help:"Add or replace the project key for API fallback"`
 	NoFallback     bool    `name:"no-fallback" help:"Connect billing balance reads without enabling API credit fallback"`
 	BrowserDataDir string  `name:"browser-data-dir" help:"Existing Chromium user data directory if CQ cannot find your browser"`
 	Browser        string  `help:"Use the legacy isolated sign-in with this Chrome or Edge executable"`
@@ -67,6 +69,7 @@ type platformCreditConnectOptions struct {
 	Organization   string
 	ProjectID      string
 	ManualAPIKey   bool
+	ServiceAccount bool
 	NoFallback     bool
 	Browser        string
 	Clearance      string
@@ -88,25 +91,28 @@ type platformCreditProfiles struct {
 	loadAPIKey           func(string) (string, error)
 	storeAPIKey          func(string, string) error
 	deleteAPIKey         func(string) error
-	provisionKey         func(context.Context, string, string, string, []platformcredits.PlatformProject) (platformcredits.ProvisionedAPIKey, error)
+	provisionKey         func(context.Context, string, string, io.Reader, io.Writer) (string, error)
 	promptAPIKey         func(string, io.Reader, io.Writer) (string, string, error)
 	codexEmailForSubject func(context.Context, string) string
 }
 
 type platformCreditAccount struct {
-	Organization string `json:"organization"`
-	ProjectID    string `json:"project_id,omitempty"`
-	Email        string `json:"email,omitempty"`
-	Browser      string `json:"browser,omitempty"`
+	Subject          string `json:"subject,omitempty"`
+	FallbackDisabled bool   `json:"fallback_disabled,omitempty"`
+	Organization     string `json:"organization"`
+	ProjectID        string `json:"project_id,omitempty"`
+	Email            string `json:"email,omitempty"`
+	Browser          string `json:"browser,omitempty"`
 }
 
 type platformCreditResult struct {
-	Profile         string                   `json:"profile"`
-	Status          string                   `json:"status"`
-	Reading         *platformcredits.Reading `json:"reading,omitempty"`
-	ProjectID       string                   `json:"project_id,omitempty"`
-	FallbackEnabled bool                     `json:"fallback_enabled,omitempty"`
-	Subject         string                   `json:"-"`
+	FallbackDisabled bool                     `json:"fallback_disabled,omitempty"`
+	Profile          string                   `json:"profile"`
+	Status           string                   `json:"status"`
+	Reading          *platformcredits.Reading `json:"reading,omitempty"`
+	ProjectID        string                   `json:"project_id,omitempty"`
+	FallbackEnabled  bool                     `json:"fallback_enabled"`
+	Subject          string                   `json:"-"`
 }
 
 func newPlatformCreditProfiles(fsys fsutil.FileSystem, state string) platformCreditProfiles {
@@ -137,8 +143,8 @@ func newPlatformCreditProfiles(fsys fsutil.FileSystem, state string) platformCre
 		deleteAPIKey: func(scope string) error {
 			return gokeyring.Delete(platformCreditAPIKeyService, scope)
 		},
-		provisionKey: platformcredits.ProvisionProjectAPIKey,
 		promptAPIKey: promptPlatformAPIKey,
+		provisionKey: provisionPlatformServiceAccount,
 		codexEmailForSubject: func(ctx context.Context, subject string) string {
 			if subject == "" {
 				return ""
@@ -286,6 +292,15 @@ func (p platformCreditProfiles) connectWithOptions(ctx context.Context, opts pla
 	if err == nil && account.Organization != organization {
 		return platformCreditResult{}, errors.New("profile is bound to a different organisation; use a new profile name")
 	}
+	var subject string
+	if state.Grant != nil {
+		subject = state.Grant.Subject
+	}
+	if (account.Subject != "" && account.Subject != subject) ||
+		(account.Subject == "" && account.Email != "" && matchedEmail != "" && !strings.EqualFold(account.Email, matchedEmail)) {
+		return platformCreditResult{}, errors.New("profile belongs to a different Platform login; choose a different profile")
+	}
+	account.Subject = subject
 	account.Organization = organization
 	if matchedEmail != "" {
 		account.Email = matchedEmail
@@ -304,11 +319,15 @@ func (p platformCreditProfiles) connectWithOptions(ctx context.Context, opts pla
 		return platformCreditResult{}, err
 	}
 
-	// Provision or capture a project-scoped API key for automatic fallback routing.
+	// Billing authorisation alone cannot grant API spending access.
+	var setupErr error
 	if !opts.NoFallback {
-		p.configureFallbackAPIKey(ctx, scope, &account, state, opts, input, diagnostic)
+		setupErr = p.configureFallbackAPIKey(ctx, scope, &account, state, opts, input, diagnostic)
 	}
 
+	if setupErr == nil {
+		account.FallbackDisabled = opts.NoFallback
+	}
 	data, err := json.Marshal(account)
 	if err != nil {
 		return platformCreditResult{}, err
@@ -320,9 +339,10 @@ func (p platformCreditProfiles) connectWithOptions(ctx context.Context, opts pla
 		result.Subject = state.Grant.Subject
 	}
 	result.ProjectID = account.ProjectID
-	result.FallbackEnabled = account.ProjectID != "" && p.hasStoredAPIKey(scope)
+	result.FallbackDisabled = account.FallbackDisabled
+	result.FallbackEnabled = !account.FallbackDisabled && account.ProjectID != "" && p.hasStoredAPIKey(scope)
 	p.storeDisplayObservation(dir, result)
-	return result, nil
+	return result, setupErr
 }
 
 func (p platformCreditProfiles) hasStoredAPIKey(scope string) bool {
@@ -333,72 +353,88 @@ func (p platformCreditProfiles) hasStoredAPIKey(scope string) bool {
 	return err == nil && openAIAPIProjectKey.MatchString(strings.TrimSpace(key))
 }
 
-func (p platformCreditProfiles) configureFallbackAPIKey(ctx context.Context, scope string, account *platformCreditAccount, state platformCreditSession, opts platformCreditConnectOptions, input io.Reader, diagnostic io.Writer) {
+func (p platformCreditProfiles) configureFallbackAPIKey(ctx context.Context, scope string, account *platformCreditAccount, state platformCreditSession, opts platformCreditConnectOptions, input io.Reader, diagnostic io.Writer) error {
 	if p.storeAPIKey == nil {
-		return
+		return nil
 	}
-	// Preserve an existing verified key on reconnect unless the user asked to replace it or changed project ID.
 	if !opts.ManualAPIKey && account.ProjectID != "" && (opts.ProjectID == "" || opts.ProjectID == account.ProjectID) && p.hasStoredAPIKey(scope) {
-		return
+		return nil
 	}
-	defaultProject := opts.ProjectID
-	if defaultProject == "" {
-		defaultProject = account.ProjectID
+	project := opts.ProjectID
+	if project == "" {
+		project = account.ProjectID
 	}
-	if defaultProject == "" {
-		for _, proj := range state.discoveredProjects {
-			if proj.IsDefault {
-				defaultProject = proj.ID
+	if project == "" {
+		for _, candidate := range state.discoveredProjects {
+			if candidate.IsDefault || len(state.discoveredProjects) == 1 {
+				project = candidate.ID
 				break
 			}
-			if defaultProject == "" {
-				defaultProject = proj.ID
+		}
+	}
+	var key string
+	var err error
+	if !opts.ServiceAccount {
+		if p.promptAPIKey == nil || input == nil {
+			return nil
+		}
+		project, key, err = p.promptAPIKey(project, input, diagnostic)
+		if err != nil {
+			return err
+		}
+		opts.ServiceAccount = !opts.ManualAPIKey && key == "create"
+	}
+	if opts.ServiceAccount {
+		if account.ProjectID != "" || p.loadAPIKey == nil || p.provisionKey == nil {
+			return errors.New("check the existing fallback key before creating a service account")
+		}
+		if _, lookupErr := p.loadAPIKey(scope); !errors.Is(lookupErr, gokeyring.ErrNotFound) {
+			return errors.New("could not confirm an empty fallback key slot; check the system credential store")
+		}
+		verified := false
+		for _, candidate := range state.discoveredProjects {
+			if candidate.ID == project && openAIAPIProjectID.MatchString(project) {
+				verified = true
+				break
 			}
 		}
-	}
-
-	if !opts.ManualAPIKey && p.provisionKey != nil && state.Billing != "" {
-		provisioned, err := p.provisionKey(ctx, account.Organization, state.Billing, defaultProject, state.discoveredProjects)
-		if err == nil && openAIAPIProjectID.MatchString(provisioned.ProjectID) && openAIAPIProjectKey.MatchString(provisioned.Key) {
-			if storeErr := p.storeAPIKey(scope, provisioned.Key); storeErr == nil {
-				account.ProjectID = provisioned.ProjectID
-				return
-			}
+		if !verified || state.discoveredOrg != account.Organization {
+			return errors.New("choose an active project from the connected organisation with --project-id")
 		}
-		if diagnostic != nil {
-			fmt.Fprintln(diagnostic, "Could not automatically create a Platform project API key.")
-		}
+		key, err = p.provisionKey(ctx, account.Organization, project, input, diagnostic)
 	}
-
-	if p.promptAPIKey == nil || input == nil {
-		return
-	}
-	projectID, key, err := p.promptAPIKey(defaultProject, input, diagnostic)
 	if err != nil {
-		if diagnostic != nil {
-			fmt.Fprintf(diagnostic, "API fallback key not saved: %v\n", err)
-		}
-		return
+		return err
 	}
-	if key == "" {
-		return
+	if key == "" && !opts.ServiceAccount && !opts.ManualAPIKey {
+		return nil
 	}
-	if projectID == "" {
-		projectID = defaultProject
-	}
-	if !openAIAPIProjectID.MatchString(projectID) || !openAIAPIProjectKey.MatchString(key) {
-		if diagnostic != nil {
-			fmt.Fprintln(diagnostic, "API fallback key not saved: enter a project ID starting with proj_ and a project key starting with sk-proj- or sk-svcacct-.")
-		}
-		return
+	if !openAIAPIProjectID.MatchString(project) || !openAIAPIProjectKey.MatchString(key) {
+		return errors.New("API fallback key not saved: enter a project ID starting with proj_ and a project key starting with sk-proj- or sk-svcacct-")
 	}
 	if err := p.storeAPIKey(scope, key); err != nil {
-		if diagnostic != nil {
-			fmt.Fprintln(diagnostic, "Could not store OpenAI API fallback key in the system credential store.")
+		if opts.ServiceAccount {
+			return errors.New("service account created but key storage failed; revoke the new service account in Platform")
 		}
-		return
+		return errors.New("could not store OpenAI API fallback key in the system credential store")
 	}
-	account.ProjectID = projectID
+	account.ProjectID = project
+	return nil
+}
+
+func provisionPlatformServiceAccount(ctx context.Context, org, project string, input io.Reader, diagnostic io.Writer) (string, error) {
+	f, ok := input.(*os.File)
+	if !ok || f == nil || !term.IsTerminal(f.Fd()) || diagnostic == nil {
+		return "", errors.New("--service-account requires an interactive terminal")
+	}
+	fmt.Fprintf(diagnostic, "Create cq-api-fallback in %s / %s. Organisation admin key (hidden, never saved): ", org, project)
+	admin, err := term.ReadPassword(f.Fd())
+	defer clear(admin)
+	fmt.Fprintln(diagnostic)
+	if err != nil {
+		return "", errors.New("could not read organisation admin key")
+	}
+	return platformcredits.ProvisionProjectAPIKey(ctx, org, project, bytes.TrimSpace(admin))
 }
 
 func (p platformCreditProfiles) deriveProfileName(organisation, email string) string {
@@ -683,9 +719,13 @@ func (p platformCreditProfiles) readProfileWithDisplay(ctx context.Context, prof
 	if err != nil {
 		return platformCreditResult{}, err
 	}
+	if account.Subject != "" && (state.Grant == nil || account.Subject != state.Grant.Subject) {
+		return platformCreditResult{Profile: profile, Status: "sign_in_required"}, nil
+	}
 	result := p.collect(ctx, profile, account, state.Billing)
 	result.ProjectID = account.ProjectID
-	result.FallbackEnabled = account.ProjectID != "" && p.hasStoredAPIKey(scope)
+	result.FallbackDisabled = account.FallbackDisabled
+	result.FallbackEnabled = !account.FallbackDisabled && account.ProjectID != "" && p.hasStoredAPIKey(scope)
 	if state.Grant != nil {
 		result.Subject = state.Grant.Subject
 	}
@@ -698,6 +738,7 @@ func (p platformCreditProfiles) readProfileWithDisplay(ctx context.Context, prof
 	renewed, err := p.renewCreditSession(ctx, profile, account, scope, state)
 	renewed.Subject = result.Subject
 	renewed.ProjectID = account.ProjectID
+	renewed.FallbackDisabled = result.FallbackDisabled
 	renewed.FallbackEnabled = result.FallbackEnabled
 	return renewed, err
 }
@@ -799,6 +840,14 @@ func runPlatformCreditsAction(ctx context.Context, opts CodexAPICreditsCmd, acti
 				return errors.New("--browser-data-dir applies only to the existing-browser sign-in")
 			}
 		}
+		if opts.Connect.ServiceAccount {
+			if opts.Connect.APIKey || opts.Connect.NoFallback {
+				return errors.New("use --service-account without --api-key or --no-fallback")
+			}
+			if os.Stdin == nil || !term.IsTerminal(os.Stdin.Fd()) {
+				return errors.New("--service-account requires an interactive terminal")
+			}
+		}
 		if opts.Connect.APIKey && opts.Connect.NoFallback {
 			return errors.New("choose either --api-key or --no-fallback")
 		}
@@ -840,6 +889,7 @@ func runPlatformCreditsAction(ctx context.Context, opts CodexAPICreditsCmd, acti
 			Organization:   opts.Connect.Organization,
 			ProjectID:      opts.Connect.ProjectID,
 			ManualAPIKey:   opts.Connect.APIKey,
+			ServiceAccount: opts.Connect.ServiceAccount,
 			NoFallback:     opts.Connect.NoFallback,
 			Browser:        browser,
 			Clearance:      clearance,
@@ -890,7 +940,7 @@ func promptPlatformAPIKey(defaultProjectID string, input io.Reader, diagnostic i
 		}
 	}
 	if diagnostic != nil {
-		fmt.Fprint(diagnostic, "OpenAI project API key (sk-proj-..., leave blank to skip fallback): ")
+		fmt.Fprintf(diagnostic, "Project key for %s (hidden), type create for a new service account, or leave blank to skip: ", projectID)
 	}
 	var raw []byte
 	var err error
@@ -969,8 +1019,13 @@ func writePlatformCredits(out io.Writer, results []platformCreditResult, jsonOut
 			continue
 		}
 		suffix := ""
-		if result.FallbackEnabled {
+		switch {
+		case result.FallbackEnabled:
 			suffix = "  fallback:" + result.ProjectID
+		case result.FallbackDisabled:
+			suffix = "  fallback disabled"
+		default:
+			suffix = "  fallback key unavailable · cq codex api-credits connect " + result.Profile + " --api-key"
 		}
 		if _, err := fmt.Fprintf(out, "%s  %s  $%.2f%s\n", result.Profile, result.Reading.Organization, float64(result.Reading.AvailableMicros)/1_000_000, suffix); err != nil {
 			return err

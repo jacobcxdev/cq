@@ -142,7 +142,7 @@ Codex account headers show a green `󱏑` when extra credits are enabled and ava
 
 #### OpenAI Platform API credit balances
 
-Connect each Platform account you want CQ to read and use for fallback. During one-time enrolment, CQ opens your browser’s remote-debugging settings if debugging is off. Enable debugging and allow the connection if prompted, then sign in to Platform in the separate window CQ opens in your browser. CQ discovers your default organisation and associates it with the matching Codex login automatically, attempts to create a dedicated project-scoped API key (falling back to prompting for one if Platform declines), and closes that window automatically.
+Connect each Platform account you want CQ to read and use for fallback. During one-time enrolment, CQ opens your browser’s remote-debugging settings if debugging is off. Enable debugging and allow the connection if prompted, then sign in to Platform in the separate window CQ opens in your browser. CQ discovers your default organisation, associates it with the matching Codex login, and closes that window automatically. CQ reuses a linked project key or prompts for one. Leave the prompt blank for balance-only access.
 
 ```sh
 cq codex api-credits connect
@@ -151,6 +151,10 @@ cq codex api-credits read --json
 cq codex api-credits disconnect
 cq codex api-credits disconnect --all
 ```
+
+To create a dedicated key, type `create` at the project key prompt or run `cq codex api-credits connect --service-account` in an interactive terminal. CQ shows the organisation and project before prompting for a one-time organisation admin key. It uses the [OpenAI service account API](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/projects/subresources/service_accounts/methods/create) and stores only the resulting project key for fallback. If several projects exist without a default, choose one with `--project-id`. Check the new service account’s permissions and limits in Platform. Disconnecting removes the local link. Revoke the service account separately in Platform when no longer needed.
+
+Use `--api-key` to supply an existing key with its current limits. Use `--no-fallback` to retain billing reads and disable fallback for this profile. A balance alone does not indicate that a key is linked. `read --json` includes `fallback_enabled` and the proxy trace reports `project_key_unavailable` when a project or key is missing.
 
 Optional positional arguments (`[profile]` and `[organisation]`) and flags (`--project-id`, `--api-key`, `--no-fallback`) remain supported when you want to pick a specific profile name, organisation, or key manually.
 
@@ -188,8 +192,14 @@ failure leave the subscription response in place. A confirmed final usage
 record can reduce the reservation to the measured cost. An uncertain outcome
 retains the full amount.
 
-The fallback supports standard-tier GPT-6.2 Sol and Astra Responses turns
-with portable text and local tools. Platform billing can
+Fallback supports standard-tier Responses turns on models with known pricing.
+CQ preserves readable messages, agent deliveries, local tool calls, and inline
+images in messages and tool results. It drops optional encrypted annotations.
+Requests that need encrypted arguments, unreadable agent payloads, remote image
+URLs, or project-specific file IDs remain ineligible. CQ sends identical image
+data for token counting and generation.
+
+Platform billing can
 lag, so CQ keeps earlier debits in its calculation even after a fresh reading
 or a new grant. The dashboard may already reflect those debits, so fallback
 can stop while the dashboard still shows credit.

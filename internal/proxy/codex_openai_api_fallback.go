@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/jacobcxdev/cq/internal/platformcredits"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 )
 
@@ -42,19 +43,13 @@ func codexAPIFallbackQuotaExhausted(capacity *CodexCapacityLedger, accounts, rej
 }
 
 func portableOpenAIAPIInput(body []byte) bool {
-	var request struct {
-		Generate *bool `json:"generate"`
-	}
-	if json.Unmarshal(body, &request) != nil || (request.Generate != nil && !*request.Generate) ||
-		!standardResponsesAccessPrograms(body) {
+	if !standardResponsesAccessPrograms(body) {
 		return false
 	}
-	sanitised, _, err := stripForeignEncryptedHistory(body, nil)
-	if err != nil || !portableSharedBudgetInput(sanitised) {
-		return false
-	}
-	compact, err := zaiCompactionRequested(sanitised)
-	return err == nil && !compact
+	// Use the same projection as token counting and generation. Subscription
+	// portability rejects annotations that are safe to omit on readable items.
+	_, _, err := platformcredits.PrepareResponse(body)
+	return err == nil
 }
 
 func (s *Server) tryOpenAIAPIFallbackHTTP(w http.ResponseWriter, r *http.Request, encoded []byte) (bool, string) {
@@ -92,13 +87,30 @@ func (s *Server) tryOpenAIAPIFallbackHTTP(w http.ResponseWriter, r *http.Request
 	return true, model
 }
 
+// Trace only known classifications. Upstream errors can contain private identifiers.
+var (
+	ErrFallbackConfiguration = errors.New("fallback_not_configured")
+	ErrFallbackProjectKey    = errors.New("project_key_unavailable")
+	ErrFallbackCoordinator   = errors.New("coordinator_unavailable")
+	ErrFallbackBalance       = errors.New("balance_unavailable_or_insufficient")
+	ErrFallbackCount         = errors.New("input_count_failed")
+	ErrFallbackReservation   = errors.New("reservation_declined")
+)
+
 func dispatchOpenAIAPIFallback(ctx context.Context, body []byte, dispatch func(context.Context, []byte) (*http.Response, error)) *http.Response {
-	response, _ := dispatch(ctx, body)
+	response, err := dispatch(ctx, body)
 	event := CodexTraceEvent{Phase: "failover", Stage: "openai_api_fallback", Outcome: "declined"}
 	if response != nil {
 		event.Outcome = "dispatched"
 		event.Failover = true
 		event.UpstreamStatus = response.StatusCode
+	} else {
+		for _, reason := range []error{ErrFallbackConfiguration, ErrFallbackProjectKey, ErrFallbackCoordinator, ErrFallbackBalance, ErrFallbackCount, ErrFallbackReservation} {
+			if errors.Is(err, reason) {
+				event.Reason = reason.Error()
+				break
+			}
+		}
 	}
 	emitCodexTrace(ctx, event)
 	return response

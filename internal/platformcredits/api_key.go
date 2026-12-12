@@ -1,7 +1,6 @@
 package platformcredits
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
@@ -10,174 +9,61 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/jacobcxdev/cq/internal/httputil"
 )
 
-const (
-	platformDashboardOrigin = "https://api.openai.com"
-	platformAPIKeyName      = "cq-api-fallback"
-	platformAPIKeyBodyLimit = 256 << 10
-)
-
-// ErrAPIKeyProvisioningBlocked indicates OpenAI Platform declined automatic
-// project API key provisioning and the caller should fall back to manual input.
-var ErrAPIKeyProvisioningBlocked = errors.New("OpenAI Platform did not permit automatic API key provisioning")
-
 var (
-	projectIDPattern     = regexp.MustCompile(`^proj_[A-Za-z0-9_-]{1,96}$`)
-	projectAPIKeyPattern = regexp.MustCompile(`^sk-(proj|svcacct)-[A-Za-z0-9_-]+$`)
+	projectIDPattern      = regexp.MustCompile(`^proj_[A-Za-z0-9_-]{1,96}$`)
+	projectAPIKeyPattern  = regexp.MustCompile(`^sk-(proj|svcacct)-[A-Za-z0-9_-]+$`)
+	adminKeyPattern       = regexp.MustCompile(`^sk-admin-[A-Za-z0-9_-]+$`)
+	errProvisionUncertain = errors.New("service account creation unconfirmed; check the project in Platform before retrying")
 )
 
-// ProvisionedAPIKey holds a project-scoped API key created for fallback routing.
-type ProvisionedAPIKey struct {
-	ProjectID string
-	Key       string
+// ProvisionProjectAPIKey creates one service account using one-time admin
+// authorisation. Never retry an ambiguous POST or redirect the authorisation.
+func ProvisionProjectAPIKey(ctx context.Context, organisation, project string, admin []byte) (string, error) {
+	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return provisionProjectAPIKey(ctx, client, organisation, project, admin)
 }
 
-// ProvisionProjectAPIKey creates a dedicated project-scoped API key using the
-// verified Platform dashboard session. If preferredProjectID is empty, CQ selects
-// the organisation's default active project from knownProjects or the Platform
-// projects endpoint.
-func ProvisionProjectAPIKey(ctx context.Context, organisation, session, preferredProjectID string, knownProjects []PlatformProject) (ProvisionedAPIKey, error) {
-	return provisionProjectAPIKey(ctx, dashboardBalanceClient, platformDashboardOrigin, organisation, session, preferredProjectID, knownProjects)
-}
-
-func provisionProjectAPIKey(ctx context.Context, client httputil.Doer, origin, organisation, session, preferredProjectID string, knownProjects []PlatformProject) (ProvisionedAPIKey, error) {
-	if !organizationIDPattern.MatchString(organisation) || !dashboardSessionPattern.MatchString(session) {
-		return ProvisionedAPIKey{}, ErrAPIKeyProvisioningBlocked
+func provisionProjectAPIKey(ctx context.Context, client httputil.Doer, organisation, project string, admin []byte) (string, error) {
+	if !organizationIDPattern.MatchString(organisation) || !projectIDPattern.MatchString(project) || !adminKeyPattern.Match(admin) {
+		return "", errors.New("provide an organisation admin key and a valid Platform project")
 	}
-	origin = strings.TrimRight(origin, "/")
-	projectID, err := resolveProvisionProjectID(ctx, client, origin, organisation, session, preferredProjectID, knownProjects)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.openai.com/v1/organization/projects/"+project+"/service_accounts", strings.NewReader(`{"name":"cq-api-fallback"}`))
 	if err != nil {
-		return ProvisionedAPIKey{}, err
+		return "", errors.New("could not prepare service account creation")
 	}
-	payload, _ := json.Marshal(map[string]string{"name": platformAPIKeyName})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/v1/dashboard/projects/"+projectID+"/api_keys", bytes.NewReader(payload))
-	if err != nil {
-		return ProvisionedAPIKey{}, ErrAPIKeyProvisioningBlocked
-	}
-	setDashboardAuthHeaders(req, organisation, session)
-	req.Header.Set("Content-Type", "application/json")
-	status, body, err := doDashboardJSON(client, req)
-	if err != nil || status < http.StatusOK || status >= http.StatusMultipleChoices {
-		return ProvisionedAPIKey{}, ErrAPIKeyProvisioningBlocked
-	}
-	key := extractProvisionedAPIKey(body)
-	if !projectAPIKeyPattern.MatchString(key) {
-		return ProvisionedAPIKey{}, ErrAPIKeyProvisioningBlocked
-	}
-	return ProvisionedAPIKey{ProjectID: projectID, Key: key}, nil
-}
-
-func resolveProvisionProjectID(ctx context.Context, client httputil.Doer, origin, organisation, session, preferredProjectID string, knownProjects []PlatformProject) (string, error) {
-	if preferredProjectID != "" {
-		if !projectIDPattern.MatchString(preferredProjectID) {
-			return "", ErrAPIKeyProvisioningBlocked
-		}
-		return preferredProjectID, nil
-	}
-	if chosen := chooseDefaultProject(knownProjects); chosen != "" {
-		return chosen, nil
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/v1/dashboard/projects", nil)
-	if err != nil {
-		return "", ErrAPIKeyProvisioningBlocked
-	}
-	setDashboardAuthHeaders(req, organisation, session)
-	status, body, err := doDashboardJSON(client, req)
-	if err != nil || status != http.StatusOK {
-		return "", ErrAPIKeyProvisioningBlocked
-	}
-	var listed struct {
-		Data []struct {
-			ID         string  `json:"id"`
-			Title      string  `json:"title"`
-			IsDefault  bool    `json:"is_default"`
-			ArchivedAt *string `json:"archived_at"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(body, &listed) != nil {
-		return "", ErrAPIKeyProvisioningBlocked
-	}
-	var projects []PlatformProject
-	for _, proj := range listed.Data {
-		if proj.ArchivedAt != nil || !projectIDPattern.MatchString(proj.ID) {
-			continue
-		}
-		projects = append(projects, PlatformProject{
-			ID:        proj.ID,
-			Title:     strings.TrimSpace(proj.Title),
-			IsDefault: proj.IsDefault,
-		})
-	}
-	if chosen := chooseDefaultProject(projects); chosen != "" {
-		return chosen, nil
-	}
-	return "", ErrAPIKeyProvisioningBlocked
-}
-
-func chooseDefaultProject(projects []PlatformProject) string {
-	first := ""
-	for _, proj := range projects {
-		if !projectIDPattern.MatchString(proj.ID) {
-			continue
-		}
-		if proj.IsDefault {
-			return proj.ID
-		}
-		if first == "" {
-			first = proj.ID
-		}
-	}
-	return first
-}
-
-func extractProvisionedAPIKey(body []byte) string {
-	var resp struct {
-		SensitiveID string `json:"sensitive_id"`
-		Key         struct {
-			SensitiveID string `json:"sensitive_id"`
-		} `json:"key"`
-		APIKey struct {
-			SensitiveID string `json:"sensitive_id"`
-		} `json:"api_key"`
-	}
-	if json.Unmarshal(body, &resp) != nil {
-		return ""
-	}
-	for _, candidate := range []string{resp.SensitiveID, resp.Key.SensitiveID, resp.APIKey.SensitiveID} {
-		if candidate != "" {
-			return strings.TrimSpace(candidate)
-		}
-	}
-	return ""
-}
-
-func setDashboardAuthHeaders(req *http.Request, organisation, session string) {
-	req.Header.Set("Authorization", "Bearer "+session)
+	req.Header.Set("Authorization", "Bearer "+string(admin))
 	req.Header.Set("OpenAI-Organization", organisation)
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "cq/platform-credits")
-}
-
-func doDashboardJSON(client httputil.Doer, req *http.Request) (int, []byte, error) {
 	resp, err := client.Do(req)
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
 	if err != nil || resp == nil || resp.Body == nil {
-		return 0, nil, ErrAPIKeyProvisioningBlocked
+		return "", errProvisionUncertain
 	}
-	if resp.Header.Get("Cf-Mitigated") == "challenge" {
-		return resp.StatusCode, nil, ErrBrowserVerificationRequired
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
+		return "", errors.New("Platform denied service account creation; check organisation admin access or use --api-key")
 	}
-	if mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mediaType != "application/json" {
-		return resp.StatusCode, nil, ErrAPIKeyProvisioningBlocked
+	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 || mt != "application/json" {
+		return "", errProvisionUncertain
 	}
-	body, err := httputil.ReadBodyLimit(resp.Body, platformAPIKeyBodyLimit)
-	if err != nil || !jsontext.Value(body).IsValid() {
-		return resp.StatusCode, nil, ErrAPIKeyProvisioningBlocked
+	body, err := httputil.ReadBodyLimit(resp.Body, 256<<10)
+	defer clear(body)
+	var result struct {
+		Object string `json:"object"`
+		APIKey struct {
+			Value string `json:"value"`
+		} `json:"api_key"`
 	}
-	return resp.StatusCode, body, nil
+	if err != nil || !jsontext.Value(body).IsValid() || json.Unmarshal(body, &result) != nil || result.Object != "organization.project.service_account" || !projectAPIKeyPattern.MatchString(result.APIKey.Value) {
+		return "", errProvisionUncertain
+	}
+	return result.APIKey.Value, nil
 }
