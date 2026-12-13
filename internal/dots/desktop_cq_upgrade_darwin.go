@@ -99,6 +99,7 @@ func (c Controller) ReconcileDarwinDesktopUpgrade(ctx context.Context, installed
 	// The installed launcher owns startup and its recovery watchdog, even if
 	// another proxy upgrade retires this worker during launch.
 	cmd := exec.Command(c.Executable, "codex", "desktop", "launch", "--root", c.Root)
+	cmd.Env = setEnvironment(os.Environ(), "CQ_DOTS_CQ_PATH", c.Executable)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return err
