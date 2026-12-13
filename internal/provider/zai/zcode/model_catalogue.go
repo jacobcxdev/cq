@@ -182,11 +182,98 @@ func (c *ModelCatalogue) fetch(ctx context.Context) (snapshot *modelCatalogueSna
 		platform = os + "-" + arch
 	}
 	query := url.Values{"app_version": {c.Version}, "platform": {platform}}
-	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, modelCatalogueURL+"?"+query.Encode(), nil)
+	body, err := c.readCatalogue(requestCtx, modelCatalogueURL+"?"+query.Encode(), true)
+	if err != nil {
+		return nil, err
+	}
+	var envelope struct {
+		Code    *int  `json:"code"`
+		Success *bool `json:"success"`
+		Data    *struct {
+			Configs struct {
+				Asset string `json:"builtin_provider_config_json"`
+			} `json:"configs"`
+			Models *[]struct {
+				ID                  *string `json:"modelId"`
+				Name                string  `json:"name"`
+				Description         string  `json:"description"`
+				ContextWindow       int     `json:"contextWindow"`
+				MaxCompletionTokens int     `json:"maxCompletionTokens"`
+				Priority            int     `json:"priority"`
+				Capabilities        struct {
+					Vision bool `json:"vision"`
+				} `json:"capabilities"`
+				Reasoning struct {
+					DefaultLevel string                     `json:"defaultLevel"`
+					Levels       map[string]json.RawMessage `json:"levels"`
+				} `json:"reasoning"`
+				Modalities struct {
+					Input  []string `json:"input"`
+					Output []string `json:"output"`
+				} `json:"modalities"`
+			} `json:"builtinModels"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(body, &envelope) != nil || envelope.Code == nil {
+		return nil, &Error{Code: "model_catalogue_invalid_response"}
+	}
+	if *envelope.Code != 0 || envelope.Success != nil && !*envelope.Success {
+		return nil, &Error{Code: "model_catalogue_api_error", VendorCode: *envelope.Code}
+	}
+	if envelope.Data == nil {
+		return nil, &Error{Code: "model_catalogue_invalid_response"}
+	}
+	if envelope.Data.Models == nil {
+		return c.fetchProviderAsset(requestCtx, envelope.Data.Configs.Asset)
+	}
+	snapshot = &modelCatalogueSnapshot{models: make(map[string]string, len(*envelope.Data.Models))}
+	for _, model := range *envelope.Data.Models {
+		if model.ID == nil {
+			return nil, &Error{Code: "model_catalogue_invalid_model"}
+		}
+		levels := make([]string, 0, len(model.Reasoning.Levels))
+		for level := range model.Reasoning.Levels {
+			levels = append(levels, level)
+		}
+		sort.Strings(levels)
+		if err := snapshot.add(ModelDefinition{
+			ID: *model.ID, Name: model.Name, Description: model.Description,
+			ContextWindow: model.ContextWindow, MaxOutputTokens: model.MaxCompletionTokens,
+			Priority: model.Priority, ReasoningLevels: levels,
+			DefaultReasoningLevel: model.Reasoning.DefaultLevel,
+			InputModalities:       model.Modalities.Input, OutputModalities: model.Modalities.Output,
+			Vision: model.Capabilities.Vision,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return snapshot, nil
+}
+
+func (s *modelCatalogueSnapshot) add(model ModelDefinition) error {
+	if model.ID == "" || strings.TrimSpace(model.ID) != model.ID {
+		return &Error{Code: "model_catalogue_invalid_model"}
+	}
+	key := strings.ToLower(model.ID)
+	if previous, ok := s.models[key]; ok {
+		if previous != model.ID {
+			return &Error{Code: "model_catalogue_ambiguous_model"}
+		}
+		return nil
+	}
+	s.models[key] = model.ID
+	s.definitions = append(s.definitions, model)
+	return nil
+}
+
+func (c *ModelCatalogue) readCatalogue(requestCtx context.Context, target string, source bool) ([]byte, error) {
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, &Error{Code: "model_catalogue_invalid_request"}
 	}
-	SetSourceHeaders(req.Header, c.Version)
+	if source {
+		SetSourceHeaders(req.Header, c.Version)
+	}
 	req.Header.Set("Accept", "application/json")
 	doer := c.HTTP
 	if client, ok := doer.(*http.Client); ok {
@@ -217,66 +304,5 @@ func (c *ModelCatalogue) fetch(ctx context.Context) (snapshot *modelCatalogueSna
 	if err != nil {
 		return nil, &Error{Code: "model_catalogue_read_failed"}
 	}
-	var envelope struct {
-		Code    *int  `json:"code"`
-		Success *bool `json:"success"`
-		Data    *struct {
-			Models *[]struct {
-				ID                  *string `json:"modelId"`
-				Name                string  `json:"name"`
-				Description         string  `json:"description"`
-				ContextWindow       int     `json:"contextWindow"`
-				MaxCompletionTokens int     `json:"maxCompletionTokens"`
-				Priority            int     `json:"priority"`
-				Capabilities        struct {
-					Vision bool `json:"vision"`
-				} `json:"capabilities"`
-				Reasoning struct {
-					DefaultLevel string                     `json:"defaultLevel"`
-					Levels       map[string]json.RawMessage `json:"levels"`
-				} `json:"reasoning"`
-				Modalities struct {
-					Input  []string `json:"input"`
-					Output []string `json:"output"`
-				} `json:"modalities"`
-			} `json:"builtinModels"`
-		} `json:"data"`
-	}
-	if json.Unmarshal(body, &envelope) != nil || envelope.Code == nil {
-		return nil, &Error{Code: "model_catalogue_invalid_response"}
-	}
-	if *envelope.Code != 0 || envelope.Success != nil && !*envelope.Success {
-		return nil, &Error{Code: "model_catalogue_api_error", VendorCode: *envelope.Code}
-	}
-	if envelope.Data == nil || envelope.Data.Models == nil {
-		return nil, &Error{Code: "model_catalogue_invalid_response"}
-	}
-	snapshot = &modelCatalogueSnapshot{models: make(map[string]string, len(*envelope.Data.Models))}
-	for _, model := range *envelope.Data.Models {
-		if model.ID == nil || *model.ID == "" || strings.TrimSpace(*model.ID) != *model.ID {
-			return nil, &Error{Code: "model_catalogue_invalid_model"}
-		}
-		key := strings.ToLower(*model.ID)
-		if previous, ok := snapshot.models[key]; ok {
-			if previous != *model.ID {
-				return nil, &Error{Code: "model_catalogue_ambiguous_model"}
-			}
-			continue
-		}
-		snapshot.models[key] = *model.ID
-		levels := make([]string, 0, len(model.Reasoning.Levels))
-		for level := range model.Reasoning.Levels {
-			levels = append(levels, level)
-		}
-		sort.Strings(levels)
-		snapshot.definitions = append(snapshot.definitions, ModelDefinition{
-			ID: *model.ID, Name: model.Name, Description: model.Description,
-			ContextWindow: model.ContextWindow, MaxOutputTokens: model.MaxCompletionTokens,
-			Priority: model.Priority, ReasoningLevels: levels,
-			DefaultReasoningLevel: model.Reasoning.DefaultLevel,
-			InputModalities:       model.Modalities.Input, OutputModalities: model.Modalities.Output,
-			Vision: model.Capabilities.Vision,
-		})
-	}
-	return snapshot, nil
+	return body, nil
 }
