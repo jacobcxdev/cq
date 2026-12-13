@@ -70,8 +70,9 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync(0, 'utf8');
 
-async function check({ draft = false, draftDuringProbe = false, activityDuringProbe = false, threads = [], cursor = null, probeFailed = false, host = 'local', expected }) {
+async function check({ draft = false, draftDuringProbe = false, activityDuringProbe = false, threads = [], cursor = null, pageSize = 32, listed = threads.length, after, wrongID = false, failedRead = false, probeFailed = false, host = 'local', expected }) {
   const listeners = new Set();
+  let checked = false;
   const window = {
     addEventListener: (_, listener) => listeners.add(listener),
     removeEventListener: (_, listener) => listeners.delete(listener),
@@ -80,9 +81,20 @@ async function check({ draft = false, draftDuringProbe = false, activityDuringPr
       sendMessageFromView: async ({ type, request }) => {
         assert.equal(type, 'mcp-request');
         let result;
-        if (request.method === 'thread/loaded/list') result = { data: threads.map((_, i) => String(i)), nextCursor: cursor };
+        if (request.method === 'thread/loaded/list') {
+          const ids = checked && after ? after : threads.map((_, i) => String(i));
+          const start = Number(request.params.cursor ?? 0);
+          const end = start + Math.min(request.params.limit, pageSize);
+          result = { data: ids.slice(start, end), nextCursor: cursor ?? (end < ids.length ? String(end) : null) };
+        }
+        if (request.method === 'thread/read') {
+          const id = request.params.threadId;
+          assert.equal(request.params.includeTurns, false);
+          result = failedRead ? null : { thread: { id: wrongID ? 'unexpected' : id, status: { type: threads[id] } } };
+        }
         if (request.method === 'thread/list') {
-          result = { data: threads.map((status, i) => ({ id: String(i), status: { type: status } })) };
+          checked = true;
+          result = { data: threads.slice(0, listed).map((status, i) => ({ id: String(i), status: { type: status } })) };
           if (draftDuringProbe) draft = true;
           if (activityDuringProbe) {
             for (const listener of listeners) listener({ data: { type: 'mcp-notification', hostId: 'local', method: 'turn/started' } });
@@ -105,6 +117,14 @@ async function check({ draft = false, draftDuringProbe = false, activityDuringPr
   await check({ threads: ['idle', 'active'], expected: false });
   await check({ threads: ['notLoaded'], expected: false });
   await check({ cursor: 'more', expected: false });
+  await check({ threads: Array(34).fill('idle'), expected: true });
+  await check({ threads: [...Array(32).fill('idle'), 'active'], expected: false });
+  await check({ threads: ['idle', 'idle'], listed: 1, expected: true });
+  await check({ threads: ['idle', 'active'], listed: 1, expected: false });
+  await check({ threads: ['idle'], listed: 0, wrongID: true, expected: false });
+  await check({ threads: ['idle'], listed: 0, failedRead: true, expected: false });
+  await check({ threads: ['idle', 'idle'], pageSize: 1, after: ['0', 'different'], expected: false });
+  await check({ threads: ['idle', 'idle'], pageSize: 1, after: ['0', '0'], expected: false });
   await check({ probeFailed: true, expected: false });
   await check({ draft: true, expected: false });
   await check({ threads: ['idle'], draftDuringProbe: true, expected: false });

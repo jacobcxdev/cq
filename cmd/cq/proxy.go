@@ -1694,6 +1694,10 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		return fmt.Errorf("legacy credential endpoint finalise verifier: %w", err)
 	}
 
+	if reconcileDesktopUpgradeFn != nil && (workerRole != nil || standaloneListener != nil) && cfg.Port == configuredPort && activeCanary == nil {
+		defer startDesktopReconciliation(proxyCtx, reconcileDesktopUpgradeFn)()
+	}
+
 	credentialSource := proxy.NormalCallerCredentialSource(func(ctx context.Context) ([]proxy.NormalCallerCredentialV1, error) {
 		current, listErr := codexContinuityInventory.List(ctx)
 		if listErr != nil {

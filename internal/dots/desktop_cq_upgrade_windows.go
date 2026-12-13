@@ -5,7 +5,6 @@ package dots
 import (
 	"context"
 	"crypto/sha256"
-	_ "embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,9 +14,6 @@ import (
 	"github.com/jacobcxdev/cq/internal/installstate"
 	"golang.org/x/sys/windows"
 )
-
-//go:embed desktop_cq_upgrade.js
-var desktopCQUpgradeScript string
 
 // WindowsDesktopHandoff records the exact process CQ is asking to exit.
 type WindowsDesktopHandoff struct {
@@ -97,7 +93,11 @@ func (c Controller) ReconcileWindowsDesktopUpgrade(ctx context.Context, installe
 	if err != nil {
 		return false, err
 	}
-	return adoptDesktopRuntimeAfterUpgrade(ctx, current && dotsSamePath(path, currentPath), func(ctx context.Context) (bool, error) {
+	stale, err := c.DesktopCatalogueStale()
+	if err != nil {
+		return false, err
+	}
+	return adoptDesktopRuntimeAfterUpgrade(ctx, current && dotsSamePath(path, currentPath) && !stale, func(ctx context.Context) (bool, error) {
 		lock, err := OperationLock(ctx, c.Root, time.Second)
 		if err != nil {
 			return false, err
@@ -110,7 +110,11 @@ func (c Controller) ReconcileWindowsDesktopUpgrade(ctx context.Context, installe
 		}
 		return closeIdleWindowsDesktopForCQUpgrade(ctx, settings, save, func() bool {
 			current, err := stagedExecutableMatches(fsys, directory, path, staged, digest)
-			return err == nil && (!current || !dotsSamePath(path, currentPath))
+			if err != nil {
+				return false
+			}
+			stale, err := c.DesktopCatalogueStale()
+			return err == nil && (stale || !current || !dotsSamePath(path, currentPath))
 		})
 	}, func(ctx context.Context) error {
 		releaseInstaller()
@@ -202,7 +206,7 @@ func verifyUpdatedDesktopRuntime(ctx context.Context, settings *Settings, instal
 }
 
 func closeIdleWindowsDesktopForCQUpgrade(ctx context.Context, settings *Settings, save func(*WindowsDesktopHandoff) error, stillStale func() bool) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, nativeTimeout)
 	defer cancel()
 	pid, err := nativeProcessPID(ctx, settings, 0)
 	if err != nil {
@@ -221,20 +225,16 @@ func closeIdleWindowsDesktopForCQUpgrade(ctx context.Context, settings *Settings
 
 	var saveErr error
 	var pending *WindowsDesktopHandoff
-	idle := func() bool {
-		values, err := NewNativeEvaluator(settings).EvaluateAll(ctx, desktopCQUpgradeScript)
-		return err == nil && len(values) == 1 && values[0] == true && ctx.Err() == nil
-	}
 	closed, err := closeDesktopForUpdate(desktopRestartProcess{PID: uint32(pid), Start: started}, func() bool {
 		currentPID, err := nativeProcessPID(ctx, settings, 0)
-		if err != nil || currentPID != pid || !stillStale() || !idle() {
+		if err != nil || currentPID != pid || !stillStale() || !desktopIdle(ctx, settings) {
 			return false
 		}
 		pending = &WindowsDesktopHandoff{PID: uint32(pid), Started: started, RequestedAt: time.Now()}
 		if saveErr = save(pending); saveErr != nil {
 			return false
 		}
-		if !idle() {
+		if !desktopIdle(ctx, settings) {
 			saveErr = save(nil)
 			pending = nil
 			return false
