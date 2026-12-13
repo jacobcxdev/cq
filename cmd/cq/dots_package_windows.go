@@ -23,6 +23,7 @@ import (
 
 func init() {
 	windowsMSICommitHook = commitWindowsDesktopUpgrade
+	reconcileDesktopUpgradeFn = reconcileWindowsDesktopUpgrade
 	reconcileRefreshRuntimeFn = func(ctx context.Context, _ func() error) error {
 		if err := reconcileWindowsDesktopUpgrade(ctx); err != nil {
 			fmt.Fprintf(os.Stderr, "cq: adopt Windows Desktop upgrade: %v\n", err)
@@ -86,14 +87,36 @@ func loadWindowsDesktopUpgrade(path string) (windowsDesktopUpgrade, error) {
 }
 
 func reconcileWindowsDesktopUpgrade(ctx context.Context) error {
-	var completed []byte
-	err := withWindowsDesktopInstallation(ctx, func(root string, lifecycle *serviceLifecycle, record installstate.Record, release func()) error {
-		marker := filepath.Join(root, desktopUpgradeMarker)
-		upgrade, err := loadWindowsDesktopUpgrade(marker)
+	// The worker checks once a minute. Avoid locking the installation, hashing
+	// executables and querying Task Scheduler when nothing needs adopting.
+	root, err := dotsDefaultRoot("")
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(filepath.Join(root, desktopUpgradeMarker)); errors.Is(err, os.ErrNotExist) {
+		stale, err := (dots.Controller{Root: root}).DesktopCatalogueStale()
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		if err != nil {
+		if err != nil || !stale {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	var completed []byte
+	err = withWindowsDesktopInstallation(ctx, func(root string, lifecycle *serviceLifecycle, record installstate.Record, release func()) error {
+		marker := filepath.Join(root, desktopUpgradeMarker)
+		upgrade, err := loadWindowsDesktopUpgrade(marker)
+		if errors.Is(err, os.ErrNotExist) {
+			// A catalogue change can happen outside an MSI transaction. Only
+			// persist a handoff once we have verified ownership and idle state.
+			stale, err := (dots.Controller{Root: root}).DesktopCatalogueStale()
+			if err != nil || !stale {
+				return err
+			}
+			upgrade = windowsDesktopUpgrade{Digest: record.BinaryDigest}
+		} else if err != nil {
 			return err
 		}
 		if upgrade.Digest != record.BinaryDigest {

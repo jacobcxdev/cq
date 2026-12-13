@@ -45,11 +45,12 @@ CQ retries after 1, 2, and 4 seconds. If the package stays busy, CQ stops
 and shows a warning instead of opening ChatGPT outside CQ. Save your work,
 restart Windows, and open **ChatGPT via CQ** again.
 
-After a Windows MSI upgrade, CQ's refresh task also checks the adapter in an
-open CQ-managed ChatGPT session. If the adapter is from the previous build and
-ChatGPT is idle, CQ closes it gracefully and reopens it through the updated
-launcher. Active chats, unsent drafts, and unconfirmed app state defer the
-handoff until a later refresh.
+On macOS and Windows, the installed proxy checks once a minute whether a
+CQ-managed ChatGPT session needs a newer helper or an updated Dots catalogue.
+When the session is idle, CQ requests a graceful quit and reopens ChatGPT
+through the installed launcher. Active turns, unsent drafts, and uncertain
+app state postpone the restart. CQ leaves closed apps and ordinary ChatGPT
+sessions alone. The Windows refresh task also checks after an MSI upgrade.
 
 The launcher sets `OPENAI_BASE_URL` to CQ's configured local proxy, normally
 `http://127.0.0.1:19280`. The app and its child Codex app-server inherit this
@@ -97,12 +98,10 @@ cq codex desktop status
 
 Installation stages a private copy of the Go CQ executable as `cq-desktop-runtime` (`cq-desktop-runtime.exe` on Windows). This runtime powers CQ’s instrumentation of ChatGPT Desktop, including the multi-account Dot catalogue. Existing installations adopt the renamed runtime when ChatGPT next starts through CQ. Installation discovers existing Dots, then starts the normal app when it is closed. The signed-in system account must have an onboarded Dot before the combined catalogue can start. If discovery finds no onboarded Dots, installation keeps account discovery running without starting the app; onboard the system Dot, then run `cq codex dots sync`.
 
-If CQ is already installed when you finish onboarding another account, run
-`cq codex dots sync`. When it reports `restart_required`, quit ChatGPT at a
-suitable break and reopen **ChatGPT via CQ**, or run `cq codex desktop start` after
-quitting. The new account's Dot can then join the combined sidebar. Do not
-restart from the original app icon and assume the multi-account adapter is
-active; normal launching and the CQ launcher are separate paths.
+After onboarding another account, run `cq codex dots sync` to refresh the
+catalogue immediately. If it reports `restart_required`, the installed proxy
+waits for an idle CQ session before reopening ChatGPT. To apply the update
+yourself, quit ChatGPT and open **ChatGPT via CQ**.
 
 On macOS, use `cq codex desktop install --mode isolated` for disposable research. This mode creates a separate app-data directory and Codex home. If its fresh window shows welcome or role onboarding, complete the native flow through the role stage. The window stays open while CQ setup messages and the relay pause. The watcher resumes them when the native workspace is ready. On macOS, existing installations without a mode use the isolated profile until you reinstall them.
 

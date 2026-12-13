@@ -304,16 +304,24 @@ func (c Controller) Refresh(ctx context.Context) (bool, []AccountOutcome, error)
 	return changed, discovery.Accounts, err
 }
 
-func (c Controller) restartRequired(s *Settings) bool {
+type desktopLaunchRevision struct {
+	Revision string `json:"catalogue_revision"`
+	Archive  string `json:"asar_sha256"`
+}
+
+func readDesktopLaunch(s *Settings) (desktopLaunchRevision, error) {
+	var launch desktopLaunchRevision
 	data, err := ReadOwned(filepath.Join(s.RuntimeRoot, "launch.json"), s.RuntimeRoot)
 	if err != nil {
-		return true
+		return launch, err
 	}
-	var launch struct {
-		Revision string `json:"catalogue_revision"`
-		Archive  string `json:"asar_sha256"`
-	}
-	return json.Unmarshal(data, &launch) != nil || launch.Revision != s.CatalogueRevision() || launch.Archive != s.ASARSHA256
+	err = json.Unmarshal(data, &launch)
+	return launch, err
+}
+
+func (c Controller) restartRequired(s *Settings) bool {
+	launch, err := readDesktopLaunch(s)
+	return err != nil || launch.Revision != s.CatalogueRevision() || launch.Archive != s.ASARSHA256
 }
 
 func (c Controller) pending(ctx context.Context, s *Settings) (map[string]any, error) {
