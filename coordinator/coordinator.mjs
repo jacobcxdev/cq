@@ -148,9 +148,29 @@ function reconcileRoster(state, accounts, now) {
   if (Object.values(state.claims).some(claim =>
     (claim.state === 'armed' || claim.state === 'indeterminate') && !accounts.includes(claim.account))) return
 
-  for (const device of devices) {
+  replaceRoster(state, previous, accounts, false)
+}
+
+function expandRoster(state, body, now) {
+  if (body.instance_id !== state.instance_id) conflict('coordinator_instance_mismatch')
+  if (state.policy.enabled) conflict('pause_before_expansion')
+  if (Object.values(state.claims).some(claim => isActive(claim, now))) conflict('claim_in_progress')
+  const previous = roster(state)
+  const accounts = body.accounts
+  if (!previous.length || !opaqueIDs(accounts) || accounts.length <= previous.length ||
+      new Set(accounts).size !== accounts.length || previous.some(id => !accounts.includes(id))) bad('invalid_roster_expansion')
+  // The operator authorises sharing the additional identities. Each device
+  // must still verify the expanded inventory before planning can resume.
+  replaceRoster(state, previous, accounts.slice().sort(), true)
+  state.policy.revision++
+  state.enrolments = {}
+}
+
+function replaceRoster(state, previous, accounts, requireConfirmation) {
+  for (const device of Object.values(state.devices)) {
+    if (device.revoked) continue
     device.accounts = accounts
-    device.roster_mismatch = false
+    device.roster_mismatch = requireConfirmation
     // Workload scope and reserve evidence were measured against the old portfolio.
     delete device.burn
     delete device.reserves
@@ -855,7 +875,7 @@ function settleAPICredit(state, device, body, now) {
   }
 }
 
-const actions = new Set(['state', 'enrolment', 'enrol', 'activate', 'revoke', 'retire', 'policy', 'hint', 'observations', 'lease', 'plan', 'reserve', 'arm', 'complete', 'api-credit-reserve', 'api-credit-settle'])
+const actions = new Set(['state', 'enrolment', 'enrol', 'activate', 'revoke', 'expand', 'retire', 'policy', 'hint', 'observations', 'lease', 'plan', 'reserve', 'arm', 'complete', 'api-credit-reserve', 'api-credit-settle'])
 
 export function createCoordinator({ operator, now, transact }) {
   return async function coordinate(request) {
@@ -879,7 +899,7 @@ export function createCoordinator({ operator, now, transact }) {
         const timestamp = now()
         const device = Object.values(state.devices).find(d => !d.revoked && equalDigest(d.token_hash, tokenHash))
         if (op !== 'enrol' && !device && !isAdmin) reject(401, 'authentication_required')
-        if (['enrolment', 'revoke', 'retire'].includes(op) && !isAdmin || op === 'policy' && !isAdmin && !device?.can_edit_policy) forbidden()
+        if (['enrolment', 'revoke', 'expand', 'retire'].includes(op) && !isAdmin || op === 'policy' && !isAdmin && !device?.can_edit_policy) forbidden()
         if ((creditAction || ['activate', 'observations', 'lease', 'plan', 'reserve', 'arm', 'hint'].includes(op)) && !device) forbidden()
         if (device && (!isAdmin || creditAction || op === 'observations') && request.headers.get('CQ-Reset-Instance') !== state.instance_id) conflict('coordinator_instance_mismatch')
         if (state.retired && !['state', 'retire', 'revoke', 'complete'].includes(op)) conflict('coordinator_retired')
@@ -939,6 +959,10 @@ export function createCoordinator({ operator, now, transact }) {
             break
           case 'hint':
             changed = setHint(state, device, body, timestamp) || changed
+            break
+          case 'expand':
+            expandRoster(state, body, timestamp)
+            changed = true
             break
           case 'retire':
             if (body.instance_id !== state.instance_id) conflict('coordinator_instance_mismatch')

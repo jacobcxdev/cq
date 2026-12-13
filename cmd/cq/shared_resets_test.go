@@ -295,3 +295,22 @@ func TestSharedImportPreservesActiveHintOnlyForExactPortfolio(t *testing.T) {
 		t.Fatal("an existing local hint cannot stand for a larger shared portfolio")
 	}
 }
+
+func TestSharedResetExpansionArguments(t *testing.T) {
+	var cli CLI
+	parser, err := kong.New(&cli)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"codex", "resets", "shared", "expand", "https://example.test", "instance"}
+	if _, err := parser.Parse(args); err == nil {
+		t.Fatal("accepted expansion without a roster")
+	}
+	ctx, err := parser.Parse(append(args, "account1", "account2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ctx.Command(); got != "codex resets shared expand <endpoint> <instance-id> <accounts>" {
+		t.Fatalf("wrong expansion grammar: %s", got)
+	}
+}
