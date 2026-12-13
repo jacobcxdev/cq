@@ -150,6 +150,34 @@ func (c *Client) Activate(ctx context.Context) (State, error) {
 	return post[State](ctx, c, "activate", struct{}{})
 }
 
+// Expand authorises a larger portfolio on a paused coordinator. Devices must
+// still confirm their inventories before the next planning lease.
+func (c *Client) Expand(ctx context.Context, id string, accounts []string) error {
+	if c.instance != "" && c.instance != id {
+		return ErrInstanceMismatch
+	}
+	bound, err := c.BindInstance(id)
+	if err != nil {
+		return err
+	}
+	accounts = slices.Clone(accounts)
+	slices.Sort(accounts)
+	state, err := post[State](ctx, bound, "expand", struct {
+		InstanceID string   `json:"instance_id"`
+		Accounts   []string `json:"accounts"`
+	}{id, accounts})
+	if err != nil {
+		return err
+	}
+	if state.InstanceID != id {
+		return ErrInstanceMismatch
+	}
+	if state.Retired || state.Policy.Enabled || !state.RosterMismatch || !slices.Equal(state.Accounts, accounts) {
+		return errors.New("invalid reset coordinator expansion receipt")
+	}
+	return nil
+}
+
 // Retire permanently closes an exact, paused instance to shared execution.
 func (c *Client) Retire(ctx context.Context, id string) (State, error) {
 	if c.instance != "" && c.instance != id {

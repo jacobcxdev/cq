@@ -38,8 +38,8 @@ Generate two independent secrets. Use 32 random bytes encoded as unpadded
 base64url for each. Keep the operator credential in your password manager.
 Share the identity key privately with your devices. Each device uses the same
 identity key to derive opaque account and grant identifiers. The key stays on
-the devices. The operator credential authorises device invitations and
-revocations. Enrolment pins each device to this coordinator’s persistent
+the devices. The operator credential authorises device invitations,
+revocation, roster expansion, and retirement. Enrolment pins each device to this coordinator’s persistent
 instance identity. If a device reports an identity mismatch, verify the Worker
 origin and its existing Durable Object before proceeding. Treat a replacement
 instance as a migration and reconcile unresolved claims first.
@@ -158,8 +158,23 @@ restore access to that account temporarily. Claims on retained accounts stay
 exclusive and can be reconciled from fresh provider evidence.
 
 For a disagreement, restore the enrolled account set on the differing device.
-For additions or replacements, pause and reconcile shared execution, follow
-the handoff procedure below, and enrol the new matching set.
+For additions, run `cq codex resets shared accounts` on every device and
+verify that all opaque identifiers match. Pause shared execution, resolve
+any outstanding reset claims, and check the instance ID in
+`cq codex resets shared status`. Authorise the complete expanded set once
+from a trusted terminal, supplying the operator credential when prompted.
+
+```sh
+cq codex resets shared expand ENDPOINT INSTANCE_ID ACCOUNT1 ACCOUNT2 NEW_ACCOUNT
+```
+
+Expansion must include every enrolled account and at least one new account.
+It preserves device credentials, activation, policy settings, and claim history.
+It clears pending invitations, the workload hint, the lease, the plan, and
+old observations. Each enrolled device must confirm its local inventory before
+planning resumes. Check shared status for agreement and a fresh plan. Execution
+remains paused until explicitly enabled. For replacements, reconcile removals
+before authorising additions or follow the handoff procedure below.
 
 Use `cq need` on either device to set or clear the portfolio’s workload hint.
 The hint retains the captured rates and its original expiry when the planner

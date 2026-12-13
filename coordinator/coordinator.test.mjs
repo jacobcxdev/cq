@@ -981,3 +981,44 @@ test('same-second providers preserve one deterministic balance and independent m
   assert.equal(pc.data.observations[0].windows['7d'].burn_pct_per_second, 0.1)
   assert.equal(pc.data.observations[0].windows['7d'].recent_pct_per_second, 0.25)
 })
+
+test('operator expands a paused roster without retiring devices or enabling execution', async () => {
+  const f = fixture()
+  await addDevice(f, 'mac', macToken, true, false)
+  await addDevice(f, 'pc', pcToken, false, false)
+  const before = await f.call('lease', macToken, {})
+  const request = { instance_id: before.instance, accounts: [other, account] }
+  assert.equal((await f.call('expand', macToken, request)).status, 403)
+  assert.equal((await f.call('expand', operator, { ...request, instance_id: 'other' })).status, 409)
+  for (const accounts of [[], [other], [account], [account, account], [account, 'invalid']]) {
+    assert.equal((await f.call('expand', operator, { ...request, accounts })).status, 400)
+  }
+  assert.equal((await f.call('state', macToken)).etag, before.etag)
+  const expanded = await f.call('expand', operator, request)
+  assert.equal(expanded.status, 200)
+  assert.deepEqual(expanded.data.accounts, [account, other])
+  assert.equal(expanded.data.policy.enabled, false)
+  assert.equal(expanded.data.lease, null)
+  assert.equal(expanded.data.plan, null)
+  assert.ok(expanded.data.devices.every(d => d.roster_mismatch && !d.active))
+  f.restart()
+  const match = { sequence: 1, accounts: [], roster_status: 'matched' }
+  assert.equal((await f.call('observations', macToken, match)).data.roster_mismatch, true)
+  assert.equal((await f.call('lease', macToken, {})).data.error, 'account_roster_mismatch')
+  assert.equal((await f.call('observations', pcToken, match)).data.roster_mismatch, false)
+  assert.equal((await f.call('lease', macToken, {})).status, 200)
+})
+
+test('expansion preserves claim ownership and rejects active execution', async () => {
+  const f = fixture()
+  await addDevice(f, 'mac', macToken)
+  const request = { instance_id: f.saved().instance_id, accounts: [account, other] }
+  await f.call('policy', operator, { revision: 0, enabled: true })
+  assert.equal((await f.call('expand', operator, request)).data.error, 'pause_before_expansion')
+  const prior = f.saved()
+  prior.policy.enabled = false
+  prior.claims.example = { account, state: 'armed' }
+  const paused = fixture(prior)
+  assert.equal((await paused.call('expand', operator, request)).data.error, 'claim_in_progress')
+  assert.deepEqual(paused.saved(), prior)
+})

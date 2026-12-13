@@ -327,3 +327,39 @@ func TestCoordinatorHintTransportPreservesExpiryAndExplicitClear(t *testing.T) {
 		t.Fatalf("unexpected clear response %+v: %v", got.Hint, err)
 	}
 }
+
+func TestCoordinatorExpandChecksInstanceAndPausedRoster(t *testing.T) {
+	for _, tc := range []struct {
+		name, receipt string
+		want          bool
+	}{
+		{"success", `{"instance_id":"expected","accounts":["a","b"],"roster_mismatch":true}`, true},
+		{"swapped", `{"instance_id":"other","accounts":["a","b"],"roster_mismatch":true}`, false},
+		{"partial", `{"instance_id":"expected","accounts":["a"],"roster_mismatch":true}`, false},
+		{"enabled", `{"instance_id":"expected","accounts":["a","b"],"roster_mismatch":true,"policy":{"enabled":true}}`, false},
+		{"unfenced", `{"instance_id":"expected","accounts":["a","b"]}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/expand" || r.Header.Get(instanceHeader) != "expected" || r.Header.Get("Authorization") != "Bearer "+testBearer {
+					t.Error("expansion sent without required authority")
+				}
+				body, err := httputil.ReadBody(r.Body)
+				if err != nil || string(body) != `{"instance_id":"expected","accounts":["a","b"]}` {
+					t.Error("unexpected expansion request")
+				}
+				w.Header().Set(instanceHeader, "expected")
+				fmt.Fprint(w, tc.receipt)
+			}))
+			defer s.Close()
+			client, err := New(s.URL, testBearer, s.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = client.Expand(t.Context(), "expected", []string{"b", "a"})
+			if (err == nil) != tc.want {
+				t.Fatalf("unexpected expansion result %v", err)
+			}
+		})
+	}
+}

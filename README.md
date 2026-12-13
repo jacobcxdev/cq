@@ -299,6 +299,7 @@ cq codex resets shared activate
 cq codex resets shared allow
 cq codex resets shared enable
 cq codex resets shared enrol
+cq codex resets shared expand
 cq codex resets shared hold
 cq codex resets shared import-local
 cq codex resets shared invite

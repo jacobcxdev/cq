@@ -159,7 +159,8 @@ func (s *Server) tryHandleZAI(w http.ResponseWriter, r *http.Request) (bool, str
 			writeZAIContextLengthError(w)
 			return true, model
 		}
-		writeError(w, http.StatusBadGateway, "api_error", "Z.ai upstream request failed")
+		_, message := zaiRequestFailure(err)
+		writeError(w, http.StatusBadGateway, "api_error", message)
 		return true, model
 	}
 	if s.zaiRejectedBeforeGeneration(r.Context(), originalBody, response) {
@@ -242,6 +243,15 @@ func zaiContextLengthError() map[string]string {
 		"type": "invalid_request_error", "code": "context_length_exceeded",
 		"message": "ZCode prompt exceeds the model context limit",
 	}
+}
+
+// Classify failures before a stream starts. Never forward raw transport errors.
+func zaiRequestFailure(err error) (string, string) {
+	var failure *zcode.Error
+	if errors.As(err, &failure) && strings.HasPrefix(failure.Code, "model_catalogue_") {
+		return "zai_model_catalogue_unavailable", "CQ could not load the ZCode model catalogue. No prompt was sent."
+	}
+	return "zai_upstream_error", "Z.ai upstream request failed"
 }
 
 func writeZAIContextLengthError(w http.ResponseWriter) {
@@ -364,7 +374,12 @@ func (s *Server) streamZAIWebSocketResponse(ctx context.Context, downstream *web
 			writeZAIWebSocketContextLengthError(downstream)
 			return "", nil, err
 		}
-		return "", nil, errors.New("Z.ai HTTP stream request failed")
+		code, message := zaiRequestFailure(err)
+		_ = downstream.WriteJSON(map[string]any{
+			"type": "error", "status": http.StatusBadGateway,
+			"error": map[string]string{"type": "api_error", "code": code, "message": message},
+		})
+		return "", nil, errors.New(message)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if s.zaiRejectedBeforeGeneration(ctx, originalBody, response) && s.canFallbackToSharedBudget(ctx, originalBody) {

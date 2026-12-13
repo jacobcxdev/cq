@@ -332,3 +332,90 @@ func TestModelCatalogueBlockedRedirectsAndCookies(t *testing.T) {
 		t.Fatal("HTTP policy mutated or redirect followed")
 	}
 }
+
+const catalogueAssetURL = "https://cdn-zcode.z.ai/zcode/assets/zcode-builtin-production-r52-minimax-m4.json"
+
+func TestModelCatalogueProviderAsset(t *testing.T) {
+	const asset = `{"schemaVersion":1,"config":{
+		"providerConfigRules":{"providerRules":[
+			{"providerId":"account:zai-individual-coding-plan","config":{"builtinModelIds":["GLM-5.4"]}},
+			{"providerId":"account:zai-start-plan","config":{"builtinModelIds":["GLM-5.4","GLM-5.3-Flash"]}},
+			{"providerId":"account:other","config":{"builtinModelIds":["glm-5.4","unrelated"]}}]},
+		"modelConfigRules":{"modelRules":[
+			{"modelMatch":".*","config":{"properties":{"contextWindow":1000000,"inputFormat":{"supportsImage":true}},"optionSpecs":{"reasoningLevel":{"values":["low","high","max"]},"maxOutputTokens":{"max":128000}}}},
+			{"modelMatch":"glm-5[.]4","config":{"properties":{"contextWindow":500000,"inputFormat":{"supportsImage":false}}}}]}
+	}}`
+	jar, _ := cookiejar.New(nil)
+	u, _ := url.Parse(catalogueAssetURL)
+	jar.SetCookies(u, []*http.Cookie{{Name: "private-cookie", Value: "test"}})
+	var calls int
+	var deadline time.Time
+	c := ModelCatalogue{Version: ClientVersion, HTTP: &http.Client{Jar: jar, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			deadline, _ = r.Context().Deadline()
+			return jsonResponse(`{"code":0,"data":{"configs":{"builtin_provider_config_json":"` + catalogueAssetURL + `"}}}`), nil
+		}
+		if d, ok := r.Context().Deadline(); !ok || d != deadline || r.Method != http.MethodGet || r.URL.String() != catalogueAssetURL || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.Header.Get("X-Api-Key") != "" {
+			return nil, errors.New("invalid public asset request")
+		}
+		return jsonResponse(asset), nil
+	})}}
+	if got, err := c.Resolve(t.Context(), "glm-5.4"); err != nil || got != "GLM-5.4" {
+		t.Fatalf("wire ID %q: %v", got, err)
+	}
+	models, err := c.Snapshot(t.Context())
+	if err != nil || len(models) != 2 || models[0].ContextWindow != 500000 || models[0].MaxOutputTokens != 128000 || models[0].Vision || !models[1].Vision || len(models[0].ReasoningLevels) != 3 || calls != 2 {
+		t.Fatalf("definitions %+v, error %v, calls %d", models, err, calls)
+	}
+}
+
+func TestModelCatalogueRejectedUntrustedAsset(t *testing.T) {
+	for _, target := range []string{"http://cdn-zcode.z.ai/zcode/assets/file.json", "https://other.invalid/zcode/assets/file.json", "https://cdn-zcode.z.ai@other.invalid/zcode/assets/file.json", "https://cdn-zcode.z.ai/zcode/assets/../file.json", catalogueAssetURL + "?secret=1"} {
+		calls := 0
+		c := ModelCatalogue{Version: ClientVersion, HTTP: doerFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			return jsonResponse(`{"code":0,"data":{"configs":{"builtin_provider_config_json":"` + target + `"}}}`), nil
+		})}
+		if _, err := c.Snapshot(t.Context()); err == nil || calls != 1 || strings.Contains(err.Error(), target) {
+			t.Fatalf("unexpected asset handling %q: calls %d, error %v", target, calls, err)
+		}
+	}
+}
+
+func TestModelCatalogueRejectedInvalidProviderAsset(t *testing.T) {
+	const valid = `{"schemaVersion":1,"config":{"providerConfigRules":{"providerRules":[{"providerId":"account:zai-team-coding-plan","config":{"builtinModelIds":["GLM-5.4"]}}]}}}`
+	for name, body := range map[string]string{
+		"unsupported version":  strings.Replace(valid, "Version\":1", "Version\":2", 1),
+		"unrelated plan":       strings.Replace(valid, "zai-team-coding-plan", "another-service", 1),
+		"conflicting wire IDs": strings.Replace(valid, `"GLM-5.4"`, `"GLM-5.4","glm-5.4"`, 1),
+		"oversized":            strings.Repeat(" ", httputil.MaxResponseBody) + valid,
+		"malformed":            "private-upstream-value",
+		"redirect":             valid,
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			c := ModelCatalogue{Version: ClientVersion, HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.URL.Host == "zcode.z.ai" {
+					return jsonResponse(`{"code":0,"data":{"configs":{"builtin_provider_config_json":"` + catalogueAssetURL + `"}}}`), nil
+				}
+				if calls > 2 {
+					return jsonResponse(valid), nil
+				}
+				response := jsonResponse(body)
+				if name == "redirect" {
+					response.StatusCode = http.StatusFound
+					response.Header.Set("Location", "https://other.invalid")
+				}
+				return response, nil
+			})}}
+			if got, err := c.Resolve(t.Context(), "glm-5.4"); err == nil || got != "glm-5.4" || calls != 2 || strings.Contains(err.Error(), "private-upstream-value") {
+				t.Fatalf("unexpected result: %q, %v after %d calls", got, err, calls)
+			}
+			if got, err := c.Resolve(t.Context(), "glm-5.4"); err != nil || got != "GLM-5.4" || calls != 4 {
+				t.Fatalf("failure poisoned next resolution: %q, %v after %d calls", got, err, calls)
+			}
+		})
+	}
+}

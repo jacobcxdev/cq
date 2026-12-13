@@ -39,6 +39,11 @@ type sharedResetCmd struct {
 		Preferred     bool     `help:"Prefer this device for planning"`
 		CanEditPolicy bool     `help:"Allow this device to edit shared reset policy"`
 	} `cmd:"" help:"Create a one-use device invitation"`
+	Expand struct {
+		Endpoint   string   `arg:"" help:"HTTPS coordinator origin"`
+		InstanceID string   `arg:"" help:"Exact coordinator instance from shared status"`
+		Accounts   []string `arg:"" help:"All existing and new opaque account identifiers"`
+	} `cmd:"" help:"Authorise additional accounts on a paused coordinator"`
 	Revoke struct {
 		Endpoint string `arg:"" help:"HTTPS coordinator origin"`
 		Device   string `arg:"" help:"Device name to revoke"`
@@ -106,7 +111,7 @@ func runSharedResetCommand(ctx context.Context, command string, cmd sharedResetC
 	var cfg *sharedResetConfig
 	// An operator can recover or retire a coordinator from any device,
 	// even if that machine's own enrolled credential store is damaged.
-	if command != "retire <endpoint> <instance-id>" && command != "revoke <endpoint> <device>" &&
+	if command != "expand <endpoint> <instance-id> <accounts>" && command != "retire <endpoint> <instance-id>" && command != "revoke <endpoint> <device>" &&
 		command != "invite <endpoint> <device>" && command != "invite <endpoint> <device> <accounts>" {
 		cfg, err = readSharedResetConfigState(roots, command == "activate", command == "leave")
 		if err != nil {
@@ -140,6 +145,29 @@ func runSharedResetCommand(ctx context.Context, command string, cmd sharedResetC
 			return err
 		}
 		fmt.Fprintf(os.Stdout, "One-use invitation for %s, expires %s\n%s\n", cmd.Invite.Device, time.Unix(invitation.ExpiresAt, 0).UTC().Format(time.RFC3339), invitation.Code)
+		return nil
+	case "expand <endpoint> <instance-id> <accounts>":
+		for _, account := range cmd.Expand.Accounts {
+			if !sharedOpaqueID(account) {
+				return errors.New("invalid opaque account identifier")
+			}
+		}
+		admin, err := sharedResetSecret(input, "Coordinator operator credential")
+		if err != nil {
+			return err
+		}
+		defer clear(admin)
+		c, err := resetcoord.New(cmd.Expand.Endpoint, string(admin), nil)
+		if err != nil {
+			return err
+		}
+		if err := c.Expand(ctx, cmd.Expand.InstanceID, cmd.Expand.Accounts); err != nil {
+			return err
+		}
+		if jsonOutput {
+			return json.NewEncoder(os.Stdout).Encode(map[string]string{"expanded_instance": cmd.Expand.InstanceID})
+		}
+		fmt.Fprintln(os.Stdout, "Shared accounts expanded. Waiting for all devices to confirm. Execution remains paused.")
 		return nil
 	case "revoke <endpoint> <device>":
 		admin, err := sharedResetSecret(input, "Coordinator operator credential")
