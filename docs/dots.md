@@ -40,6 +40,11 @@ CQ refreshes existing Start Menu and taskbar shortcuts when it adopts a new
 ChatGPT package and after a CQ upgrade. The shortcut keeps the same taskbar
 identity and points to the installed CQ executable.
 
+If Windows reports a sharing violation when starting the registered package,
+CQ retries after 1, 2, and 4 seconds. If the package stays busy, CQ stops
+and shows a warning instead of opening ChatGPT outside CQ. Save your work,
+restart Windows, and open **ChatGPT via CQ** again.
+
 After a Windows MSI upgrade, CQ's refresh task also checks the adapter in an
 open CQ-managed ChatGPT session. If the adapter is from the previous build and
 ChatGPT is idle, CQ closes it gracefully and reopens it through the updated

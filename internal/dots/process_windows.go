@@ -255,6 +255,10 @@ func dotsTerminateForSettings(s *Settings, pid int) error {
 // SpawnHelper starts only this installation's staged executable. Each worker
 // receives a new log created relative to the retained private directory.
 func SpawnHelper(s *Settings, executable, role string, args, env []string) (*os.Process, error) {
+	return spawnWindowsHelper(s, executable, role, args, env, nil)
+}
+
+func spawnWindowsHelper(s *Settings, executable, role string, args, env []string, onExit func(int)) (*os.Process, error) {
 	if s == nil || !helperRole(role) || executable != helperExecutable(s) {
 		return nil, errors.New("invalid Windows Dots helper identity")
 	}
@@ -303,6 +307,9 @@ func SpawnHelper(s *Settings, executable, role string, args, env []string) (*os.
 	go func() {
 		defer func() { _ = recover(); _ = log.Close() }()
 		_ = command.Wait()
+		if onExit != nil {
+			onExit(command.ProcessState.ExitCode())
+		}
 		_ = log.Sync()
 	}()
 	return command.Process, nil

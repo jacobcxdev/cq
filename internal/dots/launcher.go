@@ -20,24 +20,6 @@ const LauncherIdentifier = "dev.jacobcx.cq.chatgpt-launcher"
 
 const desktopFallbackMessage = "CQ startup is incomplete. Some Dots features or CQ routing may be unavailable. Your existing chats have not been restarted. Run 'cq codex desktop status' for details. When ready, quit ChatGPT and reopen ChatGPT via CQ."
 
-const desktopFallbackAlert = `display alert "CQ Dots unavailable" message "` + desktopFallbackMessage + `" as warning buttons {"OK"} default button "OK"`
-
-// Spotlight launches have no terminal for stderr. Show a native warning without
-// delaying recovery, tying it to a cancelled startup context, or opening a shell.
-func notifyDesktopFallback() {
-	command := exec.Command("/usr/bin/osascript", "-e", desktopFallbackAlert)
-	if err := command.Start(); err != nil {
-		fmt.Fprintln(os.Stderr, desktopFallbackMessage)
-		return
-	}
-	go func() {
-		defer func() { _ = recover() }()
-		if err := command.Wait(); err != nil {
-			fmt.Fprintln(os.Stderr, desktopFallbackMessage)
-		}
-	}()
-}
-
 // readAppPlist extracts top-level scalar values. macOS plutil only converts an
 // existing binary plist to stdout; no application files are rewritten.
 func readAppPlist(path string) (map[string]string, error) {

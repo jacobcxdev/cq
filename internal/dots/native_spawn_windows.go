@@ -3,6 +3,7 @@
 package dots
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,11 +13,36 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/jacobcxdev/cq/internal/winpackage"
 	"golang.org/x/sys/windows"
 )
+
+func spawnDesktopBrokerForStartup(_ context.Context, s *Settings, args, env []string, cancel context.CancelCauseFunc) error {
+	_, err := spawnWindowsHelper(s, helperExecutable(s), "native-broker", args, env, func(code int) { brokerExit(cancel, code) })
+	return err
+}
+
+func brokerExit(cancel context.CancelCauseFunc, code int) {
+	if code == DesktopPackageBusyExitCode {
+		cancel(ErrDesktopPackageBusy)
+	}
+}
+
+func launchWindowsPackage(create func() error, sleep func(time.Duration)) error {
+	for attempt := 0; ; attempt++ {
+		err := create()
+		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+			return err
+		}
+		if attempt == 3 {
+			return ErrDesktopPackageBusy
+		}
+		sleep(time.Second << attempt)
+	}
+}
 
 func nativeAppExecutable(s *Settings) string { return filepath.Join(s.AppPath, "app", "ChatGPT.exe") }
 func nativeAppCheck(s *Settings) error       { return CheckWindowsApp(s) }
@@ -94,10 +120,7 @@ func startWindowsPackagedApp(alias, fullName string, arguments, env []string, st
 	if err != nil {
 		return nil, err
 	}
-	command, err := windows.UTF16PtrFromString(windows.ComposeCommandLine(arguments))
-	if err != nil {
-		return nil, err
-	}
+	line := windows.ComposeCommandLine(arguments)
 	block, err := windowsLaunchEnvironment(env)
 	if err != nil {
 		return nil, err
@@ -125,7 +148,14 @@ func startWindowsPackagedApp(alias, fullName string, arguments, env []string, st
 	startup.ProcThreadAttributeList = list.List()
 	var info windows.ProcessInformation
 	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_SUSPENDED)
-	err = windows.CreateProcess(application, command, nil, nil, true, flags, &block[0], nil, &startup.StartupInfo, &info)
+	err = launchWindowsPackage(func() error {
+		// CreateProcess may modify its command line, even on failure.
+		command, err := windows.UTF16PtrFromString(line)
+		if err != nil {
+			return err
+		}
+		return windows.CreateProcess(application, command, nil, nil, true, flags, &block[0], nil, &startup.StartupInfo, &info)
+	}, time.Sleep)
 	runtime.KeepAlive(handles)
 	if err != nil {
 		return nil, fmt.Errorf("launch registered ChatGPT execution alias: %w", err)
