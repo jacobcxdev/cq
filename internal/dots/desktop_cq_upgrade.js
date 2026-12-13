@@ -1,6 +1,6 @@
 (async () => {
   const bridge = window.electronBridge;
-  if (typeof bridge?.sendMessageFromView !== 'function') return false;
+  if (!bridge) return false;
   const host = bridge.getSharedObjectSnapshotValue?.('host_config')?.id ?? 'local';
   if (host !== 'local') return false;
 
@@ -8,6 +8,22 @@
     .some(field => (field.value ?? field.textContent ?? '').trim() || field.files?.length);
   if (hasDraft()) return false;
 
+  // Recent builds route app-server RPCs through the desktop service.
+  // Resolve only the registered app services module, independent of its chunk ID.
+  const runtime = null;
+  let service;
+  if (runtime) {
+    const matches = Object.keys(runtime.m).filter(key => {
+      const factory = String(runtime.m[key]);
+      return factory.includes('appServices:') && factory.includes('setAppServices:');
+    });
+    if (matches.length > 1) return false;
+    if (matches.length) {
+      service = runtime(matches[0]).appServices?.appServer;
+      if (typeof service?.request !== 'function') return false;
+    }
+  }
+  if (!service && typeof bridge.sendMessageFromView !== 'function') return false;
   const deadline = Date.now() + 8000;
   async function read(method, params) {
     const remaining = deadline - Date.now();
@@ -22,9 +38,17 @@
           resolve(data.message.error ? null : data.message.result);
         };
         window.addEventListener('message', listener);
-        Promise.resolve(bridge.sendMessageFromView({
-          type: 'mcp-request', hostId: host, request: { id, method, params }
-        })).catch(() => resolve(null));
+        const request = { hostId: host, request: { id, method, params } };
+        if (!service) {
+          Promise.resolve(bridge.sendMessageFromView({ type: 'mcp-request', ...request })).catch(() => resolve(null));
+          return;
+        }
+        Promise.resolve(service.request({
+          ...request, priority: 'background', source: 'thread', timeoutMs: remaining, expiresAtMs: deadline
+        })).then(data => {
+          if (data == null) return; // Asynchronous responses arrive via the window listener.
+          try { listener({ data }); } finally { data[Symbol.dispose]?.(); }
+        }).catch(() => resolve(null));
       });
     } catch {
       return null;

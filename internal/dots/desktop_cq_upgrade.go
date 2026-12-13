@@ -5,17 +5,25 @@ import (
 	_ "embed"
 	"errors"
 	"os"
+	"strings"
 )
 
 //go:embed desktop_cq_upgrade.js
 var desktopCQUpgradeScript string
 
 func desktopIdle(ctx context.Context, s *Settings) bool {
-	return allDesktopRenderersIdle(ctx, NewNativeEvaluator(s))
+	return allDesktopRenderersIdle(ctx, NewNativeEvaluator(s), desktopIdleScript(s))
 }
 
-func allDesktopRenderersIdle(ctx context.Context, evaluator NativeEvaluator) bool {
-	values, err := evaluator.EvaluateAll(ctx, desktopCQUpgradeScript)
+func desktopIdleScript(s *Settings) string {
+	if b := s.NativeBindings; b != nil && b.Rspack != nil {
+		return strings.Replace(desktopCQUpgradeScript, "const runtime = null;", "const runtime = (await import("+nativeJSON("app://-/assets/"+b.BusAsset)+")).__webpack_require__;", 1)
+	}
+	return desktopCQUpgradeScript
+}
+
+func allDesktopRenderersIdle(ctx context.Context, evaluator NativeEvaluator, script string) bool {
+	values, err := evaluator.EvaluateAll(ctx, script)
 	if err != nil || len(values) == 0 || ctx.Err() != nil {
 		return false
 	}

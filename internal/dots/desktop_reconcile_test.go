@@ -29,12 +29,12 @@ func TestDesktopIdleRequiresEveryRenderer(t *testing.T) {
 				}
 				return tc.values, tc.err
 			})
-			if got := allDesktopRenderersIdle(t.Context(), probe); got != tc.want {
+			if got := allDesktopRenderersIdle(t.Context(), probe, desktopCQUpgradeScript); got != tc.want {
 				t.Fatalf("idle = %v, want %v", got, tc.want)
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			if allDesktopRenderersIdle(ctx, probe) {
+			if allDesktopRenderersIdle(ctx, probe, desktopCQUpgradeScript) {
 				t.Fatal("cancelled probe authorised shutdown")
 			}
 		})

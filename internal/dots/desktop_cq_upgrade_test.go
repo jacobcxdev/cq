@@ -70,7 +70,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync(0, 'utf8');
 
-async function check({ draft = false, draftDuringProbe = false, activityDuringProbe = false, threads = [], cursor = null, pageSize = 32, listed = threads.length, after, wrongID = false, failedRead = false, probeFailed = false, host = 'local', expected }) {
+async function check({ transport = 'legacy', draft = false, draftDuringProbe = false, activityDuringProbe = false, threads = [], cursor = null, pageSize = 32, listed = threads.length, after, wrongID = false, failedRead = false, probeFailed = false, host = 'local', expected }) {
   const listeners = new Set();
   let checked = false;
   const window = {
@@ -106,13 +106,25 @@ async function check({ draft = false, draftDuringProbe = false, activityDuringPr
     }
   };
   const document = { querySelectorAll: () => draft ? [{ textContent: 'unsent' }] : [] };
-  const value = await vm.runInNewContext(source, {
+  const send = window.electronBridge.sendMessageFromView;
+  const service = { request: request => send({type:'mcp-request', ...request}) };
+  const runtime = () => ({ appServices: { appServer: transport === 'missing' ? null : service } });
+  runtime.m = { current: 'appServices: setAppServices:' };
+  if (transport === 'ambiguous') runtime.m.other = runtime.m.current;
+  if (transport !== 'legacy') delete window.electronBridge.sendMessageFromView;
+  const script = transport === 'legacy' ? source : source.replace('const runtime = null;', 'const runtime = testRuntime;');
+  const value = await vm.runInNewContext(script, {
+    testRuntime: runtime,
     window, document, crypto: require('node:crypto').webcrypto, setTimeout, clearTimeout,
   });
   assert.equal(value, expected);
   assert.equal(listeners.size, 0);
 }
 (async () => {
+  await check({ transport: 'service', threads: ['idle'], expected: true });
+  await check({ transport: 'service', threads: ['active'], expected: false });
+  await check({ transport: 'missing', expected: false });
+  await check({ transport: 'ambiguous', expected: false });
   await check({ threads: ['idle'], expected: true });
   await check({ threads: ['idle', 'active'], expected: false });
   await check({ threads: ['notLoaded'], expected: false });
