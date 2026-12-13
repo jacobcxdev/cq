@@ -81,3 +81,20 @@ func TestDarwinDesktopStagedRuntimeIdentity(t *testing.T) {
 		t.Fatalf("symlink %t %v", current, err)
 	}
 }
+
+func TestDarwinDesktopCatalogueLaunchRecord(t *testing.T) {
+	c, s := controllerFixture(t)
+	if stale, err := c.DesktopCatalogueStale(); err != nil || stale {
+		t.Fatalf("unlaunched: %v %v", stale, err)
+	}
+	if err := SaveJSON(filepath.Join(s.RuntimeRoot, "launch.json"), desktopLaunchRevision{Revision: s.CatalogueRevision(), Archive: s.ASARSHA256}); err != nil {
+		t.Fatal(err)
+	}
+	delete(s.Dots, StableHandle("fixture-secondary", "profile-fixture-secondary"))
+	if err := SaveJSON(filepath.Join(c.Root, "settings.json"), s); err != nil {
+		t.Fatal(err)
+	}
+	if stale, err := c.DesktopCatalogueStale(); err != nil || !stale {
+		t.Fatalf("changed roster: %v %v", stale, err)
+	}
+}

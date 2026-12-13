@@ -3,7 +3,7 @@ package dots
 import (
 	"context"
 	"errors"
-	"path/filepath"
+
 	"strings"
 	"testing"
 )
@@ -42,10 +42,7 @@ func TestDesktopIdleRequiresEveryRenderer(t *testing.T) {
 }
 
 func TestDesktopCatalogueStaleWithoutUpgradeMarker(t *testing.T) {
-	c, s := controllerFixture(t)
-	if stale, err := c.DesktopCatalogueStale(); err != nil || stale {
-		t.Fatalf("unlaunched: %v %v", stale, err)
-	}
+	s := &Settings{ASARSHA256: strings.Repeat("a", 64)}
 	for _, tc := range []struct {
 		name, revision, archive string
 		want                    bool
@@ -56,11 +53,9 @@ func TestDesktopCatalogueStaleWithoutUpgradeMarker(t *testing.T) {
 		{"incomplete", "", s.ASARSHA256, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := SaveJSON(filepath.Join(s.RuntimeRoot, "launch.json"), map[string]string{"catalogue_revision": tc.revision, "asar_sha256": tc.archive}); err != nil {
-				t.Fatal(err)
-			}
-			if got, err := c.DesktopCatalogueStale(); err != nil || got != tc.want {
-				t.Fatalf("stale = %v, want %v, err %v", got, tc.want, err)
+			launch := desktopLaunchRevision{Revision: tc.revision, Archive: tc.archive}
+			if got := launch.staleFor(s); got != tc.want {
+				t.Fatalf("stale = %v, want %v", got, tc.want)
 			}
 		})
 	}

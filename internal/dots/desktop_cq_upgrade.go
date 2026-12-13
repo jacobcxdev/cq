@@ -45,7 +45,15 @@ func (c Controller) DesktopCatalogueStale() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return launch.Archive == s.ASARSHA256 && digestPattern.MatchString(launch.Revision) && launch.Revision != s.CatalogueRevision(), nil
+	return launch.staleFor(s), nil
+}
+
+func (launch desktopLaunchRevision) staleFor(s *Settings) bool {
+	return launch.matchesBuild(s) && launch.Revision != s.CatalogueRevision()
+}
+
+func (launch desktopLaunchRevision) matchesBuild(s *Settings) bool {
+	return launch.Archive == s.ASARSHA256 && digestPattern.MatchString(launch.Revision)
 }
 
 func adoptDesktopRuntimeAfterUpgrade(ctx context.Context, current bool, stop func(context.Context) (bool, error), launch func(context.Context) error) (bool, error) {

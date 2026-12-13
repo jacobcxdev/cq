@@ -74,7 +74,7 @@ func (c Controller) ReconcileDarwinDesktopUpgrade(ctx context.Context, installed
 		if err != nil {
 			return false, err
 		}
-		if launch.Archive != s.ASARSHA256 || !digestPattern.MatchString(launch.Revision) {
+		if !launch.matchesBuild(s) {
 			return false, nil
 		}
 		if launch.Revision == s.CatalogueRevision() {
