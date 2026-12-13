@@ -23,6 +23,7 @@ func TestDotsPreservedStockCLIExitStatus(t *testing.T) {
 		err  error
 		want int
 	}{
+		{"package busy", errors.Join(errors.New("launch"), dots.ErrDesktopPackageBusy), dots.DesktopPackageBusyExitCode},
 		{"stock", &dots.CloudStdioExitError{Code: 7}, 7},
 		{"wrapped", errors.Join(errors.New("helper"), &dots.CloudStdioExitError{Code: 42}), 42},
 		{"invalid", &dots.CloudStdioExitError{Code: -1}, 1},

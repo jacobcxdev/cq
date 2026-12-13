@@ -9,6 +9,12 @@ import (
 	"time"
 )
 
+// The native broker runs in a separate process. Only this exit status identifies
+// a Store activation conflict before ChatGPT started.
+const DesktopPackageBusyExitCode = 73
+
+var ErrDesktopPackageBusy = errors.New("Windows could not start ChatGPT because its package is in use. Save your work, restart Windows, then open ChatGPT via CQ.")
+
 const desktopStartTimeout = nativeStartupTimeout + 30*time.Second
 const desktopRecoveryDelay = desktopStartTimeout + 5*time.Second
 
@@ -99,7 +105,11 @@ func RunDesktopLaunch(ctx context.Context, s *Settings, c Controller) error {
 			fmt.Fprintln(c.Stderr, "cq: could not update Windows Computer Use guidance:", err)
 		}
 	}
-	return runDesktopLaunch(ctx, s, c, desktopDefaults())
+	err := runDesktopLaunch(ctx, s, c, desktopDefaults())
+	if errors.Is(err, ErrDesktopPackageBusy) {
+		notifyPackageBusy()
+	}
+	return err
 }
 
 func runDesktopLaunch(ctx context.Context, s *Settings, c Controller, deps desktopDependencies) error {
@@ -192,6 +202,11 @@ func runDesktopLaunch(ctx context.Context, s *Settings, c Controller, deps deskt
 	startup, cancel := context.WithTimeout(ctx, desktopStartTimeout)
 	result, err := deps.start(startup, c)
 	cancel()
+	if errors.Is(err, ErrDesktopPackageBusy) {
+		// Stock recovery would silently bypass CQ.
+		stopWatchdog = true
+		return err
+	}
 	if err != nil {
 		if repairNow() {
 			stopWatchdog = true

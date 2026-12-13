@@ -73,6 +73,9 @@ type CodexDotsBoardCmd struct {
 }
 
 func dotsExitCode(err error) int {
+	if errors.Is(err, dots.ErrDesktopPackageBusy) {
+		return dots.DesktopPackageBusyExitCode
+	}
 	var child *dots.CloudStdioExitError
 	if errors.As(err, &child) && child.Code > 0 && child.Code <= 255 {
 		return child.Code

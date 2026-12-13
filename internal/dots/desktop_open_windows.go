@@ -38,3 +38,13 @@ func openDesktopApp(ctx context.Context, app string) error {
 	}
 	return windows.ShellExecute(0, nil, path, nil, nil, windows.SW_SHOWNORMAL)
 }
+
+func notifyPackageBusy() { showDesktopWarning(ErrDesktopPackageBusy.Error()) }
+
+func notifyDesktopFallback() { showDesktopWarning(desktopFallbackMessage) }
+
+func showDesktopWarning(message string) {
+	text, _ := windows.UTF16PtrFromString(message)
+	title, _ := windows.UTF16PtrFromString("ChatGPT via CQ")
+	_, _ = windows.MessageBox(0, text, title, windows.MB_OK|windows.MB_ICONWARNING|windows.MB_SETFOREGROUND)
+}

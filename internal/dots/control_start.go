@@ -360,11 +360,13 @@ func (c Controller) Start(ctx context.Context, preserveWatcher bool) (result map
 			return nil, err
 		}
 	}
-	err = spawnDesktopBroker(ctx, s, args, env)
+	brokerCtx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	err = spawnDesktopBrokerForStartup(brokerCtx, s, args, env, stop)
 	if err != nil {
 		return nil, err
 	}
-	startup, cancel := context.WithTimeout(ctx, nativeStartupTimeout)
+	startup, cancel := context.WithTimeout(brokerCtx, nativeStartupTimeout)
 	defer cancel()
 	for {
 		ready, e := c.Status(startup)
@@ -372,10 +374,10 @@ func (c Controller) Start(ctx context.Context, preserveWatcher bool) (result map
 			return c.finishStart(ctx, s, ready)
 		}
 		if startup.Err() != nil {
-			return nil, errors.New("Native Dot startup failed")
+			return nil, context.Cause(startup)
 		}
 		if err = waitContext(startup, 500*time.Millisecond); err != nil {
-			return nil, err
+			return nil, context.Cause(startup)
 		}
 	}
 }

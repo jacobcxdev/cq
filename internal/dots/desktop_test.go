@@ -378,3 +378,13 @@ func TestDesktopExistingStagedExecutableIsNeverReplacedDuringLaunch(t *testing.T
 		t.Fatal("staged helper symlink accepted")
 	}
 }
+
+func TestDesktopPackageBusyDoesNotLaunchStock(t *testing.T) {
+	s, c, deps, watchdog := desktopFixture(t)
+	deps.start = func(context.Context, Controller) (map[string]any, error) { return nil, ErrDesktopPackageBusy }
+	deps.repair = func(context.Context, Controller) error { t.Fatal("attempted repair without an app"); return nil }
+	deps.recover = func(context.Context, *Settings) error { t.Fatal("launched stock app"); return nil }
+	if err := runDesktopLaunch(t.Context(), s, c, deps); !errors.Is(err, ErrDesktopPackageBusy) || watchdog.kills != 1 {
+		t.Fatalf("error %v, watchdog stops %d", err, watchdog.kills)
+	}
+}
