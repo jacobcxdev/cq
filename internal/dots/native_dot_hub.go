@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// Restrict each renderer override to the qualified app bytes.
+// Older renderers lack discoverable Team Dot selectors. Retain their exact pins.
 const (
 	dotHubArchive39845 = "20ec22a75d2fd7fee6a13358617716437887a77d1f9dfb48c1615d561db40947"
 	dotHubArchive2770  = "6dbc1c26cdf43ab72d04519807f1935386ab509bdded4fa2f56b72831ccd03ee"
@@ -26,6 +26,9 @@ const (
 var nativeDotHubJS string
 
 func teamDotHubSupported(s *Settings) bool {
+	if s.NativeBindings != nil && s.NativeBindings.Rspack != nil && s.NativeBindings.Rspack.TeamHub != nil {
+		return true
+	}
 	return (s.AppBuild == "30607" && s.ASARSHA256 == dotHubArchive30607) ||
 		(s.AppBuild == "30866" && s.ASARSHA256 == dotHubArchive30866) ||
 		(s.AppBuild == "33106" && s.ASARSHA256 == dotHubArchive33106) ||
@@ -63,7 +66,12 @@ func enableNativeDotHub(ctx context.Context, s *Settings, e NativeEvaluator) boo
 	if s.AppBuild == "5006" || s.AppBuild == "33981" || s.AppBuild == "39845" || s.AppBuild == "2770" {
 		reachabilityExport = "Jm"
 	}
+	hub := s.NativeBindings.Rspack.TeamHub
+	if hub != nil {
+		reachabilityExport = hub.Reachable.Export
+	}
 	expression := strings.NewReplacer(
+		"CQ_HUB_SELECTORS", nativeJSON(hub),
 		"CQ_TEAM_DOT_HUB", nativeJSON(teamDotHubSupported(s)),
 		"CQ_DOT_REACHABILITY_EXPORT", nativeJSON(reachabilityExport),
 		"CQ_DOT_PROFILE_IDS", nativeJSON(profiles),

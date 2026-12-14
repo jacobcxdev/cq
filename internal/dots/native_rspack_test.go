@@ -229,3 +229,27 @@ func TestNativeRspackTernaryChunkLoader(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeRspackSplitCacheCopies(t *testing.T) {
+	assets := rspackFixture()
+	const core = "async/67890.abcdef0123.js"
+	const runtime = "12345.abcdef0123.js"
+	source := assets[core]
+	a, b := strings.Index(source, " cache("), strings.Index(source, " executor(")
+	assets[core] = source[:a] + source[b:] + `Promise.all([n.e(45678),n.e(99999)]).then(()=>n("abc"));Promise.all([n.e(56789)]).then(()=>n("xyz"))`
+	assets[core] = strings.NewReplacer("(0,r.un)", "r.un", "(0,r.vU)", "r.vU", "(0,reader.Read)", "reader.Read").Replace(assets[core])
+	for _, id := range []string{"45678", "56789"} {
+		assets["async/"+id+".abcdef0123.js"] = "export const __rspack_esm_ids=[" + id + "];export const __webpack_modules__={" + source[a:b] + "};"
+		assets[runtime] = strings.Replace(assets[runtime], "67890:", id+":\"abcdef0123\",67890:", 1)
+	}
+	const other = "async/56789.abcdef0123.js"
+	assets[other] = strings.ReplaceAll(assets[other], "class C", "class D")
+	assets[other] = strings.ReplaceAll(assets[other], "new C", "new D")
+	if _, bindings, err := resolveNativeRspack(assets); err != nil || bindings.Rspack.Cache.Module != "cache" || strings.Join(bindings.Rspack.CacheChunks, ",") != "56789" {
+		t.Fatalf("split cache: %v", err)
+	}
+	assets[other] = strings.Replace(assets[other], "Cache:", "Other:", 1)
+	if _, _, err := resolveNativeRspack(assets); err == nil {
+		t.Fatal("accepted conflicting cache exports")
+	}
+}

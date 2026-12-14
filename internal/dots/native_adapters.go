@@ -68,7 +68,11 @@ func nativeRspackImport(module string, b *NativeRspackBindings) string {
 		"Lpr": b.Cache, "VAn": b.Executor, "CQProfileQuery": b.ProfileQuery,
 		"CQProfileRecovery": b.ProfileRecovery, "CQBus": b.Bus,
 	}
-	return module + `.then(m=>{const r=m.__webpack_require__;if(typeof r!=='function'||!r.m)throw Error('Native module runtime unavailable');const out={CQNativeOwnedReads:true};for(const [key,ref] of Object.entries(` + nativeJSON(bindings) + `)){if(!Object.prototype.hasOwnProperty.call(r.m,ref.module))throw Error('Native module not registered');const value=r(ref.module)[ref.export];if(value==null)throw Error('Native module export unavailable');out[key]=value;}return out;})`
+	var load string
+	if len(b.CacheChunks) > 0 {
+		load = `if(!Object.hasOwn(r.m,` + nativeJSON(b.Cache.Module) + `))await Promise.all(` + nativeJSON(b.CacheChunks) + `.map(id=>r.e(Number(id))));`
+	}
+	return module + `.then(async m=>{const r=m.__webpack_require__;if(typeof r!=='function'||!r.m)throw Error('Native module runtime unavailable');` + load + `const out={CQNativeOwnedReads:true};for(const [key,ref] of Object.entries(` + nativeJSON(bindings) + `)){if(!Object.prototype.hasOwnProperty.call(r.m,ref.module))throw Error('Native module not registered');const value=r(ref.module)[ref.export];if(value==null)throw Error('Native module export unavailable');out[key]=value;}return out;})`
 }
 func nativeOne(ctx context.Context, e NativeEvaluator, expression string) (any, error) {
 	if single, ok := e.(interface {
