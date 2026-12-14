@@ -13,11 +13,14 @@ import (
 	"time"
 
 	"github.com/alecthomas/kong"
+	"github.com/jacobcxdev/cq/internal/app"
+	"github.com/jacobcxdev/cq/internal/cache"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/httputil"
 	"github.com/jacobcxdev/cq/internal/modelregistry"
 	"github.com/jacobcxdev/cq/internal/provider/opencodego"
 	"github.com/jacobcxdev/cq/internal/proxy"
+	"github.com/jacobcxdev/cq/internal/quota"
 )
 
 func TestOpenCodeSwitchCommand(t *testing.T) {
@@ -129,7 +132,20 @@ func TestOpenCodeAccountsAppearSeparately(t *testing.T) {
 	if checks[0].Report.ExtraUsage != nil || checks[1].Report.ExtraUsage != nil {
 		t.Fatal("provider-wide Extra Usage shown as per-account state")
 	}
-	route := sharedBudgetProxyRoutes(fsys, func(string) string { return "" }, dir)[modelregistry.ProviderOpenCodeGo]
+	store, err := cache.New(fsys, filepath.Join(dir, "cache"), 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range checks {
+		checks[i].Fetch = func(context.Context) []quota.SharedBudgetWindow {
+			return []quota.SharedBudgetWindow{{Name: "7d", RemainingPct: 90, ResetAtUnix: time.Now().Add(time.Hour).Unix()}}
+		}
+	}
+	runner := app.Runner{Clock: systemClock{}, Cache: store, SharedBudgets: checks}
+	if _, err := runner.BuildReport(t.Context(), app.RunRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	route := sharedBudgetProxyRoutesWithQuota(fsys, func(string) string { return "" }, dir, store)[modelregistry.ProviderOpenCodeGo]
 	if _, ok := route.Preferred(t.Context()); ok {
 		t.Fatal("account preference applied before switch")
 	}
@@ -144,7 +160,14 @@ func TestOpenCodeAccountsAppearSeparately(t *testing.T) {
 	if err != nil || len(credentials) != 2 || credentials[0].Account != first.MemberID || credentials[1].Account != second.MemberID {
 		t.Fatalf("account routes: count=%d, err=%v", len(credentials), err)
 	}
-	for _, credential := range credentials {
+	observations := route.Quota(t.Context())
+	if len(observations) != len(credentials) {
+		t.Fatal("report quota missing from routing cache")
+	}
+	for i, credential := range credentials {
+		if observations[i].AccountID != credential.BudgetID() || observations[i].NaturalSpend != nil {
+			t.Fatal("quota binding does not match workspace or persisted report-only fields")
+		}
 		scope := modelregistry.FingerprintSharedBudgetCredential(credential.Bearer, credential.Account, credential.WorkspaceID)
 		resolved, err := route.CredentialFor(t.Context(), scope)
 		if err != nil || resolved.Account != credential.Account {

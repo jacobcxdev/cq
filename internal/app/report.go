@@ -269,6 +269,71 @@ func providerFetched(fetched map[provider.ID][]quota.Result) map[string][]quota.
 	return out
 }
 
+func naturalSpend(id provider.ID, result quota.Result, now time.Time) *quota.NaturalSpend {
+	if !result.IsUsable() || len(result.Windows) == 0 {
+		return nil
+	}
+	depleted := func(name quota.WindowName) bool {
+		w, ok := result.Windows[name]
+		return ok && w.RemainingPercent() == 0 && (w.ResetAtUnix == 0 || w.ResetAtUnix > now.Unix())
+	}
+	// Compare weekly allowances when available. A short window still constrains
+	// spending. Scoped allowances (such as Z.ai MCP) cannot block general usage.
+	_, weekly := result.Windows[quota.Window7Day]
+	_, short := result.Windows[quota.Window5Hour]
+	if weekly || short {
+		windows := []quota.WindowName{quota.Window7Day, quota.Window5Hour}
+		for _, name := range windows {
+			if depleted(name) {
+				return &quota.NaturalSpend{Reason: "depleted", Windows: []quota.WindowName{name}}
+			}
+		}
+		if id == provider.ZAI && (!weekly || !short) {
+			return &quota.NaturalSpend{Reason: "unknown"}
+		}
+		d := quota.NaturalSpendDeadline(result, now, windows...)
+		if d.IsZero() {
+			return &quota.NaturalSpend{Reason: "unknown"}
+		}
+		primary := quota.Window7Day
+		if !weekly || short && d.Unix() == result.Windows[quota.Window5Hour].ResetAtUnix && d.Unix() != result.Windows[quota.Window7Day].ResetAtUnix {
+			primary = quota.Window5Hour
+		}
+		return &quota.NaturalSpend{DeadlineUnix: d.Unix(), Windows: []quota.WindowName{primary}}
+	}
+	// Independent model pools have no common blocking window.
+	spend := &quota.NaturalSpend{}
+	var earliest time.Time
+	var empty []quota.WindowName
+	for name := range result.Windows {
+		if depleted(name) {
+			empty = append(empty, name)
+			continue
+		}
+		deadline := quota.NaturalSpendDeadline(result, now, name)
+		if deadline.IsZero() {
+			continue
+		}
+		if quota.SpendDeadlineBefore(deadline, earliest) {
+			earliest = deadline
+			spend.Windows = nil
+		}
+		if deadline.Equal(earliest) {
+			spend.Windows = append(spend.Windows, name)
+		}
+	}
+	if len(empty) == len(result.Windows) {
+		slices.Sort(empty)
+		return &quota.NaturalSpend{Reason: "depleted", Windows: empty}
+	}
+	if earliest.IsZero() {
+		return &quota.NaturalSpend{Reason: "unknown"}
+	}
+	spend.DeadlineUnix = earliest.Unix()
+	slices.Sort(spend.Windows)
+	return spend
+}
+
 // buildReport is a pure function that assembles a Report from fetched results.
 func buildReport(now time.Time, ordered []provider.ID, fetched map[provider.ID][]quota.Result, burnRates history.BurnRates) Report {
 	ordered = slices.Clone(ordered)
@@ -278,9 +343,12 @@ func buildReport(now time.Time, ordered []provider.ID, fetched map[provider.ID][
 		Providers:   make([]ProviderReport, 0, len(ordered)),
 	}
 	for _, id := range ordered {
-		results := fetched[id]
+		results := slices.Clone(fetched[id])
 		if id == provider.Codex {
 			results = aggregate.ReconcileWeeklyObservations(results, now)
+		}
+		for i := range results {
+			results[i].NaturalSpend = naturalSpend(id, results[i], now)
 		}
 		pr := ProviderReport{
 			ID:           id,

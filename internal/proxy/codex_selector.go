@@ -318,11 +318,8 @@ func betterRoute(candidate, current struct {
 	if candidate.planWeight != current.planWeight {
 		return candidate.planWeight > current.planWeight
 	}
-	if !candidate.spendDeadline.Equal(current.spendDeadline) {
-		return quota.SpendDeadlineBefore(candidate.spendDeadline, current.spendDeadline)
-	}
-	if candidate.usesCreditDeadline != current.usesCreditDeadline {
-		return !candidate.usesCreditDeadline
+	if order := quota.CompareSpendPriority(candidate.spendDeadline, current.spendDeadline, candidate.usesCreditDeadline, current.usesCreditDeadline); order != 0 {
+		return order < 0
 	}
 	if candidate.usesCreditDeadline {
 		return quota.CreditSpendTieBefore(string(candidate.choice.AccountKey), string(current.choice.AccountKey), candidate.system, current.system)

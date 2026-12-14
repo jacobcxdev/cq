@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/keyring"
+	"github.com/jacobcxdev/cq/internal/quota"
 )
 
 // ClaudeDiscoverer abstracts keyring discovery for testability.
@@ -26,8 +27,7 @@ type accountSelector struct {
 }
 
 // NewAccountSelector creates a ClaudeSelector backed by the given discovery function.
-// If activeEmail is non-nil, Select() prefers the active account over others.
-// If quota is non-nil, Select() prefers accounts with more remaining quota.
+// Select prioritises earlier allowance refills, then remaining quota and active preference.
 func NewAccountSelector(discover ClaudeDiscoverer, activeEmail ActiveEmailFunc, quota QuotaReader) ClaudeSelector {
 	return &accountSelector{discover: discover, activeEmail: activeEmail, quota: quota}
 }
@@ -48,11 +48,8 @@ func (s *accountSelector) Select(_ context.Context, exclude ...string) (*keyring
 		activeEmail = s.activeEmail()
 	}
 
-	now := time.Now().UnixMilli()
-	var best *keyring.ClaudeOAuth
-	bestRemaining := -1
-	var bestExpired *keyring.ClaudeOAuth
-	bestExpiredRemaining := -1
+	now := time.Now()
+	var valid, refreshable []claudeCandidate
 
 	for i := range accounts {
 		a := &accounts[i]
@@ -60,83 +57,97 @@ func (s *accountSelector) Select(_ context.Context, exclude ...string) (*keyring
 			continue
 		}
 
-		remaining := s.accountRemaining(a)
-
-		if a.ExpiresAt == 0 || a.ExpiresAt > now {
-			if s.betterCandidate(a, remaining, best, bestRemaining, activeEmail) {
-				best = a
-				bestRemaining = remaining
-			}
+		if a.ExpiresAt == 0 || a.ExpiresAt > now.UnixMilli() {
+			valid = append(valid, s.candidate(a, now))
 		} else if a.RefreshToken != "" {
-			if s.betterCandidate(a, remaining, bestExpired, bestExpiredRemaining, activeEmail) {
-				bestExpired = a
-				bestExpiredRemaining = remaining
-			}
+			refreshable = append(refreshable, s.candidate(a, now))
 		}
 	}
 
-	if best != nil {
-		result := *best
-		return &result, nil
+	if len(valid) == 0 {
+		valid = refreshable
 	}
-	if bestExpired != nil {
-		result := *bestExpired
-		return &result, nil
+	if len(valid) == 0 {
+		return nil, fmt.Errorf("no claude accounts available")
 	}
 
-	return nil, fmt.Errorf("no claude accounts available")
+	// A short-only clock is not comparable to a weekly one. Decide once for
+	// the whole group so discovery order cannot change the comparison rule.
+	compareDeadlines := true
+	var period quota.WindowName
+	for _, c := range valid {
+		if c.deadline.IsZero() {
+			continue
+		}
+		if period != "" && period != c.period {
+			compareDeadlines = false
+			break
+		}
+		period = c.period
+	}
+	best := valid[0]
+	for _, c := range valid[1:] {
+		if c.betterThan(best, activeEmail, compareDeadlines) {
+			best = c
+		}
+	}
+	result := *best.account
+	return &result, nil
 }
 
-// accountRemaining returns the MinRemainingPct for an account from the quota
-// cache, or -1 if no data is available.
-func (s *accountSelector) accountRemaining(a *keyring.ClaudeOAuth) int {
+type claudeCandidate struct {
+	account   *keyring.ClaudeOAuth
+	remaining int
+	deadline  time.Time
+	period    quota.WindowName
+}
+
+func (s *accountSelector) candidate(a *keyring.ClaudeOAuth, now time.Time) claudeCandidate {
+	c := claudeCandidate{account: a, remaining: -1}
 	if s.quota == nil {
-		return -1
+		return c
 	}
-	key := acctIdentifier(a)
-	snap, ok := s.quota.Snapshot(key)
+	snap, ok := s.quota.Snapshot(acctIdentifier(a))
 	if !ok {
-		return -1
+		return c
 	}
-	return snap.Result.MinRemainingPct()
+	c.remaining = snap.Result.MinRemainingPct()
+	if age := now.Sub(snap.FetchedAt); c.remaining > 0 && age >= 0 && age <= quotaSnapshotMaxAge {
+		c.deadline = quota.NaturalSpendDeadline(snap.Result, now, quota.Window7Day, quota.Window5Hour)
+		c.period = quota.Window5Hour
+		if _, ok := snap.Result.Windows[quota.Window7Day]; ok {
+			c.period = quota.Window7Day
+		}
+	}
+	return c
 }
 
-// betterCandidate returns true if candidate (with candidateRemaining) should
-// replace current (with currentRemaining). Selection priority:
-//  1. Higher remaining quota (when both have data)
-//  2. Known quota state beats unknown
-//  3. Active account preference
-//  4. Later token expiry
-func (s *accountSelector) betterCandidate(candidate *keyring.ClaudeOAuth, candidateRemaining int, current *keyring.ClaudeOAuth, currentRemaining int, activeEmail string) bool {
-	if current == nil {
-		return true
+func (candidate claudeCandidate) betterThan(current claudeCandidate, activeEmail string, compareDeadlines bool) bool {
+	if compareDeadlines && !candidate.deadline.Equal(current.deadline) {
+		return quota.SpendDeadlineBefore(candidate.deadline, current.deadline)
 	}
-
-	// Quota-based comparison (when at least one has data).
-	if candidateRemaining >= 0 || currentRemaining >= 0 {
-		if candidateRemaining != currentRemaining {
-			if candidateRemaining == 0 && currentRemaining < 0 {
-				return false
-			}
-			if currentRemaining == 0 && candidateRemaining < 0 {
-				return true
-			}
-			return candidateRemaining > currentRemaining
+	// Unknown quota beats confirmed exhaustion, but never known positive quota.
+	if candidate.remaining != current.remaining {
+		if candidate.remaining == 0 && current.remaining < 0 {
+			return false
 		}
-		// Equal remaining — fall through to tiebreakers.
+		if current.remaining == 0 && candidate.remaining < 0 {
+			return true
+		}
+		return candidate.remaining > current.remaining
 	}
 
 	// Active account preference.
 	if activeEmail != "" {
-		candidateActive := candidate.Email == activeEmail
-		currentActive := current.Email == activeEmail
+		candidateActive := candidate.account.Email == activeEmail
+		currentActive := current.account.Email == activeEmail
 		if candidateActive != currentActive {
 			return candidateActive
 		}
 	}
 
 	// Latest expiry.
-	return candidate.ExpiresAt > current.ExpiresAt
+	return candidate.account.ExpiresAt > current.account.ExpiresAt
 }
 
 func isExcluded(a *keyring.ClaudeOAuth, excludeSet map[string]bool) bool {

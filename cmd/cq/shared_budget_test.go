@@ -19,7 +19,7 @@ func TestSharedBudgetSettingsAndCheckSelection(t *testing.T) {
 	}
 	env := func(string) string { return "" }
 	id := modelregistry.ProviderOpenCodeGo
-	routes := sharedBudgetProxyRoutes(fsys, env, dir)
+	routes := sharedBudgetProxyRoutesWithQuota(fsys, env, dir, nil)
 	if !routes[id].AllowFallback {
 		t.Fatal("explicit fallback permission missing")
 	}
@@ -48,7 +48,7 @@ func TestSharedBudgetSettingsAndCheckSelection(t *testing.T) {
 	if err := fsys.WriteFile(settingsPath, []byte(`{"auth":"api_key","allow_fallback":true,"extra_usgae":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	route := sharedBudgetProxyRoutes(fsys, func(string) string { return "headless-key" }, dir)[id]
+	route := sharedBudgetProxyRoutesWithQuota(fsys, func(string) string { return "headless-key" }, dir, nil)[id]
 	if route.AllowFallback {
 		t.Fatal("invalid settings allowed fallback")
 	}

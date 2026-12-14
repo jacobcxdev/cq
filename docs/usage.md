@@ -39,6 +39,21 @@ For each provider/account, cq can show:
 
 Account rows within every provider use the same TTY ordering: the active/current account first, then higher known account values, then higher known usage multipliers and matching tier labels, then the earliest relevant reset. Codex account value is the maximum value across all routing-pool memberships; a known account outside every pool has value zero. Providers without account-value metadata skip that key. Explicit valid multipliers are used for other providers, while Codex retains its documented plan fallbacks. Plans without known multipliers, including current Z.ai and Grok plan labels, group alphabetically by their case-insensitive tier name rather than receiving an invented capacity weight. The relevant reset belongs to the shared window with the least remaining allowance, or a scoped window when no shared window exists. When several windows are exhausted, recovery uses their latest reset. Unknown values, multipliers and missing or expired limiting resets follow known ones; email and account ID break remaining ties. Account selection follows the available report metadata, with fresher identity metadata taking precedence when supplied. This ordering affects TTY display only, leaving provider order, JSON order and routing decisions unchanged. Gemini's ordinary single-account display is unaffected.
 
+The proxy compares refill deadlines within eligible groups. An earlier deadline
+wins when allowances are comparable. Account bindings, model eligibility, and
+explicit routing constraints still apply. A five-hour limit can block spending
+even when weekly quota remains. With measured rates for both windows, CQ can
+prioritise the current short cycle when later cycles would cap throughput and
+leave weekly quota unused.
+
+In JSON, `natural_spend` gives the applicable `windows` and `deadline_unix`
+before credit or account policy, or a `reason` of `depleted` or `unknown`.
+This describes allowance timing. Actual routing also depends on the request.
+Claude compares fresh weekly clocks or, for short-only accounts, five-hour
+clocks. Mixed periods retain the remaining-quota comparison. Codex keeps its
+weekly planning horizon, weights, pools, reserve, and credit rules. Gemini
+reports its single account without selecting between accounts.
+
 Gauge position uses the demand/supply ratio `rho`, with 0.95–1.05 on pace. Overburn severity uses the capacity deficit `1 - 1/rho`, with moderate/severe boundaries above 20%/40%; underburn uses surplus `1 - rho`, with boundaries above 30%/60%. Gap deadlines and projected waste are displayed metrics, not period-based severity buckets. An imminent-gap warning preserves the natural ratio-derived position.
 
 TTY icons require a [Nerd Font](https://www.nerdfonts.com/). Recommended: [`jacobcxdev/tap/liga-sf-mono-nerd-font`](https://github.com/jacobcxdev/homebrew-tap).
@@ -432,7 +447,7 @@ CQ-owned compact state uses the existing private proxy token as its key source. 
 
 CQ refreshes the provider catalogue every five minutes while running; `cq models refresh` requests an immediate refresh. New models appear when Z.ai adds them to that native catalogue for your subscription, without a CQ release or manual registry entry. Codex may retain its own catalogue cache until its next refresh. CQ caps GLM-5.3 automatic compaction at 70% of Codex's usable context window (for example, 665,000 tokens for a 1,000,000-token source window with a 95% input allowance), retaining any earlier provider limit. The cap is recalculated from downloaded metadata. GLM-5.3-Flash, GLM-5-Turbo and future models such as GLM-5.4 keep their provider defaults.
 
-Routing tries the preferred eligible subscription first, then the remaining eligible subscriptions if Z.ai returns `401`, `403`, or `429` before a response starts. Each key is tried at most once per request. CQ does not replay a request after a transport error or a started response. WebSocket continuations retain full history across account fallback. HTTP requests containing an opaque `previous_response_id` stay bound to the preferred account, because that upstream state cannot safely move between subscriptions.
+For replayable WebSocket requests, CQ ranks eligible Coding Plan accounts of the same tier and transport by weekly refill even with scheduling disabled. Earlier refills come first, with undated choices last. CQ rechecks eligibility and order after a peak hold. Start Plan stays separate. Ordinary HTTP retains the preferred eligible account. CQ tries remaining eligible subscriptions if Z.ai returns `401`, `403`, or `429` before a response starts. Each key is tried at most once per request. CQ does not replay a request after a transport error or a started response. WebSocket continuations retain full history across account fallback. HTTP requests containing an opaque `previous_response_id` stay bound to the preferred account, because that upstream state cannot safely move between subscriptions.
 
 CQ skips subscriptions with a zero balance in an active inference quota window. A recorded future reset keeps the account out of rotation even after the quota snapshot's five-minute freshness period. The account is eligible again at reset, or if a newer quota check or CQ reset clears the exhaustion record. When quota is unknown, CQ keeps normal bounded fallback available. Route diagnostics include a redacted account hint and whether a rejected request fell back to another account.
 
@@ -492,7 +507,7 @@ Adaptive mode refreshes the local plan as quota and card inventory change. It mo
 
 `cq check zai` shows available cards, known expiry, and planned or pinned resets beneath the matching account window. It shows a pace target when CQ can estimate the work needed to use an expiring card. The aggregate shows an expiry only within 24 hours. The Z.ai personal card API uses UTC+08:00 for timestamps that omit an offset.
 
-A fresh adaptive plan can prioritise an eligible account with a reachable card deadline for replayable WebSocket input. HTTP preferences and opaque continuation bindings retain their existing order.
+A fresh adaptive plan can advance a reachable, at-risk card deadline ahead of a later natural deadline for replayable WebSocket input. HTTP preferences and opaque continuation bindings retain their existing order.
 
 See [Z.ai's Codex setup](https://docs.z.ai/devpack/tool/codex) for the supported Responses endpoint and model capabilities.
 
@@ -1119,6 +1134,13 @@ that account first for portable requests on the Go route when its catalogue
 offers the selected model. This also applies to eligible requests on already
 open WebSockets. A definite pre-generation rejection can still fail over.
 
+Without a binding or eligible explicit choice, CQ uses fresh workspace quota
+from checks to prefer the earlier weekly or monthly refill. A five-hour limit
+can block that workspace. If it is the only window it supplies the deadline.
+Equal priorities rotate by workspace. Memberships sharing one budget count
+once in the aggregate. A pre-generation 429 skips that workspace for the
+request, while a login rejection permits another membership.
+
 Run `cq opencode remove <email>...` to forget one or more saved browser logins
 in CQ, or use `cq opencode remove --all` to forget all saved browser logins.
 For an email saved for several workspaces, remove it individually with
@@ -1270,9 +1292,10 @@ subscription Responses summary request and seals the result using the same CQ
 state format as Z.ai. The subscription service does not expose the public API's
 standalone compaction endpoint. No separately billed API fallback is used.
 
-For unbound work, Grok walks account preference/source order, checks each
-candidate's own authenticated model catalogue and fresh included quota, then
-selects the first usable account. Unavailable or ineligible candidates can be
+For unbound work, Grok checks earlier cached allowance deadlines first.
+Ties and absent observations retain preference and source order. Each probe
+checks the account's own model catalogue and live included quota. If a refill
+moved the deadline later, CQ checks for an earlier eligible alternative. Unavailable or ineligible candidates can be
 skipped before inference dispatch. After dispatch, CQ does not retry that
 inference on another account. Native continuation and each WebSocket session
 retain their producing account/model. Grok does not use Codex's fairness planner,

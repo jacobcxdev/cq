@@ -16,6 +16,7 @@ import (
 	"unicode"
 
 	"github.com/jacobcxdev/cq/internal/app"
+	"github.com/jacobcxdev/cq/internal/cache"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/httputil"
 	"github.com/jacobcxdev/cq/internal/modelregistry"
@@ -177,7 +178,7 @@ func (a sharedBudgetAdapter) resolve(fsys fsutil.FileSystem, env func(string) st
 	}}
 }
 
-func sharedBudgetProxyRoutes(fsys fsutil.FileSystem, env func(string) string, configDir string) map[modelregistry.Provider]proxy.SharedBudgetRoute {
+func sharedBudgetProxyRoutesWithQuota(fsys fsutil.FileSystem, env func(string) string, configDir string, routingCache *cache.Cache) map[modelregistry.Provider]proxy.SharedBudgetRoute {
 	routes := make(map[modelregistry.Provider]proxy.SharedBudgetRoute, len(sharedBudgetAdapters))
 	transport := httputil.NewClient(0, version).Transport
 	client := httputil.NewClient(15*time.Second, version)
@@ -187,7 +188,17 @@ func sharedBudgetProxyRoutes(fsys fsutil.FileSystem, env func(string) string, co
 		routes[adapter.ID] = proxy.SharedBudgetRoute{
 			Name: adapter.Name + " " + adapter.Plan, URL: adapter.ResponsesURL, SessionHeader: adapter.SessionHeader,
 			WorkspaceHeader: adapter.WorkspaceHeader,
-			Transport:       transport, AllowFallback: settings.AllowFallback,
+			Quota: func(ctx context.Context) []quota.Result {
+				if routingCache == nil {
+					return nil
+				}
+				results, fresh, err := routingCache.Get(ctx, string(adapter.ID))
+				if err != nil || !fresh {
+					return nil
+				}
+				return results
+			},
+			Transport: transport, AllowFallback: settings.AllowFallback,
 			RequireCatalogueScope:  adapter.CatalogueRequiresFresh,
 			OmitStreamOptions:      adapter.OmitStreamOptions,
 			OmitEmptyCallIDOutputs: adapter.OmitEmptyCallIDOutputs,
@@ -314,7 +325,8 @@ func sharedBudgetChecks(fsys fsutil.FileSystem, env func(string) string, configD
 				report.ExtraUsage = &quota.ExtraCredits{Enabled: *settings.ExtraUsage}
 			}
 			checks = append(checks, app.SharedBudgetCheck{
-				Report: report,
+				Report:   report,
+				BudgetID: login.routeCredential().BudgetID(),
 				Fetch: func(ctx context.Context) []quota.SharedBudgetWindow {
 					if adapter.Usage == nil {
 						return nil

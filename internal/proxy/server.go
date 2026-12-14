@@ -102,6 +102,7 @@ type Server struct {
 	// owns the result of the single authorised attempt, including failures.
 	OpenAIAPIFallback    func(context.Context, []byte) (*http.Response, error)
 	GrokAuthority        grok.Authority
+	GrokQuota            func() []quota.Result
 	grokBindings         grokStateBindings
 	sharedBudgetBindings responsesStateBindings[sharedBudgetBoundState]
 	sharedBudgetTurns    sharedBudgetTurnRoutes

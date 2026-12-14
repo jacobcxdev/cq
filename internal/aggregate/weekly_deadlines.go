@@ -66,7 +66,7 @@ func weeklyDrains(state simulationState) []weeklyDrain {
 		}
 	}
 	slices.SortFunc(drains, func(a, b weeklyDrain) int {
-		if n := a.by.Compare(b.by); n != 0 {
+		if n := quota.CompareSpendDeadlines(a.by, b.by); n != 0 {
 			return n
 		}
 		if a.account < b.account {

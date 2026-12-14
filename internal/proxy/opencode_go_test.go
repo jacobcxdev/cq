@@ -1672,3 +1672,77 @@ func TestSharedBudgetWebSocketReconnectRejectsProviderOwnedState(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenCodeGoWorkspaceDeadlineOrdering(t *testing.T) {
+	now := time.Now().Unix()
+	first := SharedBudgetCredential{Account: "a", Bearer: "one", WorkspaceID: "late"}
+	duplicate := SharedBudgetCredential{Account: "b", Bearer: "two", WorkspaceID: "late"}
+	early := SharedBudgetCredential{Account: "c", Bearer: "three", WorkspaceID: "early"}
+	const model = "kimi-k3"
+	var entries []modelregistry.Entry
+	accounts := []SharedBudgetCredential{first, duplicate, early}
+	for _, a := range accounts {
+		entries = append(entries, modelregistry.Entry{Provider: modelregistry.ProviderOpenCodeGo, ID: model, SharedBudget: &modelregistry.SharedBudgetModel{CredentialScope: a.binding()}})
+	}
+	var observations []quota.Result
+	route := SharedBudgetRoute{RequireCatalogueScope: true, AllowFallback: true, Credentials: func(context.Context) ([]SharedBudgetCredential, error) { return accounts, nil }, Quota: func(context.Context) []quota.Result { return observations }}
+	s := &Server{Catalog: modelregistry.NewCatalog(modelregistry.Snapshot{SharedBudgetModels: map[string][]modelregistry.Entry{model: entries}}), SharedBudgetRoutes: map[modelregistry.Provider]SharedBudgetRoute{modelregistry.ProviderOpenCodeGo: route}}
+	pick := func(ctx context.Context, want string) {
+		t.Helper()
+		selected, ok := s.selectSharedBudgetRoute(ctx, model, false, true)
+		if !ok || selected.credential.Account != want {
+			t.Fatalf("got %q, want %q", selected.credential.Account, want)
+		}
+	}
+	pick(t.Context(), "a")
+	pick(t.Context(), "c")
+	window := func(pct int, reset int64) quota.Window { return quota.Window{RemainingPct: pct, ResetAtUnix: reset} }
+	observations = []quota.Result{
+		{AccountID: first.BudgetID(), Status: quota.StatusOK, Windows: map[quota.WindowName]quota.Window{"7d": window(90, now+5000)}},
+		{AccountID: early.BudgetID(), Status: quota.StatusOK, Windows: map[quota.WindowName]quota.Window{"7d": window(80, now+1000), "5h": window(30, now+300)}},
+	}
+	pick(t.Context(), "c")
+	pick(t.Context(), "c")
+	observations[1].Windows["1mo"] = window(0, now+800)
+	pick(t.Context(), "a")
+	observations[1].Windows["1mo"] = window(0, now-1)
+	// An elapsed window does not prove a new balance.
+	pick(t.Context(), "a")
+	observations[1].Windows["1mo"] = window(100, now+60000)
+	pick(t.Context(), "c")
+	header := http.Header{}
+	header.Set("Session_id", "pinned")
+	s.recordSharedBudgetTurn(header, nil, sharedBudgetBoundState{Provider: modelregistry.ProviderOpenCodeGo, Model: model, Credential: duplicate.binding()})
+	pick(withSharedBudgetAffinity(t.Context(), header), "b")
+	observations[1].Windows["7d"] = window(100, now+50000)
+	pick(t.Context(), "a")
+	observations[1].Windows["1mo"] = window(90, now+600)
+	pick(t.Context(), "c")
+	observations[1].Windows["5h"] = window(0, now+200)
+	observations[0].Windows["7d"] = window(0, now+5000)
+	if _, ok := s.selectSharedBudgetRoute(t.Context(), model, true, true); ok {
+		t.Fatal("fallback used depleted workspaces")
+	}
+	observations = observations[1:]
+	pick(t.Context(), "a")
+	selected, _ := s.selectSharedBudgetRoute(t.Context(), model, false, false)
+	if _, ok := s.matchSharedBudgetAccount(t.Context(), selected, func(scope modelregistry.SharedBudgetCredentialScope) bool { return scope == early.binding() }); ok {
+		t.Fatal("retry used exhausted workspace")
+	}
+	tried := map[modelregistry.SharedBudgetCredentialScope]bool{first.binding(): true}
+	if retry, ok := s.retrySharedBudgetAccount(t.Context(), selected, tried, http.StatusUnauthorized); !ok || retry.credential.Account != "b" {
+		t.Fatal("one expired credential blocked the entire workspace")
+	}
+	if _, ok := s.retrySharedBudgetAccount(t.Context(), selected, tried, http.StatusTooManyRequests); ok {
+		t.Fatal("retried a different login on the exhausted workspace")
+	}
+	resumed := selected
+	resumed.budgets = nil
+	if _, ok := s.retrySharedBudgetAccount(t.Context(), resumed, tried, http.StatusTooManyRequests); ok {
+		t.Fatal("resumed turn retried an alias of a depleted workspace")
+	}
+	observations[0].Windows["5h"] = window(100, now+200)
+	if retry, ok := s.matchSharedBudgetAccount(t.Context(), selected, func(scope modelregistry.SharedBudgetCredentialScope) bool { return scope != first.binding() }); !ok || retry.credential.Account != "c" {
+		t.Fatal("retry missed newly available earlier allowance")
+	}
+}

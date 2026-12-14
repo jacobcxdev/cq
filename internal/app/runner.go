@@ -29,8 +29,9 @@ type Runner struct {
 }
 
 type SharedBudgetCheck struct {
-	Report quota.SharedBudgetReport
-	Fetch  func(context.Context) []quota.SharedBudgetWindow
+	BudgetID string // Opaque workspace identity; never displayed.
+	Report   quota.SharedBudgetReport
+	Fetch    func(context.Context) []quota.SharedBudgetWindow
 }
 
 func (r *Runner) Run(ctx context.Context, req RunRequest) error {
@@ -172,7 +173,7 @@ func (r *Runner) BuildReport(ctx context.Context, req RunRequest) (Report, error
 		}
 	}
 	report.SharedBudgetSubscriptions = sharedBudgets
-	report.SharedBudgetAggregates = aggregateSharedBudgets(sharedBudgets, now.Unix())
+	report.SharedBudgetAggregates = aggregateSharedBudgets(r.sharedBudgetWorkspaces(ctx, sharedBudgets, now), now.Unix())
 	return report, nil
 }
 
