@@ -249,10 +249,9 @@ type ZAIResetScheduler struct {
 	HoldDuringPeak     func() bool
 	ReadUsageEstimates func(map[string][]quota.Result, int64) (history.RateEstimates, error)
 
-	routingRates zaiRoutingRates
-	runMu        sync.Mutex
-	mu           sync.Mutex
-	lastError    string
+	runMu     sync.Mutex
+	mu        sync.Mutex
+	lastError string
 }
 
 func NewZAIResetScheduler(fsys fsutil.FileSystem, stateDir string, accounts func() ([]zaiprov.Account, error), executor zaiprov.ResetExecutor) (*ZAIResetScheduler, error) {

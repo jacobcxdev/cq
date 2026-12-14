@@ -55,6 +55,22 @@ func zaiAdaptiveWindowName(window string) quota.WindowName {
 	return quota.Window7Day
 }
 
+const zaiShortPerWeeklyPoint = 100 / quota.ZAIFiveHourWeeklyPoints
+
+// Both windows measure the same work. Prefer the finer five-hour observation,
+// including measured idle, before falling back to the weekly observation.
+func zaiRecentShortRate(usage quota.Result) (float64, bool) {
+	for _, name := range []quota.WindowName{quota.Window5Hour, quota.Window7Day} {
+		if recent := usage.Windows[name].RecentBurnRate; recent != nil && *recent >= 0 && !math.IsInf(*recent, 0) {
+			if name == quota.Window7Day {
+				return *recent * zaiShortPerWeeklyPoint, true
+			}
+			return *recent, true
+		}
+	}
+	return 0, false
+}
+
 func zaiAdaptiveWindows(now time.Time, usage quota.Result) map[quota.WindowName]zaiProjectedWindow {
 	windows := make(map[quota.WindowName]zaiProjectedWindow, 2)
 	for name, period := range map[quota.WindowName]time.Duration{quota.Window5Hour: 5 * time.Hour, quota.Window7Day: 7 * 24 * time.Hour} {
@@ -69,6 +85,16 @@ func zaiAdaptiveWindows(now time.Time, usage quota.Result) map[quota.WindowName]
 		refill := time.Unix(window.ResetAtUnix, 0)
 		rate, _ := window.PlanningBurnRate(int64(period/time.Second), now.Unix())
 		windows[name] = zaiProjectedWindow{remaining: remaining, rate: rate, refill: refill, period: period}
+	}
+	short, weekly := windows[quota.Window5Hour], windows[quota.Window7Day]
+	if short.refill.After(now) && weekly.refill.After(now) {
+		if recent, ok := zaiRecentShortRate(usage); ok {
+			short.rate = recent
+		} else if short.rate == 0 {
+			short.rate = weekly.rate * zaiShortPerWeeklyPoint
+		}
+		weekly.rate = short.rate / zaiShortPerWeeklyPoint
+		windows[quota.Window5Hour], windows[quota.Window7Day] = short, weekly
 	}
 	return windows
 }
@@ -472,8 +498,9 @@ func zaiAdaptiveRecentRate(usage quota.Result, name quota.WindowName, now time.T
 			return 0
 		}
 	}
-	if recent := usage.Windows[name].RecentBurnRate; recent != nil && *recent > 0 && !math.IsInf(*recent, 0) {
-		return *recent
+	rate, _ := zaiRecentShortRate(usage)
+	if name == quota.Window7Day {
+		return rate / zaiShortPerWeeklyPoint
 	}
-	return 0
+	return rate
 }

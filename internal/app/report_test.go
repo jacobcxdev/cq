@@ -370,11 +370,11 @@ func TestNaturalSpendScopes(t *testing.T) {
 		quota.Window5Hour: {RemainingPct: 80, ResetAtUnix: 1200},
 		"monthly:mcp":     {RemainingPct: 0, ResetAtUnix: 1900},
 	}}
-	if got := naturalSpend(provider.ZAI, usage, now); got == nil || got.DeadlineUnix != 2200 || !slices.Equal(got.Windows, []quota.WindowName{quota.Window7Day}) {
+	if got := naturalSpend(provider.ZAI, usage, now); got == nil || got.DeadlineUnix != 1200 || !slices.Equal(got.Windows, []quota.WindowName{quota.Window5Hour}) {
 		t.Fatalf("coding allowance = %+v", got)
 	}
 	delete(usage.Windows, quota.Window5Hour)
-	if got := naturalSpend(provider.ZAI, usage, now); got == nil || got.Reason != "unknown" {
-		t.Fatalf("incomplete observation = %+v", got)
+	if got := naturalSpend(provider.ZAI, usage, now); got == nil || got.DeadlineUnix != 2200 {
+		t.Fatalf("weekly deadline lost on short rollover = %+v", got)
 	}
 }

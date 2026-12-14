@@ -320,3 +320,34 @@ func TestCodexHealthTrackerPreservesEmptySourceSnapshotOnFailure(t *testing.T) {
 		t.Fatalf("health JSON = %s, want empty external_sources array", encoded)
 	}
 }
+
+func TestZAIPollRefreshesRoutingWithoutCLI(t *testing.T) {
+	now := time.Now()
+	active := quota.Result{AccountID: "a", Status: quota.StatusOK, Windows: map[quota.WindowName]quota.Window{
+		quota.Window5Hour: {RemainingPct: 99, ResetAtUnix: now.Add(time.Hour).Unix()},
+		quota.Window7Day:  {RemainingPct: 42, ResetAtUnix: now.Add(2 * time.Hour).Unix()},
+	}}
+	poll := &zaiRoutingSnapshot{at: now, results: []quota.Result{active, {AccountID: "b", Status: quota.StatusError}}}
+	if got := poll.quota(nil, now); len(got) != 1 || got[0].AccountID != "a" {
+		t.Fatalf("no CLI: %+v", got)
+	}
+	c, err := cache.New(cache.OSFileSystem{}, t.TempDir(), 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := quota.Result{AccountID: "b", Status: quota.StatusExhausted, Windows: map[quota.WindowName]quota.Window{quota.Window7Day: {ResetAtUnix: now.Add(time.Hour).Unix()}}}
+	if err := c.Put(t.Context(), "zai", []quota.Result{blocked}); err != nil {
+		t.Fatal(err)
+	}
+	poll.at = now.Add(-time.Minute)
+	if got := poll.quota(c, now); len(got) != 1 || got[0].AccountID != "b" {
+		t.Fatalf("newer CLI: %+v", got)
+	}
+	poll.at = time.Now().Add(time.Second)
+	if got := poll.quota(c, poll.at); len(got) != 2 {
+		t.Fatalf("partial poll lost blocked account: %+v", got)
+	}
+	if got := poll.quota(c, poll.at.Add(6*time.Minute)); len(got) != 1 {
+		t.Fatalf("expired poll: %+v", got)
+	}
+}

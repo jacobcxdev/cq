@@ -269,3 +269,35 @@ func TestZAIAdaptiveResetPreservesCardWhenWeeklyQuotaIsUnknown(t *testing.T) {
 		t.Fatalf("forecast without weekly observation = %+v, due = %q", plan, due.ID)
 	}
 }
+
+func TestZAIAdaptiveSharedBurn(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	for _, tc := range []struct {
+		name            string
+		short, weekly   *float64
+		forecast, donor float64
+	}{
+		{"short average only informs projections", nil, nil, 50.0 / 3600, 0},
+		{"short observation has finer resolution", new(0.05), new(0.02), 0.05, 0.05},
+		{"weekly observation beats short average", nil, new(0.01), 0.05, 0.05},
+		{"observed idle suppresses averages", new(0.0), nil, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usage := zaiAdaptiveTestUsage(now, 50, 80, 4*time.Hour)
+			for name, recent := range map[quota.WindowName]*float64{quota.Window5Hour: tc.short, quota.Window7Day: tc.weekly} {
+				w := usage.Windows[name]
+				w.RecentBurnRate = recent
+				usage.Windows[name] = w
+			}
+			windows := zaiAdaptiveWindows(now, usage)
+			for name, scale := range map[quota.WindowName]float64{quota.Window5Hour: 1, quota.Window7Day: 5} {
+				if got := windows[name].rate; got != tc.forecast/scale {
+					t.Errorf("%s forecast = %g, want %g", name, got, tc.forecast/scale)
+				}
+				if got := zaiAdaptiveRecentRate(usage, name, now); got != tc.donor/scale {
+					t.Errorf("%s donor = %g, want %g", name, got, tc.donor/scale)
+				}
+			}
+		})
+	}
+}
