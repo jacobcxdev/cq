@@ -284,7 +284,7 @@ func testWindowsNativePackagedPipe(t *testing.T, pin Settings, executable string
 		infos, _ := result["targetInfos"].([]any)
 		for _, value := range infos {
 			info, _ := value.(map[string]any)
-			if info["type"] == "page" && info["url"] == "app://-/index.html" {
+			if info["type"] == "page" && nativeRendererURL(info["url"]) {
 				t.Log("official Windows Desktop CDP pipe and renderer target verified")
 				return
 			}
