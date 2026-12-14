@@ -3,7 +3,10 @@ package dots
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -14,6 +17,9 @@ type NativeRspackExport struct {
 	Export string `json:"export"`
 }
 type NativeRspackBindings struct {
+	TeamHub     *NativeTeamHub `json:"team_hub,omitempty"`
+	CacheChunks []string       `json:"cache_chunks,omitempty"`
+
 	API             NativeRspackExport `json:"api"`
 	Account         NativeRspackExport `json:"account"`
 	User            NativeRspackExport `json:"user"`
@@ -28,6 +34,16 @@ type NativeRspackBindings struct {
 func (b *NativeRspackBindings) validate() error {
 	if b == nil {
 		return errors.New("native Rspack bindings unavailable")
+	}
+	if b.TeamHub != nil {
+		if err := b.TeamHub.validate(); err != nil {
+			return err
+		}
+	}
+	for _, chunk := range b.CacheChunks {
+		if !regexp.MustCompile(`^[0-9]{1,10}$`).MatchString(chunk) {
+			return errors.New("invalid native Rspack cache chunk")
+		}
 	}
 	for _, v := range []NativeRspackExport{b.API, b.Account, b.User, b.Ready, b.Cache, b.Executor, b.ProfileQuery, b.ProfileRecovery, b.Bus} {
 		if !regexp.MustCompile(`^[A-Za-z0-9_$]{1,128}$`).MatchString(v.Module) || !jsIdentifierPattern.MatchString(v.Export) {
@@ -49,8 +65,8 @@ func rspackModules(assets map[string]string) (map[string]rspackModule, error) {
 	tablePattern := regexp.MustCompile(`(?:__webpack_modules__=|(?:^|;)var[^{}]{0,256},` + jsIdentifier + `=)\{`)
 	header := regexp.MustCompile(`^([A-Za-z0-9_$]+)(:\(function)?\((?:(` + jsIdentifier + `)(?:,(` + jsIdentifier + `))?(?:,(` + jsIdentifier + `))?)?\)\{`)
 	for asset, source := range assets {
-		core := strings.Contains(source, ".cache?.accountId") && strings.Contains(source, "cloud-aeon-profiles-v1:") && strings.Contains(source, ".appServices?.tppLocalExecutor}")
-		if !core && !rspackHasAuthFacade(source) && !strings.Contains(source, "as __webpack_require__}") {
+		core := strings.Contains(source, "cloud-aeon-profiles-v1:") && strings.Contains(source, ".appServices?.tppLocalExecutor}")
+		if !core && !strings.Contains(source, ".cache?.accountId") && !rspackHasAuthFacade(source) && !strings.Contains(source, "as __webpack_require__}") {
 			continue
 		}
 		table := tablePattern.FindStringIndex(source)
@@ -185,7 +201,7 @@ func resolveNativeRspack(assets map[string]string) (string, *NativeBindings, err
 	}
 	selected := map[string]string{}
 	for name, source := range assets {
-		if strings.Contains(source, ".cache?.accountId") && strings.Contains(source, "cloud-aeon-profiles-v1:") && strings.Contains(source, ".appServices?.tppLocalExecutor}") {
+		if strings.Contains(source, "cloud-aeon-profiles-v1:") && strings.Contains(source, ".appServices?.tppLocalExecutor}") {
 			selected[name] = source
 		}
 		if regexp.MustCompile(`export\{`+jsIdentifier+` as __webpack_require__\}`).MatchString(source) && strings.Contains(document, `src="/assets/`+name+`"`) {
@@ -199,11 +215,13 @@ func resolveNativeRspack(assets map[string]string) (string, *NativeBindings, err
 	if runtime == "" {
 		return "", nil, errors.New("native Rspack runtime unavailable")
 	}
+	var core string
 	cores := 0
 	for name, source := range selected {
 		if name == runtime {
 			continue
 		}
+		core = source
 		cores++
 		if err := rspackChunkReference(assets[runtime], name, source); err != nil {
 			return "", nil, err
@@ -221,16 +239,89 @@ func resolveNativeRspack(assets map[string]string) (string, *NativeBindings, err
 		}
 		selected[name] = source
 	}
-	modules, err := rspackModules(selected)
+	shared, err := rspackModules(selected)
 	if err != nil {
 		return "", nil, err
 	}
+	if strings.Contains(core, ".cache?.accountId") {
+		return resolveRspackSelection(runtime, shared)
+	}
+	// Lazy routes can contain separately minified copies of the same module.
+	// Check every factory against its own class and the shared identity atoms.
+	var result *NativeBindings
+	var chunks []string
+	for name, source := range assets {
+		if !strings.Contains(source, ".cache?.accountId") {
+			continue
+		}
+		if err := rspackChunkReference(assets[runtime], name, source); err != nil {
+			return "", nil, err
+		}
+		group := rspackCacheGroup(core, strings.Split(strings.TrimPrefix(name, "async/"), ".")[0])
+		if len(group) == 0 {
+			return "", nil, errors.New("native Rspack cache loader unavailable")
+		}
+		lazy, err := rspackModules(map[string]string{name: source})
+		if err != nil {
+			return "", nil, err
+		}
+		modules := maps.Clone(shared)
+		for id, m := range lazy {
+			if old, found := modules[id]; found && m != old {
+				return "", nil, fmt.Errorf("native Rspack module identity ambiguous: %s", id)
+			}
+			modules[id] = m
+		}
+		_, binding, err := resolveRspackSelection(runtime, modules)
+		if err != nil {
+			return "", nil, err
+		}
+		if result != nil && !reflect.DeepEqual(result.Rspack, binding.Rspack) {
+			return "", nil, errors.New("native Rspack cache copies disagree")
+		}
+		if result == nil || len(group) < len(chunks) || len(group) == len(chunks) && slices.Compare(group, chunks) < 0 {
+			result = binding
+			chunks = group
+		}
+	}
+	if result == nil {
+		return "", nil, errors.New("native Rspack cache unavailable")
+	}
+	result.Rspack.CacheChunks = chunks
+	return runtime, result, nil
+}
+
+func rspackCacheGroup(core, id string) []string {
+	var best []string
+	groups := regexp.MustCompile(`Promise\.all\(\[((?:` + jsIdentifier + `\.e\([0-9]{1,10}\),?)+)\]\)\.then\(\(\)=>(` + jsIdentifier + `)\("`)
+	for _, match := range groups.FindAllStringSubmatch(core, -1) {
+		if !strings.Contains(match[1], ".e("+id+")") {
+			continue
+		}
+		var ids []string
+		for _, load := range strings.Split(match[1], ",") {
+			chunk, ok := strings.CutPrefix(load, match[2]+".e(")
+			if !ok {
+				ids = nil
+				break
+			}
+			ids = append(ids, strings.TrimSuffix(chunk, ")"))
+		}
+		if len(ids) > 0 && (best == nil || len(ids) < len(best)) {
+			best = ids
+		}
+	}
+	return best
+}
+
+func resolveRspackSelection(runtime string, modules map[string]rspackModule) (string, *NativeBindings, error) {
 	b := &NativeRspackBindings{}
 	fail := func(contract string, err error) (string, *NativeBindings, error) {
 		return "", nil, fmt.Errorf("native Rspack %s: %w", contract, err)
 	}
 	id := jsIdentifier
-	account, a, err := rspackMatch(modules, `(`+id+`)=\(0,`+id+`\.`+id+`\)\(`+id+`\.`+id+`,\(\{get:(`+id+`)\}\)=>(`+id+`)\((`+id+`)\)\.authenticatedAccountId\)`, nil)
+	atom := `(?:\(0,` + id + `\.` + id + `\)|` + id + `\.` + id + `)`
+	account, a, err := rspackMatch(modules, `(`+id+`)=`+atom+`\(`+id+`\.`+id+`,\(\{get:(`+id+`)\}\)=>(`+id+`)\((`+id+`)\)\.authenticatedAccountId\)`, nil)
 	if err != nil || a[2] != a[3] {
 		return fail("account", errors.New("account atom changed"))
 	}
@@ -238,7 +329,7 @@ func resolveNativeRspack(assets map[string]string) (string, *NativeBindings, err
 	if err != nil {
 		return fail("account export", err)
 	}
-	user := regexp.MustCompile(`(`+id+`)=\(0,`+id+`\.`+id+`\)\(`+id+`\.`+id+`,\(\{get:(`+id+`)\}\)=>(`+id+`)\(`+regexp.QuoteMeta(a[4])+`\)\.userId\?\?null\)`).FindAllStringSubmatch(account.source, -1)
+	user := regexp.MustCompile(`(`+id+`)=`+atom+`\(`+id+`\.`+id+`,\(\{get:(`+id+`)\}\)=>(`+id+`)\(`+regexp.QuoteMeta(a[4])+`\)\.userId\?\?null\)`).FindAllStringSubmatch(account.source, -1)
 	if len(user) != 1 || user[0][2] != user[0][3] {
 		return fail("user", errors.New("user atom changed"))
 	}
@@ -246,7 +337,7 @@ func resolveNativeRspack(assets map[string]string) (string, *NativeBindings, err
 	if err != nil {
 		return fail("user export", err)
 	}
-	ready, r, err := rspackMatch(modules, `(`+id+`)=\(0,`+id+`\.`+id+`\)\(`+id+`\.`+id+`,\(\{get:(`+id+`)\}\)=>\{let (`+id+`)=(`+id+`)\((`+id+`)\.(`+id+`)\);return!`+id+`\.authLoading&&\("chatgpt"!==`+id+`\.authMethod\|\|null!=`+id+`\.authenticatedAccountId&&null!=`+id+`\.userId\)\}\)`, nil)
+	ready, r, err := rspackMatch(modules, `(`+id+`)=`+atom+`\(`+id+`\.`+id+`,\(\{get:(`+id+`)\}\)=>\{let (`+id+`)=(`+id+`)\((`+id+`)\.(`+id+`)\);return!`+id+`\.authLoading&&\("chatgpt"!==`+id+`\.authMethod\|\|null!=`+id+`\.authenticatedAccountId&&null!=`+id+`\.userId\)\}\)`, nil)
 	if err != nil {
 		return fail("ready", err)
 	}
@@ -333,7 +424,7 @@ func resolveNativeRspack(assets map[string]string) (string, *NativeBindings, err
 	if err != nil {
 		return fail("executor export", err)
 	}
-	profile, v, err := rspackMatch(modules, `(?:let|var|const) (`+id+`)=\(0,`+id+`\.`+id+`\)\(`+id+`\.`+id+`,\((`+id+`),\{get:(`+id+`),scope:(`+id+`)\}\)=>\{let (`+id+`)=(`+id+`)\((`+id+`)\.(`+id+`)\),(`+id+`)=(`+id+`)\((`+id+`)\.(`+id+`)\)`, func(s string) bool { return strings.Contains(s, `queryKey:["cloud-aeon",`) })
+	profile, v, err := rspackMatch(modules, `(?:let|var|const) (`+id+`)=`+atom+`\(`+id+`\.`+id+`,\((`+id+`),\{get:(`+id+`),scope:(`+id+`)\}\)=>\{let (`+id+`)=(`+id+`)\((`+id+`)\.(`+id+`)\),(`+id+`)=(`+id+`)\((`+id+`)\.(`+id+`)\)`, func(s string) bool { return strings.Contains(s, `queryKey:["cloud-aeon",`) })
 	if err != nil {
 		return fail("profile", err)
 	}
@@ -384,8 +475,12 @@ func resolveNativeRspack(assets map[string]string) (string, *NativeBindings, err
 	if err != nil || !strings.Contains(keyBody, "cloud-aeon-profiles-v1:${JSON.stringify(["+key[3]+","+key[7]+"])}") {
 		return fail("recovery key", errors.New("recovery key changed"))
 	}
-	snapshotPattern := regexp.MustCompile(`function ` + id + `\((` + id + `)\)\{let (` + id + `)=` + regexp.QuoteMeta(key[1]) + `\((` + id + `)\.get\);return null==(` + id + `)\?null:\{key:(` + id + `),entries:\(0,(` + id + `)\.(` + id + `)\)\((` + id + `),\{\}\)\}\}`)
-	snapshots := snapshotPattern.FindAllStringSubmatch(recovery.source, -1)
+	var snapshots [][]string
+	readerRef := `(` + id + `)\.(` + id + `)`
+	for _, ref := range []string{readerRef, `\(0,` + readerRef + `\)`} {
+		snapshotPattern := regexp.MustCompile(`function ` + id + `\((` + id + `)\)\{let (` + id + `)=` + regexp.QuoteMeta(key[1]) + `\((` + id + `)\.get\);return null==(` + id + `)\?null:\{key:(` + id + `),entries:` + ref + `\((` + id + `),\{\}\)\}\}`)
+		snapshots = append(snapshots, snapshotPattern.FindAllStringSubmatch(recovery.source, -1)...)
+	}
 	if len(snapshots) != 1 {
 		return fail("recovery snapshot", errors.New("snapshot changed"))
 	}
@@ -427,6 +522,7 @@ func resolveNativeRspack(assets map[string]string) (string, *NativeBindings, err
 	if err != nil {
 		return fail("message bus export", err)
 	}
+	b.TeamHub = discoverTeamHub(modules, b)
 	if err := b.validate(); err != nil {
 		return fail("references", err)
 	}
@@ -475,10 +571,13 @@ func rspackCacheClass(modules map[string]rspackModule, factory rspackModule, nam
 }
 
 func rspackRelevant(source string) bool {
+	if strings.Contains(source, "{mine:") && strings.Contains(source, ",shared:") {
+		return true
+	}
 	if strings.Contains(source, "readRoom(") && strings.Contains(source, "readHistory(") && strings.Contains(source, "this.abort.signal") {
 		return true
 	}
-	for _, needle := range []string{".authenticatedAccountId)", "chatGptAuthenticatedAccountId$:()=>", "Request:()=>", ".cache?.accountId", "cloud-aeon-profiles-v1:", "Persisted atom store accessed before initialization", `queryKey:["cloud-aeon",`} {
+	for _, needle := range []string{".authenticatedAccountId)", "chatGptAuthenticatedAccountId$:()=>", "Request:()=>", ".cache?.accountId", "cloud-aeon-profiles-v1:", "Persisted atom store accessed before initialization", `queryKey:["cloud-aeon",`, `queryKey:["cloud-aeon-profiles",`} {
 		if strings.Contains(source, needle) {
 			return true
 		}

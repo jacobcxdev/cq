@@ -128,6 +128,8 @@ The installation root must be private and outside source checkouts, app packages
 
 The installer checks renderer contracts. Known archives retain their reviewed bindings. For rebuilt archives, CQ discovers the API, readiness, cache, local executor and message bus exports from source. Asset hashes and minified names may change between app builds. Missing or ambiguous contracts stop startup with a compatibility diagnostic. The build `22943` source excerpts exercise native cache ownership. Live UI and egress readiness have separate checks.
 
+When a renderer splits its room cache into lazy chunks, CQ verifies the runtime references and checks that the copies agree before loading the cache. For Team Dots, CQ follows the shared membership selector to the authenticated catalogue, grouping, and navigation selectors. It checks the active roster and verifies reachability after applying the sidebar override. Ambiguous selectors leave the optional override off unless the renderer has a previously qualified binding. On builds with a separate personal Dot, open **Dots** to see the full roster.
+
 After a compatible app update, `start` or `sync` refreshes the renderer
 snapshot and preserves accounts, stable handles and setup records. An
 already-running app reports `restart_required`. The new bindings take effect

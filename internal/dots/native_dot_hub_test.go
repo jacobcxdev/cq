@@ -119,6 +119,9 @@ func TestNativeDotHubRendererOverride(t *testing.T) {
 	t.Run("renamed reachability export", func(t *testing.T) {
 		testNativeDotHubRendererOverride(t, node, true, "Jm", false)
 	})
+	t.Run("discovered selectors with a personal primary", func(t *testing.T) {
+		testNativeDotHubRendererOverride(t, node, true, "J", true)
+	})
 	t.Run("signal graph", func(t *testing.T) {
 		testNativeDotHubRendererOverride(t, node, true, "Jm", true)
 	})
@@ -127,9 +130,14 @@ func TestNativeDotHubRendererOverride(t *testing.T) {
 func testNativeDotHubRendererOverride(t *testing.T, node string, teamHub bool, reachabilityExport string, graphMode bool) {
 	t.Helper()
 	mode := strconv.FormatBool(teamHub)
+	selectors := "null"
+	if reachabilityExport == "J" {
+		selectors = `{"Gate":{"module":"changed","export":"Q"},"Groups":{"export":"U"},"Members":{"export":"M"},"Catalogue":{"module":"list","export":"T"}}`
+	}
 	expression := strings.NewReplacer(
 		"import('app://-/assets/MODULE_ASSET_PLACEHOLDER')", "Promise.resolve(fixtureExports)",
 		"CQ_TEAM_DOT_HUB", mode,
+		"CQ_HUB_SELECTORS", selectors,
 		"CQ_DOT_REACHABILITY_EXPORT", strconv.Quote(reachabilityExport),
 		"CQ_DOT_PROFILE_IDS", "[\"one\",\"two\"]",
 		"CQ_SYSTEM_ACCOUNT", "\"local-account\"",
@@ -192,6 +200,14 @@ if (` + strconv.FormatBool(graphMode) + `) {
   Object.assign(binding, {kind: 'derived', getter: original});
   Object.assign(members, {kind: 'derived', getter: () => originalMembers(store.get), deps: {dep: catalogueBinding}});
   groups.deps = {dep: members};
+  if (reachabilityExport === 'J') {
+    fixtureExports.__webpack_require__ = Object.assign(id => id === 'changed' ?
+      {Q:gate,U:'groups',M:'members',J:'reachable'} : {T:'profiles'}, {m:{changed:true,list:true}});
+    scope.node.cachedBindings.set('members',members);
+    primary.is_primary = true;
+    groups.deps.nextDep = {dep:{last:primary}};
+    groups.read = get => ({mine:get(members).includes(primary)?[]:[primary],shared:get(members)});
+  }
   scope.node.graph = {
     signal$: (_, initial) => ({last: initial}),
     get: cell => cell.getter ? cell.getter() : cell.read ? cell.read(store.get) : cell.last,

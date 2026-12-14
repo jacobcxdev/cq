@@ -1,12 +1,16 @@
 (async () => {
   const resolved = await import('app://-/assets/MODULE_ASSET_PLACEHOLDER');
   const runtime = (await import('app://-/assets/MODULE_ASSET_PLACEHOLDER')).__webpack_require__;
-  if (typeof runtime !== 'function' || !Object.hasOwn(runtime.m ?? {}, 'vXFM')) return {enabled: false};
+  const selectors = CQ_HUB_SELECTORS;
+  const moduleId = selectors?.Gate.module ?? 'vXFM';
+  if (typeof runtime !== 'function' || !Object.hasOwn(runtime.m ?? {}, moduleId)) return {enabled: false};
 
-  const hub = runtime('vXFM');
-  const gate = hub.QO;
+  const hub = runtime(moduleId);
+  const gate = hub[selectors?.Gate.export ?? 'QO'];
+  const groupSelector = hub[selectors?.Groups.export ?? 'Ur'];
   const teamHub = CQ_TEAM_DOT_HUB;
-  const catalogue = teamHub ? runtime('imTH').Tr : hub.M1;
+  const catalogue = selectors ? runtime(selectors.Catalogue.module)[selectors.Catalogue.export] :
+    teamHub ? runtime('imTH').Tr : hub.M1;
   const root = document.getElementById('root');
   const key = root && Object.keys(root).find(name => name.startsWith('__reactContainer$'));
   const container = key && root[key];
@@ -60,16 +64,23 @@
   if (!store && teamHub && binding && enabled === false) {
     const graph = scope.node.graph;
     const cache = scope.node.cachedBindings;
-    const groups = scope.get(hub.Ur);
-    const groupCell = cache.get(hub.Ur);
+    const groups = scope.get(groupSelector);
+    const groupCell = cache.get(groupSelector);
     const members = groupCell?.deps?.dep;
     const source = cache.get(catalogue);
-    if (!graph || !source || !members || groupCell.deps.nextDep ||
+    // Recent renderers also read the personal primary Dot. Verify both
+    // inputs before extending the shared list, leaving the primary untouched.
+    const extra = groupCell?.deps?.nextDep;
+    if (selectors && members !== cache.get(hub[selectors.Members.export])) return {enabled: false};
+    if (!graph || !source || !members || (extra && (!selectors || extra.nextDep)) ||
         members.deps?.dep !== source || members.deps.nextDep ||
         !Array.isArray(groups?.mine) || !Array.isArray(groups.shared)) return {enabled: false};
     const shared = graph.get(members);
     const nativeGroups = [...groups.mine, ...groups.shared];
-    if (!Array.isArray(shared) || shared.length !== nativeGroups.length ||
+    const primary = extra && graph.get(extra.dep);
+    if (primary != null && (primary.scope !== 'personal' || !primary.is_primary ||
+        !profiles.includes(primary) || groups.mine[0] !== primary)) return {enabled: false};
+    if (!Array.isArray(shared) || shared.length + (primary != null ? 1 : 0) !== nativeGroups.length ||
         shared.some(p => p.scope !== 'shared' || !nativeGroups.includes(p))) return {enabled: false};
 
     // These renderer builds cache derived cells. Attach one local signal to
@@ -100,7 +111,7 @@
       binding.getter = () => graph.get(active) || original[1].call(binding);
       cells.forEach(refresh);
       graph.set(active, true);
-      const current = scope.get(hub.Ur);
+      const current = scope.get(groupSelector);
       const ids = new Set([...current.mine, ...current.shared].map(p => p.id));
       if (ids.size === expected.size && profiles.every(p => ids.has(p.id)) &&
           scope.get(gate) === true && reachable()) {
@@ -121,8 +132,8 @@
   function extendTeamMembership() {
     const cache = scope.node.cachedBindings;
     const catalogueBinding = cache.get(catalogue);
-    const groups = scope.get(hub.Ur);
-    const groupsBinding = cache.get(hub.Ur);
+    const groups = scope.get(groupSelector);
+    const groupsBinding = cache.get(groupSelector);
     if (!catalogueBinding || !groupsBinding || !Array.isArray(groups?.mine) || !Array.isArray(groups.shared)) return false;
 
     // Resolve the shared-profile selector through its sole array dependency.
@@ -174,7 +185,7 @@
       return Array.isArray(current) ? select(current) : read.value.call(members, get);
     };
     seed(select(profiles));
-    const updated = scope.get(hub.Ur);
+    const updated = scope.get(groupSelector);
     return [...updated.mine, ...updated.shared].every(profile => expected.has(profile.id)) &&
       updated.mine.length + updated.shared.length === expected.size;
   }
