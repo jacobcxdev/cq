@@ -288,10 +288,12 @@ func naturalSpend(id provider.ID, result quota.Result, now time.Time) *quota.Nat
 				return &quota.NaturalSpend{Reason: "depleted", Windows: []quota.WindowName{name}}
 			}
 		}
-		if id == provider.ZAI && (!weekly || !short) {
-			return &quota.NaturalSpend{Reason: "unknown"}
+		var d time.Time
+		if id == provider.ZAI {
+			d = quota.ZAISpendDeadline(result, now)
+		} else {
+			d = quota.NaturalSpendDeadline(result, now, windows...)
 		}
-		d := quota.NaturalSpendDeadline(result, now, windows...)
 		if d.IsZero() {
 			return &quota.NaturalSpend{Reason: "unknown"}
 		}

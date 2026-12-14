@@ -12,7 +12,6 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/jacobcxdev/cq/internal/fsutil"
-	"github.com/jacobcxdev/cq/internal/history"
 	zaiprov "github.com/jacobcxdev/cq/internal/provider/zai"
 	"github.com/jacobcxdev/cq/internal/quota"
 )
@@ -189,66 +188,58 @@ func TestZAINaturalRolloverWithoutScheduler(t *testing.T) {
 	delete(results[0].Windows, quota.Window5Hour)
 	check("third,second,first")
 	results[0].Windows[quota.Window5Hour] = results[2].Windows[quota.Window5Hour]
-	calls := 0
-	s = &ZAIResetScheduler{ReadUsageEstimates: func(_ map[string][]quota.Result, _ int64) (history.RateEstimates, error) {
-		calls++
-		rates := history.RateEstimates{}
-		for _, a := range accounts {
-			for k, v := range map[string]float64{"7d": 0.1, "5h": 1} {
-				rates[history.BurnRateKey{ProviderID: "zai", AccountKey: a.ID, Window: k}] = history.RateEstimate{RecentRatePctPerS: zaiTestFloatPointer(v / 3600)}
-			}
-		}
-		return rates, nil
-	}}
-	check("third,second,first")
-	check("third,second,first")
-	if calls != 1 {
-		t.Fatalf("history read %d times", calls)
-	}
 	now = now.Add(time.Minute)
-	s.ReadUsageEstimates = func(_ map[string][]quota.Result, _ int64) (history.RateEstimates, error) {
-		calls++
-		return nil, fmt.Errorf("history unavailable")
-	}
 	check("third,second,first")
-	if calls != 2 {
-		t.Fatal("history not refreshed")
-	}
 	short := results[2].Windows[quota.Window5Hour]
 	results[2].Windows[quota.Window5Hour] = quota.Window{ResetAtUnix: short.ResetAtUnix}
 	check("second,first")
 	results[2].Windows[quota.Window5Hour] = short
 	results[2].Windows[quota.Window7Day] = quota.Window{RemainingPct: 100, ResetAtUnix: now.Add(168 * time.Hour).Unix()}
 	check("second,first,third")
-	if calls != 4 {
-		t.Fatalf("changed quota did not invalidate estimates, calls=%d", calls)
+}
+
+func TestZAIRankSurvivesShortClockRollover(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	_, accounts, results := zaiPriorityPlanFixture(t, now)
+	ctx := context.WithValue(t.Context(), zaiPortableWebSocketKey{}, true)
+	var scheduler *ZAIResetScheduler
+	for i, hours := range []int{146, 3} {
+		results[i].Windows = map[quota.WindowName]quota.Window{quota.Window7Day: {RemainingPct: 43, ResetAtUnix: now.Add(time.Duration(hours) * time.Hour).Unix()}}
+	}
+	for _, state := range []string{"missing", "elapsed", "blocked", "renewed"} {
+		want := "second"
+		switch state {
+		case "elapsed":
+			results[1].Windows[quota.Window5Hour] = quota.Window{ResetAtUnix: now.Unix()}
+		case "blocked":
+			results[1].Windows[quota.Window5Hour] = quota.Window{ResetAtUnix: now.Add(time.Hour).Unix()}
+			want = "first"
+		case "renewed":
+			results[1].Windows[quota.Window5Hour] = quota.Window{RemainingPct: 99, ResetAtUnix: now.Add(4 * time.Hour).Unix()}
+		}
+		got := scheduler.prioritisePortable(ctx, eligibleZAIAccounts(accounts, results, now), results, []byte(`{"input":[]}`), now)
+		if got[0].ID != want {
+			t.Errorf("%s: got %s, want %s", state, got[0].ID, want)
+		}
 	}
 }
 
-func TestZAISpendBeforeShortRefillWhenLaterCyclesCannotCoverWeekly(t *testing.T) {
+func TestZAIFixedCapacityWithoutHistory(t *testing.T) {
 	now := time.Unix(1800000000, 0)
 	_, accounts, results := zaiPriorityPlanFixture(t, now)
-	for i, hours := range []int{6, 7} {
-		w := results[i].Windows[quota.Window7Day]
-		w.ResetAtUnix = now.Add(time.Duration(hours) * time.Hour).Unix()
-		w.RemainingPctExact = zaiTestFloatPointer([]float64{1, 90}[i])
-		results[i].Windows[quota.Window7Day] = w
-	}
 	ctx := context.WithValue(t.Context(), zaiPortableWebSocketKey{}, true)
-	scheduler := &ZAIResetScheduler{ReadUsageEstimates: func(_ map[string][]quota.Result, _ int64) (history.RateEstimates, error) {
-		rates := history.RateEstimates{}
-		for _, a := range accounts {
-			for k, v := range map[string]float64{"7d": 10, "5h": 25} {
-				rates[history.BurnRateKey{ProviderID: "zai", AccountKey: a.ID, Window: k}] = history.RateEstimate{RecentRatePctPerS: zaiTestFloatPointer(v / 3600)}
-			}
-		}
-		return rates, nil
-	}}
-	got := scheduler.prioritisePortable(ctx, accounts, results, []byte(`{"input":[]}`), now)
-	if got[0].ID != "second" {
-		t.Errorf("later account needs current short cycle, got %s", got[0].ID)
+	var scheduler *ZAIResetScheduler
+	for i, hours := range []int{6, 7} {
+		results[i].Windows = map[quota.WindowName]quota.Window{quota.Window7Day: {RemainingPct: 1, ResetAtUnix: now.Add(time.Duration(hours) * time.Hour).Unix()}, quota.Window5Hour: {RemainingPct: 99, ResetAtUnix: now.Add(2 * time.Hour).Unix()}}
 	}
-	if results[1].Windows[quota.Window7Day].RecentBurnRate != nil {
-		t.Fatal("modified cached observation")
+	for _, tc := range []struct {
+		week float64
+		want string
+	}{{20, "first"}, {20.01, "second"}, {43, "second"}} {
+		results[1].Windows[quota.Window7Day] = quota.Window{RemainingPctExact: &tc.week, ResetAtUnix: now.Add(7 * time.Hour).Unix()}
+		got := scheduler.prioritisePortable(ctx, accounts, results, []byte(`{"input":[]}`), now)
+		if got[0].ID != tc.want {
+			t.Errorf("%.2f remaining: got %s want %s", tc.week, got[0].ID, tc.want)
+		}
 	}
 }

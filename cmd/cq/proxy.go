@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/auth"
@@ -35,6 +36,43 @@ import (
 	"github.com/jacobcxdev/cq/internal/quota"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
+
+// The proxy polls independently of CLI checks. Keep the snapshot private
+// so polling cannot overwrite the richer report cache.
+type zaiRoutingSnapshot struct {
+	at      time.Time
+	results []quota.Result
+}
+
+func (p *zaiRoutingSnapshot) quota(c *cache.Cache, now time.Time) []quota.Result {
+	cached := zaiRoutingQuota(c, now)
+	if p == nil || now.Before(p.at) || now.Sub(p.at) > 5*time.Minute {
+		return cached
+	}
+	if c != nil {
+		if age, ok := c.Age(context.Background(), "zai"); ok && age <= time.Since(p.at) {
+			return cached
+		}
+	}
+	// A failed account fetch must not erase another source's exhaustion evidence.
+	for _, r := range p.results {
+		if !zaiprov.IsCodingPlanQuota(r) || r.AccountID == "" {
+			continue
+		}
+		replaced := false
+		for i := range cached {
+			if cached[i].AccountID == r.AccountID {
+				cached[i] = r
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			cached = append(cached, r)
+		}
+	}
+	return cached
+}
 
 func zaiRoutingQuota(c *cache.Cache, now time.Time) []quota.Result {
 	if c == nil {
@@ -1361,10 +1399,18 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 			return offers.poll(ctx)
 		})()
 	}
-	if quotaAlertsEnabled {
+	var latestZAI atomic.Pointer[zaiRoutingSnapshot]
+	{
 		zaiQuota := zaiprov.NewAccounts(zaiHTTPClient(15*time.Second), zaiResetDeps.Accounts)
 		defer startCQNotificationPoll(proxyCtx, 2*time.Minute, func(ctx context.Context, now time.Time) error {
+			previous := latestZAI.Load()
 			results, err := zaiQuota.Fetch(ctx, now)
+			if err == nil {
+				latestZAI.CompareAndSwap(previous, &zaiRoutingSnapshot{at: now, results: results})
+			}
+			if !quotaAlertsEnabled {
+				return err
+			}
 			for _, result := range results {
 				for _, event := range quotaNotifications.observe("Z.ai", result.AccountID, result, now) {
 					publishNotification(ctx, event)
@@ -1391,7 +1437,10 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 	}
 	if zaiResetScheduler != nil {
 		zaiResetScheduler.Notify = publishNotification
-		zaiResetScheduler.Invalidate = zaiResetDeps.Invalidate
+		zaiResetScheduler.Invalidate = func() {
+			latestZAI.Store(&zaiRoutingSnapshot{})
+			zaiResetDeps.Invalidate()
+		}
 		zaiResetScheduler.HoldDuringPeak = func() bool { return cfg.ZAIHoldDuringPeak }
 		zaiResetScheduler.ReadUsageEstimates = reserveHistory.ReadUsageEstimates
 		zaiResetDone := make(chan struct{})
@@ -1644,7 +1693,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 			return zaiprov.ReadAccounts(fsys, os.Getenv, roots.Config)
 		},
 		ZAIQuota: func() []quota.Result {
-			return zaiRoutingQuota(routingQuotaCache, time.Now())
+			return latestZAI.Load().quota(routingQuotaCache, time.Now())
 		},
 		ZAIPrimer:         zaiPrimer,
 		ZAIGateway:        zcodeGateway,

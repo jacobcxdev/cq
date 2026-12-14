@@ -49,3 +49,30 @@ func ConstrainedSpendDeadline(deadline time.Time, remaining, rate float64, refil
 	}
 	return deadline
 }
+
+// ZAIFiveHourWeeklyPoints is the weekly allowance consumed by one full
+// Coding Plan five-hour window. Independent of observed demand.
+const ZAIFiveHourWeeklyPoints = 20.0
+
+// ZAISpendDeadline retains a valid weekly deadline across short rollovers.
+// An elapsed short clock says nothing about the new balance. A confirmed
+// active block still wins. Count only refills strictly before weekly expiry.
+func ZAISpendDeadline(result Result, now time.Time) time.Time {
+	weekly := NaturalSpendDeadline(result, now, Window7Day)
+	short, ok := result.Windows[Window5Hour]
+	if weekly.IsZero() || !ok || short.ResetAtUnix > 0 && short.ResetAtUnix <= now.Unix() {
+		return weekly
+	}
+	if short.RemainingPercent() == 0 {
+		return time.Time{}
+	}
+	next := time.Unix(short.ResetAtUnix, 0)
+	if !next.After(now) || !next.Before(weekly) {
+		return weekly
+	}
+	cycles := 1 + (weekly.Sub(next)-1)/PeriodFor(Window5Hour)
+	if result.Windows[Window7Day].RemainingPercent() > float64(cycles)*ZAIFiveHourWeeklyPoints {
+		return next
+	}
+	return weekly
+}
