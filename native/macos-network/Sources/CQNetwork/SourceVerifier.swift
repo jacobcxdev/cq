@@ -6,12 +6,16 @@ import Security
 /// Security.framework validates existing public code signatures; no Keychain API
 /// or signing identity lookup is used here.
 final class SourceVerifier {
-    enum SourceLocation: Equatable { case application, standaloneCLI }
+    enum SourceLocation: Equatable {
+        case application(URL, identifier: String)
+        case standaloneCLI
+    }
 
     static let teamIdentifier = "2DC432GLL2"
+    private static let skydiveIdentifier = "com.openai.sky.dive"
     static let signingIdentifiers: Set<String> = [
         "com.openai.codex", "com.openai.codex.helper",
-        "com.openai.codex.helper.renderer", "codex",
+        "com.openai.codex.helper.renderer", "codex", skydiveIdentifier,
     ]
     private let applicationURL: URL
     private static let logger = Logger(subsystem: "dev.jacobcx.cq.network", category: "source-verification")
@@ -56,12 +60,12 @@ final class SourceVerifier {
             return Self.failed(stage: "source_location", status: 0, process: process,
                                signingIdentifier: signingIdentifierHint)
         }
-        if location == .application {
-            // Reject a copied OpenAI helper placed in an unsigned/replaced app bundle.
+        if case let .application(bundle, identifier) = location {
+            // Check the enclosing app independently, including the separately installed Skydive bundle.
             var application: SecStaticCode?
-            let applicationStatus = SecStaticCodeCreateWithPath(applicationURL as CFURL, [], &application)
+            let applicationStatus = SecStaticCodeCreateWithPath(bundle as CFURL, [], &application)
             guard applicationStatus == errSecSuccess, let application,
-                  let mainRequirement = Self.requirement(identifier: "com.openai.codex") else {
+                  let mainRequirement = Self.requirement(identifier: identifier) else {
                 return Self.failed(stage: "application_code", status: applicationStatus, process: process,
                                    signingIdentifier: signingIdentifierHint)
             }
@@ -85,9 +89,16 @@ final class SourceVerifier {
     }
 
     func sourceLocation(executable: URL, signingIdentifier: String) -> SourceLocation? {
-        let path = executable.resolvingSymlinksInPath().standardizedFileURL.path
-        if path.hasPrefix(applicationURL.appendingPathComponent("Contents").path + "/") {
-            return .application
+        let resolved = executable.resolvingSymlinksInPath().standardizedFileURL
+        if signingIdentifier == Self.skydiveIdentifier {
+            let parts = resolved.pathComponents
+            guard parts.count > 2, parts[1] == "Users" else { return nil }
+            let bundle = URL(fileURLWithPath: "/Users/\(parts[2])/.codex/skydive/Skydive.app", isDirectory: true)
+            guard resolved.path == bundle.appendingPathComponent("Contents/MacOS/Skydive").path else { return nil }
+            return .application(bundle, identifier: Self.skydiveIdentifier)
+        }
+        if resolved.path.hasPrefix(applicationURL.appendingPathComponent("Contents").path + "/") {
+            return .application(applicationURL, identifier: "com.openai.codex")
         }
         // Standalone Codex has its own OpenAI signature, checked before this
         // location policy. Application helpers still require the signed bundle.
