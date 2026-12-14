@@ -173,8 +173,12 @@ Enable requires the signed companion, a running CQ service and a configured
 WireGuard profile. macOS may require approval in System Settings. It does not
 restart or modify ChatGPT, install a TLS certificate, or read Keychain items.
 The extension verifies the source process's OpenAI signature and installed app
-location. Public TCP and UDP flows use CQ's existing WireGuard runtime; other
-apps and local destinations retain their original routes. Selected traffic
+location. It also checks ChatGPT's separately installed
+`~/.codex/skydive/Skydive.app` against Skydive's own signature and bundle
+location under `/Users`. This gives Skydive the same route as ChatGPT.
+OpenAI still determines account eligibility. Public TCP and UDP flows use
+CQ's existing WireGuard runtime. Other apps and local destinations retain
+their original routes. Selected traffic
 fails closed if the broker or tunnel is unavailable. Existing connections are
 not moved; new connections acquire routing without restarting ChatGPT. System
 DNS behaviour remains unchanged. This network routing does not itself enable

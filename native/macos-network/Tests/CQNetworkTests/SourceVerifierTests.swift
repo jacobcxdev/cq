@@ -6,11 +6,32 @@ import XCTest
 final class SourceVerifierTests: XCTestCase {
     private let application = URL(fileURLWithPath: "/Applications/ChatGPT.app")
 
+    func testSkydiveRequiresItsManagedMainExecutable() {
+        let verifier = SourceVerifier(applicationURL: application)
+        let identifier = "com.openai.sky.dive"
+        let path = "/Users/alice/.codex/skydive/Skydive.app/Contents/MacOS/Skydive"
+        let executable = URL(fileURLWithPath: path)
+        let bundle = URL(fileURLWithPath: "/Users/alice/.codex/skydive/Skydive.app", isDirectory: true)
+        XCTAssertEqual(verifier.sourceLocation(executable: executable, signingIdentifier: identifier),
+                       .application(bundle, identifier: identifier))
+        XCTAssertNil(verifier.sourceLocation(executable: executable, signingIdentifier: "com.openai.codex.helper"))
+        for other in [
+            "/Applications/ChatGPT.app/Contents/MacOS/Skydive",
+            "/Applications/Skydive.app/Contents/MacOS/Skydive",
+            "/tmp" + path, path + "Helper", path + "/child",
+            path.replacingOccurrences(of: "Skydive.app", with: "Skydive-copy.app"),
+            path.replacingOccurrences(of: "/.codex/", with: "/cache/.codex/"),
+        ] {
+            XCTAssertNil(verifier.sourceLocation(executable: URL(fileURLWithPath: other), signingIdentifier: identifier), other)
+        }
+    }
+
     func testBundledSourcesStillRequireApplicationValidation() {
         let verifier = SourceVerifier(applicationURL: application)
-        for identifier in SourceVerifier.signingIdentifiers {
+        for identifier in SourceVerifier.signingIdentifiers where identifier != "com.openai.sky.dive" {
             let executable = application.appendingPathComponent("Contents/MacOS/\(identifier)")
-            XCTAssertEqual(verifier.sourceLocation(executable: executable, signingIdentifier: identifier), .application)
+            XCTAssertEqual(verifier.sourceLocation(executable: executable, signingIdentifier: identifier),
+                           .application(application.resolvingSymlinksInPath().standardizedFileURL, identifier: "com.openai.codex"))
         }
     }
 

@@ -27,7 +27,7 @@ func testManifest() manifest {
 	return manifest{1, "0.41.0", strings.Repeat("a", 40), 123, strings.Repeat("b", 64), "13.0", nil}
 }
 
-func TestNativeProviderDaemonReadScope(t *testing.T) {
+func TestNativeProviderReadScope(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "native", "macos-network", "Packaging", "Provider.entitlements"))
 	if err != nil {
 		t.Fatal(err)
@@ -62,16 +62,17 @@ func TestNativeProviderDaemonReadScope(t *testing.T) {
 		}
 		rules = append(rules, value.Rules...)
 	}
-	if len(rules) != 1 {
-		t.Fatalf("provider must contain one narrow daemon read rule, got %d", len(rules))
+	if len(rules) != 2 {
+		t.Fatalf("expected read rules for the managed daemon and Skydive, got %d", len(rules))
 	}
-	parts := regexp.MustCompile(`^\(allow file-read\* \(regex #"([^"]+)"\)\)$`).FindStringSubmatch(rules[0])
-	if len(parts) != 2 {
-		t.Fatalf("daemon exception must grant only file-read* for one regex: %q", rules[0])
-	}
-	scope, err := regexp.Compile(parts[1])
-	if err != nil {
-		t.Fatal(err)
+	readRule := regexp.MustCompile(`^\(allow file-read\* \(regex #"([^"]+)"\)\)$`)
+	var scopes []*regexp.Regexp
+	for _, rule := range rules {
+		parts := readRule.FindStringSubmatch(rule)
+		if len(parts) != 2 {
+			t.Fatalf("exception must grant only file-read* for one regex: %q", rule)
+		}
+		scopes = append(scopes, regexp.MustCompile(parts[1]))
 	}
 	for _, test := range []struct {
 		path string
@@ -80,6 +81,17 @@ func TestNativeProviderDaemonReadScope(t *testing.T) {
 		{"/Users/alice/.codex/packages/app-server-daemon/releases/0.160.1-aarch64-apple-darwin/bin/codex", true},
 		{"/Users/bob/.codex/packages/app-server-daemon/releases/0.166.0-x86_64-apple-darwin/bin/codex", true},
 		{"/Users/alice/.codex/packages/app-server-daemon/releases/v/bin/./codex", true},
+		{"/Users/alice/.codex/skydive/Skydive.app", true},
+		{"/Users/alice/.codex/skydive/Skydive.app/Contents/MacOS/Skydive", true},
+		{"/Users/bob/.codex/skydive/Skydive.app/Contents/_CodeSignature/CodeResources", true},
+		{"/Users/alice/.codex/skydive", false},
+		{"/Users/alice/.codex/skydive/Skydive.app.old/Contents/MacOS/Skydive", false},
+		{"/Users/alice/.codex/skydive/SkydiveXapp", false},
+		{"/Users/alice/.codex/skydive/Skydive.app/../settings.json", false},
+		{"/Users/alice/.codex/skydive/Skydive.app/../../auth.json", false},
+		{"/Users/alice/.codex/skydive/SkydiveHelper.app/Contents/Info.plist", false},
+		{"/Users/alice/other/.codex/skydive/Skydive.app", false},
+		{"/tmp/Users/alice/.codex/skydive/Skydive.app", false},
 		{"/Users/alice/.codex/auth.json", false},
 		{"/Users/alice/.codex/packages/app-server-daemon/auth.json", false},
 		{"/Users/alice/.codex/packages/app-server-daemon/releases/v/bin/auth.json", false},
@@ -102,8 +114,9 @@ func TestNativeProviderDaemonReadScope(t *testing.T) {
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			// Sandbox path filters see canonical paths, not unresolved traversal.
-			if got := scope.MatchString(path.Clean(test.path)); got != test.want {
-				t.Fatalf("daemon read scope matched %q = %t, want %t", test.path, got, test.want)
+			clean := path.Clean(test.path)
+			if got := scopes[0].MatchString(clean) || scopes[1].MatchString(clean); got != test.want {
+				t.Fatalf("provider read scope matched %q = %t, want %t", test.path, got, test.want)
 			}
 		})
 	}

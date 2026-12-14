@@ -3,6 +3,21 @@ import XCTest
 @testable import CQNetwork
 
 final class FlowAdmissionTests: XCTestCase {
+    func testSkydivePublicFlowsRequireVerificationAndKeepLocalTrafficLocal() {
+        let admission = TransparentFlowAdmission(applicationURL: URL(fileURLWithPath: "/Applications/ChatGPT.app"))
+        let identifier = "com.openai.sky.dive"
+        XCTAssertNil(admission.immediateDecision(signingIdentifierHint: identifier, remoteHost: "chatgpt.com", udp: false))
+        XCTAssertNil(admission.immediateDecision(signingIdentifierHint: identifier, remoteHost: nil, udp: true))
+        XCTAssertEqual(admission.immediateDecision(signingIdentifierHint: identifier, remoteHost: "::1", udp: false), .passThrough)
+        guard case .block = admission.admission(auditToken: nil, signingIdentifierHint: identifier, remoteHost: "chatgpt.com"),
+              case .block = admission.udpAdmission(auditToken: nil, signingIdentifierHint: identifier) else {
+            return XCTFail("Skydive must not reach a public destination without a verified source")
+        }
+        for other in ["com.openai.sky.dive.agent", "com.openai.sky.dive.fake", "com.example.skydive"] {
+            XCTAssertEqual(admission.immediateDecision(signingIdentifierHint: other, remoteHost: "chatgpt.com", udp: false), .passThrough)
+        }
+    }
+
     func testDatagramsReuseVerifiedFlowSourceAndCheckEveryDestination() {
         var verifications = 0
         let admission = TransparentFlowAdmission { _, _ in

@@ -3,10 +3,19 @@
 The `CQNetwork` library supplies the admission boundary for a transparent Network
 Extension. It does not install, activate or configure an extension by itself.
 
-`TransparentFlowAdmission` checks the flow's OS audit token with
-Security.framework. A selected source must have an OpenAI Developer ID signature,
-an allowed stable signing identifier, and an executable inside the configured,
-independently validated ChatGPT bundle. The standalone `codex` signing identifier
+`TransparentFlowAdmission` uses Security.framework to check the source of each
+flow against its OS audit token, OpenAI Developer ID signature and allowed
+signing identifier. ChatGPT and its helpers must run inside the configured,
+independently validated ChatGPT bundle.
+
+Skydive runs separately. CQ accepts `com.openai.sky.dive` only at
+`/Users/<user>/.codex/skydive/Skydive.app/Contents/MacOS/Skydive` after
+resolving symlinks. It validates the enclosing Skydive bundle against the
+same OpenAI team and Skydive identifier. The provider's read-only sandbox
+rule covers the app bundle and excludes neighbouring files. CQ leaves the
+separately signed Skydive helper on its existing route.
+
+The standalone `codex` signing identifier
 also permits an independently signed Homebrew CLI outside that bundle. The
 provider has read-only sandbox access to `/opt/homebrew/Caskroom/codex/` and
 `/usr/local/Caskroom/codex/` so Security.framework can validate the executable.
@@ -67,6 +76,10 @@ swift test --package-path native/macos-network --sanitize thread
 Building this package does not prove an installed Network Extension works.
 Deployment also needs the native transport, signed host and extension bundles,
 appropriate provisioning, macOS approval and live TCP/UDP routing qualification.
+For Skydive, start a new connection from the managed app. Match its PID and
+`com.openai.sky.dive` in a `source_check_verified` event, confirm the broker
+opens the flow, and check the result in Skydive. A ChatGPT sidebar entry alone
+does not exercise the separate app's network path.
 For standalone Codex, qualify a normal `codex` launch without configuration
 overrides as well as the Homebrew executable. The CLI can select a managed
 app-server copy; `codex app-server daemon version` reports its executable path.
