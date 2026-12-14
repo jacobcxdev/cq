@@ -53,7 +53,8 @@ func (c Controller) settings() (*Settings, error) {
 // replaces the installed bundle or CQ discovers additional semantic bindings.
 // Callers hold the installation operation lock.
 func (c Controller) refreshAppPin(s *Settings, pins []Settings) error {
-	missingRecovery := s.NativeBindings != nil && (s.NativeBindings.ProfileQuery == "" || s.NativeBindings.ProfileRecovery == "")
+	needsDiscovery := s.NativeBindings != nil && (s.NativeBindings.ProfileQuery == "" || s.NativeBindings.ProfileRecovery == "" ||
+		s.NativeBindings.Rspack != nil && s.NativeBindings.Rspack.DiscoveryVersion < rspackDiscoveryVersion)
 	var pin Settings
 	var err error
 	if runtime.GOOS == "windows" {
@@ -61,7 +62,7 @@ func (c Controller) refreshAppPin(s *Settings, pins []Settings) error {
 		if err != nil {
 			return err
 		}
-		changed := pin.AppPath != s.AppPath || pin.AppVersion != s.AppVersion || pin.AppBuild != s.AppBuild || pin.ASARSHA256 != s.ASARSHA256 || pin.ModuleAsset != s.ModuleAsset || missingRecovery
+		changed := pin.AppPath != s.AppPath || pin.AppVersion != s.AppVersion || pin.AppBuild != s.AppBuild || pin.ASARSHA256 != s.ASARSHA256 || pin.ModuleAsset != s.ModuleAsset || needsDiscovery
 		if !changed && AppCheck(s) == nil {
 			return nil
 		}
@@ -79,7 +80,7 @@ func (c Controller) refreshAppPin(s *Settings, pins []Settings) error {
 			return errors.New("Native app updated; quit the active Desktop before refreshing Dots")
 		}
 	} else {
-		if AppCheck(s) == nil && !missingRecovery {
+		if AppCheck(s) == nil && !needsDiscovery {
 			return nil
 		}
 		pin, err = qualifiedAppPin(s.AppPath, pins)
