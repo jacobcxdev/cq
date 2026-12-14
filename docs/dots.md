@@ -36,14 +36,18 @@ When Windows relaunches a CQ-managed session after a Store update, CQ checks
 the new package and the updater's restart marker. If Windows confirms the
 replacement can close gracefully, CQ reopens the updated app through its
 launcher. Ordinary ChatGPT launches and quits follow the usual Windows flow.
-CQ refreshes existing Start Menu and taskbar shortcuts when it adopts a new
-ChatGPT package and after a CQ upgrade. The shortcut keeps the same taskbar
-identity and points to the installed CQ executable.
+CQ watches for package changes for up to 75 seconds. If activation fails
+before a replacement process appears, CQ checks the Windows event log for
+a sharing violation for the updated package and current user since exit.
+CQ retries through its launcher only if the new app is still absent.
 
-If Windows reports a sharing violation when starting the registered package,
-CQ retries after 1, 2, and 4 seconds. If the package stays busy, CQ stops
-and shows a warning instead of opening ChatGPT outside CQ. Save your work,
-restart Windows, and open **ChatGPT via CQ** again.
+A Store update keeps the shortcut target and taskbar identity stable. CQ
+refreshes the cached icon on launch and updates existing Start Menu and
+taskbar links during CQ upgrades.
+
+If Windows reports a sharing violation during launch, CQ retries after
+1, 2, 4, 8, 8, and 8 seconds. If the package stays locked, CQ warns you.
+Open **ChatGPT via CQ** again once Windows releases the package.
 
 On macOS and Windows, the installed proxy checks once a minute whether a
 CQ-managed ChatGPT session needs a newer helper or an updated Dots catalogue.

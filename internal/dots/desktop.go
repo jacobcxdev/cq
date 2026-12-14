@@ -13,7 +13,7 @@ import (
 // a Store activation conflict before ChatGPT started.
 const DesktopPackageBusyExitCode = 73
 
-var ErrDesktopPackageBusy = errors.New("Windows could not start ChatGPT because its package is in use. Save your work, restart Windows, then open ChatGPT via CQ.")
+var ErrDesktopPackageBusy = errors.New("Windows still has the ChatGPT package locked. Open ChatGPT via CQ again once Windows releases it.")
 
 const desktopStartTimeout = nativeStartupTimeout + 30*time.Second
 const desktopRecoveryDelay = desktopStartTimeout + 5*time.Second

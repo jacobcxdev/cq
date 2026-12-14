@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var storeUpdateRestart = regexp.MustCompile(`^--codex-update-attempt=[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -13,6 +14,16 @@ func desktopUpdateReplacement(previousVersion, nextVersion string, arguments []s
 	if len(arguments) != 1 || !storeUpdateRestart.MatchString(arguments[0]) {
 		return false
 	}
+	return newerDesktopVersion(previousVersion, nextVersion)
+}
+
+const desktopUpdateWindow = 75 * time.Second
+
+func retryStoreActivation(previousVersion, nextVersion string, elapsed time.Duration, busy, running bool) bool {
+	return busy && !running && elapsed >= 0 && elapsed < desktopUpdateWindow && newerDesktopVersion(previousVersion, nextVersion)
+}
+
+func newerDesktopVersion(previousVersion, nextVersion string) bool {
 	previous, previousOK := desktopUpdateVersion(previousVersion)
 	next, nextOK := desktopUpdateVersion(nextVersion)
 	return previousOK && nextOK && slices.Compare(next[:], previous[:]) > 0
