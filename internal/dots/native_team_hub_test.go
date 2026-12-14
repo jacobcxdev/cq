@@ -20,4 +20,10 @@ func TestDiscoveredTeamHub(t *testing.T) {
 			t.Errorf("%s = %+v", tc.from, got)
 		}
 	}
+
+	wrapped := strings.NewReplacer("a.u(", "(0,a.un)(", "a.i(", "(0,a.i1)(").Replace(factory)
+	modules["hub"] = rspackModule{id: "hub", source: wrapped, require: "n", exports: "t"}
+	if got := discoverTeamHub(modules, b); got == nil || got.Groups.Export != "U" {
+		t.Fatal("wrapped selectors unavailable")
+	}
 }

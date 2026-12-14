@@ -239,3 +239,17 @@ assert.equal(result.result.thread.status.type,'idle');assert.equal(unsubscribed,
 		t.Fatalf("updated executor and board: %v\n%s", err, output)
 	}
 }
+
+func TestRefreshAddedRendererSelectorsWithoutAppUpdate(t *testing.T) {
+	c, s := controllerFixture(t)
+	updated := *s
+	s.NativeBindings = &NativeBindings{ProfileQuery: "query", ProfileRecovery: "recover", Rspack: &NativeRspackBindings{}}
+	c.currentAppPin = func() (Settings, error) { return updated, nil }
+	c.appRunning = func(context.Context, *Settings) (bool, error) { return false, nil }
+	if err := c.refreshAppPin(s, []Settings{updated}); err != nil {
+		t.Fatal(err)
+	}
+	if s.NativeBindings != updated.NativeBindings {
+		t.Fatal("kept obsolete discovery result for unchanged renderer")
+	}
+}

@@ -16,9 +16,14 @@ type NativeRspackExport struct {
 	Module string `json:"module"`
 	Export string `json:"export"`
 }
+
+// Increment when saved bindings need rediscovery for an unchanged archive.
+const rspackDiscoveryVersion = 1
+
 type NativeRspackBindings struct {
-	TeamHub     *NativeTeamHub `json:"team_hub,omitempty"`
-	CacheChunks []string       `json:"cache_chunks,omitempty"`
+	DiscoveryVersion int            `json:"discovery_version,omitempty"`
+	TeamHub          *NativeTeamHub `json:"team_hub,omitempty"`
+	CacheChunks      []string       `json:"cache_chunks,omitempty"`
 
 	API             NativeRspackExport `json:"api"`
 	Account         NativeRspackExport `json:"account"`
@@ -315,7 +320,7 @@ func rspackCacheGroup(core, id string) []string {
 }
 
 func resolveRspackSelection(runtime string, modules map[string]rspackModule) (string, *NativeBindings, error) {
-	b := &NativeRspackBindings{}
+	b := &NativeRspackBindings{DiscoveryVersion: rspackDiscoveryVersion}
 	fail := func(contract string, err error) (string, *NativeBindings, error) {
 		return "", nil, fmt.Errorf("native Rspack %s: %w", contract, err)
 	}

@@ -25,7 +25,10 @@ func (h *NativeTeamHub) validate() error {
 // Minified property names and the file containing the module can change.
 func discoverTeamHub(modules map[string]rspackModule, b *NativeRspackBindings) *NativeTeamHub {
 	id := jsIdentifier
-	hub, m, err := rspackMatch(modules, `(`+id+`)=`+id+`\.`+id+`\([^,]+,\(\{get:`+id+`\}\)=>`+id+`\((`+id+`)\.(`+id+`)\)\?\.filter\(`+id+`=>"shared"===`+id+`\.scope\)\)`, func(s string) bool { return strings.Contains(s, "{mine:") && strings.Contains(s, ",shared:") })
+	// Both direct property calls and unbound calls occur in shipped bundles.
+	method := id + `\.` + id
+	call := `(?:` + method + `|\(0,` + method + `\))`
+	hub, m, err := rspackMatch(modules, `(`+id+`)=`+call+`\([^,]+,\(\{get:`+id+`\}\)=>`+id+`\((`+id+`)\.(`+id+`)\)\?\.filter\(`+id+`=>"shared"===`+id+`\.scope\)\)`, func(s string) bool { return strings.Contains(s, "{mine:") && strings.Contains(s, ",shared:") })
 	if err != nil {
 		return nil
 	}
@@ -53,12 +56,12 @@ func discoverTeamHub(modules map[string]rspackModule, b *NativeRspackBindings) *
 		}
 		return matches[0]
 	}
-	groups := one(`(` + id + `)=` + id + `\.` + id + `\([^{}]+\{get:` + id + `\}\)=>\{[^{}]*\(` + members + `\)\?\?\[\][^{}]*\{mine:` + id + `,shared:` + id + `\}`)
-	check := one(`(` + id + `)=` + id + `\.` + id + `\([^{}]+\{get:` + id + `\}\)=>null!=` + id + `&&` + id + `\((` + id + `)\)&&` + id + `\(` + members + `\)\?\.some\(` + id + `=>` + id + `\.id===` + id + `\)===!0`)
+	groups := one(`(` + id + `)=` + call + `\([^{}]+\{get:` + id + `\}\)=>\{[^{}]*\(` + members + `\)\?\?\[\][^{}]*\{mine:` + id + `,shared:` + id + `\}`)
+	check := one(`(` + id + `)=` + call + `\([^{}]+\{get:` + id + `\}\)=>null!=` + id + `&&` + id + `\((` + id + `)\)&&` + id + `\(` + members + `\)\?\.some\(` + id + `=>` + id + `\.id===` + id + `\)===!0`)
 	if groups == nil || check == nil {
 		return nil
 	}
-	reachable := one(`(` + id + `)=` + id + `\.` + id + `\([^{}]+\{get:` + id + `\}\)=>null!=` + id + `&&\(` + id + `\(` + regexp.QuoteMeta(check[1]) + `,` + id + `\)\|\|`)
+	reachable := one(`(` + id + `)=` + call + `\([^{}]+\{get:` + id + `\}\)=>null!=` + id + `&&\(` + id + `\(` + regexp.QuoteMeta(check[1]) + `,` + id + `\)\|\|`)
 	if reachable == nil {
 		return nil
 	}
