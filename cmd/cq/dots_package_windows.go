@@ -25,7 +25,7 @@ func init() {
 	windowsMSICommitHook = commitWindowsDesktopUpgrade
 	reconcileDesktopUpgradeFn = reconcileWindowsDesktopUpgrade
 	reconcileRefreshRuntimeFn = func(ctx context.Context, _ func() error) error {
-		if err := reconcileWindowsDesktopUpgrade(ctx); err != nil {
+		if err := reconcileWindowsDesktopUpgrade(ctx); err != nil && !errors.Is(err, dots.ErrDesktopUpgradePending) {
 			fmt.Fprintf(os.Stderr, "cq: adopt Windows Desktop upgrade: %v\n", err)
 		}
 		return nil

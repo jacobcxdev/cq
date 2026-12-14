@@ -8,6 +8,9 @@ import (
 	"strings"
 )
 
+// ErrDesktopUpgradePending asks the worker to retry once a managed session may be idle.
+var ErrDesktopUpgradePending = errors.New("desktop upgrade pending")
+
 //go:embed desktop_cq_upgrade.js
 var desktopCQUpgradeScript string
 
