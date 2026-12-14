@@ -227,7 +227,11 @@ func closeIdleWindowsDesktopForCQUpgrade(ctx context.Context, settings *Settings
 	var pending *WindowsDesktopHandoff
 	closed, err := closeDesktopForUpdate(desktopRestartProcess{PID: uint32(pid), Start: started}, func() bool {
 		currentPID, err := nativeProcessPID(ctx, settings, 0)
-		if err != nil || currentPID != pid || !stillStale() || !desktopIdle(ctx, settings) {
+		if err != nil || currentPID != pid || !stillStale() {
+			return false
+		}
+		if !desktopIdle(ctx, settings) {
+			saveErr = ErrDesktopUpgradePending
 			return false
 		}
 		pending = &WindowsDesktopHandoff{PID: uint32(pid), Started: started, RequestedAt: time.Now()}
@@ -236,6 +240,9 @@ func closeIdleWindowsDesktopForCQUpgrade(ctx context.Context, settings *Settings
 		}
 		if !desktopIdle(ctx, settings) {
 			saveErr = save(nil)
+			if saveErr == nil {
+				saveErr = ErrDesktopUpgradePending
+			}
 			pending = nil
 			return false
 		}

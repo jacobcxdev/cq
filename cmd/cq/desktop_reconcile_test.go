@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/dots"
 )
 
 func TestDesktopReconciliationRetriesAndStops(t *testing.T) {
@@ -36,6 +38,29 @@ func TestDesktopReconciliationRetriesAndStops(t *testing.T) {
 		time.Sleep(2 * time.Minute)
 		if calls.Load() != 2 {
 			t.Fatal("poll survived proxy shutdown")
+		}
+	})
+}
+
+func TestDesktopUpgradeRetriesDuringShortIdleWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		stop := startDesktopReconciliation(t.Context(), func(ctx context.Context) error {
+			if calls.Add(1) == 1 {
+				return dots.ErrDesktopUpgradePending
+			}
+			return nil
+		})
+		defer stop()
+		time.Sleep(time.Minute + 15*time.Second)
+		synctest.Wait()
+		if calls.Load() != 2 {
+			t.Fatalf("missed idle window after deferred upgrade: got %d attempts", calls.Load())
+		}
+		time.Sleep(40 * time.Second)
+		synctest.Wait()
+		if calls.Load() != 2 {
+			t.Fatal("fast retry continued after adoption")
 		}
 	})
 }

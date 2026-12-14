@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/dots"
 )
 
 // The installed worker outlives individual refresh tasks and runs in the
@@ -22,19 +25,26 @@ func startDesktopReconciliation(parent context.Context, reconcile func(context.C
 			}
 		}()
 		// Allow the new worker to finish its handoff before checking the app.
-		ticker := time.NewTicker(time.Minute)
-		defer ticker.Stop()
+		timer := time.NewTimer(time.Minute)
+		defer timer.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-timer.C:
 				if ctx.Err() != nil {
 					return
 				}
 				check, stop := context.WithTimeout(ctx, 2*time.Minute)
 				err := reconcile(check)
 				stop()
+				// A pending Windows handoff can otherwise miss the idle
+				// interval between turns. Never overlap expensive checks.
+				if errors.Is(err, dots.ErrDesktopUpgradePending) {
+					timer.Reset(10 * time.Second)
+					continue
+				}
+				timer.Reset(time.Minute)
 				if err != nil && ctx.Err() == nil {
 					fmt.Fprintf(os.Stderr, "cq: desktop reconciliation: %v\n", err)
 				}
