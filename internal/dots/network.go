@@ -4,10 +4,18 @@ import (
 	"context"
 	"errors"
 	"net"
+	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/proxy"
+)
+
+var (
+	errDotsEgressConfig = errors.New("Dots egress configuration unavailable; traffic is blocked")
+	errDotsEgressBroker = errors.New("Dots egress broker unavailable; no direct fallback")
+	errDotsEgressTunnel = errors.New("Dots egress connection failed; no direct fallback")
 )
 
 type dotsNetwork struct {
@@ -24,7 +32,18 @@ func dotsDialContext(ctx context.Context, network, address string) (net.Conn, er
 	n := dotsNetwork{
 		load: proxy.LoadExistingConfig,
 		broker: func(port int) (proxy.EgressDialer, error) {
-			return proxy.OpenRuntimeEgressClient(port, fsutil.OSFileSystem{})
+			var fs fsutil.OSFileSystem
+			if runtime.GOOS == "windows" {
+				paths, err := proxy.ResolveDefaultPaths()
+				if err != nil {
+					return nil, err
+				}
+				fs, err = desktopEgressFS(paths.RuntimeDir)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return proxy.OpenRuntimeEgressClient(port, fs)
 		},
 		direct: (&net.Dialer{Timeout: 25 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 	}
@@ -40,7 +59,7 @@ func (n dotsNetwork) DialContext(ctx context.Context, network, address string) (
 	}
 	cfg, err := n.load()
 	if err != nil || cfg == nil {
-		return nil, errors.New("Dots egress configuration unavailable; traffic is blocked")
+		return nil, errDotsEgressConfig
 	}
 	if cfg.CodexWireGuardProfile == "" && (cfg.CodexEgressProxy == "" || cfg.CodexEgressProxy == "direct") {
 		return n.direct(ctx, network, address)
@@ -49,11 +68,25 @@ func (n dotsNetwork) DialContext(ctx context.Context, network, address string) (
 	// cannot strand this process on a stale socket or broker credential.
 	broker, err := n.broker(cfg.Port)
 	if err != nil || broker == nil {
-		return nil, errors.New("Dots egress broker unavailable; no direct fallback")
+		return nil, errDotsEgressBroker
 	}
 	conn, err := broker.DialContext(ctx, network, address)
 	if err != nil {
-		return nil, errors.New("Dots egress connection failed; no direct fallback")
+		return nil, errDotsEgressTunnel
 	}
 	return conn, nil
+}
+
+// Packaged Windows children see additional app permissions on LocalAppData.
+// Pin the private CQ directory itself, as for Desktop state. Require private
+// permissions on both CQ and its runtime before opening the broker descriptor.
+func desktopEgressFS(dir string) (fsutil.OSFileSystem, error) {
+	fs, err := windowsStateFS(dir)
+	if err != nil {
+		return fsutil.OSFileSystem{}, err
+	}
+	if err := fsutil.ValidateSecureDirectory(fs, filepath.Dir(dir)); err != nil {
+		return fsutil.OSFileSystem{}, err
+	}
+	return fs, nil
 }

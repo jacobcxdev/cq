@@ -116,6 +116,16 @@ func TestDotsNetworkBlocksFailuresWithoutDirectFallback(t *testing.T) {
 				},
 			}
 			_, err := n.DialContext(context.Background(), "tcp", "chatgpt.com:443")
+			want := "egress configuration"
+			switch failure {
+			case "descriptor", "nil_broker":
+				want = "egress broker"
+			case "tunnel":
+				want = "egress tunnel"
+			}
+			if got := gatewayFailureStage(err); got != want {
+				t.Fatalf("stage %q, want %q", got, want)
+			}
 			if err == nil || strings.Contains(err.Error(), "private") {
 				t.Fatalf("unsafe failure: %v", err)
 			}
