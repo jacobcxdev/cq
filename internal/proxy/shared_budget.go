@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,12 +17,14 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/jacobcxdev/cq/internal/modelregistry"
+	"github.com/jacobcxdev/cq/internal/quota"
 )
 
 // SharedBudgetRoute binds a subscription catalogue to its Responses endpoint.
 // The session and workspace headers are optional. CQ builds the upstream request and owns the
 // stream and continuation so an adapter never receives downstream credentials.
 type SharedBudgetRoute struct {
+	Quota           func(context.Context) []quota.Result
 	Name            string
 	URL             string
 	Credential      func(context.Context) (SharedBudgetCredential, error)
@@ -50,7 +54,20 @@ type SharedBudgetCredential struct {
 	WorkspaceID string
 }
 
+// BudgetID groups workspace memberships for allowance decisions only.
+// Credential and continuation authority always use the full binding instead.
+func (c SharedBudgetCredential) BudgetID() string {
+	if c.WorkspaceID == "" {
+		return ""
+	}
+	digest := sha256.Sum256([]byte(c.WorkspaceID))
+	return hex.EncodeToString(digest[:])
+}
+
 type sharedBudgetSelection struct {
+	// Maps live catalogue credentials to workspace IDs for portable retries.
+	budgets    map[modelregistry.SharedBudgetCredentialScope]string
+	exhausted  map[string]bool // Only during retries for this request.
 	id         modelregistry.Provider
 	route      SharedBudgetRoute
 	credential SharedBudgetCredential
@@ -127,6 +144,12 @@ func (s *Server) selectSharedBudgetRoute(ctx context.Context, model string, fall
 	if len(candidates) == 0 {
 		return sharedBudgetSelection{}, false
 	}
+	budgets := make(map[modelregistry.SharedBudgetCredentialScope]string, len(candidates))
+	for i := range candidates {
+		candidates[i].budgets = budgets
+		credential := candidates[i].credential
+		budgets[credential.binding()] = credential.BudgetID()
+	}
 	if key, _ := ctx.Value(sharedBudgetAffinityContextKey{}).(string); key != "" {
 		if bound, found := s.sharedBudgetTurns.session(key, model); found {
 			for _, candidate := range candidates {
@@ -139,11 +162,64 @@ func (s *Server) selectSharedBudgetRoute(ctx context.Context, model string, fall
 			}
 		}
 	}
+	candidates = prioritiseSharedBudgets(ctx, candidates, time.Now())
+	if len(candidates) == 0 {
+		return sharedBudgetSelection{}, false
+	}
 	next := s.sharedBudgetNext.Load()
 	if advance {
 		next = s.sharedBudgetNext.Add(1) - 1
 	}
 	return candidates[int(next%uint64(len(candidates)))], true
+}
+
+type sharedBudgetPriority struct {
+	deadline time.Time
+	blocked  bool
+}
+
+func (r SharedBudgetRoute) priorities(ctx context.Context, now time.Time) map[string]sharedBudgetPriority {
+	if r.Quota == nil {
+		return nil
+	}
+	priorities := make(map[string]sharedBudgetPriority)
+	for _, result := range r.Quota(ctx) {
+		if result.AccountID == "" {
+			continue
+		}
+		deadline, _, blocked := quota.SharedBudgetDeadline(result, now)
+		priorities[result.AccountID] = sharedBudgetPriority{deadline: deadline, blocked: blocked}
+	}
+	return priorities
+}
+
+// Account bindings have already been honoured. Give each workspace one
+// place in the rotation, keeping the existing order for equal deadlines.
+func prioritiseSharedBudgets(ctx context.Context, candidates []sharedBudgetSelection, now time.Time) []sharedBudgetSelection {
+	priorities := candidates[0].route.priorities(ctx, now)
+	seen := make(map[string]bool)
+	var best time.Time
+	eligible := candidates[:0]
+	for _, candidate := range candidates {
+		id := candidate.credential.BudgetID()
+		if id != "" && seen[id] {
+			continue
+		}
+		seen[id] = true
+		priority := priorities[id]
+		if priority.blocked {
+			continue
+		}
+		deadline := priority.deadline
+		if quota.SpendDeadlineBefore(deadline, best) {
+			best = deadline
+			eligible = eligible[:0]
+		}
+		if deadline.Equal(best) {
+			eligible = append(eligible, candidate)
+		}
+	}
+	return eligible
 }
 
 type sharedBudgetAffinityContextKey struct{}
@@ -429,7 +505,7 @@ func (s *Server) serveSelectedSharedBudgetHTTP(w http.ResponseWriter, r *http.Re
 	response, compact, err := s.sharedBudgetResponse(ctx, &selected, session, r.Header, body, compactEndpoint)
 	tried := map[modelregistry.SharedBudgetCredentialScope]bool{selected.credential.binding(): true}
 	for canRebind && err == nil && response != nil && firstPartyRejectedBeforeGeneration(response.StatusCode) {
-		alternate, ok := s.matchSharedBudgetAccount(ctx, selected, func(scope modelregistry.SharedBudgetCredentialScope) bool { return !tried[scope] })
+		alternate, ok := s.retrySharedBudgetAccount(ctx, selected, tried, response.StatusCode)
 		if !ok {
 			break
 		}
@@ -490,13 +566,41 @@ func (s *Server) preferredSharedBudgetAccount(ctx context.Context, selected shar
 	return s.matchSharedBudgetAccount(ctx, selected, func(scope modelregistry.SharedBudgetCredentialScope) bool { return scope == preferred })
 }
 
+// A 429 applies to the workspace. Other rejections can be specific to
+// one login, so alternate credentials for the same workspace remain usable.
+func (s *Server) retrySharedBudgetAccount(ctx context.Context, selected sharedBudgetSelection, tried map[modelregistry.SharedBudgetCredentialScope]bool, status int) (sharedBudgetSelection, bool) {
+	if id := selected.credential.BudgetID(); status == http.StatusTooManyRequests && id != "" {
+		if selected.exhausted == nil {
+			selected.exhausted = make(map[string]bool)
+		}
+		selected.exhausted[id] = true
+	}
+	return s.matchSharedBudgetAccount(ctx, selected, func(scope modelregistry.SharedBudgetCredentialScope) bool { return !tried[scope] })
+}
+
 func (s *Server) matchSharedBudgetAccount(ctx context.Context, selected sharedBudgetSelection, eligible func(modelregistry.SharedBudgetCredentialScope) bool) (sharedBudgetSelection, bool) {
-	for _, entry := range s.Catalog.SharedBudgetModels(selected.model) {
-		if entry.Provider != selected.id || entry.SharedBudget == nil || !eligible(entry.SharedBudget.CredentialScope) {
+	entries := s.Catalog.SharedBudgetModels(selected.model)
+	priorities := selected.route.priorities(ctx, time.Now())
+	priority := func(entry modelregistry.Entry) sharedBudgetPriority {
+		id := selected.budgets[entry.SharedBudget.CredentialScope]
+		p := priorities[id]
+		p.blocked = p.blocked || selected.exhausted[id]
+		return p
+	}
+	entries = slices.DeleteFunc(entries, func(entry modelregistry.Entry) bool {
+		return entry.Provider != selected.id || entry.SharedBudget == nil || !eligible(entry.SharedBudget.CredentialScope) || priority(entry).blocked
+	})
+	slices.SortStableFunc(entries, func(a, b modelregistry.Entry) int {
+		return quota.CompareSpendDeadlines(priority(a).deadline, priority(b).deadline)
+	})
+	for _, entry := range entries {
+		credential, err := selected.route.credentialFor(ctx, entry.SharedBudget.CredentialScope)
+		if err != nil || credential.Bearer == "" || credential.binding() != entry.SharedBudget.CredentialScope {
 			continue
 		}
-		credential, err := selected.route.credentialFor(ctx, entry.SharedBudget.CredentialScope)
-		if err == nil && credential.Bearer != "" && credential.binding() == entry.SharedBudget.CredentialScope {
+		// A resumed turn may have only its original binding, without the
+		// catalogue-to-workspace mapping from the first request.
+		if id := credential.BudgetID(); !priorities[id].blocked && !selected.exhausted[id] {
 			selected.credential = credential
 			selected.model = entry.ID
 			return selected, true
@@ -547,6 +651,7 @@ func (s *Server) streamSharedBudget(ctx context.Context, downstream *websocket.C
 	if !complete || (found && bound != *binding) {
 		return "", nil, sharedBudgetContinuationError(unreadableCompaction)
 	}
+	selected.exhausted = nil // Each WebSocket turn starts a new attempt.
 	canRebind := !selected.bound && !found && portableSharedBudgetInput(body)
 	var preferred sharedBudgetSelection
 	var hasPreference bool
@@ -584,7 +689,7 @@ func (s *Server) streamSharedBudget(ctx context.Context, downstream *websocket.C
 	considerRetry()
 	tried := map[modelregistry.SharedBudgetCredentialScope]bool{selected.credential.binding(): true}
 	for canRebind && response != nil && firstPartyRejectedBeforeGeneration(response.StatusCode) {
-		alternate, ok := s.matchSharedBudgetAccount(ctx, *selected, func(scope modelregistry.SharedBudgetCredentialScope) bool { return !tried[scope] })
+		alternate, ok := s.retrySharedBudgetAccount(ctx, *selected, tried, response.StatusCode)
 		if !ok {
 			break
 		}

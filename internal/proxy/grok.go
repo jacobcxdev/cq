@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/jacobcxdev/cq/internal/httputil"
 	"github.com/jacobcxdev/cq/internal/modelregistry"
 	"github.com/jacobcxdev/cq/internal/provider/grok"
+	"github.com/jacobcxdev/cq/internal/quota"
 )
 
 type grokPinnedAccountContextKey struct{}
@@ -265,6 +267,17 @@ func (a grokScopedAuthority) Accounts(context.Context) ([]grok.Account, error) {
 	return []grok.Account{a.account}, nil
 }
 
+// Grok reports one included allowance, whose period is supplied by the
+// subscription. Never infer deadlines from rewards or purchased balances.
+func grokSpendDeadline(result quota.Result, now time.Time) time.Time {
+	if len(result.Windows) == 1 {
+		for name := range result.Windows {
+			return quota.NaturalSpendDeadline(result, now, name)
+		}
+	}
+	return time.Time{}
+}
+
 func (s *Server) selectGrokAccount(ctx context.Context, body []byte, model string) (grokBoundState, error) {
 	if s.GrokAuthority == nil {
 		return grokBoundState{}, errors.Join(grokRouteError{503, "Grok subscription login unavailable; run cq grok login"}, errGrokSubscriptionUnavailable)
@@ -283,8 +296,27 @@ func (s *Server) selectGrokAccount(ctx context.Context, body []byte, model strin
 	if err != nil {
 		return bound, err
 	}
+	// Cache only orders probes. Model access and included quota still require
+	// live evidence, and a bound continuation never consults other accounts.
+	var deadlines map[grok.AccountID]time.Time
+	if bound.Account == "" && len(accounts) > 1 && s.GrokQuota != nil {
+		now := time.Now()
+		deadlines = make(map[grok.AccountID]time.Time)
+		for _, result := range s.GrokQuota() {
+			deadlines[grok.AccountID(result.AccountID)] = grokSpendDeadline(result, now)
+		}
+		accounts = slices.Clone(accounts)
+		slices.SortStableFunc(accounts, func(a, b grok.Account) int {
+			return quota.CompareSpendDeadlines(deadlines[a.ID], deadlines[b.ID])
+		})
+	}
+	var best grokBoundState
+	var bestDeadline time.Time
 	exhausted := false
 	for _, account := range accounts {
+		if best.Account != "" && !quota.SpendDeadlineBefore(deadlines[account.ID], bestDeadline) {
+			break
+		}
 		if bound.Account != "" && bound.Account != account.ID {
 			continue
 		}
@@ -325,8 +357,15 @@ func (s *Server) selectGrokAccount(ctx context.Context, body []byte, model strin
 			}
 		}
 		if usable {
-			return grokBoundState{Account: account.ID, Model: model}, nil
+			// A live rollover can move this account behind another cached deadline.
+			deadline := grokSpendDeadline(results[0], time.Now())
+			if best.Account == "" || quota.SpendDeadlineBefore(deadline, bestDeadline) {
+				best, bestDeadline = grokBoundState{Account: account.ID, Model: model}, deadline
+			}
 		}
+	}
+	if best.Account != "" {
+		return best, nil
 	}
 	if exhausted {
 		return bound, grokRouteError{429, "Grok included subscription quota exhausted"}

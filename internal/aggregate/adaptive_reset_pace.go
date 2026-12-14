@@ -50,14 +50,8 @@ func simulationSpendPriorities(state simulationState) []quota.WeeklyRouteTarget 
 		targets = append(targets, t)
 	}
 	slices.SortFunc(targets, func(a, b quota.WeeklyRouteTarget) int {
-		if by := a.Until.Compare(b.Until); by != 0 {
+		if by := quota.CompareSpendPriority(a.Until, b.Until, !a.Natural, !b.Natural); by != 0 {
 			return by
-		}
-		if a.Natural != b.Natural {
-			if a.Natural {
-				return -1
-			}
-			return 1
 		}
 		if a.Account == b.Account {
 			return 0

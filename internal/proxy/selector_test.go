@@ -417,3 +417,57 @@ func quotaResult(id, email string, remainingPct int) quota.Result {
 		},
 	}
 }
+
+func TestAccountSelector_ClaudeSpendDeadline(t *testing.T) {
+	now := time.Now()
+	snapshot := func(short, weekly int, refill time.Duration) QuotaSnapshot {
+		result := quotaResult("", "", short)
+		result.Windows[quota.Window5Hour] = quota.Window{RemainingPct: short, ResetAtUnix: now.Add(time.Hour).Unix()}
+		result.Windows[quota.Window7Day] = quota.Window{RemainingPct: weekly, ResetAtUnix: now.Add(refill).Unix()}
+		return QuotaSnapshot{Result: result, FetchedAt: now}
+	}
+	accounts := []keyring.ClaudeOAuth{
+		{AccountUUID: "later", Email: "active@test.com", AccessToken: "first"},
+		{AccountUUID: "sooner", AccessToken: "second"},
+	}
+	snaps := stubQuotaReader{
+		"later":  snapshot(90, 90, 48*time.Hour),
+		"sooner": snapshot(45, 55, 12*time.Hour),
+	}
+	sel := NewAccountSelector(func() []keyring.ClaudeOAuth { return accounts }, func() string { return accounts[0].Email }, snaps)
+	check := func(want string, exclude ...string) {
+		t.Helper()
+		got, err := sel.Select(t.Context(), exclude...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.AccountUUID != want {
+			t.Fatalf("expected %s, got %s", want, got.AccountUUID)
+		}
+	}
+	check("sooner")
+	check("later", "sooner")
+	accounts[1].ExpiresAt, accounts[1].RefreshToken = now.Add(-time.Hour).UnixMilli(), "refresh"
+	check("later")
+	accounts[1].ExpiresAt = 0
+	snaps["sooner"] = snapshot(0, 55, 12*time.Hour)
+	check("later")
+	snaps["sooner"] = snapshot(100, 55, 12*time.Hour)
+	check("sooner")
+	snaps["sooner"] = snapshot(100, 100, 7*24*time.Hour)
+	check("later")
+	// A five-hour-only account does not outrank weekly capacity simply
+	// because its shorter window refills first.
+	shortOnly := snapshot(45, 55, 12*time.Hour)
+	delete(shortOnly.Result.Windows, quota.Window7Day)
+	snaps["sooner"] = shortOnly
+	check("later")
+	stale := snapshot(45, 55, 12*time.Hour)
+	stale.FetchedAt = now.Add(-2 * quotaSnapshotMaxAge)
+	snaps["sooner"] = stale
+	check("later")
+	delete(snaps["later"].Result.Windows, quota.Window7Day)
+	snaps["later"].Result.Windows[quota.Window5Hour] = quota.Window{RemainingPct: 90, ResetAtUnix: now.Add(2 * time.Hour).Unix()}
+	snaps["sooner"] = shortOnly
+	check("sooner")
+}

@@ -1,6 +1,14 @@
 package app
 
-import "github.com/jacobcxdev/cq/internal/quota"
+import (
+	"context"
+	"fmt"
+	"math"
+	"os"
+	"time"
+
+	"github.com/jacobcxdev/cq/internal/quota"
+)
 
 // SharedBudgetAggregateReport summarises a provider's account allowances.
 type SharedBudgetAggregateReport struct {
@@ -95,4 +103,53 @@ func aggregateSharedBudgetWindows(accounts []quota.SharedBudgetReport, nowEpoch 
 		}
 	}
 	return windows
+}
+
+// Keep the membership rows, but count each workspace just once. Use the same
+// observations for routing without caching login details or making new requests.
+func (r *Runner) sharedBudgetWorkspaces(ctx context.Context, reports []quota.SharedBudgetReport, now time.Time) []quota.SharedBudgetReport {
+	var unique []quota.SharedBudgetReport
+	seen := make(map[[2]string]bool)
+	snapshots := make(map[string][]quota.Result)
+	for i, report := range reports {
+		id := r.SharedBudgets[i].BudgetID
+		windows := make(map[quota.WindowName]quota.Window, len(report.Windows))
+		for _, window := range report.Windows {
+			name := quota.WindowName(window.Name)
+			pct := window.RemainingPct
+			if _, seen := windows[name]; seen || !(pct >= 0 && pct <= 100) {
+				continue
+			}
+			windows[name] = quota.Window{RemainingPct: int(math.Ceil(pct)), RemainingPctExact: &pct, ResetAtUnix: window.ResetAtUnix}
+		}
+		result := quota.Result{AccountID: id, Windows: windows, Status: quota.StatusFromWindows(windows)}
+		deadline, name, blocked := quota.SharedBudgetDeadline(result, now)
+		switch {
+		case blocked:
+			reports[i].NaturalSpend = &quota.NaturalSpend{Reason: "depleted", Windows: []quota.WindowName{name}}
+		case deadline.IsZero():
+			reports[i].NaturalSpend = &quota.NaturalSpend{Reason: "unknown"}
+		default:
+			reports[i].NaturalSpend = &quota.NaturalSpend{DeadlineUnix: deadline.Unix(), Windows: []quota.WindowName{name}}
+		}
+		if id == "" {
+			unique = append(unique, report)
+			continue
+		}
+		key := [2]string{report.ProviderID, id}
+		if seen[key] || len(windows) == 0 {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, report)
+		if r.Cache != nil {
+			snapshots[report.ProviderID] = append(snapshots[report.ProviderID], result)
+		}
+	}
+	for provider, results := range snapshots {
+		if err := r.Cache.Put(ctx, provider, results); err != nil {
+			fmt.Fprintf(os.Stderr, "cq: %s routing cache unavailable: %v\n", provider, err)
+		}
+	}
+	return unique
 }

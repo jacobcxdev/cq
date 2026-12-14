@@ -44,6 +44,11 @@ func zaiRoutingQuota(c *cache.Cache, now time.Time) []quota.Result {
 	if err != nil {
 		return nil
 	}
+	// A cached observation must never extend the burn history preview.
+	age, _ := c.Age(context.Background(), "zai")
+	for i := range results {
+		results[i].CacheAge = max(1, results[i].CacheAge, int64(age.Seconds()))
+	}
 	if fresh {
 		return results
 	}
@@ -1553,9 +1558,9 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		}
 	}
 
-	zaiQuotaCache, zaiQuotaCacheErr := cache.New(fsys, roots.Cache, 5*time.Minute)
-	if zaiQuotaCacheErr != nil {
-		fmt.Fprintln(os.Stderr, "cq: Z.ai routing quota cache unavailable; using account fallback")
+	routingQuotaCache, routingQuotaCacheErr := cache.New(fsys, roots.Cache, 5*time.Minute)
+	if routingQuotaCacheErr != nil {
+		fmt.Fprintln(os.Stderr, "cq: routing quota cache unavailable; using account fallback")
 	}
 	harnessObserver, stopHarness := startHarnessController(proxyCtx, fsys, roots)
 	defer stopHarness()
@@ -1615,10 +1620,20 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 	}()
 	defer func() { proxyCancel(); <-workloadDone }()
 	srv := &proxy.Server{
-		Workload:           workload,
-		HarnessObserver:    harnessObserver,
-		GrokAuthority:      grokAuthority,
-		SharedBudgetRoutes: sharedBudgetProxyRoutes(fsys, os.Getenv, roots.Config),
+		Workload:        workload,
+		HarnessObserver: harnessObserver,
+		GrokAuthority:   grokAuthority,
+		GrokQuota: func() []quota.Result {
+			if routingQuotaCache == nil {
+				return nil
+			}
+			results, fresh, err := routingQuotaCache.GetLast("grok")
+			if err != nil || !fresh {
+				return nil
+			}
+			return results
+		},
+		SharedBudgetRoutes: sharedBudgetProxyRoutesWithQuota(fsys, os.Getenv, roots.Config, routingQuotaCache),
 		OpenAIAPIFallback:  loadOpenAIAPIFallback(fsys, roots, version),
 		GrokPrimer:         grokPrimer,
 		Config:             cfg,
@@ -1629,7 +1644,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 			return zaiprov.ReadAccounts(fsys, os.Getenv, roots.Config)
 		},
 		ZAIQuota: func() []quota.Result {
-			return zaiRoutingQuota(zaiQuotaCache, time.Now())
+			return zaiRoutingQuota(routingQuotaCache, time.Now())
 		},
 		ZAIPrimer:         zaiPrimer,
 		ZAIGateway:        zcodeGateway,

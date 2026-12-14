@@ -13,7 +13,7 @@ type Window struct {
 	RemainingPct      int      `json:"remaining_pct"`
 	RemainingPctExact *float64 `json:"remaining_pct_exact,omitempty"`
 	ResetAtUnix       int64    `json:"reset_at_unix,omitempty"`
-	// RecentBurnRate is report-only, in percentage points per second. Nil means
+	// RecentBurnRate is transient, in percentage points per second. Nil means
 	// insufficient recent history; a non-nil zero means observed idle usage.
 	RecentBurnRate *float64 `json:"-"`
 	// WorkloadForecast is a validated short-term alternative to measured burn.
@@ -121,7 +121,16 @@ func (f *BankedResetForecast) WindowBounds(name WindowName, w Window, now int64)
 	return start, next
 }
 
+// NaturalSpend describes the primary observed refill of spendable quota.
+// It is report-only and never authorises a route or a credit redemption.
+type NaturalSpend struct {
+	DeadlineUnix int64        `json:"deadline_unix,omitempty"`
+	Windows      []WindowName `json:"windows,omitempty"`
+	Reason       string       `json:"reason,omitempty"`
+}
+
 type Result struct {
+	NaturalSpend           *NaturalSpend         `json:"natural_spend,omitempty"`
 	WeeklyWorkloadSources  []string              `json:"-"` // Positive measured workloads eligible for this account.
 	WeeklyEligibleAccounts []string              `json:"-"` // Routes observed for the measured weekly rate.
 	AccountKey             string                `json:"account_key,omitempty"`

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -285,5 +287,94 @@ func TestBuildReportAddsProviderAvailability(t *testing.T) {
 				t.Fatalf("guidance = %q, want to contain %q", got.Guidance, tt.wantGuidance)
 			}
 		})
+	}
+}
+
+func TestNaturalSpendDeadlinesUseReportClock(t *testing.T) {
+	now := time.Unix(1000, 0)
+	fetched := map[provider.ID][]quota.Result{
+		provider.Gemini: {{Status: quota.StatusOK, Windows: map[quota.WindowName]quota.Window{
+			quota.Window5Hour: {RemainingPct: 80, ResetAtUnix: 1200},
+			quota.Window7Day:  {RemainingPct: 33, ResetAtUnix: 1400},
+		}}},
+		provider.Claude: {
+			{Status: quota.StatusOK, Windows: map[quota.WindowName]quota.Window{
+				"7d:sonnet":  {RemainingPct: 30, ResetAtUnix: 1900},
+				"7d:opus":    {RemainingPct: 70, ResetAtUnix: 1900},
+				"7d:other":   {RemainingPct: 0, ResetAtUnix: 1500},
+				"7d:elapsed": {RemainingPct: 50, ResetAtUnix: 1000},
+			}},
+			{Status: quota.StatusError, Windows: map[quota.WindowName]quota.Window{quota.Window5Hour: {RemainingPct: 50, ResetAtUnix: 1500}}},
+			{Status: quota.StatusExhausted, Windows: map[quota.WindowName]quota.Window{
+				quota.Window5Hour: {RemainingPct: 0, ResetAtUnix: 1600},
+				quota.Window7Day:  {RemainingPct: 90, ResetAtUnix: 2000},
+			}},
+			{Status: quota.StatusOK, Windows: map[quota.WindowName]quota.Window{quota.Window5Hour: {RemainingPct: 50}}},
+		},
+	}
+	report := buildReport(now, []provider.ID{provider.Gemini, provider.Claude}, fetched, nil)
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Providers []struct {
+			Results []struct {
+				Spend *struct {
+					Deadline int64 `json:"deadline_unix"`
+					Windows  []string
+					Reason   string
+				} `json:"natural_spend"`
+			}
+		}
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	claude, gemini := got.Providers[0].Results, got.Providers[1].Results[0].Spend
+	if gemini == nil || gemini.Deadline != 1400 || !slices.Equal(gemini.Windows, []string{"7d"}) || report.Providers[1].Aggregate != nil {
+		t.Fatalf("single-account deadline = %+v", gemini)
+	}
+	if spend := claude[0].Spend; spend == nil || spend.Deadline != 1900 || !slices.Equal(spend.Windows, []string{"7d:opus", "7d:sonnet"}) {
+		t.Fatalf("scoped deadlines = %+v", spend)
+	}
+	if claude[1].Spend != nil {
+		t.Fatal("error received a deadline")
+	}
+	if spend := claude[2].Spend; spend == nil || spend.Reason != "depleted" || spend.Deadline != 0 || !slices.Equal(spend.Windows, []string{"5h"}) {
+		t.Fatalf("blocked = %+v", spend)
+	}
+	if spend := claude[3].Spend; spend == nil || spend.Reason != "unknown" || spend.Deadline != 0 {
+		t.Fatalf("undated = %+v", spend)
+	}
+	if fetched[provider.Gemini][0].NaturalSpend != nil {
+		t.Fatal("report mutated quota observations")
+	}
+}
+
+func TestNaturalSpendScopes(t *testing.T) {
+	now := time.Unix(1000, 0)
+	model := quota.Result{Status: quota.StatusOK, Windows: map[quota.WindowName]quota.Window{
+		quota.WindowPro:   {RemainingPct: 0, ResetAtUnix: 1400},
+		quota.WindowFlash: {RemainingPct: 60, ResetAtUnix: 1600},
+	}}
+	if got := naturalSpend(provider.Gemini, model, now); got == nil || got.DeadlineUnix != 1600 || !slices.Equal(got.Windows, []quota.WindowName{quota.WindowFlash}) {
+		t.Fatalf("independent models = %+v", got)
+	}
+	model.Windows[quota.WindowFlash] = quota.Window{RemainingPct: 0, ResetAtUnix: 1600}
+	if got := naturalSpend(provider.Gemini, model, now); got == nil || got.Reason != "depleted" || len(got.Windows) != 2 {
+		t.Fatalf("all models exhausted = %+v", got)
+	}
+	usage := quota.Result{Status: quota.StatusOK, Windows: map[quota.WindowName]quota.Window{
+		quota.Window7Day:  {RemainingPct: 40, ResetAtUnix: 2200},
+		quota.Window5Hour: {RemainingPct: 80, ResetAtUnix: 1200},
+		"monthly:mcp":     {RemainingPct: 0, ResetAtUnix: 1900},
+	}}
+	if got := naturalSpend(provider.ZAI, usage, now); got == nil || got.DeadlineUnix != 2200 || !slices.Equal(got.Windows, []quota.WindowName{quota.Window7Day}) {
+		t.Fatalf("coding allowance = %+v", got)
+	}
+	delete(usage.Windows, quota.Window5Hour)
+	if got := naturalSpend(provider.ZAI, usage, now); got == nil || got.Reason != "unknown" {
+		t.Fatalf("incomplete observation = %+v", got)
 	}
 }

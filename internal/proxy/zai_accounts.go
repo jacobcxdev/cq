@@ -128,7 +128,7 @@ func sameZAIAccountRoute(a, b zaiprov.Account) bool {
 
 // Recheck only admitted, untried routes after a hold. This preserves the
 // request's retry scope while discarding removed routes and stale credentials.
-func (s *Server) refreshHeldZAIRoutes(candidates []zaiprov.Account) ([]zaiprov.Account, error) {
+func (s *Server) refreshHeldZAIRoutes(ctx context.Context, body []byte, candidates []zaiprov.Account) ([]zaiprov.Account, error) {
 	current, err := s.zaiAccounts()
 	if err != nil {
 		return nil, errors.New("Z.ai account unavailable after peak hold")
@@ -139,7 +139,9 @@ func (s *Server) refreshHeldZAIRoutes(candidates []zaiprov.Account) ([]zaiprov.A
 		})
 	})
 	if s.ZAIQuota != nil {
-		current = eligibleZAIAccounts(current, s.ZAIQuota(), time.Now())
+		now, results := time.Now(), s.ZAIQuota()
+		current = eligibleZAIAccounts(current, results, now)
+		current = s.ZAIResetScheduler.prioritisePortable(ctx, current, results, body, now)
 	}
 	return current, nil
 }
@@ -250,7 +252,7 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 				return nil, err
 			}
 			if held {
-				accounts, err = s.refreshHeldZAIRoutes(accounts)
+				accounts, err = s.refreshHeldZAIRoutes(ctx, body, accounts)
 				if err != nil {
 					return nil, err
 				}
@@ -288,7 +290,7 @@ func (s *Server) doZAIRequest(ctx context.Context, target string, header http.He
 							return nil, err
 						}
 						if held {
-							current, err := s.refreshHeldZAIRoutes([]zaiprov.Account{account})
+							current, err := s.refreshHeldZAIRoutes(ctx, body, []zaiprov.Account{account})
 							if err != nil {
 								return nil, err
 							}

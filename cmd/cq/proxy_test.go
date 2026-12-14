@@ -35,6 +35,9 @@ func TestZAIRoutingQuotaRetainsFutureResetsInStaleSnapshot(t *testing.T) {
 	if err := c.Put(t.Context(), "zai", results); err != nil {
 		t.Fatal(err)
 	}
+	if got := zaiRoutingQuota(c, now); len(got) != 2 || got[0].CacheAge == 0 {
+		t.Fatal("cached quota presented as live")
+	}
 	path := filepath.Join(dir, "zai.json")
 	old := now.Add(-time.Hour)
 	if err := os.Chtimes(path, old, old); err != nil {

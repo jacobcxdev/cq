@@ -378,11 +378,8 @@ func codexRoutePolicyCandidateLess(left, right CodexRoutePolicyCandidate, affini
 	if left.WeeklyPlanWeight != right.WeeklyPlanWeight {
 		return left.WeeklyPlanWeight > right.WeeklyPlanWeight
 	}
-	if !left.QuotaSpendDeadline.Equal(right.QuotaSpendDeadline) {
-		return quota.SpendDeadlineBefore(left.QuotaSpendDeadline, right.QuotaSpendDeadline)
-	}
-	if left.UsesCreditDeadline != right.UsesCreditDeadline {
-		return !left.UsesCreditDeadline
+	if order := quota.CompareSpendPriority(left.QuotaSpendDeadline, right.QuotaSpendDeadline, left.UsesCreditDeadline, right.UsesCreditDeadline); order != 0 {
+		return order < 0
 	}
 	if left.UsesCreditDeadline {
 		return quota.CreditSpendTieBefore(string(left.Choice.AccountKey), string(right.Choice.AccountKey), left.SystemAccount, right.SystemAccount)
