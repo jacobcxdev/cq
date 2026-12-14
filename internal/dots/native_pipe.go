@@ -116,6 +116,16 @@ func (p *nativePipe) call(ctx context.Context, method string, params map[string]
 	}
 }
 
+// Desktop may restore the previous route when reopening the main window.
+// Keep the exact app origin and entry point, including for restored windows.
+func nativeRendererURL(raw any) bool {
+	switch raw {
+	case "app://-/index.html", "app://-/index.html?restoreLastRoute=true", "app://-/index.html?restoreLastRoute=false", "app://-/index.html?restoreLastRoute=1", "app://-/index.html?restoreLastRoute=0":
+		return true
+	}
+	return false
+}
+
 func (p *nativePipe) evaluate(ctx context.Context, expression string, all bool) ([]any, error) {
 	if expression == "" {
 		return nil, errors.New("native debugger expression invalid")
@@ -137,7 +147,7 @@ func (p *nativePipe) evaluate(ctx context.Context, expression string, all bool) 
 			continue
 		}
 		id, _ := t["targetId"].(string)
-		if t["type"] == "page" && t["url"] == "app://-/index.html" && id != "" {
+		if t["type"] == "page" && nativeRendererURL(t["url"]) && id != "" {
 			targets = append(targets, id)
 		}
 	}

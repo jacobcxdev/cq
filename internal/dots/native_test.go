@@ -65,7 +65,7 @@ func nativeFixtureReply(request map[string]any) map[string]any {
 	var result map[string]any
 	switch request["method"] {
 	case "Target.getTargets":
-		result = map[string]any{"targetInfos": []any{map[string]any{"type": "page", "url": "https://foreign.invalid", "targetId": "0"}, map[string]any{"type": "page", "url": "app://-/index.html", "targetId": "b"}, map[string]any{"type": "page", "url": "app://-/index.html", "targetId": "a"}}}
+		result = map[string]any{"targetInfos": []any{map[string]any{"type": "page", "url": "https://foreign.invalid", "targetId": "0"}, map[string]any{"type": "page", "url": "app://-/index.html?restoreLastRoute=true", "targetId": "b"}, map[string]any{"type": "page", "url": "app://-/index.html", "targetId": "a"}}}
 	case "Target.attachToTarget":
 		result = map[string]any{"sessionId": request["params"].(map[string]any)["targetId"]}
 	case "Runtime.evaluate":
@@ -593,5 +593,18 @@ func TestNativeBrokerIdentitySupportsExactLegacyBrokerDuringMigration(t *testing
 	goArgs[2] = "probe"
 	if nativeBrokerMatches(s, os.Getuid(), goArgs, s.RuntimeRoot) {
 		t.Fatal("other helper accepted")
+	}
+}
+
+func TestNativeRendererURL(t *testing.T) {
+	for _, raw := range []string{"app://-/index.html", "app://-/index.html?restoreLastRoute=true", "app://-/index.html?restoreLastRoute=1"} {
+		if !nativeRendererURL(raw) {
+			t.Errorf("rejected main window %q", raw)
+		}
+	}
+	for _, raw := range []any{nil, []any{}, "https://-/index.html?restoreLastRoute=true", "app://-/index.html.bak", "app://-/index.html?restoreLastRoute=true&other=true", "app://-/index.html?restoreLastRoute=1#other", "app://-/index.html?window=other"} {
+		if nativeRendererURL(raw) {
+			t.Errorf("accepted unexpected target %v", raw)
+		}
 	}
 }

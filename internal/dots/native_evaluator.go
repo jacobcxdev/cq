@@ -133,7 +133,7 @@ func (e *nativeEvaluator) evaluateIsolated(ctx context.Context, expression strin
 	sort.Slice(targets, func(i, j int) bool { return targets[i].ID < targets[j].ID })
 	var matches []string
 	for _, target := range targets {
-		if target.Type == "page" && target.URL == "app://-/index.html" {
+		if target.Type == "page" && nativeRendererURL(target.URL) {
 			matches = append(matches, target.WebSocket)
 		}
 	}
