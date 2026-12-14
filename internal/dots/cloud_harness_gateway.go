@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -101,6 +102,32 @@ func cloudHarnessGatewayHeaders(headers http.Header) http.Header {
 	return result
 }
 
+// The local app-server records the response body. Never include raw
+// dial errors, which may contain private addresses or configuration paths.
+func gatewayFailureStage(err error) string {
+	var dns *net.DNSError
+	var certificate *tls.CertificateVerificationError
+	var network *net.OpError
+	switch {
+	case errors.Is(err, errDotsEgressConfig):
+		return "egress configuration"
+	case errors.Is(err, errDotsEgressBroker):
+		return "egress broker"
+	case errors.Is(err, errDotsEgressTunnel):
+		return "egress tunnel"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.As(err, &certificate):
+		return "TLS verification"
+	case errors.As(err, &dns):
+		return "DNS"
+	case errors.As(err, &network):
+		return "network connection"
+	default:
+		return "WebSocket handshake"
+	}
+}
+
 func (g *cloudHarnessGateway) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet || r.URL.RequestURI() != "/backend-api/wham/remote/control/server" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 || !websocket.IsWebSocketUpgrade(r) {
 		http.Error(w, "native gateway request invalid", http.StatusBadRequest)
@@ -112,7 +139,7 @@ func (g *cloudHarnessGateway) serveHTTP(w http.ResponseWriter, r *http.Request) 
 	g.mu.Unlock()
 	origin, err := url.Parse(g.origin)
 	if err != nil || origin.Host == "" || (origin.Scheme != "http" && origin.Scheme != "https") || origin.User != nil {
-		http.Error(w, "native gateway upstream unavailable", http.StatusBadGateway)
+		http.Error(w, "native gateway upstream unavailable (origin)", http.StatusBadGateway)
 		return
 	}
 	upstreamURL := *origin
@@ -121,7 +148,7 @@ func (g *cloudHarnessGateway) serveHTTP(w http.ResponseWriter, r *http.Request) 
 	if origin.Scheme == "https" {
 		dialer.TLSClientConfig, err = cloudPublicTLS()
 		if err != nil {
-			http.Error(w, "native gateway upstream unavailable", http.StatusBadGateway)
+			http.Error(w, "native gateway upstream unavailable (TLS configuration)", http.StatusBadGateway)
 			return
 		}
 		upstreamURL.Scheme = "wss"
@@ -131,7 +158,7 @@ func (g *cloudHarnessGateway) serveHTTP(w http.ResponseWriter, r *http.Request) 
 	backend, response, err := dialer.DialContext(r.Context(), upstreamURL.String(), cloudHarnessGatewayHeaders(r.Header))
 	if err != nil {
 		if response == nil {
-			http.Error(w, "native gateway upstream unavailable", http.StatusBadGateway)
+			http.Error(w, "native gateway upstream unavailable ("+gatewayFailureStage(err)+")", http.StatusBadGateway)
 			return
 		}
 		defer response.Body.Close()

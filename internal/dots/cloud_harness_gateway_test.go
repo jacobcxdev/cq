@@ -729,3 +729,19 @@ func TestCloudHarnessGatewayNewCandidateWokeOwnedTargetOnce(t *testing.T) {
 		t.Fatal("new candidates did not wake their owned target exactly once or invented a subscription")
 	}
 }
+
+func TestGatewayFailureStageRedactsDetails(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{errors.New("private address"), "WebSocket handshake"},
+		{&net.DNSError{Name: "private host"}, "DNS"},
+		{&net.OpError{Op: "dial", Err: errors.New("private socket")}, "network connection"},
+		{context.DeadlineExceeded, "timeout"},
+	} {
+		if got := gatewayFailureStage(tc.err); got != tc.want {
+			t.Fatalf("stage %q, want %q", got, tc.want)
+		}
+	}
+}

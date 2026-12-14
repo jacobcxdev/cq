@@ -10,6 +10,12 @@ import (
 	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
+var (
+	errDotsEgressConfig = errors.New("Dots egress configuration unavailable; traffic is blocked")
+	errDotsEgressBroker = errors.New("Dots egress broker unavailable; no direct fallback")
+	errDotsEgressTunnel = errors.New("Dots egress connection failed; no direct fallback")
+)
+
 type dotsNetwork struct {
 	load   func() (*proxy.Config, error)
 	broker func(int) (proxy.EgressDialer, error)
@@ -40,7 +46,7 @@ func (n dotsNetwork) DialContext(ctx context.Context, network, address string) (
 	}
 	cfg, err := n.load()
 	if err != nil || cfg == nil {
-		return nil, errors.New("Dots egress configuration unavailable; traffic is blocked")
+		return nil, errDotsEgressConfig
 	}
 	if cfg.CodexWireGuardProfile == "" && (cfg.CodexEgressProxy == "" || cfg.CodexEgressProxy == "direct") {
 		return n.direct(ctx, network, address)
@@ -49,11 +55,11 @@ func (n dotsNetwork) DialContext(ctx context.Context, network, address string) (
 	// cannot strand this process on a stale socket or broker credential.
 	broker, err := n.broker(cfg.Port)
 	if err != nil || broker == nil {
-		return nil, errors.New("Dots egress broker unavailable; no direct fallback")
+		return nil, errDotsEgressBroker
 	}
 	conn, err := broker.DialContext(ctx, network, address)
 	if err != nil {
-		return nil, errors.New("Dots egress connection failed; no direct fallback")
+		return nil, errDotsEgressTunnel
 	}
 	return conn, nil
 }
