@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unsafe"
@@ -17,8 +18,6 @@ import (
 	"github.com/jacobcxdev/cq/internal/winpackage"
 	"golang.org/x/sys/windows"
 )
-
-const desktopUpdateWindow = 20 * time.Second
 
 type desktopRestartProcess struct {
 	PID   uint32
@@ -52,37 +51,65 @@ func resumeDesktopAfterUpdate(ctx context.Context, settings *Settings, exitedAt 
 	}
 	ctx, cancel := context.WithDeadline(ctx, exitedAt.Add(desktopUpdateWindow))
 	defer cancel()
+	var checkAt time.Time
 	for ctx.Err() == nil {
 		root, err := winpackage.RegisteredCodexRoot()
 		if err == nil && !dotsSamePath(root, settings.AppPath) {
-			target, err := storeUpdateProcess(ctx, settings.AppVersion, root, exitedAt)
+			target, running, err := storeUpdateProcess(ctx, settings.AppVersion, root, exitedAt)
 			if err != nil {
 				return err
 			}
+			if running && target.PID == 0 {
+				return nil
+			}
+			if checkAt.IsZero() {
+				checkAt = time.Now().Add(5 * time.Second)
+			}
+			launch := false
 			if target.PID != 0 && ctx.Err() == nil {
-				if _, err := closeDesktopForUpdate(target, nil); err != nil {
+				launch, err = closeDesktopForUpdate(target, nil)
+				if err != nil {
 					return err
 				}
-				command := exec.Command(launcher, "codex", "dots", "launch", "--root", filepath.Dir(settings.RuntimeRoot))
+			} else if time.Now().After(checkAt) {
+				// A failed Windows activation leaves no replacement PID.
+				// Require the exact package, user, error, and update interval.
+				checkAt = time.Now().Add(15 * time.Second)
+				full := filepath.Base(root)
+				busy := failedStoreActivation(ctx, full, exitedAt)
+				if busy {
+					// Recheck after the event query in case the app opened meanwhile.
+					_, running, err = storeUpdateProcess(ctx, settings.AppVersion, root, exitedAt)
+					if err != nil {
+						return err
+					}
+				}
+				launch = retryStoreActivation(settings.AppVersion, strings.Split(full, "_")[1], time.Since(exitedAt), busy, running)
+			}
+			if launch && ctx.Err() == nil {
+				command := exec.Command(launcher, "codex", "desktop", "launch", "--root", filepath.Dir(settings.RuntimeRoot))
 				executil.SuppressConsoleWindow(command)
 				if err := command.Start(); err != nil {
-					_ = RecoverApp(context.Background(), settings)
 					return fmt.Errorf("relaunch updated ChatGPT through CQ: %w", err)
 				}
 				return command.Process.Release()
 			}
 		}
-		if waitContext(ctx, 250*time.Millisecond) != nil {
+		interval := 250 * time.Millisecond
+		if time.Since(exitedAt) > 10*time.Second {
+			interval = time.Second
+		}
+		if waitContext(ctx, interval) != nil {
 			break
 		}
 	}
 	return nil
 }
 
-func storeUpdateProcess(ctx context.Context, oldVersion, root string, exitedAt time.Time) (desktopRestartProcess, error) {
+func storeUpdateProcess(ctx context.Context, oldVersion, root string, exitedAt time.Time) (desktopRestartProcess, bool, error) {
 	pids, err := dotsProcessIDs(ctx)
 	if err != nil {
-		return desktopRestartProcess{}, err
+		return desktopRestartProcess{}, false, err
 	}
 	fullName := filepath.Base(root)
 	newVersion := strings.Split(fullName, "_")[1] // RegisteredCodexRoot validates the package name.
@@ -99,9 +126,9 @@ func storeUpdateProcess(ctx context.Context, oldVersion, root string, exitedAt t
 			continue
 		}
 		args, argErr := windowsProcessCommandLine(process)
-		if argErr != nil {
+		if argErr != nil || len(args) == 0 {
 			windows.CloseHandle(process)
-			return desktopRestartProcess{}, nil
+			return desktopRestartProcess{}, true, nil
 		}
 		if desktopChildProcess(args[1:]) {
 			windows.CloseHandle(process)
@@ -113,15 +140,15 @@ func storeUpdateProcess(ctx context.Context, oldVersion, root string, exitedAt t
 			windows.GetProcessTimes(process, &start, &exit, &kernel, &user) == nil
 		windows.CloseHandle(process)
 		if target.PID != 0 || !valid {
-			return desktopRestartProcess{}, nil
+			return desktopRestartProcess{}, true, nil
 		}
 		created := time.Unix(0, start.Nanoseconds())
 		if created.Before(exitedAt.Add(-2*time.Second)) || time.Since(created) > 5*time.Second || created.After(time.Now()) {
-			return desktopRestartProcess{}, nil
+			return desktopRestartProcess{}, true, nil
 		}
 		target = desktopRestartProcess{PID: uint32(pid), Start: start}
 	}
-	return target, nil
+	return target, target.PID != 0, nil
 }
 
 func desktopChildProcess(arguments []string) bool {
@@ -174,4 +201,29 @@ func closeDesktopForUpdate(target desktopRestartProcess, ready func() bool) (boo
 		return false, errors.New("ChatGPT update process has not exited")
 	}
 	return true, nil
+}
+
+// Event 215 reports a Desktop AppX job conversion failure. Read structured
+// fields so recovery works across Windows display languages.
+func failedStoreActivation(ctx context.Context, full string, exitedAt time.Time) bool {
+	system, err := windows.GetSystemDirectory()
+	if err != nil || !winpackage.OfficialCodexPackage(full) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	const query = `$ErrorActionPreference='Stop'
+ $since=[DateTimeOffset]::FromUnixTimeMilliseconds([long]$env:CQ_EXIT_MS).LocalDateTime
+ $container=$env:CQ_PACKAGE+'-'+[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+ $events=Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-AppModel-Runtime/Admin';Id=215;StartTime=$since} -MaxEvents 32
+ foreach($event in $events){
+   $fields=@{}
+   foreach($item in ([xml]$event.ToXml()).Event.EventData.Data){$fields[$item.Name]=$item.InnerText}
+   if($fields.PackageName -eq $env:CQ_PACKAGE -and $fields.ContainerName -eq $container -and $fields.ErrorCode -eq '2147942432'){exit 0}
+ }
+ exit 1`
+	command := exec.CommandContext(ctx, filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", query)
+	executil.SuppressConsoleWindow(command)
+	command.Env = append(os.Environ(), "CQ_EXIT_MS="+strconv.FormatInt(exitedAt.UnixMilli(), 10), "CQ_PACKAGE="+full)
+	return command.Run() == nil
 }

@@ -17,7 +17,7 @@ func TestWindowsPackageLaunchRetry(t *testing.T) {
 	}{
 		{"success", nil, nil, nil, 1},
 		{"temporary conflict", windows.ERROR_SHARING_VIOLATION, nil, nil, 2},
-		{"persistent conflict", windows.ERROR_SHARING_VIOLATION, windows.ERROR_SHARING_VIOLATION, ErrDesktopPackageBusy, 4},
+		{"persistent conflict", windows.ERROR_SHARING_VIOLATION, windows.ERROR_SHARING_VIOLATION, ErrDesktopPackageBusy, 7},
 		{"access denied", windows.ERROR_ACCESS_DENIED, nil, windows.ERROR_ACCESS_DENIED, 1},
 		{"changed error", windows.ERROR_SHARING_VIOLATION, windows.ERROR_ACCESS_DENIED, windows.ERROR_ACCESS_DENIED, 2},
 	} {
@@ -34,6 +34,19 @@ func TestWindowsPackageLaunchRetry(t *testing.T) {
 				t.Fatalf("got %v after %d attempts", err, attempts)
 			}
 		})
+	}
+}
+
+func TestWindowsPackageUnlockAfterStoreRegistration(t *testing.T) {
+	var elapsed time.Duration
+	err := launchWindowsPackage(func() error {
+		if elapsed < 30*time.Second {
+			return windows.ERROR_SHARING_VIOLATION
+		}
+		return nil
+	}, func(d time.Duration) { elapsed += d })
+	if err != nil || elapsed > 35*time.Second {
+		t.Fatalf("late unlock after %v: %v", elapsed, err)
 	}
 }
 

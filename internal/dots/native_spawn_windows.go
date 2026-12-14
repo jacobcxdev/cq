@@ -37,10 +37,10 @@ func launchWindowsPackage(create func() error, sleep func(time.Duration)) error 
 		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 			return err
 		}
-		if attempt == 3 {
+		if attempt == 6 {
 			return ErrDesktopPackageBusy
 		}
-		sleep(time.Second << attempt)
+		sleep(time.Second << min(attempt, 3))
 	}
 }
 
