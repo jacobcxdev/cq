@@ -56,13 +56,9 @@ if ! jq -e --arg tag "$tag" --arg release_tag "$release_tag" --arg asset "$asset
   exit 1
 fi
 
-source_commit=$(verified_tag_commit "$stage_tag")
+source_commit=$(verified_tag_commit "$release_tag")
 target_commit=$(jq -er .target_commitish "$temporary/release.json")
-expected_target=$source_commit
-if [[ "$release_tag" != "$stage_tag" ]]; then
-  expected_target=$(verified_tag_commit "$release_tag")
-fi
-if [[ "$target_commit" != "$expected_target" ]]; then
+if [[ "$target_commit" != "$source_commit" ]]; then
   echo 'native release target differs from its tag' >&2
   exit 1
 fi
@@ -75,7 +71,6 @@ if [[ "${3:-}" == --published-fixture ]]; then
     echo 'native packaging fixture must be published' >&2
     exit 1
   fi
-  source_commit=$target_commit
 fi
 asset_id=$(jq -er --arg asset "$asset" '.assets[] | select(.name == $asset) | .id' "$temporary/release.json")
 digest=$(jq -er --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest' "$temporary/release.json")

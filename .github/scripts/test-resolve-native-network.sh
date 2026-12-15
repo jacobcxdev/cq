@@ -17,7 +17,7 @@ cat >"$root/bin/gh" <<'SH'
 case "$*" in
   'release view v1.2.3 --repo jacobcxdev/cq --json apiUrl --jq .apiUrl'|'release view cq-native-stage-v1.2.3 --repo jacobcxdev/cq --json apiUrl --jq .apiUrl') printf '%s\n' "$RESOLVER_RELEASE_API" ;;
   'api repos/jacobcxdev/cq/releases/123') cat "$RESOLVER_RELEASE_JSON" ;;
-  'api repos/jacobcxdev/cq/git/ref/tags/cq-native-stage-v1.2.3') printf '{"object":{"type":"tag","sha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}}\n' ;;
+  'api repos/jacobcxdev/cq/git/ref/tags/cq-native-stage-v1.2.3') [[ ${LEGACY_STAGE:-} == 1 ]] || exit 1; printf '{"object":{"type":"tag","sha":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}}\n' ;;
   'api repos/jacobcxdev/cq/git/ref/tags/v1.2.3') printf '{"object":{"type":"tag","sha":"ffffffffffffffffffffffffffffffffffffffff"}}\n' ;;
   'api repos/jacobcxdev/cq/git/tags/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee') printf '{"tag":"cq-native-stage-v1.2.3","object":{"type":"commit","sha":"%s"},"verification":{"verified":%s}}\n' "$RESOLVER_SOURCE_COMMIT" "$RESOLVER_TAG_VERIFIED" ;;
   'api repos/jacobcxdev/cq/git/tags/ffffffffffffffffffffffffffffffffffffffff') printf '{"tag":"v1.2.3","object":{"type":"commit","sha":"%s"},"verification":{"verified":%s}}\n' "$RESOLVER_TARGET_COMMIT" "$RESOLVER_TAG_VERIFIED" ;;
@@ -51,17 +51,17 @@ cp "$root/good.json" "$RESOLVER_RELEASE_JSON"
 test -f "$root/manifest.json"
 test "$(sed -n '3p' "$RESOLVER_GO_ARGS")" = pin-parent
 test "$(sed -n '4p' "$RESOLVER_GO_ARGS")" = 1.2.3
-test "$(sed -n '5p' "$RESOLVER_GO_ARGS")" = "$source_commit"
+test "$(sed -n '5p' "$RESOLVER_GO_ARGS")" = "$target_commit"
 test "$(sed -n '6p' "$RESOLVER_GO_ARGS")" = 123
 test "$(sed -n '7p' "$RESOLVER_GO_ARGS")" = "$digest"
 jq '.draft = false' "$root/good.json" >"$RESOLVER_RELEASE_JSON"
 "$resolver" v1.2.3 "$root/manifest.json" --published-fixture
 test "$(sed -n '5p' "$RESOLVER_GO_ARGS")" = "$target_commit"
 jq --arg source "$source_commit" '.tag_name = "cq-native-stage-v1.2.3" | .target_commitish = $source' "$root/good.json" >"$RESOLVER_RELEASE_JSON"
-"$resolver" v1.2.3 "$root/manifest.json" --staging-draft
+LEGACY_STAGE=1 "$resolver" v1.2.3 "$root/manifest.json" --staging-draft
 jq '.draft = false' "$RESOLVER_RELEASE_JSON" >"$root/not-draft.json"
 cp "$root/not-draft.json" "$RESOLVER_RELEASE_JSON"
-if "$resolver" v1.2.3 "$root/manifest.json" --staging-draft >"$root/result" 2>&1; then
+if LEGACY_STAGE=1 "$resolver" v1.2.3 "$root/manifest.json" --staging-draft >"$root/result" 2>&1; then
   echo 'native resolver accepted published staging release' >&2
   exit 1
 fi

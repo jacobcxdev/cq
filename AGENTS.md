@@ -85,8 +85,8 @@ Read `CONTRIBUTING.md` for the full git strategy. Key rules:
   Include every merged fix and retain previously shipped changes. Passing tests
   on a stale branch does not establish a complete release.
 - Every release requires a freshly signed, notarised native companion at the
-  same version. The Release workflow builds, signs and notarises it from signed
-  staging and parent tags at current `origin/main`, using scoped Apple secrets.
+  same version. The Release workflow builds, signs and notarises it from the signed
+  release tag at current `origin/main`, using scoped Apple secrets.
   Derive the asset manifest from its immutable draft ZIP without a pin PR;
   resume an existing notarisation submission instead of submitting again.
 - Follow `CONTRIBUTING.md` and `docs/native-network-releases.md`. Verify published
