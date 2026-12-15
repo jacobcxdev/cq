@@ -44,7 +44,25 @@ func notifyPackageBusy() { showDesktopWarning(ErrDesktopPackageBusy.Error()) }
 func notifyDesktopFallback() { showDesktopWarning(desktopFallbackMessage) }
 
 func showDesktopWarning(message string) {
-	text, _ := windows.UTF16PtrFromString(message)
-	title, _ := windows.UTF16PtrFromString("ChatGPT via CQ")
-	_, _ = windows.MessageBox(0, text, title, windows.MB_OK|windows.MB_ICONWARNING|windows.MB_SETFOREGROUND)
+	withDesktopWarning(`Local\CQ.ChatGPT.DesktopStartupWarning`, func() {
+		text, _ := windows.UTF16PtrFromString(message)
+		title, _ := windows.UTF16PtrFromString("ChatGPT via CQ")
+		_, _ = windows.MessageBox(0, text, title, windows.MB_OK|windows.MB_ICONWARNING|windows.MB_SETFOREGROUND)
+	})
+}
+
+// The launcher and detached watchdog can fail together. Keep one dialog per
+// interactive session until dismissal or process exit. Never wait in a queue.
+func withDesktopWarning(name string, show func()) {
+	key, err := windows.UTF16PtrFromString(name)
+	if err == nil {
+		handle, err := windows.CreateMutex(nil, false, key)
+		if handle != 0 {
+			defer windows.CloseHandle(handle)
+		}
+		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			return
+		}
+	}
+	show()
 }

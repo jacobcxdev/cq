@@ -5,6 +5,9 @@ package dots
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -59,5 +62,36 @@ func TestWindowsDesktopActivationRejectsInvalidOrCancelledPackage(t *testing.T) 
 	cancel()
 	if err := openDesktopApp(ctx, windowsAppFixture(t)); err == nil {
 		t.Fatal("cancelled Desktop activation created a process")
+	}
+}
+
+func TestWindowsDesktopWarningAcrossProcesses(t *testing.T) {
+	const key = "CQ_TEST_DESKTOP_WARNING_MUTEX"
+	if name := os.Getenv(key); name != "" {
+		withDesktopWarning(name, func() { t.Fatal("watchdog displayed a duplicate warning") })
+		return
+	}
+	name := fmt.Sprintf(`Local\CQ.Test.DesktopWarning.%d`, os.Getpid())
+	shown := 0
+	withDesktopWarning(name, func() {
+		shown++
+		child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWindowsDesktopWarningAcrossProcesses$")
+		child.Env = append(os.Environ(), key+"="+name)
+		if output, err := child.CombinedOutput(); err != nil {
+			t.Fatalf("duplicate warning check: %v\n%s", err, output)
+		}
+		withDesktopWarning(name, func() { t.Fatal("same process displayed a duplicate warning") })
+	})
+	withDesktopWarning(name, func() { shown++ })
+	if shown != 2 {
+		t.Fatalf("expected first and later warnings, got %d", shown)
+	}
+}
+
+func TestWindowsDesktopWarningSurvivesMutexFailure(t *testing.T) {
+	shown := false
+	withDesktopWarning(`Local\Invalid\Name`, func() { shown = true })
+	if !shown {
+		t.Fatal("failed mutex creation hid the startup warning")
 	}
 }

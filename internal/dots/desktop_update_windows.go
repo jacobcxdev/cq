@@ -227,3 +227,18 @@ func failedStoreActivation(ctx context.Context, full string, exitedAt time.Time)
 	command.Env = append(os.Environ(), "CQ_EXIT_MS="+strconv.FormatInt(exitedAt.UnixMilli(), 10), "CQ_PACKAGE="+full)
 	return command.Run() == nil
 }
+
+// A Store activation can fail before the broker reports its exit status.
+// Only trust a conflict for this user and package during this launch.
+func desktopPackageBusy(s *Settings, since time.Time) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	root, err := winpackage.RegisteredCodexRoot()
+	if err != nil || !failedStoreActivation(ctx, filepath.Base(root), since) {
+		return false
+	}
+	current := *s
+	current.AppPath = root
+	running, err := NormalAppRunning(ctx, &current)
+	return err == nil && !running
+}

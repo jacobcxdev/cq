@@ -148,6 +148,7 @@ func startWindowsPackagedApp(alias, fullName string, arguments, env []string, st
 	startup.ProcThreadAttributeList = list.List()
 	var info windows.ProcessInformation
 	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_SUSPENDED)
+	prepareWindowsGitSigning()
 	err = launchWindowsPackage(func() error {
 		// CreateProcess may modify its command line, even on failure.
 		command, err := windows.UTF16PtrFromString(line)

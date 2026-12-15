@@ -45,6 +45,13 @@ A Store update keeps the shortcut target and taskbar identity stable. CQ
 refreshes the cached icon on launch and updates existing Start Menu and
 taskbar links during CQ upgrades.
 
+If Git for Windows supplies `gpg.exe` on your PATH and your global Git
+configuration enables OpenPGP signing, the unelevated CQ broker asks
+`gpgconf` to start or reuse your signing agent before launching the Store
+app. This keeps a newly started agent outside ChatGPT's package so it can
+survive an update without locking the old version. CQ does not stop an
+existing agent or change Git settings.
+
 If Windows reports a sharing violation during launch, CQ retries after
 1, 2, 4, 8, 8, and 8 seconds. If the package stays locked, CQ warns you.
 Open **ChatGPT via CQ** again once Windows releases the package.
