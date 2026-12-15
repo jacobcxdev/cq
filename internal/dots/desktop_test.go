@@ -388,3 +388,24 @@ func TestDesktopPackageBusyDoesNotLaunchStock(t *testing.T) {
 		t.Fatalf("error %v, watchdog stops %d", err, watchdog.kills)
 	}
 }
+
+func TestDesktopStartupDetectedPackageConflict(t *testing.T) {
+	for _, locked := range []bool{false, true} {
+		s, c, deps, watchdog := desktopFixture(t)
+		deps.start = func(context.Context, Controller) (map[string]any, error) {
+			return nil, errors.New("startup timed out")
+		}
+		deps.packageBusy = func(_ *Settings, since time.Time) bool {
+			if since.IsZero() || since.After(time.Now()) {
+				t.Fatal("missing launch timestamp")
+			}
+			return locked
+		}
+		recovered := false
+		deps.recover = func(context.Context, *Settings) error { recovered = true; return nil }
+		err := runDesktopLaunch(t.Context(), s, c, deps)
+		if errors.Is(err, ErrDesktopPackageBusy) != locked || recovered == locked || watchdog.kills != 1 {
+			t.Fatalf("lock=%v, err=%v, fallback=%v, watchdog stops=%d", locked, err, recovered, watchdog.kills)
+		}
+	}
+}

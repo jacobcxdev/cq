@@ -23,15 +23,16 @@ type desktopWatchdog interface{ Kill() error }
 // Narrow external boundaries keep desktop lifecycle tests independent of the
 // user's actual app, workers, LaunchServices and installation.
 type desktopDependencies struct {
-	stage   func(*Settings, string) (string, error)
-	stop    func(context.Context, Controller) error
-	spawn   func(*Settings, string, string, []string, []string) (desktopWatchdog, error)
-	start   func(context.Context, Controller) (map[string]any, error)
-	repair  func(context.Context, Controller) error
-	open    func(context.Context, string) error
-	recover func(context.Context, *Settings) error
-	wait    func(context.Context, time.Duration) error
-	appPath func(*Settings) (string, error)
+	packageBusy func(*Settings, time.Time) bool
+	stage       func(*Settings, string) (string, error)
+	stop        func(context.Context, Controller) error
+	spawn       func(*Settings, string, string, []string, []string) (desktopWatchdog, error)
+	start       func(context.Context, Controller) (map[string]any, error)
+	repair      func(context.Context, Controller) error
+	open        func(context.Context, string) error
+	recover     func(context.Context, *Settings) error
+	wait        func(context.Context, time.Duration) error
+	appPath     func(*Settings) (string, error)
 }
 
 func desktopDefaults() desktopDependencies {
@@ -72,6 +73,7 @@ func desktopDefaults() desktopDependencies {
 		appPath: currentDesktopAppPath,
 	}
 	if runtime.GOOS == "windows" {
+		deps.packageBusy = desktopPackageBusy
 		deps.stop = func(ctx context.Context, c Controller) error {
 			_, err := c.Execute(ctx, Request{Operation: "stop"})
 			return err
@@ -199,13 +201,14 @@ func runDesktopLaunch(ctx context.Context, s *Settings, c Controller, deps deskt
 			_ = watchdog.Kill()
 		}
 	}()
+	startedAt := time.Now()
 	startup, cancel := context.WithTimeout(ctx, desktopStartTimeout)
 	result, err := deps.start(startup, c)
 	cancel()
-	if errors.Is(err, ErrDesktopPackageBusy) {
+	if err != nil && (errors.Is(err, ErrDesktopPackageBusy) || (deps.packageBusy != nil && deps.packageBusy(s, startedAt))) {
 		// Stock recovery would silently bypass CQ.
 		stopWatchdog = true
-		return err
+		return ErrDesktopPackageBusy
 	}
 	if err != nil {
 		if repairNow() {
