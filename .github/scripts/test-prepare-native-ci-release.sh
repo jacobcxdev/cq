@@ -43,7 +43,7 @@ case "$*" in
     printf '{"object":{"type":"%s","sha":"%s"}}\n' "${TAG_TYPE:-tag}" "$object" ;;
   'api repos/jacobcxdev/cq/git/tags/'*)
     tag=$(tail -2 "$FIXTURE/gh.log" | head -1); tag=${tag##*/}
-    printf '{"tag":"%s","verification":{"verified":%s},"object":{"type":"commit","sha":"%s"}}\n' "$tag" "${STAGE_VERIFIED:-$VERIFIED}" "${TAG_COMMIT:-$HEAD_COMMIT}" ;;
+    printf '{"tag":"%s","verification":{"verified":%s},"object":{"type":"commit","sha":"%s"}}\n' "$tag" "$VERIFIED" "${TAG_COMMIT:-$HEAD_COMMIT}" ;;
   'api --paginate --slurp repos/jacobcxdev/cq/releases?per_page=100') cat "$FIXTURE/releases.json" ;;
   'release create '*)
     printf '%s\n' "$*" > "$FIXTURE/create.log"
@@ -91,7 +91,7 @@ run() {
 }
 reject() {
   : > "$GITHUB_OUTPUT"
-  if run "${1:-101}" > "$root/failure.log" 2>&1; then
+  if run "$@" > "$root/failure.log" 2>&1; then
     echo 'invalid preflight accepted' >&2; exit 1
   fi
   [[ ! -e "$root/create.log" && ! -s "$GITHUB_OUTPUT" ]]
@@ -133,9 +133,7 @@ fixture
 jq --arg commit "$HEAD_COMMIT" '.[0] += [{tag_name:"v1.2.3",name:"v1.2.3 (retired)",draft:true,prerelease:false,target_commitish:$commit,assets:[{name:"CQNetwork_1.2.3_universal.zip",state:"uploaded"}]}]' "$root/releases.json" > "$root/temp.json"
 mv "$root/temp.json" "$root/releases.json"
 reject
-run 102 v1.3.0
-grep -Fq 'release create v1.3.0 ' "$root/create.log"
-grep -Fxq existing=false "$GITHUB_OUTPUT"
+reject 102 v1.3.0
 fixture
 jq --arg commit "$HEAD_COMMIT" '.[0] += [{tag_name:"v1.2.3",name:"v1.2.3",draft:true,prerelease:false,target_commitish:$commit,assets:[{name:"CQNetwork_1.2.3_universal.zip",state:"uploaded"}]}]' "$root/releases.json" > "$root/temp.json"
 mv "$root/temp.json" "$root/releases.json"
@@ -165,10 +163,8 @@ fixture
 current=$("$real_git" -C "$repository_root" rev-parse HEAD)
 older=$("$real_git" -C "$repository_root" rev-parse 'HEAD^')
 "$real_git" --git-dir="$root/origin.git" update-ref refs/heads/main "$current"
-for tag in v1.2.3 cq-native-stage-v1.2.3; do
-  "$real_git" --git-dir="$root/origin.git" -c user.name=Fixture -c user.email=fixture@example.invalid \
-    tag --annotate --no-sign -m "$tag" "$tag" "$current"
-done
+"$real_git" --git-dir="$root/origin.git" -c user.name=Fixture -c user.email=fixture@example.invalid \
+  tag --annotate --no-sign -m v1.2.3 v1.2.3 "$current"
 "$real_git" init --quiet "$root/fetch-probe"
 "$real_git" -C "$root/fetch-probe" config gc.auto 0
 "$real_git" -C "$root/fetch-probe" config maintenance.auto false

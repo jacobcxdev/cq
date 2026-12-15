@@ -10,7 +10,6 @@ build=$2
 output=$3
 scripts="$(cd "$(dirname "$0")" && pwd)"
 repository=jacobcxdev/cq
-stage_tag="cq-native-stage-$tag"
 asset="CQNetwork_${tag#v}_universal.zip"
 temporary=$(mktemp -d "${TMPDIR:-/tmp}/cq-native-ci.XXXXXX")
 trap 'rm -rf "$temporary"' EXIT
@@ -22,9 +21,9 @@ case "$(git remote get-url origin)" in
 esac
 
 # Checkout can create a lightweight local tag for the dispatch commit. Fetch
-# the annotations separately so preflight verifies the remote tag objects.
+# the annotation separately so preflight verifies the remote tag object.
 fetch_refs=refs/cq-release/tags
-git fetch --no-tags origin main "refs/tags/$tag:$fetch_refs/$tag" "refs/tags/$stage_tag:$fetch_refs/$stage_tag"
+git fetch --no-tags origin main "refs/tags/$tag:$fetch_refs/$tag"
 source_commit=$(git rev-parse --verify 'HEAD^{commit}')
 [[ "$source_commit" == "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" ]] || fail 'checkout is not current origin/main'
 verified_tag() {
@@ -40,7 +39,6 @@ verified_tag() {
   [[ "$(git rev-parse --verify "$commit:native/macos-network")" == "$(git rev-parse --verify HEAD:native/macos-network)" ]] || fail 'native source identity differs'
 }
 verified_tag "$tag"
-verified_tag "$stage_tag"
 git diff --quiet HEAD -- native/macos-network || fail 'native sources are dirty'
 [[ -z "$(git ls-files --others --exclude-standard -- native/macos-network)" ]] || fail 'native sources are untracked'
 
@@ -57,11 +55,7 @@ git merge-base --is-ancestor "$previous_tag" "$source_commit"
 jq --arg tag "$tag" '[.[] | select(.tag_name == $tag)]' "$temporary/releases.json" > "$temporary/parent.json"
 [[ "$(jq 'length' "$temporary/parent.json")" -le 1 ]] || fail 'ambiguous parent release'
 jq -e --arg tag "$tag" '
-  def retired:
-    .prerelease == false and
-    ((.tag_name // "") | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) and
-    .name == (.tag_name + " (retired)");
-  [.[] | select(.draft == true and .tag_name != $tag and (retired | not))] | length == 0
+  [.[] | select(.draft == true and .tag_name != $tag)] | length == 0
 ' "$temporary/releases.json" >/dev/null || fail 'another release draft is active'
 existing=false
 if [[ "$(jq 'length' "$temporary/parent.json")" == 1 ]]; then

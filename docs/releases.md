@@ -34,7 +34,7 @@ environment setup, initial Worker secrets, and device enrolment.
    checkout or a different commit with equivalent changes.
 4. Complete the relevant build/vet/race, platform and installed-client gates.
    Retain the exact source, client version, package inputs and outcomes.
-5. Create signed staging and parent tags at that current main commit, then
+5. Create one signed release tag at that current main commit, then
    dispatch the Release workflow with an increasing `native_build_number`, using
    the [native release guide](native-network-releases.md). CI builds, signs and
    notarises the companion at the same version, uploads its immutable ZIP to one
@@ -154,8 +154,8 @@ tag for the selected stable version and push that tag. For example, substitute
 the selected version in `git tag -s vX.Y.Z` and `git push origin vX.Y.Z`.
 Never move a published tag or force-push shared release history.
 
-Create the signed `cq-native-stage-vVERSION` tag at the same current-main commit
-as the parent tag. Dispatch with the next increasing native build number:
+Use the same signed `vVERSION` tag for CQ and its native companion.
+Dispatch with the next increasing native build number:
 
 ```sh
 gh workflow run release.yml --repo jacobcxdev/cq --ref vX.Y.Z -f native_build_number=BUILD_NUMBER

@@ -23,7 +23,7 @@ the host architecture. Existing CLI-only archive names and contents remain
 available for installer compatibility.
 
 The Release workflow builds, signs and notarises native sources on a disposable
-GitHub macOS runner. Signed staging and parent tags identify the same current,
+GitHub macOS runner. One signed release tag identifies the current,
 reviewed `origin/main` commit. CI creates or reconciles one parent draft and
 uploads its final native ZIP once; its asset ID and server digest produce a
 temporary manifest without a pin PR. Apple credentials live in the `native-release` GitHub Actions environment
@@ -42,8 +42,8 @@ failures are reported explicitly. A previously disabled companion stays disabled
 
 The release manifest compares the entire `native/macos-network` Git tree,
 including its `README.md`, package manifest, tests and packaging files.
-Build from the staging tag after all intended native changes merge. Before the
-parent tag, verify its complete native tree still matches the staged source.
+Build from the signed release tag after all intended native changes merge.
+Verify that the complete native tree matches the reviewed commit.
 Keep general maintainer
 guidance in this guide or [Architecture](architecture.md). The existing
 [native README](../native/macos-network/README.md) remains the build/signing entry
@@ -103,8 +103,8 @@ public binaries and receipt metadata, never signing credentials.
    one active parent draft. Merge all intended source changes and complete the
    required source/client qualification first.
 2. Fetch `origin/main` immediately before tagging and prove the checked-out
-   commit is its current reviewed tip. Create and push signed annotated
-   `cq-native-stage-vVERSION` and `vVERSION` tags at that same commit. Never move
+   commit is its current reviewed tip. Create and push one signed annotated
+   `vVERSION` tag at that commit. Never move
    an existing tag. The complete native tree, including packaging and README,
    belongs to that source identity.
 3. Choose an integer native build number greater than the latest published
@@ -115,8 +115,8 @@ public binaries and receipt metadata, never signing credentials.
    ```
 
    Replace both placeholders with the inspected version and build number. The
-   native job pins Xcode 16.4 on `macos-15`, records the toolchain, verifies both
-   GitHub-verified annotated tags, fresh main, sequential version, increasing
+   native job pins Xcode 16.4 on `macos-15`, records the toolchain, checks the
+   GitHub-verified annotated tag, fresh main, sequential version, increasing
    build and sole parent draft before using Apple credentials.
 4. CI archives universal `arm64`/`x86_64` host and provider binaries using manual
    Developer ID signing and distinct distribution profiles. It preserves the
@@ -158,12 +158,12 @@ asset, digest, signed bundle and requested build number and reuses it. A mismatc
 fails; CI never replaces the asset. Do not rerun a complete release after
 publication to repair omissions: use the next complete sequential version.
 
-If an unpublished attempt cannot ship from its signed tags, record the failure
-and replacement version in the draft notes and set its title to `vVERSION (retired)`.
-Keep the draft private with its original tags and assets. CI will reject that
-draft as a release target and allow a separate active draft. Choose the next
-allowed stable version from the latest published release and account for all
-changes in the retired attempt.
+When abandoning an unpublished attempt, record the failed run and replacement
+in the repair PR. Preserve the signed tag object and any unique assets outside
+the release list. Verify that the attempt is still unpublished and no workflow
+is using it, then remove its draft and unpublished tag. Never reuse that version.
+Select the next allowed version from the latest published release and include
+all intervening fixes. Any unrelated draft blocks publication.
 
 Missing, incomplete or mismatched manifests fail the release gate. Validation checks
 GitHub tag, source ancestry and tree identity, asset ID and server digest, then
