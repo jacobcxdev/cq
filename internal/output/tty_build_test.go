@@ -202,7 +202,7 @@ func TestBuildAggRowsShowsAdviceThroughNextRefill(t *testing.T) {
 			ScheduledResetCount: 2, NextScheduledResetAtUnix: 4 * 3600,
 			PaceAdvice: quota.PaceBurnHarder, PaceTargetPct: &target, RemainingAtNextResetPct: &leftover,
 		},
-	}, 0, &codexTTYContext{})
+	}, 0, &dashboardContext{})
 	if note := stripANSI(rows[0].Note); !strings.Contains(note, "󰓅    105%") || !strings.Contains(note, "      9%") ||
 		stripANSI(rows[0].Reset) != "󰦖      4h" || strings.Contains(note, "󰖅") ||
 		!strings.Contains(stripANSI(rows[0].Burndown), "1d") {
@@ -280,7 +280,7 @@ func TestTTYWeeklyForecastUsesAnnouncedHorizonWithEarlierCredit(t *testing.T) {
 			if weekly.NextRefillAtUnix != credit || weekly.GapStartS <= 0 || (weekly.GapStartS < at.Unix()-now.Unix()) != tt.gap {
 				t.Fatalf("fixture needs an earlier credit and a long-range gap: %+v", weekly)
 			}
-			row := buildAggRows(windows, now.Unix(), &codexTTYContext{})[0]
+			row := buildAggRows(windows, now.Unix(), &dashboardContext{})[0]
 			note := stripANSI(row.Note)
 			if !strings.Contains(note, tt.advice) || stripANSI(row.Reset) != codexTTYField("", "~"+fmtDuration(at.Unix()-now.Unix())) {
 				t.Fatalf("pace doesn't explain the announced reset: %q", note)
@@ -718,7 +718,7 @@ func TestBuildAggRows_UnderburnWithImminentOverrideKeepsUnderburn(t *testing.T) 
 			WastedPct:      42,
 			WasteDeadlineS: 7200, // 2h
 		},
-	}, 0, &codexTTYContext{})
+	}, 0, &dashboardContext{})
 
 	if len(rows) != 1 {
 		t.Fatalf("expected 1 aggregate row, got %d", len(rows))
@@ -757,7 +757,7 @@ func TestBuildAggRows_OverburnWithoutGapUsesEmDash(t *testing.T) {
 			ExpectedPct:  80,
 			GaugePos:     0,
 		},
-	}, 0, &codexTTYContext{})
+	}, 0, &dashboardContext{})
 
 	if len(rows) != 1 {
 		t.Fatalf("expected 1 aggregate row, got %d", len(rows))
@@ -789,7 +789,7 @@ func TestBuildAggRows_OverburnImmediateGapRendersNowAndDuration(t *testing.T) {
 			GapStartS:    0,
 			GapDurationS: 3600,
 		},
-	}, 0, &codexTTYContext{})
+	}, 0, &dashboardContext{})
 
 	if len(rows) != 1 {
 		t.Fatalf("expected 1 aggregate row, got %d", len(rows))

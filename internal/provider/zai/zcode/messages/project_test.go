@@ -425,3 +425,25 @@ func TestReplyRejectedMissingOrUnrepresentableData(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectCompactedToolHistory(t *testing.T) {
+	const prefix = `{"model":"glm-5.4","tools":[{"type":"function","name":"current"}],"input":[`
+	const suffix = `,{"type":"function_call_output","output":"prior result"},{"type":"message","role":"user","content":"continue"}]}`
+	out, _, err := Project([]byte(prefix + `{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"historical","tools":[{"type":"function","name":"retired"}]}]}` + suffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "retired") || !strings.Contains(string(out), "current") || !strings.Contains(string(out), "prior result") || !strings.Contains(string(out), "continue") {
+		t.Fatalf("wrong tool catalogue or history: %s", out)
+	}
+	for _, invalid := range []string{
+		`{"type":"additional_tools","role":"user","tools":[]}`,
+		`{"type":"additional_tools","role":"developer","tools":null}`,
+		`{"type":"additional_tools","role":"developer","tools":"bad"}`,
+		`{"type":"unknown","role":"developer","tools":[]}`,
+	} {
+		if _, _, err := Project([]byte(prefix + invalid + suffix)); err == nil {
+			t.Errorf("accepted invalid history %s", invalid)
+		}
+	}
+}

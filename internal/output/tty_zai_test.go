@@ -96,3 +96,30 @@ func TestZAIResetDashboardDistinguishesWindowAndAccount(t *testing.T) {
 		}
 	}
 }
+
+func TestZAIWindowDashboard(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	next, expiry := now.Add(time.Hour), now.Add(20*time.Hour)
+	count, pace := 2, 75
+	pr := app.ProviderReport{ID: provider.ZAI, Results: []quota.Result{{Status: quota.StatusOK, AccountID: "first", Windows: map[quota.WindowName]quota.Window{quota.Window5Hour: {RemainingPct: 60, ResetAtUnix: now.Unix() + 7200}, quota.Window7Day: {RemainingPct: 60}}}},
+		ZAIResetAccounts: map[string]map[quota.WindowName]app.ZAIResetWindowReport{"first": {quota.Window5Hour: {Count: &count, PlannedAt: &next, NextExpiry: &expiry}}},
+		Aggregate: &app.AggregateReport{ProviderID: provider.ZAI, Windows: map[quota.WindowName]quota.AggregateResult{
+			quota.Window5Hour: {RemainingPct: 60, NextNaturalRefillAtUnix: now.Unix() + 7200, GaugePos: 1, GapDurationS: 3600, GapStartS: 3600, PaceAdvice: quota.PaceSlowDown, PaceTargetPct: &pace},
+			quota.Window7Day:  {RemainingPct: 60, NextNaturalRefillAtUnix: now.Unix() + 172800, GaugePos: 5, WastedPct: 12, WasteDeadlineS: 172800},
+		}}}
+	s := BuildTTYModel(app.Report{Providers: []app.ProviderReport{pr}}, now).Sections[0]
+	for i, row := range s.AggRows {
+		if !strings.Contains(stripANSI(s.WindowRows[i].PaceDiff), codexDriftIcon) || !strings.Contains(stripANSI(row.Reset), resetIcon) || strings.Count(stripANSI(row.Note), "─") != barWidth-1 {
+			t.Fatalf("wrong dashboard row %+v", row)
+		}
+	}
+	short, week := s.AggRows[0], s.AggRows[1]
+	for _, v := range []string{"󰾆     75%", "󰖅       2", "󱢏     ~1h", "󰻢     20h"} {
+		if !strings.Contains(stripANSI(short.Note), v) {
+			t.Errorf("missing %q in %q", v, short.Note)
+		}
+	}
+	if !strings.Contains(stripANSI(week.PaceDiff), "12%") || strings.ContainsAny(week.Note, "󱢏󰖅󰻢") {
+		t.Fatal(week)
+	}
+}

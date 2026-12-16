@@ -360,14 +360,6 @@ func computeWindow(winName quota.WindowName, periodS int64, accounts []acctInfo,
 		if !ok {
 			continue
 		}
-		if winName == quota.Window7Day && w.ResetAtUnix > nowEpoch &&
-			(nextNaturalRefill == 0 || w.ResetAtUnix < nextNaturalRefill) {
-			nextNaturalRefill = w.ResetAtUnix
-		}
-		if w.ResetAtUnix <= 0 && periodS > 0 {
-			w.ResetAtUnix = quota.DefaultResetEpoch(periodS, nowEpoch)
-		}
-
 		weight := float64(a.multiplier)
 		pct := float64(w.RemainingPct)
 		weeklyGated := false
@@ -380,6 +372,17 @@ func computeWindow(winName quota.WindowName, periodS int64, accounts []acctInfo,
 				pct = 0
 				weeklyGated = true
 			}
+		}
+
+		// Only observed clocks count. A weekly lock prevents the short refill
+		// from restoring usable capacity.
+		shortRefill := providerID == string(provider.ZAI) && winName == quota.Window5Hour && !weeklyGated
+		if (winName == quota.Window7Day || shortRefill) && w.ResetAtUnix > nowEpoch &&
+			(nextNaturalRefill == 0 || w.ResetAtUnix < nextNaturalRefill) {
+			nextNaturalRefill = w.ResetAtUnix
+		}
+		if w.ResetAtUnix <= 0 && periodS > 0 {
+			w.ResetAtUnix = quota.DefaultResetEpoch(periodS, nowEpoch)
 		}
 
 		elapsed := windowElapsed(w, periodS, nowEpoch)

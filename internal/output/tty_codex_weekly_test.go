@@ -158,18 +158,18 @@ func TestCodexWeeklyCountdownUrgency(t *testing.T) {
 			notes := strings.Join(codexAccountNotes(forecast, "a", credits, now.Unix()), "\n")
 			check(notes, codexScheduledIcon, "~"+value, tt.style)
 			check(notes, codexExpiryIcon, value, tt.style)
-			row := buildCodexWeeklyAggregate(quota.AggregateResult{
+			row := buildDashboardAggregate(quota.Window7Day, quota.AggregateResult{
 				RemainingPct: 5, NextNaturalRefillAtUnix: at.Unix(),
-			}, now.Unix(), codexTTYContext{credits: credits})
+			}, now.Unix(), dashboardContext{credits: credits})
 			if tt.aggregateExpiry {
 				check(row.Note, codexExpiryIcon, value, tt.style)
 			} else if strings.ContainsAny(row.Note, "\n"+codexExpiryIcon) {
 				t.Errorf("distant aggregate expiry added a row: %q", row.Note)
 			}
 			check(row.Reset, resetIcon, value, tt.style)
-			blocked := buildCodexWeeklyAggregate(quota.AggregateResult{
+			blocked := buildDashboardAggregate(quota.Window7Day, quota.AggregateResult{
 				NextNaturalRefillAtUnix: at.Unix(),
-			}, now.Unix(), codexTTYContext{})
+			}, now.Unix(), dashboardContext{})
 			check(blocked.Reset, resetIcon, value, boldRedStyle)
 		})
 	}
@@ -178,7 +178,7 @@ func TestCodexWeeklyCountdownUrgency(t *testing.T) {
 func TestCodexWeeklyLeavesMissingOptionalCellsBlank(t *testing.T) {
 	now := time.Unix(50_000, 0).UTC()
 	for _, gauge := range []int{-1, 4} {
-		row := buildCodexWeeklyAggregate(quota.AggregateResult{RemainingPct: 10, GaugePos: gauge}, now.Unix(), codexTTYContext{})
+		row := buildDashboardAggregate(quota.Window7Day, quota.AggregateResult{RemainingPct: 10, GaugePos: gauge}, now.Unix(), dashboardContext{})
 		var rendered bytes.Buffer
 		writeWindowRow(&errWriter{w: &rendered}, row)
 		quotaLine, _, _ := strings.Cut(stripANSI(rendered.String()), "\n")
@@ -190,9 +190,9 @@ func TestCodexWeeklyLeavesMissingOptionalCellsBlank(t *testing.T) {
 		}
 	}
 
-	row := buildCodexWeeklyAggregate(quota.AggregateResult{
+	row := buildDashboardAggregate(quota.Window7Day, quota.AggregateResult{
 		RemainingPct: 10, GaugePos: 3, PaceAdvice: quota.PaceKeep,
-	}, now.Unix(), codexTTYContext{})
+	}, now.Unix(), dashboardContext{})
 	if !strings.Contains(stripANSI(row.Note), "󰾅       —") {
 		t.Errorf("keep pace lost its indicator: %q", row.Note)
 	}
@@ -201,12 +201,12 @@ func TestCodexWeeklyLeavesMissingOptionalCellsBlank(t *testing.T) {
 func TestCodexWeeklyImminentExpirySharesLaterPaceRow(t *testing.T) {
 	now := time.Unix(50_000, 0).UTC()
 	after, target, count := now.Add(2*time.Hour), 75, 2
-	row := buildCodexWeeklyAggregate(quota.AggregateResult{
+	row := buildDashboardAggregate(quota.Window7Day, quota.AggregateResult{
 		RemainingPct: 10, GaugePos: 3, WeeklyPlan: &quota.WeeklyPlan{
 			Advice:      quota.PaceKeep,
 			PaceTargets: []quota.WeeklyPaceTarget{{From: now, Until: after}, {From: after, Percent: &target}},
 		},
-	}, now.Unix(), codexTTYContext{credits: &quota.ResetCreditInventorySummary{
+	}, now.Unix(), dashboardContext{credits: &quota.ResetCreditInventorySummary{
 		Count: &count, NextExpiry: now.Add(8 * time.Hour),
 	}})
 	notes := strings.Split(stripANSI(row.Note), "\n")
@@ -253,11 +253,11 @@ func TestCodexRefillWasteRequiresMatchingRefill(t *testing.T) {
 func TestCodexWeekShowsDueCreditAndHidesExpiredSharedCount(t *testing.T) {
 	now := time.Unix(50_000, 0).UTC()
 	count := 2
-	view := codexTTYContext{shared: &quota.SharedResetPlanStatus{
+	view := dashboardContext{shared: &quota.SharedResetPlanStatus{
 		Revision: 1, AsOf: now.Add(-time.Minute), ExpiresAt: now.Add(time.Minute),
 		BankedCredits: &count, NextCreditExpiry: now,
 	}}
-	row := buildCodexWeeklyAggregate(quota.AggregateResult{
+	row := buildDashboardAggregate(quota.Window7Day, quota.AggregateResult{
 		NextScheduledResetAtUnix: now.Unix(), NextNaturalRefillAtUnix: now.Add(time.Hour).Unix(),
 		WeeklyPlan: &quota.WeeklyPlan{CreditAt: now},
 	}, now.Unix(), view)
@@ -281,7 +281,7 @@ func TestCodexDashboardDistinguishesPacedCreditAndRawRunout(t *testing.T) {
 		RemainingPct: 1, GapStartS: 65, GapDurationS: 3600,
 		NextNaturalRefillAtUnix: free.Unix(), WeeklyPlan: plan,
 	}
-	row := buildCodexWeeklyAggregate(result, now.Unix(), codexTTYContext{})
+	row := buildDashboardAggregate(quota.Window7Day, result, now.Unix(), dashboardContext{})
 	if !strings.Contains(row.Note, "7%") || !strings.Contains(row.Note, "~15m") ||
 		!strings.Contains(row.Burndown, "1m") {
 		t.Fatalf("credit countdown must use 7%% while raw runout stays at 1m: %+v", row)

@@ -751,29 +751,40 @@ func TestZAIMultiAccountCancelledRequestDoesNotTryNextKey(t *testing.T) {
 	}
 }
 
-func TestZAIModelCatalogueFailureReachesBothClients(t *testing.T) {
-	s := &Server{Config: &Config{ClaudeUpstream: "https://claude.test"}, Catalog: zaiTestCatalog(), ZAIAccounts: zaiTestAccounts, ZAITransport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return nil, fmt.Errorf("private detail: %w", &zcode.Error{Code: "model_catalogue_invalid_response"})
-	})}
-	const body = `{"type":"response.create","model":"glm-5.3-flash","input":[]}`
-	w := httptest.NewRecorder()
-	s.handleCodexResponsesRoute(w, httptest.NewRequest(http.MethodPost, "/responses", strings.NewReader(body)))
-	if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "model catalogue") || strings.Contains(w.Body.String(), "private") {
-		t.Errorf("HTTP %d %s", w.Code, w.Body)
-	}
-	c := openZAITestWebSocket(t, s, nil)
-	if err := c.WriteMessage(websocket.TextMessage, []byte(body)); err != nil {
-		t.Fatal(err)
-	}
-	var event struct {
-		Type   string
-		Status int
-		Error  struct{ Code, Message string }
-	}
-	if err := c.ReadJSON(&event); err != nil {
-		t.Fatal(err)
-	}
-	if event.Type != "error" || event.Status != http.StatusBadGateway || event.Error.Code != "zai_model_catalogue_unavailable" || strings.Contains(event.Error.Message, "private") {
-		t.Fatalf("unexpected event %+v", event)
+func TestZAIRequestFailureReachesBothClients(t *testing.T) {
+	for _, tc := range []struct {
+		code, clientCode, message string
+		status                    int
+	}{
+		{"model_catalogue_invalid_response", "zai_model_catalogue_unavailable", "model catalogue", http.StatusBadGateway},
+		{"gateway_projection_failed", "zai_unsupported_input", "No prompt was sent", http.StatusBadRequest},
+		{"gateway_request_failed", "zai_upstream_error", "upstream request failed", http.StatusBadGateway},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			s := &Server{Config: &Config{ClaudeUpstream: "https://claude.test"}, Catalog: zaiTestCatalog(), ZAIAccounts: zaiTestAccounts, ZAITransport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return nil, fmt.Errorf("private detail: %w", &zcode.Error{Code: tc.code})
+			})}
+			const body = `{"type":"response.create","model":"glm-5.3-flash","input":[]}`
+			w := httptest.NewRecorder()
+			s.handleCodexResponsesRoute(w, httptest.NewRequest(http.MethodPost, "/responses", strings.NewReader(body)))
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.message) || strings.Contains(w.Body.String(), "private") {
+				t.Errorf("HTTP %d %s", w.Code, w.Body)
+			}
+			c := openZAITestWebSocket(t, s, nil)
+			if err := c.WriteMessage(websocket.TextMessage, []byte(body)); err != nil {
+				t.Fatal(err)
+			}
+			var event struct {
+				Type   string
+				Status int
+				Error  struct{ Code, Message string }
+			}
+			if err := c.ReadJSON(&event); err != nil {
+				t.Fatal(err)
+			}
+			if event.Type != "error" || event.Status != tc.status || event.Error.Code != tc.clientCode || strings.Contains(event.Error.Message, "private") {
+				t.Fatalf("unexpected event %+v", event)
+			}
+		})
 	}
 }
