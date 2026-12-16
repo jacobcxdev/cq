@@ -57,7 +57,10 @@ func (g *Gateway) Do(ctx context.Context, body []byte, auth GatewayAuth, session
 		return nil, &Error{Code: "gateway_invalid_request"}
 	}
 	projected, codec, err := messages.Project(body)
-	if err != nil || len(projected) > maxGatewayRequest {
+	if err != nil {
+		return nil, &Error{Code: "gateway_projection_failed"}
+	}
+	if len(projected) > maxGatewayRequest {
 		return nil, &Error{Code: "gateway_invalid_request"}
 	}
 	if auth.StartPlan {

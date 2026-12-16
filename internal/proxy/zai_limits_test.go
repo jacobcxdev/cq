@@ -251,3 +251,40 @@ func TestZAIWebSocketRejectsOversizedNormalisedBody(t *testing.T) {
 		t.Errorf("oversized request reached upstream %d times", got)
 	}
 }
+
+func TestZCodeCompactedDeveloperToolCatalogue(t *testing.T) {
+	calls := 0
+	gateway := &zcode.Gateway{Version: zcode.ClientVersion, HTTP: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		var projected struct {
+			Messages json.RawMessage
+			Tools    json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&projected); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(projected.Tools), "retired") || !strings.Contains(string(projected.Tools), "current") || !strings.Contains(string(projected.Messages), "continue here") {
+			t.Fatal("incorrect compacted replay")
+		}
+		response := makeResponse(http.StatusOK, `{"id":"answer","type":"message","role":"assistant","model":"glm-5.3-flash","content":[{"type":"text","text":"continued"}],"stop_reason":"end_turn","usage":{"input_tokens":8,"output_tokens":1}}`)
+		response.Header.Set("Content-Type", "application/json")
+		return response, nil
+	})}}
+	s := &Server{Config: &Config{}, Catalog: zaiTestCatalog(), ZAIGateway: gateway, ZAIAccounts: func() ([]zaiprov.Account, error) {
+		return []zaiprov.Account{{Transport: "zcode-start", OAuth: &zcode.LoginSession{ID: "fixture", ZCodeJWT: "fake"}}}, nil
+	}}
+	const body = `{"model":"glm-5.3-flash","tools":[{"type":"function","name":"current"}],"input":[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"retired","tools":[]}]},{"type":"function_call_output","output":"previous result"},{"type":"compaction","encrypted_content":"opaque"},{"type":"message","role":"user","content":"continue here"}]}`
+	for _, tc := range []struct {
+		input  string
+		status int
+	}{{strings.Replace(body, "additional_tools", "unknown_item", 1), 400}, {body, 200}} {
+		w := httptest.NewRecorder()
+		s.handleCodexResponsesRoute(w, httptest.NewRequest(http.MethodPost, "/responses", strings.NewReader(tc.input)))
+		if w.Code != tc.status {
+			t.Fatalf("status %d: %s", w.Code, w.Body)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("got %d inference calls", calls)
+	}
+}

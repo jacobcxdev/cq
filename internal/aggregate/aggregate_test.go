@@ -689,3 +689,17 @@ func TestBurndownWeightsSelectedRatePerAccount(t *testing.T) {
 		t.Fatalf("burndown = %d, want 5488", got)
 	}
 }
+
+func TestZAIShortRefillExcludesWeeklyGatedAndUnknown(t *testing.T) {
+	now := int64(1800000000)
+	account := func(short int64, week int) quota.Result {
+		return quota.Result{Status: quota.StatusOK, RateLimitTier: "zai_max_14x", Windows: map[quota.WindowName]quota.Window{quota.Window5Hour: {RemainingPct: 40, ResetAtUnix: short}, quota.Window7Day: {RemainingPct: week, ResetAtUnix: now + 10000}}}
+	}
+	results := []quota.Result{account(now+60, 0), account(0, 20), account(now+7200, 30), account(now+3600, 50)}
+	for n, want := range map[int]int64{4: now + 3600, 3: now + 7200, 2: 0} {
+		agg, _ := Compute(results[:n], now, "zai", nil)
+		if got := agg[quota.Window5Hour].NextNaturalRefillAtUnix; got != want {
+			t.Errorf("n=%d got %d, want %d", n, got, want)
+		}
+	}
+}

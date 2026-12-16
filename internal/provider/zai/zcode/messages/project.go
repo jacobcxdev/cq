@@ -352,6 +352,14 @@ func (c *Codec) projectInput(raw json.RawMessage, history *[]message, system *[]
 	for index, item := range input {
 		kind, _ := stringField(item, "type")
 		switch kind {
+		case "additional_tools":
+			// Compacted Codex history can contain an earlier tool catalogue.
+			// Only advertise tools supplied for the current request.
+			role, _ := stringField(item, "role")
+			var tools []object
+			if role != "developer" || json.Unmarshal(item["tools"], &tools) != nil || tools == nil {
+				return errors.New("invalid Responses tool history")
+			}
 		case "", "message":
 			role, _ := stringField(item, "role")
 			parts, err := projectContent(item["content"])

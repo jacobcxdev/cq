@@ -41,18 +41,22 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 	for _, pr := range report.Providers {
 		section := TTYSection{}
 		isFirst := true
-		var codexView, codexPool *codexTTYContext
+		var dashboard, poolView *dashboardContext
 		var apiCredits *app.CodexAPICreditDisplay
 		creditWidth := 0
 		if pr.ID == provider.Codex {
-			codexView = &codexTTYContext{
+			dashboard = &dashboardContext{
 				globalAt: codexAnnouncement(pr, nowEpoch), credits: pr.CodexResetCreditInventory, shared: pr.SharedResetPlan,
 			}
-			codexPool = &codexTTYContext{globalAt: codexView.globalAt}
+			poolView = &dashboardContext{globalAt: dashboard.globalAt}
 			apiCredits = pr.CodexAPICredits
 			if apiCredits != nil {
 				creditWidth = max(7, len(formatAPICredit(apiCredits.Total.AvailableMicros)))
 			}
+		}
+		if pr.ID == provider.ZAI {
+			dashboard = &dashboardContext{shortWindow: true, zai: zaiResetAggregate(pr, now)}
+			poolView = &dashboardContext{shortWindow: true}
 		}
 		var singleWeekly *quota.AggregateResult
 		if pr.ID == provider.Codex && len(pr.Results) == 1 && pr.Aggregate != nil {
@@ -63,7 +67,7 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 
 		zaiClockShown := false
 		for _, result := range accountDisplayOrder(pr, nowEpoch) {
-			header, rows := buildResultBlock(result, pr.ID, nowEpoch, singleWeekly, codexView)
+			header, rows := buildResultBlock(result, pr.ID, nowEpoch, singleWeekly, dashboard)
 			if apiCredits != nil {
 				if balance, ok := apiCredits.Accounts[strings.ToLower(strings.TrimSpace(result.Email))]; ok {
 					header = appendAPICredit(header, balance, creditWidth)
@@ -97,22 +101,19 @@ func BuildTTYModel(report app.Report, now time.Time) TTYModel {
 			if apiCredits != nil {
 				section.AggHeader = appendAPICredit(section.AggHeader, apiCredits.Total, creditWidth)
 			}
-			section.AggRows = buildAggRows(pr.Aggregate.Windows, nowEpoch, codexView)
-			if pr.ID == provider.ZAI {
-				addZAIResetNotes(section.AggRows, zaiResetAggregate(pr, now), nowEpoch)
-			}
+			section.AggRows = buildAggRows(pr.Aggregate.Windows, nowEpoch, dashboard)
 		}
 		if pr.ProxyEligibility != nil && pr.ProxyEligibility.ExcludedCount > 0 {
 			section.ProxyHeader = buildProxyEligibilityHeader(pr.ID, pr.ProxyEligibility)
 			if pr.ProxyEligibility.Aggregate != nil {
-				section.ProxyRows = buildAggRows(pr.ProxyEligibility.Aggregate.Windows, nowEpoch, codexPool)
+				section.ProxyRows = buildAggRows(pr.ProxyEligibility.Aggregate.Windows, nowEpoch, poolView)
 			}
 		}
 		for i := range pr.ProxyPools {
 			pool := &pr.ProxyPools[i]
 			block := TTYProxyBlock{Header: buildProxyPoolHeader(pr.ID, pool)}
 			if pool.Aggregate != nil {
-				block.Rows = buildAggRows(pool.Aggregate.Windows, nowEpoch, codexPool)
+				block.Rows = buildAggRows(pool.Aggregate.Windows, nowEpoch, poolView)
 			}
 			section.ProxyPools = append(section.ProxyPools, block)
 		}
@@ -181,7 +182,7 @@ func ttyAccountHeader(icon, status, name, plan, email string) string {
 }
 
 // buildResultBlock builds the header and window rows for a single quota.Result.
-func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeekly *quota.AggregateResult, view *codexTTYContext) (string, []TTYWindowRow) {
+func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeekly *quota.AggregateResult, view *dashboardContext) (string, []TTYWindowRow) {
 	displayName := providerDisplayName(id)
 	icon := providerIcon(id)
 	status := ""
@@ -332,7 +333,7 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeek
 		}
 
 		driftIcon := "\U000F04C5"
-		if id == provider.Codex {
+		if id == provider.Codex || id == provider.ZAI {
 			driftIcon = codexDriftIcon
 		}
 		if hasPace {
@@ -473,7 +474,7 @@ func buildAggHeader(agg *app.AggregateReport) string {
 		}
 	}
 	iconStyle := pctStyle(minPct)
-	label := aggregateHeaderLabel(agg, agg.ProviderID == provider.Codex)
+	label := aggregateHeaderLabel(agg, agg.ProviderID == provider.Codex || agg.ProviderID == provider.ZAI)
 	if label == "" {
 		label = "\u0192(n)"
 	}
@@ -486,7 +487,7 @@ func buildProxyEligibilityHeader(id provider.ID, eligibility *app.ProxyEligibili
 }
 
 func buildProxyPoolHeader(id provider.ID, pool *app.ProxyPoolReport) string {
-	return buildProxyHeader(id, pool.Name, &pool.ProxyEligibilityReport, id == provider.Codex)
+	return buildProxyHeader(id, pool.Name, &pool.ProxyEligibilityReport, id == provider.Codex || id == provider.ZAI)
 }
 
 func buildProxyHeader(id provider.ID, label string, eligibility *app.ProxyEligibilityReport, compact bool) string {
@@ -517,7 +518,7 @@ func aggregateHeaderLabel(agg *app.AggregateReport, compact bool) string {
 }
 
 // buildAggRows builds window rows for aggregate data.
-func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch int64, codex *codexTTYContext) []TTYWindowRow {
+func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch int64, view *dashboardContext) []TTYWindowRow {
 	orderedKeys := orderedAggWindowKeys(windows)
 	rows := make([]TTYWindowRow, 0, len(orderedKeys))
 	currentBucket := ""
@@ -531,8 +532,8 @@ func buildAggRows(windows map[quota.WindowName]quota.AggregateResult, nowEpoch i
 		}
 
 		a := windows[winName]
-		if codex != nil && winName == quota.Window7Day {
-			rows = append(rows, buildCodexWeeklyAggregate(a, nowEpoch, *codex))
+		if view != nil && (winName == quota.Window7Day || view.shortWindow && winName == quota.Window5Hour) {
+			rows = append(rows, buildDashboardAggregate(winName, a, nowEpoch, *view))
 			continue
 		}
 		globalReset := ""

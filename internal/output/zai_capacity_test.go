@@ -34,7 +34,7 @@ func TestBuildTTYModelTwoZAIMaxAccountsUsePublishedCapacity(t *testing.T) {
 		t.Fatalf("two Max accounts were not 28 Lite allowances: %+v", summary)
 	}
 	model := BuildTTYModel(app.Report{Providers: []app.ProviderReport{{ID: provider.ZAI, Results: results, Aggregate: &app.AggregateReport{ProviderID: provider.ZAI, Summary: *summary, Windows: windows}}}}, now)
-	if len(model.Sections) != 2 || !strings.Contains(model.Sections[0].Header, "Max 14x") || !strings.Contains(model.Sections[1].Header, "Max 14x") || !strings.Contains(model.Sections[1].AggHeader, "2 × Max 14x = 28x") {
+	if len(model.Sections) != 2 || !strings.Contains(model.Sections[0].Header, "Max 14x") || !strings.Contains(model.Sections[1].Header, "Max 14x") || !strings.Contains(model.Sections[1].AggHeader, "28x") || strings.Contains(model.Sections[1].AggHeader, "×") {
 		t.Fatal("TTY output lost individual or total Max capacity")
 	}
 }

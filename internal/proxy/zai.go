@@ -159,8 +159,8 @@ func (s *Server) tryHandleZAI(w http.ResponseWriter, r *http.Request) (bool, str
 			writeZAIContextLengthError(w)
 			return true, model
 		}
-		_, message := zaiRequestFailure(err)
-		writeError(w, http.StatusBadGateway, "api_error", message)
+		status, kind, _, message := zaiRequestFailure(err)
+		writeError(w, status, kind, message)
 		return true, model
 	}
 	if s.zaiRejectedBeforeGeneration(r.Context(), originalBody, response) {
@@ -246,12 +246,17 @@ func zaiContextLengthError() map[string]string {
 }
 
 // Classify failures before a stream starts. Never forward raw transport errors.
-func zaiRequestFailure(err error) (string, string) {
+func zaiRequestFailure(err error) (status int, kind, code, message string) {
 	var failure *zcode.Error
-	if errors.As(err, &failure) && strings.HasPrefix(failure.Code, "model_catalogue_") {
-		return "zai_model_catalogue_unavailable", "CQ could not load the ZCode model catalogue. No prompt was sent."
+	if errors.As(err, &failure) {
+		if failure.Code == "gateway_projection_failed" {
+			return http.StatusBadRequest, "invalid_request_error", "zai_unsupported_input", "CQ could not convert this request for Z.ai. No prompt was sent."
+		}
+		if strings.HasPrefix(failure.Code, "model_catalogue_") {
+			return http.StatusBadGateway, "api_error", "zai_model_catalogue_unavailable", "CQ could not load the ZCode model catalogue. No prompt was sent."
+		}
 	}
-	return "zai_upstream_error", "Z.ai upstream request failed"
+	return http.StatusBadGateway, "api_error", "zai_upstream_error", "Z.ai upstream request failed"
 }
 
 func writeZAIContextLengthError(w http.ResponseWriter) {
@@ -374,10 +379,10 @@ func (s *Server) streamZAIWebSocketResponse(ctx context.Context, downstream *web
 			writeZAIWebSocketContextLengthError(downstream)
 			return "", nil, err
 		}
-		code, message := zaiRequestFailure(err)
+		status, kind, code, message := zaiRequestFailure(err)
 		_ = downstream.WriteJSON(map[string]any{
-			"type": "error", "status": http.StatusBadGateway,
-			"error": map[string]string{"type": "api_error", "code": code, "message": message},
+			"type": "error", "status": status,
+			"error": map[string]string{"type": kind, "code": code, "message": message},
 		})
 		return "", nil, errors.New(message)
 	}

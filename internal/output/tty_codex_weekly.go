@@ -24,10 +24,12 @@ const (
 	codexRunoutColumn  = 70
 )
 
-type codexTTYContext struct {
-	globalAt int64
-	credits  *quota.ResetCreditInventorySummary
-	shared   *quota.SharedResetPlanStatus
+type dashboardContext struct {
+	shortWindow bool
+	zai         map[quota.WindowName]app.ZAIResetWindowReport
+	globalAt    int64
+	credits     *quota.ResetCreditInventorySummary
+	shared      *quota.SharedResetPlanStatus
 }
 
 func codexAnnouncement(pr app.ProviderReport, now int64) int64 {
@@ -253,7 +255,7 @@ func codexGaugeMarker(pos int, ratio float64) int {
 	return center
 }
 
-func buildCodexWeeklyAggregate(a quota.AggregateResult, now int64, view codexTTYContext) TTYWindowRow {
+func buildDashboardAggregate(name quota.WindowName, a quota.AggregateResult, now int64, view dashboardContext) TTYWindowRow {
 	globalAt := view.globalAt
 	if globalAt <= now {
 		globalAt = a.AnnouncedResetAtUnix
@@ -280,10 +282,10 @@ func buildCodexWeeklyAggregate(a quota.AggregateResult, now int64, view codexTTY
 	}
 	clockStyle := dimStyle
 	if refill > 0 {
-		clockStyle = resetStyle(a.RemainingPct, refill, now, periodSeconds(quota.Window7Day))
+		clockStyle = resetStyle(a.RemainingPct, refill, now, periodSeconds(name))
 	}
 	row := TTYWindowRow{
-		Label:    windowLabel(string(quota.Window7Day)),
+		Label:    windowLabel(string(name)),
 		Bar:      renderBar(a.RemainingPct, barForce, a.ExpectedPct),
 		Pct:      windowPercentage(style, fmt.Sprintf("%d%%", a.RemainingPct)),
 		Reset:    clockStyle.Render(clock),
@@ -327,6 +329,13 @@ func buildCodexWeeklyAggregate(a quota.AggregateResult, now int64, view codexTTY
 		note.runout = codexDeadlineStyle(next, now).Render(codexTTYField(codexScheduledIcon, value))
 	}
 	inventory, warning := view.creditStatus(now)
+	if reset, ok := view.zai[name]; ok {
+		inventory = &quota.ResetCreditInventorySummary{Count: reset.Count}
+		if reset.NextExpiry != nil {
+			inventory.NextExpiry = *reset.NextExpiry
+		}
+		note.runout, _ = zaiResetClocks(reset, now)
+	}
 	var expiry time.Time
 	if inventory != nil {
 		if inventory.Count != nil {
@@ -366,7 +375,7 @@ func buildCodexWeeklyAggregate(a quota.AggregateResult, now int64, view codexTTY
 	return row
 }
 
-func (v codexTTYContext) creditStatus(now int64) (*quota.ResetCreditInventorySummary, string) {
+func (v dashboardContext) creditStatus(now int64) (*quota.ResetCreditInventorySummary, string) {
 	inventory := v.credits
 	if v.shared == nil {
 		return inventory, ""

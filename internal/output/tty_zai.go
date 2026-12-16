@@ -52,17 +52,26 @@ func zaiResetNote(reset app.ZAIResetWindowReport, now int64) string {
 		}
 		note.gap = codexPaceField(advice, pct)
 	}
-	adaptive, pin := reset.PlannedAt, reset.PinnedAt
-	if pin != nil && (adaptive == nil || !adaptive.Before(*pin)) {
-		note.reset = codexDeadlineStyle(pin.Unix(), now).Render(codexClockField(codexPinnedIcon, pin.Unix(), now))
-	} else if adaptive != nil {
-		note.reset = codexDeadlineStyle(adaptive.Unix(), now).Render(codexTTYField(codexScheduledIcon, "~"+fmtDuration(adaptive.Unix()-now)))
-		if pin != nil {
-			pinned := codexWeekNote{reset: codexDeadlineStyle(pin.Unix(), now).Render(codexClockField(codexPinnedIcon, pin.Unix(), now))}
-			return note.render() + "\n" + pinned.render()
-		}
+	var later string
+	note.reset, later = zaiResetClocks(reset, now)
+	if later != "" {
+		return note.render() + "\n" + (codexWeekNote{reset: later}).render()
 	}
 	return note.render()
+}
+
+func zaiResetClocks(reset app.ZAIResetWindowReport, now int64) (first, later string) {
+	adaptive, pin := reset.PlannedAt, reset.PinnedAt
+	if pin != nil {
+		later = codexDeadlineStyle(pin.Unix(), now).Render(codexClockField(codexPinnedIcon, pin.Unix(), now))
+		if adaptive == nil || !adaptive.Before(*pin) {
+			return later, ""
+		}
+	}
+	if adaptive != nil {
+		first = codexDeadlineStyle(adaptive.Unix(), now).Render(codexTTYField(codexScheduledIcon, "~"+fmtDuration(adaptive.Unix()-now)))
+	}
+	return first, later
 }
 
 func zaiResetAggregate(pr app.ProviderReport, now time.Time) map[quota.WindowName]app.ZAIResetWindowReport {
