@@ -246,8 +246,12 @@ func TestShadowResetReportKeepsLocalScheduledCredit(t *testing.T) {
 	now := time.Unix(10_000, 0).UTC()
 	at := now.Add(time.Hour)
 	root := filepath.Join(t.TempDir(), "state")
-	local := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(root, "local.json"))
-	shared := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(root, "shared.json"))
+	fs := fsutil.NewMemFS()
+	if err := fs.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	local := codex.NewResetAutomationStore(fs, filepath.Join(root, "local.json"))
+	shared := codex.NewResetAutomationStore(fs, filepath.Join(root, "shared.json"))
 	if _, err := local.Update(t.Context(), func(state *codex.ResetAutomationState) error {
 		state.Enabled = true
 		state.Entries = []codex.ResetAutomationEntry{{ID: "entry", AccountKey: "account", CreditID: "credit", State: codex.ResetAutomationPending, At: &at}}

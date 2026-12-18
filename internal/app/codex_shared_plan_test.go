@@ -515,12 +515,19 @@ func TestSingleDeviceSharedPlanningPreservesLocalTieBreakAndPrivatePoolInputs(t 
 			Grants: []resetcoord.Grant{{Grant: grant, ExpiresAt: expiry.Unix()}},
 		})
 	}
-	standalone := aggregate.RecommendResetSchedule(aggregate.ResetScheduleInput{Now: now, Accounts: local, AdaptivePace: true,
-		Workloads: aggregate.ObservedResetWorkloads(local)})
-	request, _, err := sharedPlanningDecision(state, ids, local, now)
+	standaloneInput := aggregate.ResetScheduleInput{Now: now, Accounts: local, AdaptivePace: true,
+		Workloads: aggregate.ObservedResetWorkloads(local)}
+	standalone := aggregate.RecommendResetSchedule(standaloneInput)
+	request, sample, err := sharedPlanningDecision(state, ids, local, now)
 	decision, actions := request.Decision, request.Actions
 	if err != nil {
 		t.Fatal(err)
+	}
+	history := aggregate.ResetHistory{DemandFactors: []float64{0, 0.5, 1, 1, 2, 4}}
+	localAlt, ok := aggregate.ShadowResetPlan(standaloneInput, standalone, history)
+	sharedAlt, sharedOK := aggregate.ShadowResetPlan(sample.input, sample.ResetSchedule, history)
+	if !ok || !sharedOK || !reflect.DeepEqual(localAlt.Items, sharedAlt.Items) || !reflect.DeepEqual(localAlt.Objective, sharedAlt.Objective) {
+		t.Fatalf("shadow projections diverged: %v %+v vs %v %+v", ok, localAlt.Items, sharedOK, sharedAlt.Items)
 	}
 	expected, err := ids.EncodeDecision(standalone.WeeklyPlan)
 	if err != nil || !bytes.Equal(expected, decision) {

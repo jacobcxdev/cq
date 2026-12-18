@@ -79,6 +79,7 @@ const sharedObservationLifetime = 5 * time.Minute
 var errSharedRosterMismatch = errors.New("shared reset planning requires identical accounts on every device")
 
 type sharedCreditPlan struct {
+	sample      resetPlanSample
 	plan        *quota.WeeklyPlan
 	actions     []resetcoord.Action
 	nextPace    *quota.ResetPacePhase
@@ -181,9 +182,9 @@ func buildSharedCredits(state resetcoord.State, now time.Time, replay *sharedPla
 	}
 	input.ContinuePace = predecessor.continuePace
 	input.Constraints.NextAccountKey = predecessor.reserveNextAccount
-	var result aggregate.ResetSchedule
+	var result resetPlanSample
 	if multipleReserves {
-		result = aggregate.RecommendResetSchedule(input)
+		result = resetPlanSample{input, aggregate.RecommendResetSchedule(input)}
 	} else {
 		result = recommendResetReserve(input, reserve)
 	}
@@ -210,7 +211,7 @@ func buildSharedCredits(state resetcoord.State, now time.Time, replay *sharedPla
 			break
 		}
 	}
-	return sharedCreditPlan{plan: result.WeeklyPlan, actions: actions, nextPace: result.NextPace, predecessor: predecessor}, nil
+	return sharedCreditPlan{sample: result, plan: result.WeeklyPlan, actions: actions, nextPace: result.NextPace, predecessor: predecessor}, nil
 }
 
 // A single reserve has the same look-ahead and first-credit release policy as
@@ -263,11 +264,11 @@ func sharedRevalidateReserveOrder(input aggregate.ResetScheduleInput, state rese
 	return first.Account
 }
 
-func sharedPlanningDecision(state resetcoord.State, ids *resetcoord.IdentityMap, local []aggregate.ResetScheduleAccountInput, now time.Time) (resetcoord.PublishRequest, time.Time, error) {
+func sharedPlanningDecision(state resetcoord.State, ids *resetcoord.IdentityMap, local []aggregate.ResetScheduleAccountInput, now time.Time) (resetcoord.PublishRequest, resetPlanSample, error) {
 	input, localOrder := sharedStateWithLocalKeys(state, ids, local, now)
 	result, err := buildSharedCredits(input, now, nil)
 	if err != nil {
-		return resetcoord.PublishRequest{}, time.Time{}, err
+		return resetcoord.PublishRequest{}, resetPlanSample{}, err
 	}
 	request := resetcoord.PublishRequest{
 		NextPace: result.nextPace, Actions: result.actions,
@@ -283,14 +284,14 @@ func sharedPlanningDecision(state resetcoord.State, ids *resetcoord.IdentityMap,
 			account, _ := ids.Account(key)
 			grant, mapErr := ids.Grant(key, request.Actions[i].Grant)
 			if account == "" || mapErr != nil {
-				return resetcoord.PublishRequest{}, time.Time{}, errors.New("shared planner produced an unmappable action")
+				return resetcoord.PublishRequest{}, resetPlanSample{}, errors.New("shared planner produced an unmappable action")
 			}
 			request.Actions[i].GrantRef = resetcoord.GrantRef{Account: account, Grant: grant}
 		}
 	} else {
 		request.Decision, err = resetcoord.EncodeCanonicalDecision(result.plan)
 	}
-	return request, result.plan.Until, err
+	return request, result.sample, err
 }
 
 // Use native ordering for a single device. A portfolio spanning multiple
@@ -605,9 +606,9 @@ func (p *CodexSharedPlanning) Refresh(ctx context.Context, app *CodexResetApp, f
 	current := sharedPlanCurrent(state, now)
 	if state.Lease != nil && state.Lease.Device == state.Device &&
 		!current {
-		request, horizon, planErr := sharedPlanningDecision(state, ids, p.localInputs, now)
+		request, sample, planErr := sharedPlanningDecision(state, ids, p.localInputs, now)
 		if planErr == nil {
-			expires := minTime(horizon, now.Add(sharedObserveInterval*2))
+			expires := minTime(sample.WeeklyPlan.Until, now.Add(sharedObserveInterval*2))
 			for _, seen := range state.Observations {
 				expires = minTime(expires, sharedResetTime(seen.ObservedAt).Add(sharedObservationLifetime))
 				for _, window := range seen.Windows {
@@ -627,6 +628,9 @@ func (p *CodexSharedPlanning) Refresh(ctx context.Context, app *CodexResetApp, f
 					return err
 				}
 				p.accept(state)
+				if app.ObservePlan != nil {
+					app.ObservePlan(sample.input, sample.ResetSchedule)
+				}
 			}
 		}
 	}

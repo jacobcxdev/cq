@@ -141,6 +141,7 @@ func (credit simulationCredit) availableAt(at time.Time) bool {
 }
 
 type simulationState struct {
+	shadowPreference      string
 	observedWeeklyMix     resetWorkloadMix
 	observedWeeklyDemand  float64
 	workloadForecastUntil time.Time
@@ -832,6 +833,10 @@ type resetCreditRecord struct {
 
 // RecommendResetSchedule returns a deterministic, percentage-only reset plan.
 func RecommendResetSchedule(input ResetScheduleInput) ResetSchedule {
+	return recommendWithPreference(input, "")
+}
+
+func recommendWithPreference(input ResetScheduleInput, preferred string) ResetSchedule {
 	state, blockers := normaliseResetScheduleInput(input)
 	result := ResetSchedule{
 		GeneratedAt:   input.Now.UTC(),
@@ -863,6 +868,7 @@ func RecommendResetSchedule(input ResetScheduleInput) ResetSchedule {
 		return result
 	}
 
+	state.shadowPreference = preferred
 	node, exact, feasible := searchResetSchedule(state)
 	if !feasible {
 		result.Complete = false
@@ -1029,7 +1035,7 @@ func searchResetSchedule(initial simulationState) (resetSearchNode, bool, bool) 
 }
 
 func branchImmediateResetConsumptions(node resetSearchNode) []resetSearchNode {
-	useful := creditsForBlockedDemand(node.state, usefulResetCredits(node.state))
+	useful := preferredChoices(node.state, usefulResetCredits(node.state))
 	avoidedGap := projectedSimulationGap(node.state)
 	for _, credit := range useful {
 		node.useful[ResetScheduleCreditRef{credit.accountKey, credit.id}] = true
@@ -1097,7 +1103,7 @@ func expandResetSearchEvent(node resetSearchNode, event simulationEvent) []reset
 	gapStarts := poolDry && (event.kind == simulationEventExhaustion ||
 		(node.state.adaptivePace && blocked > blockedResetDemandShare(node.state)))
 	if poolDry && event.kind != simulationEventExpiryLead {
-		useful = creditsForBlockedDemand(wait.state, useful)
+		useful = preferredChoices(wait.state, useful)
 	}
 	branches := make([]resetSearchNode, 0, len(useful)+1)
 	if node.state.adaptivePace {

@@ -205,6 +205,10 @@ comparing one first-account candidate per accepted account. Equal dates retain
 executor order. Stale, disabled, invalid or unresolved schedules cannot grant
 release. Refills rearm protection; reset waste uses physical remaining quota.
 
+The Codex proxy also observes adaptive plans in the background. Its
+[shadow comparison](reset-replay.md) has no authority to change a plan,
+select a route, release a reserve, or redeem a credit.
+
 Plain `recommend` is advisory. Manual `use` and explicitly accepted schedules
 are separate write authorities. New schedules default to fixed dates; adaptive
 timing is explicit. The scheduler executes accepted enabled entries, rather than
@@ -214,8 +218,8 @@ or enable consumption require their documented confirmation or explicit `--yes`.
 Consumption selects an exact account and credit, durably records a deterministic
 idempotency key before POST and reuses unresolved attempts after uncertainty.
 Omitting a credit first considers unresolved attempts, then eligible expiry
-order. A banked reset restores percentages without moving natural `5h`/`7d`
-reset epochs. Consumption never activates the target account. Managed credential
+order. The simulator restores both allowances, retains the `5h` clock, and
+starts a new `7d` period at redemption. Consumption never activates the target account. Managed credential
 refresh remains with its eligible coordinator owner, rather than becoming an
 unrestricted refresh path. Keep tokens, credential revisions and journal internals
 out of public results and diagnostic filenames.
