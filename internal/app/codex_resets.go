@@ -39,6 +39,7 @@ type CodexResetAttempts interface {
 }
 
 type CodexResetApp struct {
+	ObservePlan              func(aggregate.ResetScheduleInput, aggregate.ResetSchedule)
 	SharedPlanning           *CodexSharedPlanning
 	SharedReset              CodexSharedResetAuthority
 	BeginLocalResetAuthority func() (release func(), err error)
@@ -165,7 +166,8 @@ func (a *CodexResetApp) recommendConstrained(ctx context.Context, updateHistory 
 	if err != nil {
 		return aggregate.ResetSchedule{GeneratedAt: now}, err
 	}
-	return inputs.recommend(constraints)
+	sample, err := inputs.recommend(constraints)
+	return sample.ResetSchedule, err
 }
 
 type codexResetRecommendationInputs struct {
@@ -292,7 +294,7 @@ func (a *CodexResetApp) AnnouncedResetAt(ctx context.Context, now time.Time) tim
 	return time.Time{}
 }
 
-func (inputs codexResetRecommendationInputs) recommend(constraints *aggregate.ResetScheduleConstraints) (aggregate.ResetSchedule, error) {
+func (inputs codexResetRecommendationInputs) recommend(constraints *aggregate.ResetScheduleConstraints) (resetPlanSample, error) {
 	inputs.portfolio.Constraints = constraints
 	schedule := recommendResetReserve(inputs.portfolio, inputs.reserve)
 	if len(inputs.blockers) > 0 || !schedule.Complete {

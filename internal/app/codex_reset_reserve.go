@@ -10,16 +10,22 @@ import (
 	"github.com/jacobcxdev/cq/internal/quota"
 )
 
+// resetPlanSample keeps the exact constraints and reserve used by the winning branch.
+type resetPlanSample struct {
+	input aggregate.ResetScheduleInput
+	aggregate.ResetSchedule
+}
+
 // Each candidate commits its first refill before treating reserve as spendable.
 // The accepted schedule, not this advisory result, grants live release.
-func recommendResetReserve(input aggregate.ResetScheduleInput, policy quota.ReservePolicy) aggregate.ResetSchedule {
+func recommendResetReserve(input aggregate.ResetScheduleInput, policy quota.ReservePolicy) resetPlanSample {
 	if policy.Window == "" {
 		if input.Constraints != nil && input.Constraints.NextAccountKey != "" {
 			constraints := *input.Constraints
 			constraints.NextAccountKey = ""
 			input.Constraints = &constraints
 		}
-		return aggregate.RecommendResetSchedule(input)
+		return resetPlanSample{input, aggregate.RecommendResetSchedule(input)}
 	}
 	valid := policy.AccountKey != "" && policy.Percent > 0 && policy.Percent < 100 && !math.IsNaN(policy.Percent) && !math.IsInf(policy.Percent, 0)
 	index := -1
@@ -34,9 +40,9 @@ func recommendResetReserve(input aggregate.ResetScheduleInput, policy quota.Rese
 		s := aggregate.RecommendResetSchedule(input)
 		s.Complete, s.Exact = false, false
 		s.Blockers = append(s.Blockers, aggregate.ResetScheduleBlocker{Code: "reserve_window_unavailable"})
-		return s
+		return resetPlanSample{input, s}
 	}
-	apply := func(next string) aggregate.ResetSchedule {
+	apply := func(next string) resetPlanSample {
 		candidate := input
 		candidate.Accounts = append([]aggregate.ResetScheduleAccountInput(nil), input.Accounts...)
 		windows := make(map[quota.WindowName]aggregate.ResetScheduleWindowInput, len(candidate.Accounts[index].Windows))
@@ -62,7 +68,7 @@ func recommendResetReserve(input aggregate.ResetScheduleInput, policy quota.Rese
 			constraints.NextAccountKey = next
 			candidate.Constraints = &constraints
 		}
-		return aggregate.RecommendResetSchedule(candidate)
+		return resetPlanSample{candidate, aggregate.RecommendResetSchedule(candidate)}
 	}
 	if input.Constraints != nil && input.Constraints.NextAccountKey != "" {
 		return apply(input.Constraints.NextAccountKey)
@@ -73,7 +79,7 @@ func recommendResetReserve(input aggregate.ResetScheduleInput, policy quota.Rese
 			allowed[ref] = true
 		}
 	}
-	var best aggregate.ResetSchedule
+	var best resetPlanSample
 	have := false
 	for _, account := range input.Accounts {
 		eligible := false

@@ -1123,6 +1123,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		return fmt.Errorf("Codex reset scheduler: %w", resetServiceErr)
 	}
 	resetService.Notify = publishNotification
+	resetService.ObservePlan = startResetShadow(proxyCtx, fsys, roots.Cache)
 	if notificationPublisher.Enabled(desktopnotify.ResetAvailable) {
 		defer startCQNotificationPoll(proxyCtx, 5*time.Minute, func(ctx context.Context, _ time.Time) error {
 			return resetService.ObserveResetCredits(ctx)

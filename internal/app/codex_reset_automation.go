@@ -338,7 +338,7 @@ func (a *CodexResetApp) replanAutomationState(ctx context.Context, state *codex.
 	now := a.now()
 	inputs, err := a.readResetRecommendation(ctx, true, now, state)
 	unresolved, attemptsErr := a.unresolvedResetAccounts(*state, inputs.portfolio.Accounts)
-	var recommendation aggregate.ResetSchedule
+	var recommendation resetPlanSample
 	var entries []codex.ResetAutomationEntry
 	planError := "recommendation_incomplete"
 	if attemptsErr != nil {
@@ -430,6 +430,9 @@ func (a *CodexResetApp) replanAutomationState(ctx context.Context, state *codex.
 				}
 			}
 		}
+	}
+	if state.PlanValid && a.ObservePlan != nil {
+		a.ObservePlan(recommendation.input, recommendation.ResetSchedule)
 	}
 }
 
