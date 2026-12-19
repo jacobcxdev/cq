@@ -364,6 +364,7 @@ func (h *cloudHarness) switchDesktopRoute(id, model, effort string, route deskto
 		if restore(primary) != nil || rollback != nil {
 			h.mu.Lock()
 			t.owned = false
+			t.routeUnverified = true
 			h.mu.Unlock()
 			return empty, errors.New("could not restore the previous model. Reopen this chat")
 		}
@@ -372,7 +373,7 @@ func (h *cloudHarness) switchDesktopRoute(id, model, effort string, route deskto
 	h.mu.Lock()
 	t.route = &route
 	t.activityRevision++
-	t.model, t.boundModel = model, model
+	t.model, t.boundModel, t.selectedModel = model, model, model
 	t.refresh = true
 	h.mu.Unlock()
 	return scope, nil

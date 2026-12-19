@@ -50,6 +50,7 @@ type cloudHarness struct {
 
 type cloudHarnessThread struct {
 	route                *desktopRoute
+	routeUnverified      bool
 	boundModel           string
 	selectedModel        string
 	id, model, cwd       string
@@ -612,6 +613,10 @@ func (h *cloudHarness) prepareFrom(source string, request cloudMessage, raw []by
 	} else if method == "turn/start" {
 		h.mu.Lock()
 		if thread := h.threads[id]; thread != nil {
+			if thread.routeUnverified {
+				h.mu.Unlock()
+				return nil, errDesktopSwitch
+			}
 			thread.profileRefresh = true
 			// A new turn can arrive before the previous completion notice.
 			// Recheck pending policy against native state before dispatch.
@@ -2028,6 +2033,17 @@ func (h *cloudHarness) observeFrom(source string, raw []byte) bool {
 		switch pending.method {
 		case "thread/start", "thread/resume":
 			if threadID != "" {
+				if thread != nil && thread.routeUnverified {
+					// A gateway subscription alone cannot verify the desktop endpoint.
+					requested := cloudHarnessModel(pending.params)
+					if source != "stdio" || pending.method != "thread/resume" ||
+						cloudThreadID(message["result"]) != cloudThreadID(cloudHarnessRaw(pending.params)) ||
+						cloudHarnessString(result, "modelProvider") != cloudHarnessString(thread.settings, "modelProvider") ||
+						cloudHarnessModel(result) == "" || requested != "" && cloudHarnessModel(result) != requested {
+						break
+					}
+					thread.routeUnverified = false
+				}
 				if thread == nil {
 					thread = &cloudHarnessThread{id: threadID, baseline: cloudHarnessClone(pending.params)}
 					h.threads[threadID] = thread

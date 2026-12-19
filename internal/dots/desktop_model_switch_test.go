@@ -380,8 +380,18 @@ func TestDesktopModelSwitchRecovery(t *testing.T) {
 					t.Fatal("unverified thread detached")
 				}
 			case "rollback":
+				h.requests = make(map[string]cloudHarnessRequest)
 				if thread.owned {
 					t.Fatal("failed rollback left unverified chat bound")
+				}
+				raw := []byte(`{"id":10,"method":"turn/start","params":{"threadId":"target","model":"gpt-6.3-astra"}}`)
+				if _, err := h.prepare(cloudHarnessObject(raw), raw); err != errDesktopSwitch {
+					t.Fatalf("turn after failed rollback: %v", err)
+				}
+				h.requests["11"] = cloudHarnessRequest{method: "thread/resume", params: cloudMessage{"threadId": cloudHarnessRaw("target")}}
+				h.observe([]byte(`{"id":11,"result":{"thread":{"id":"target"},"modelProvider":"openai","model":"gpt-6.3-astra"}}`))
+				if !thread.owned || thread.boundModel != old || thread.routeUnverified {
+					t.Fatal("reopening the chat did not restore the route")
 				}
 			case "":
 				if current != next || !scope.plan || scope.profile != ":read-only" || thread.boundModel != next || len(owners) != 3 {
@@ -424,5 +434,26 @@ func TestDesktopSelectionKeepsActiveTurn(t *testing.T) {
 	saved, ok, err := g.desktopThread("thread/resume", "chat")
 	if err != nil || !ok || saved.provider != "openai" || saved.model != "grok-4.7" || saved.lastTurn != "active" || saved.ticket != "" {
 		t.Fatalf("lost next selection or Gemini cursor after closing: %v", err)
+	}
+}
+
+func TestDesktopModelSwitchRejectedFirstTurn(t *testing.T) {
+	g := testGemini(t)
+	g.display = testGeminiDisplay(t)
+	h := historyHarness(t, func(cloudMessage) json.RawMessage { return json.RawMessage(`{"data":[]}`) })
+	h.b.harness = h
+	const next = "cq-agy-gemini-4-neon"
+	h.threads = map[string]*cloudHarnessThread{"target": {
+		boundModel: next, selectedModel: next, owned: true, subscriptions: map[string]bool{"stdio": true},
+		settings: cloudMessage{"modelProvider": cloudHarnessRaw("openai")},
+	}}
+	const turn = `{"id":9,"method":"turn/start","params":{"threadId":"target","model":"cq-agy-gemini-4-neon","input":[{"type":"text","text":"first"}]}}`
+	if _, _, err := geminiPrepare(t, g, h.b, turn); err != nil {
+		t.Fatal(err)
+	}
+	g.observe([]byte(`{"id":9,"error":{"code":-1}}`))
+	retry, _, err := geminiPrepare(t, g, h.b, `{"id":10,"method":"turn/start","params":{"threadId":"target","input":[{"type":"text","text":"retry"}]}}`)
+	if err != nil || !bytes.Contains(retry, []byte("cq_acp_task")) || !g.pending["10"].needsHistory {
+		t.Fatalf("retry without model lost selection or history: %v", err)
 	}
 }

@@ -247,9 +247,16 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 	if failure := msg["error"]; len(failure) != 0 && !bytes.Equal(bytes.TrimSpace(failure), []byte("null")) {
 		if rpc.ticket != "" {
 			g.display.discard(rpc.ticket)
-			t := g.threads[rpc.thread]
-			t.ticket = ""
-			g.threads[rpc.thread] = t
+			if t := g.threads[rpc.thread]; t.ticket == rpc.ticket {
+				if t.model == "" {
+					// A direct first turn held only a provisional ticket. On
+					// retry recover the verified selection from the binding.
+					delete(g.threads, rpc.thread)
+				} else {
+					t.ticket = ""
+					g.threads[rpc.thread] = t
+				}
+			}
 		}
 		return raw
 	}
