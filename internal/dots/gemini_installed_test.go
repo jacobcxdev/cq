@@ -121,11 +121,17 @@ func geminiInstalledBridge(t *testing.T, ctx context.Context, home, exe, url str
 
 func geminiInstalledBridgeWithAgent(t *testing.T, ctx context.Context, home, exe, url string, g *geminiDesktop) (*harnessInstalledRPC, func()) {
 	t.Helper()
+	privateWindowsDotsTestAnchor(t, home)
 	g.root = filepath.Join(home, "agent")
 	stdin, write := io.Pipe()
 	read, stdout := io.Pipe()
+	// Windows SQLite migrations need a writable temporary directory.
 	// Keep plugin checkout jobs offline so they cannot outlive the test home.
-	deps := cloudStdioDependencies{gemini: g, readHarnessPolicy: func() (harness.Policy, error) { return harness.Policy{}, nil }, localExecutable: exe, launch: startCloudLocal, environment: []string{"HOME=" + home, "CODEX_HOME=" + home, "PATH=/usr/bin:/bin", "GIT_ALLOW_PROTOCOL=file", "CI=1", "NO_PROXY=127.0.0.1", "OPENAI_BASE_URL=" + url}}
+	env := []string{
+		"HOME=" + home, "CODEX_HOME=" + home, "USERPROFILE=" + home, "TEMP=" + home, "TMP=" + home,
+		"PATH=/usr/bin:/bin", "GIT_ALLOW_PROTOCOL=file", "CI=1", "NO_PROXY=127.0.0.1", "OPENAI_BASE_URL=" + url,
+	}
+	deps := cloudStdioDependencies{gemini: g, readHarnessPolicy: func() (harness.Policy, error) { return harness.Policy{}, nil }, localExecutable: exe, launch: startCloudLocal, environment: env}
 	done := make(chan error, 1)
 	go func() {
 		defer func() {

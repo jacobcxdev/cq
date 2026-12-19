@@ -15,7 +15,9 @@ import (
 
 func testGemini(t *testing.T) *geminiDesktop {
 	t.Helper()
-	g := &geminiDesktop{root: filepath.Join(t.TempDir(), "agent"), config: t.TempDir(), binary: "test-agy", models: func(ctx context.Context, binary, dir string) ([]antigravity.Model, error) {
+	home := t.TempDir()
+	privateWindowsDotsTestAnchor(t, home)
+	g := &geminiDesktop{root: filepath.Join(home, "agent"), config: t.TempDir(), binary: "test-agy", models: func(ctx context.Context, binary, dir string) ([]antigravity.Model, error) {
 		return []antigravity.Model{{ID: "gemini-4-neon-high", Name: "Gemini Neon (High)"}, {ID: "gemini-4-neon-low", Name: "Gemini Neon (Low)"}, {ID: "gemini-4-carbon-medium", Name: "Gemini Carbon (Medium)"}}, nil
 	}}
 	t.Cleanup(g.close)
