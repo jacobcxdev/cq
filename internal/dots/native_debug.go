@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
 const nativeSocketName = "native-debug.sock"
@@ -242,6 +243,10 @@ func LaunchNativeBroker(ctx context.Context, s *Settings, executable string, arg
 		<-exited
 		return stateErr
 	}
+	picker, stopPicker := context.WithCancel(ctx)
+	defer stopPicker()
+	roots, _ := userdirs.Default()
+	go b.pipe.watchModelPickerWindows(picker, roots)
 	for {
 		select {
 		case <-exited:

@@ -74,13 +74,16 @@ in parallel with the native catalogue. It groups efforts by model family.
 A new Gemini thread selects a dedicated local provider. An expiring ticket
 binds each ACP task to its native thread and turn. CQ passes the user's
 task, local attachments, project instructions, and selected skills to
-Antigravity separately from the native transcript.
+Antigravity. When the user switches to Gemini, CQ reads visible messages
+from the same local thread via `thread/turns/list`. It quotes up to 512 KiB
+of recent user and assistant text since the last completed Gemini turn.
+The handoff stays out of the native user message and CQ's selection file.
 
 The loopback Responses adapter takes the available command, terminal, and
 patch tools from the native request. A tool call completes one response.
 Codex executes it in the current turn, applying the selected permissions
 and approvals. Only the result with the expected thread, ticket, call ID,
-and output type resumes that agent. Prior messages stay out of its prompt.
+and output type resumes that agent.
 A native terminal session can span multiple calls and continue past a yield.
 
 The per-turn MCP endpoint exposes those actions to the signed-in ACP agent.
@@ -98,9 +101,22 @@ A steer uses the recorded user input and a per-request marker. CQ waits for
 both the app-server acknowledgement and the matching continuation before
 sending that input to the active Antigravity session. For native `send_input`, CQ checks that the same child turn was active when the operation started and completed. An assignment to an idle child starts one new turn.
 
-The Gemini provider exists in the thread configuration. Desktop also refreshes its picker through a global `model/list` query for that provider. CQ serves its local catalogue on the matching `modelProviderNotConfigured` response. Other provider configuration errors and access-policy failures remain visible.
+Desktop uses the same model list for native and Antigravity threads. The
+bridge fetches the native catalogue and appends the available ACP families
+on its first page. The native broker watches for new and reloaded windows
+so headings can appear before the first catalogue refresh.
 
-CQ saves the model choice and ACP session ID under the user's private
+Codex fixes `modelProvider` when creating a thread. CQ keeps that identity
+and tracks the selected model separately from the live transport. Before
+the next turn, a provider change or an exact-model socket binding requires
+an idle check, release of the thread's subscriptions, and a metadata-only
+resume of the same ID. CQ restores the current permission profile, settings,
+and other subscribers. If recovery fails, CQ stops the turn. Responses
+models use the configured loopback proxy. Gemini uses the local ACP adapter.
+Compatible model changes keep the existing connection.
+
+For chats using Gemini, CQ saves the model choice, original provider, last
+completed Gemini turn ID, and ACP session ID under the user's private
 state directory and resumes via `session/load`. Loss of the agent,
 permissions, or a saved session stops the task. Existing Codex chats
 cannot be silently converted into Gemini chats. See [picker usage](usage.md#gemini-in-the-codex-picker).

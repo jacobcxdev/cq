@@ -20,7 +20,7 @@ func geminiPrepare(t *testing.T, g *geminiDesktop, b *cloudBridge, request strin
 	if err := json.Unmarshal([]byte(request), &msg); err != nil {
 		t.Fatal(err)
 	}
-	return g.prepare(b, msg, []byte(request))
+	return b.prepareDesktopModel(g, msg, []byte(request))
 }
 
 func TestGeminiPickerDoesNotBlockChat(t *testing.T) {
@@ -144,7 +144,7 @@ func TestGeminiExplicitSelectionAndIsolation(t *testing.T) {
 		`{"id":1,"method":"turn/start","params":{"threadId":"stock","model":"cq-agy-gemini-4-neon"}}`,
 		`{"id":1,"method":"turn/start","params":{"threadId":"stock","model":"cq-agy-gemini-4-neon","collaborationMode":{"settings":{"model":"other"}}}}`,
 	} {
-		if forward, handled, err := geminiPrepare(t, g, b, raw); !handled || forward != nil || !errors.Is(err, errGeminiSwitch) {
+		if forward, handled, err := geminiPrepare(t, g, b, raw); !handled || forward != nil || !errors.Is(err, errDesktopSwitch) {
 			t.Fatalf("unsafe provider change %s %v", forward, err)
 		}
 	}

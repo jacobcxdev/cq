@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -212,20 +213,22 @@ func TestGeminiInstalledThreadPicker(t *testing.T) {
 	defer finish()
 	model := geminiPrefix + "gemini-4-neon"
 	rpc.call("thread/start", map[string]any{"model": model, "cwd": t.TempDir()})
-	result := rpc.call("model/list", map[string]any{"modelProvider": geminiProvider})
-	var models struct{ Data []struct{ Model string } }
-	if json.Unmarshal(result, &models) != nil || len(models.Data) == 0 {
-		t.Fatal("thread picker has no models")
+	type row struct {
+		Model     string
+		IsDefault bool
 	}
-	found := false
-	for _, m := range models.Data {
-		if !strings.HasPrefix(m.Model, geminiPrefix) {
-			t.Fatal("foreign model in the Gemini picker")
+	list := func(provider string) []row {
+		t.Helper()
+		var models struct{ Data []row }
+		if json.Unmarshal(rpc.call("model/list", map[string]any{"modelProvider": provider}), &models) != nil || len(models.Data) == 0 {
+			t.Fatal("thread picker has no models")
 		}
-		found = found || m.Model == model
+		return models.Data
 	}
-	if !found {
-		t.Fatal("current model absent in thread picker")
+	native, scoped := list("openai"), list(geminiProvider)
+	if !slices.Equal(scoped, native) || !slices.Contains(scoped, row{Model: model}) ||
+		!slices.ContainsFunc(scoped, func(m row) bool { return strings.HasPrefix(m.Model, "gpt-") }) {
+		t.Fatalf("Gemini thread cannot switch across the native catalogue: scoped=%v native=%v", scoped, native)
 	}
 }
 

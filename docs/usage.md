@@ -382,14 +382,16 @@ Sign in through Antigravity with `agy login` and check that `agy usage --json` r
 #### Gemini in the Codex picker
 
 1. Sign in with `agy login` and run `cq check gemini --refresh`. If you previously disconnected Gemini in CQ, run `cq gemini connect` first.
-2. Open **ChatGPT via CQ**, choose **Codex**, and start a **new local chat**. Open the model menu and select a Gemini family offered by Antigravity. The effort selector chooses an available variant.
-3. Choose a project and send a coding task. Reopen the same chat to continue the Antigravity session. To switch between Gemini and a different provider, start another chat.
+2. Open **ChatGPT via CQ**, choose **Codex**, and open a local chat. Select a Gemini family in the model menu and choose an available reasoning effort.
+3. Choose a project and send a coding task. Switch between available OpenAI, Google, Z.ai, xAI, and OpenCode Go models in the same chat. The next turn uses your selection. Steering stays with the running turn.
 
 Look for Gemini under **Google** in the grouped picker. You can [put Google first](configuration.md#desktop-model-picker-order) without changing your default model.
 
 The [Antigravity agent](https://antigravity.google/docs/ide/extensions/acp/) runs each task under your Google subscription. OpenAI model quota and API credits are unnecessary for Gemini inference. Desktop can still require a ChatGPT sign-in and access to its workspace settings. A Google error stops the turn without switching to another provider.
 
-Choosing Gemini shares your task, attached images, applicable global and project `AGENTS.md` instructions, selected skills, and requested tool results with Google's Antigravity agent. CQ does not copy prior OpenAI chats, private Codex instructions, or the Responses request body into the prompt. These models are available in the local Desktop picker. Steer a running turn from the composer. Codex records the extra instruction in the same turn and CQ delivers it to the active Antigravity session.
+Choosing Gemini shares your task, attached images, applicable global and project `AGENTS.md` instructions, selected skills, and requested tool results with Google's Antigravity agent. When you send a turn after switching to Gemini, CQ also shares recent visible user and assistant text from that chat. Switching back to Gemini resumes the saved Antigravity session and adds messages since its last successful turn.
+
+CQ prioritises the newest text, up to 512 KiB from at most 2,048 turns. It excludes previous attachments, private instructions, reasoning, raw tool traffic, and opaque provider state. It skips messages matching common credential patterns. Sensitive text can still be shared, so use a separate chat to keep earlier messages private.
 
 - **Permissions.** Select the permission profile in Codex. Codex runs file changes and terminal commands in the active turn and handles approvals, workspace boundaries, and network access. Full Access has the same implications as it does for other models. In Plan mode, CQ only offers inspection. Pick a local project to enable project tools.
 - **Terminal.** Gemini can start a command and continue it through the Codex terminal session. A running command can yield control and report its result later. CQ sets no separate command timeout. Network access depends on your Codex permissions.

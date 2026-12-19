@@ -21,17 +21,18 @@ type NativeEvaluator interface {
 }
 
 type nativePipe struct {
-	read, write *os.File
-	commands    sync.Mutex
-	mu          sync.Mutex
-	sequence    uint64
-	pending     uint64
-	reply       chan map[string]any
-	done        chan struct{}
+	read, write   *os.File
+	commands      sync.Mutex
+	mu            sync.Mutex
+	sequence      uint64
+	pending       uint64
+	reply         chan map[string]any
+	done          chan struct{}
+	windowChanged chan struct{}
 }
 
 func newNativePipe(read, write *os.File) *nativePipe {
-	p := &nativePipe{read: read, write: write, done: make(chan struct{})}
+	p := &nativePipe{read: read, write: write, done: make(chan struct{}), windowChanged: make(chan struct{}, 1)}
 	go p.readLoop()
 	return p
 }
@@ -39,6 +40,7 @@ func newNativePipe(read, write *os.File) *nativePipe {
 func (p *nativePipe) readLoop() {
 	defer func() { _ = recover(); close(p.done) }()
 	r := bufio.NewReaderSize(p.read, 65536)
+	attached := make(map[string]bool)
 	var frame []byte
 	dropping := false
 	for {
@@ -55,6 +57,13 @@ func (p *nativePipe) readLoop() {
 			if !dropping {
 				var value map[string]any
 				if json.Unmarshal(frame[:len(frame)-1], &value) == nil {
+					if pickerWindowChanged(attached, value) {
+						// Never wait on the reader that delivers our own replies.
+						select {
+						case p.windowChanged <- struct{}{}:
+						default:
+						}
+					}
 					p.mu.Lock()
 					if id, ok := value["id"].(float64); ok && id == float64(p.pending) && p.reply != nil {
 						select {

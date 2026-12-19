@@ -49,7 +49,12 @@ func testNativePipe(t *testing.T, handler func(map[string]any) map[string]any) (
 				continue
 			}
 			data, _ = json.Marshal(response)
-			_, _ = peerWrite.Write(append([]byte(`{"method":"event"}`), 0))
+			event := `{"method":"event"}`
+			if request["method"] == "Target.setDiscoverTargets" && request["params"].(map[string]any)["discover"] == true {
+				// Chromium reports existing pages before acknowledging discovery.
+				event = `{"method":"Target.targetCreated","params":{"targetInfo":{"targetId":"a","type":"page","url":"app://-/index.html","attached":false}}}`
+			}
+			_, _ = peerWrite.Write(append([]byte(event), 0))
 			_, _ = peerWrite.Write(data[:3])
 			_, _ = peerWrite.Write(append(data[3:], 0))
 		}
