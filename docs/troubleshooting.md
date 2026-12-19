@@ -48,8 +48,7 @@ Run only commands applicable to your platform/integration. Some other apparent i
 | Signed in, but client still uses another account | A plain Claude/Codex login saves an account. `--activate` or `switch` explicitly changes the current system projection; running clients may need reconnection. Proxy routing remains independently selected. |
 | Duplicate email/ambiguous account reference | Use the command's documented unique alias or opaque AccountKey where supported. `switch`/`remove` retain email semantics. Inspect `accounts` first. |
 | CodexBar managed refresh outcome uncertain | CQ preserves the journal instead of replaying a rotating exchange. A newer owner login wins. Reauthenticate with the owner when required; do not delete journals to force a retry. |
-| Gemini project/credential error | Credential service/account is `gemini` / `antigravity`; project cache is `~/.gemini/antigravity-cli/cache/default_project_id.txt`. Re-establish credentials/project through Antigravity. CQ does not invoke `agy` or write those stores. |
-| Gemini works until token expiry only in a development build | Official releases include refresh link material; plain source builds do not. Install an official binary rather than inventing a runtime client-secret environment variable. |
+| Gemini quota unavailable | Check `agy --version` for Antigravity CLI 1.5.22 or newer. Run `agy usage --json` to verify the subscription login. If signed out, run `agy login`. |
 | Saved Z.ai accounts seem ignored | `ZAI_API_KEY` selects one account, using saved OAuth only when that exact key's ownership was previously verified. Remove it from the relevant client/service environment to use the saved pool; do not print it while diagnosing. |
 
 ## Quota, routing and continuation

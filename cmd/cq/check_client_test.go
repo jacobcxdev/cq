@@ -132,7 +132,7 @@ func TestCheckCodexHTTPClientFailsClosedWithoutBlockingOtherProviders(t *testing
 			if baseCalls != 0 {
 				t.Fatal("Codex fell back to the default transport")
 			}
-			// Claude and Gemini retain this same client even when Codex setup fails.
+			// Claude retains this same client even when Codex setup fails.
 			resp, err := base.Do(req)
 			if err != nil {
 				t.Fatalf("other provider transport failed: %v", err)

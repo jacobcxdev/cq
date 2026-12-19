@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,28 +13,6 @@ import (
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
-const geminiConnectionFile = "gemini-account"
-
-func geminiAccountDisconnected(fsys fsutil.FileSystem, dir string) (bool, error) {
-	path := filepath.Join(dir, geminiConnectionFile)
-	if _, err := fsys.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	value, err := fsutil.ReadSecureFile(fsys, path, 32)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return false, nil
-	case err != nil:
-		return true, fmt.Errorf("read CQ Gemini account setting: %w", err)
-	case string(value) == "disconnected\n":
-		return true, nil
-	case string(value) == "connected\n":
-		return false, nil
-	default:
-		return true, errors.New("invalid CQ Gemini account setting")
-	}
-}
-
 func runGeminiCommand(ctx context.Context, command string, jsonOutput bool) error {
 	roots, err := userdirs.Default()
 	if err != nil {
@@ -43,14 +20,14 @@ func runGeminiCommand(ctx context.Context, command string, jsonOutput bool) erro
 	}
 	fsys := fsutil.OSFileSystem{}
 	if command == "gemini accounts" {
-		disconnected, err := geminiAccountDisconnected(fsys, roots.Config)
+		disconnected, err := geminiprov.Disconnected(fsys, roots.Config)
 		if err != nil {
 			return err
 		}
 		accounts := []provider.Account{}
 		if !disconnected {
-			gemini := geminiprov.New(nil, "")
-			discovered, err := gemini.DiscoverAccounts(ctx)
+			gemini := geminiprov.New()
+			discovered, err := gemini.Accounts(ctx)
 			if err != nil {
 				return err
 			}
@@ -72,7 +49,7 @@ func runGeminiCommand(ctx context.Context, command string, jsonOutput bool) erro
 	if disconnected {
 		state = "disconnected"
 	}
-	if err := fsutil.SecureAtomicWrite(fsys, filepath.Join(roots.Config, geminiConnectionFile), []byte(state+"\n")); err != nil {
+	if err := fsutil.SecureAtomicWrite(fsys, filepath.Join(roots.Config, geminiprov.ConnectionFile), []byte(state+"\n")); err != nil {
 		return fmt.Errorf("save CQ Gemini account setting: %w", err)
 	}
 	invalidateProviderCache(provider.Gemini)

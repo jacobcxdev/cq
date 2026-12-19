@@ -234,6 +234,7 @@ func RunRoomCoordination(ctx context.Context, s *Settings, c *CatalogueClient, n
 	for _, id := range state.Seen {
 		seen[id] = true
 	}
+	var nextPickerRefresh time.Time
 	for {
 		if e := ctx.Err(); e != nil {
 			return nil
@@ -245,6 +246,10 @@ func RunRoomCoordination(ctx context.Context, s *Settings, c *CatalogueClient, n
 		}
 		if s.IntegrationMode == "native" {
 			_, _ = InstallNativeRoomCache(ctx, s, n)
+			if time.Now().After(nextPickerRefresh) {
+				installModelPickerHeadings(ctx, n)
+				nextPickerRefresh = time.Now().Add(30 * time.Second)
+			}
 		}
 		for _, source := range dotHandles(s) {
 			func() {

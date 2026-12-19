@@ -1,0 +1,223 @@
+package antigravity
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"mime"
+	"net"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jacobcxdev/cq/internal/httputil"
+)
+
+// Tool exposes a single host operation to Antigravity. Call must check its
+// arguments and permissions, honour cancellation and return only agent-safe text.
+type Tool struct {
+	Name        string                                                 `json:"name"`
+	Description string                                                 `json:"description"`
+	InputSchema map[string]any                                         `json:"inputSchema"`
+	Call        func(context.Context, json.RawMessage) (string, error) `json:"-"`
+}
+
+// ToolError is a diagnostic explicitly safe to return to the agent.
+// All other errors are private to the host.
+type ToolError string
+
+func (e ToolError) Error() string { return string(e) }
+
+var toolName = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,128}$`)
+
+type toolServer struct {
+	host, path string
+	catalogue  json.RawMessage
+	tools      map[string]Tool
+
+	mu     sync.Mutex
+	active map[string]context.CancelFunc
+}
+
+// ServeTools gives one ACP turn its own loopback MCP endpoint. Pass the returned
+// config to session/new or session/load, never to the prompt or logs.
+func ServeTools(ctx context.Context, tools []Tool) (map[string]any, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	s := &toolServer{tools: make(map[string]Tool), active: make(map[string]context.CancelFunc)}
+	for _, t := range tools {
+		if !toolName.MatchString(t.Name) || t.Call == nil || s.tools[t.Name].Call != nil || t.InputSchema["type"] != "object" {
+			return nil, nil, errors.New("invalid Antigravity tool")
+		}
+		s.tools[t.Name] = t
+	}
+	// Snapshot the schema now. Neither requests nor subsequent host changes
+	// can modify this turn's advertised operations.
+	list, err := json.Marshal(fields{"tools": tools})
+	if err != nil || len(tools) == 0 || len(list) > httputil.MaxResponseBody-512 {
+		return nil, nil, errors.New("invalid Antigravity tool list")
+	}
+	s.catalogue = list
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, nil, err
+	}
+	s.host = listener.Addr().String()
+	s.path = "/" + rand.Text()
+	turn, cancel := context.WithCancel(ctx)
+	server := &http.Server{
+		Handler:        s,
+		BaseContext:    func(net.Listener) context.Context { return turn },
+		ReadTimeout:    10 * time.Second,
+		IdleTimeout:    30 * time.Second,
+		MaxHeaderBytes: 16 << 10,
+	}
+	closeServer := sync.OnceFunc(func() {
+		cancel()
+		_ = server.Close()
+		_ = listener.Close() // Also handles cancellation before Serve starts.
+	})
+	stop := context.AfterFunc(ctx, closeServer)
+	go func() {
+		defer func() { _ = recover() }()
+		defer stop()
+		defer closeServer()
+		_ = server.Serve(listener)
+	}()
+	return map[string]any{"type": "http", "name": "cq", "url": "http://" + s.host + s.path, "headers": []fields{}}, closeServer, nil
+}
+
+type toolRequestParams struct {
+	ProtocolVersion string
+	Name            string
+	Arguments       json.RawMessage
+	RequestID       json.RawMessage
+}
+
+// Streaming HTTP permits one JSON response per request and 405 for GET when
+// there are no server-initiated messages. Browsers are never MCP clients here.
+func (s *toolServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Host != s.host || r.RequestURI != s.path || len(r.Header.Values("Origin")) != 0 || r.Header.Get("Sec-Fetch-Site") != "" {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" {
+		w.WriteHeader(http.StatusUnsupportedMediaType)
+		return
+	}
+	data, err := httputil.ReadBody(r.Body)
+	if errors.Is(err, httputil.ErrBodyTooLarge) {
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		return
+	}
+	var req struct {
+		JSONRPC, Method string
+		ID              json.RawMessage
+		Params          toolRequestParams
+	}
+	if err != nil || json.Unmarshal(data, &req) != nil || req.JSONRPC != "2.0" || req.Method == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if len(req.ID) == 0 && strings.HasPrefix(req.Method, "notifications/") {
+		if req.Method == "notifications/cancelled" {
+			s.mu.Lock()
+			if cancel := s.active[string(req.Params.RequestID)]; cancel != nil {
+				cancel()
+			}
+			s.mu.Unlock()
+		}
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	if len(req.ID) == 0 || len(req.ID) > 256 || !strings.ContainsRune(`"-0123456789`, rune(req.ID[0])) {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	out := fields{"jsonrpc": "2.0", "id": req.ID}
+	switch req.Method {
+	case "server/discover", "ping":
+		out["result"] = fields{}
+	case "initialize":
+		out["result"] = fields{
+			"protocolVersion": req.Params.ProtocolVersion,
+			"capabilities":    fields{"tools": fields{}},
+			"serverInfo":      fields{"name": "cq", "version": "1"},
+		}
+	case "tools/list":
+		out["result"] = s.catalogue
+	case "tools/call":
+		t, ok := s.tools[req.Params.Name]
+		args := req.Params.Arguments
+		if len(args) == 0 {
+			args = json.RawMessage("{}")
+		}
+		if !ok || args[0] != '{' {
+			out["error"] = fields{"code": -32602, "message": "Invalid tool or arguments"}
+		} else {
+			out["result"] = s.call(r.Context(), string(req.ID), t, args)
+		}
+	default:
+		out["error"] = fields{"code": -32601, "message": "Method not found"}
+	}
+	payload, err := json.Marshal(out)
+	if err != nil || len(payload) > httputil.MaxResponseBody {
+		out["result"] = toolResult("Tool response too large", true)
+		payload, _ = json.Marshal(out)
+	}
+	// Long-running tools inherit the turn deadline. Bound only the actual write.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Second))
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(payload)
+}
+
+func toolResult(text string, failed bool) fields {
+	if len(text) > httputil.MaxResponseBody {
+		text, failed = "Tool response too large", true
+	}
+	return fields{"content": []fields{{"type": "text", "text": text}}, "isError": failed}
+}
+
+func (s *toolServer) call(ctx context.Context, id string, t Tool, args json.RawMessage) (result fields) {
+	s.mu.Lock()
+	if s.active[id] != nil || len(s.active) >= 16 {
+		s.mu.Unlock()
+		return toolResult("Tool request already running or busy", true)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	s.active[id] = cancel
+	s.mu.Unlock()
+	defer func() {
+		cancel()
+		s.mu.Lock()
+		delete(s.active, id)
+		s.mu.Unlock()
+		if recover() != nil {
+			result = toolResult("Tool failed", true)
+		}
+	}()
+	if ctx.Err() != nil {
+		return toolResult("Tool cancelled", true)
+	}
+	text, err := t.Call(ctx, args)
+	if ctx.Err() != nil {
+		return toolResult("Tool cancelled", true)
+	}
+	if err != nil {
+		if safe, ok := err.(ToolError); ok {
+			return toolResult(string(safe), true)
+		}
+		return toolResult("Tool failed", true)
+	}
+	return toolResult(text, false)
+}

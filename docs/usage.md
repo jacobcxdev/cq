@@ -10,7 +10,7 @@ This guide covers everyday operations and links to the operator procedures. Run 
 
 - **Claude** discovers stored accounts, fetches profile and usage data in parallel, refreshes eligible tokens, and reports each account.
 - **Codex** discovers system, CQ-managed, and declared external accounts. Ordinary checks do not activate, remove, refresh, or rewrite system credentials. Eligible CQ-owned credentials refresh only through CQ's coordinator.
-- **Gemini** reads Antigravity Keychain credential and cached project ID concurrently, calls Antigravity OAuth and quota HTTP APIs directly, and never invokes `agy`. Credential/project stores remain read-only; refreshed tokens live only in process memory.
+- **Gemini** uses [Antigravity CLI](https://antigravity.google/docs/cli/commands/usage/) 1.5.22 or newer. CQ reads the Gemini five-hour and weekly windows from `agy usage --json` and excludes third-party model quotas.
 - **Z.ai** reads saved browser sessions or Coding Plan API keys. Paid subscriptions expose 5-hour and weekly quota; Start Plan routes expose their separate token pools and entitlement windows. Monthly MCP usage appears separately when supplied by the API. Reset times remain unknown when Z.ai omits them.
 - **Grok** reports included subscription quota for multiple CQ-owned or verified borrowed CodexBar accounts, preserving the actual allowance period. Its subscription model catalogue is account-specific; public xAI API keys and purchased balances are outside this integration. See [Grok setup and current limits](#grok-subscriptions).
 
@@ -377,7 +377,26 @@ cq gemini remove
 cq gemini connect
 ```
 
-Sign in through Antigravity first and ensure its project selection is available. Gemini authentication and project selection remain owned by Antigravity. cq reads Keychain service `gemini`, account `antigravity`, plus `~/.gemini/antigravity-cli/cache/default_project_id.txt` when present. Run `cq gemini remove` to disconnect the account from CQ while preserving the Antigravity sign-in. Run `cq gemini connect` to enable discovery again.
+Sign in through Antigravity with `agy login` and check that `agy usage --json` reports subscription quota. The command is unavailable with a Gemini API key. CQ uses it for fresh quota checks and explicit account listings. Run `cq gemini remove` to disconnect the account from CQ while preserving the Antigravity sign-in. Run `cq gemini connect` to enable discovery again.
+
+#### Gemini in the Codex picker
+
+1. Sign in with `agy login` and run `cq check gemini --refresh`. If you previously disconnected Gemini in CQ, run `cq gemini connect` first.
+2. Open **ChatGPT via CQ**, choose **Codex**, and start a **new local chat**. Open the model menu and select a Gemini family offered by Antigravity. The effort selector chooses an available variant.
+3. Choose a project and send a coding task. Reopen the same chat to continue the Antigravity session. To switch between Gemini and a different provider, start another chat.
+
+Look for Gemini under **Google** in the grouped picker. You can [put Google first](configuration.md#desktop-model-picker-order) without changing your default model.
+
+The [Antigravity agent](https://antigravity.google/docs/ide/extensions/acp/) runs each task under your Google subscription. OpenAI model quota and API credits are unnecessary for Gemini inference. Desktop can still require a ChatGPT sign-in and access to its workspace settings. A Google error stops the turn without switching to another provider.
+
+Choosing Gemini shares your task, attached images, applicable global and project `AGENTS.md` instructions, selected skills, and requested tool results with Google's Antigravity agent. CQ does not copy prior OpenAI chats, private Codex instructions, or the Responses request body into the prompt. These models are available in the local Desktop picker. Steer a running turn from the composer. Codex records the extra instruction in the same turn and CQ delivers it to the active Antigravity session.
+
+- **Permissions.** Select the permission profile in Codex. Codex runs file changes and terminal commands in the active turn and handles approvals, workspace boundaries, and network access. Full Access has the same implications as it does for other models. In Plan mode, CQ only offers inspection. Pick a local project to enable project tools.
+- **Terminal.** Gemini can start a command and continue it through the Codex terminal session. A running command can yield control and report its result later. CQ sets no separate command timeout. Network access depends on your Codex permissions.
+- **Skills and tools.** Gemini can discover enabled skills and connected MCP tools. Connected tools and task messages use the current Codex thread and its normal approval rules. Desktop displays native tool progress. When Desktop offers task messaging through MCP, Gemini can find `codex_app.send_message_to_thread` with `find_codex_tools`. Text results returned to Gemini are shared with Google. Image-only tool results appear as placeholders.
+- **Delegation.** Gemini starts independent Codex child threads. Open **Subagents** to inspect their work. Available actions follow the current Codex tool list. In collaboration mode the parent can wait, follow up, or interrupt an agent by task path. The older interface uses thread IDs and offers close and resume actions. A child can delegate again when Codex offers it `spawn_agent`. Increasing the depth limit alone does not enable that tool. Each Gemini child gets its own Antigravity session and reads the project instructions. Include any extra context the child needs in its assignment. An explicit request for `gpt-6.3-astra` uses the local CQ route and requires OpenAI usage. Gemini-only work uses Google quota.
+
+Attach up to eight PNG, JPEG, GIF, or WebP images totalling 10 MiB. CQ accepts local and inline images and does not fetch remote attachment URLs.
 
 ### Z.ai Coding Plan
 
@@ -558,7 +577,7 @@ client routing, continuation and qualification limits.
 | Eligible CQ-owned Codex accounts | Coordinator renews a ready, never-exported CQ-owned OAuth lineage | Login, activation and removal go through that coordinator |
 | Declared CodexBar managed accounts | Reads only manifest-declared homes; the live coordinator owner may renew near expiry under CodexBar's lock and publish the new credential/fingerprint back | Newer owner login wins; uncertain refresh outcomes require reconciliation or owner reauthentication |
 | Other external/borrowed/exported Codex credentials | Read-only; no speculative refresh | Reauthenticate with the owning tool |
-| Gemini / Antigravity | Read-only credential/project stores; refresh result is process-local | Sign in/select a project in Antigravity |
+| Gemini / Antigravity | Antigravity CLI owns credentials, project selection, and refresh | Run `agy login` |
 | Claude CQ account store | Eligible tokens can refresh | Explicit activation also updates the client credential projection |
 | Z.ai browser/API-key accounts | Browser sessions use CQ's encrypted private store; API keys are private stored credentials | Login/switch/remove/route commands; browser reauthentication when required |
 | CQ-owned Grok subscriptions | Encrypted session store and adjacent private key; eligible sessions renew through CQ's owned authority | Login, CQ preference changes and removal; reauthenticate after uncertain refresh |

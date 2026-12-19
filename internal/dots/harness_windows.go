@@ -38,6 +38,7 @@ func RunWindowsHarnessStdio(ctx context.Context, executable string, args, env []
 	fsys := fsutil.OSFileSystem{}
 	policy := filepath.Join(roots.Config, "harness.json")
 	deps := cloudStdioDependencies{
+		gemini:          newGeminiDesktop(),
 		localExecutable: executable,
 		environment:     env,
 		launch: func(ctx context.Context, path string, arguments, environment []string, stderr io.Writer) (*cloudLocal, error) {

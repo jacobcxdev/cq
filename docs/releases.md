@@ -264,7 +264,7 @@ qualification.
 
 GoReleaser v2 builds `cmd/cq` for Darwin, Linux and Windows, each in AMD64 and
 ARM64, with `CGO_ENABLED=0` for distributed executables. Archives are tarballs
-except Windows ZIPs. The version, Gemini OAuth secret and reviewed Codex corpus
+except Windows ZIPs. The version and reviewed Codex corpus
 provenance are linked at build time. Race validation runs separately on supported
 native hosts; a cross-build does not replace it.
 
@@ -315,7 +315,6 @@ Only names and purposes belong in repository documentation:
 | --- | --- |
 | `GITHUB_TOKEN` | Workflow-scoped repository read/write and commit status inspection, according to each job's permissions |
 | `HOMEBREW_TAP_TOKEN` | Write generated Casks and the Scoop manifest to the authorised `jacobcxdev/homebrew-tap` repository |
-| `GEMINI_ANTIGRAVITY_CLIENT_SECRET` | Required release-link input for the direct Antigravity OAuth client |
 | `WINGET_PKGS_TOKEN` | Submit CQ's manifest PR through the authorised WinGet fork and manage superseded CQ candidates |
 | `APPLE_DEVELOPER_ID_P12_BASE64`, `APPLE_DEVELOPER_ID_P12_PASSWORD` | Password-protected Developer ID Application signing identity for the company team |
 | `APPLE_HOST_PROFILE_BASE64`, `APPLE_PROVIDER_PROFILE_BASE64` | Matching Developer ID distribution profiles for the host and provider |
@@ -327,8 +326,7 @@ never to PR checks. CI imports the identity into a temporary keychain, removes
 private material and restores the keychain search list on exit. Fastlane and an
 interactive Apple account session are not required.
 
-Keep values out of logs, source, evidence and command examples. Release-time
-linking does not permit a runtime environment fallback for Gemini.
+Keep values out of logs, source, evidence and command examples.
 
 ## Delivery verification and repair
 

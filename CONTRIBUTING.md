@@ -31,9 +31,8 @@ providers. Use injected HTTP/filesystem/credential fakes and temporary roots for
 tests. Building and testing does not install services or activate native routing.
 Do not replace a running installed executable with the development build.
 
-Source builds report a development version and omit the release-linked Gemini
-OAuth client secret. Do not add a runtime secret fallback. Official packages
-provide that release input. Portable archives and `go install` are development
+Source builds report a development version. All builds use Antigravity CLI
+for Gemini quota. Portable archives and `go install` are development
 or portable binaries; a complete supported installation also owns both per-user
 background components.
 

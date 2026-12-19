@@ -284,10 +284,6 @@ type RemoveCmd struct {
 // version is set at build time via -ldflags. Falls back to "dev".
 var version = "dev"
 
-// geminiOAuthClientSecret is injected into release builds via -ldflags.
-// Development builds can use a still-valid Antigravity access token without it.
-var geminiOAuthClientSecret string
-
 func cliKongOptions() []kong.Option {
 	return []kong.Option{
 		kong.Name("cq"),
@@ -669,7 +665,7 @@ func runCheck(cli *CLI) (returnErr error) {
 	}
 	var geminiDisconnected bool
 	if slices.Contains(providerIDs, provider.Gemini) {
-		geminiDisconnected, err = geminiAccountDisconnected(fsutil.OSFileSystem{}, roots.Config)
+		geminiDisconnected, err = geminiprov.Disconnected(fsutil.OSFileSystem{}, roots.Config)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "cq: %v; run cq gemini connect to restore discovery\n", err)
 		}
@@ -677,7 +673,7 @@ func runCheck(cli *CLI) (returnErr error) {
 	services := map[provider.ID]provider.Services{
 		provider.Claude: {Usage: claudeprov.New(httpClient)},
 		provider.Codex:  {Usage: codexProvider},
-		provider.Gemini: {Usage: geminiprov.New(httpClient, geminiOAuthClientSecret), Disabled: geminiDisconnected},
+		provider.Gemini: {Usage: geminiprov.New(), Disabled: geminiDisconnected},
 		provider.Grok:   {Usage: grokprov.New(grokReadAuthority(fsutil.OSFileSystem{}, roots.Config, grokHTTPClient(15*time.Second), os.Getenv, grokHome))},
 		provider.ZAI:    {Usage: zaiprov.NewDiscoveredAccounts(httpClient, fsutil.OSFileSystem{}, os.Getenv, roots.Config)},
 	}

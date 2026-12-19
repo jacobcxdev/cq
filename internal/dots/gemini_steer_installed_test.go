@@ -1,0 +1,138 @@
+package dots
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jacobcxdev/cq/internal/antigravity"
+)
+
+// Exercise the native app-server, including its own turn/steer queue,
+// session transcript, and command execution. Live ACP is independently opt-in.
+func TestGeminiInstalledSteering(t *testing.T) {
+	exe := os.Getenv("CQ_DOTS_HARNESS_INSTALLED_CODEX")
+	if !filepath.IsAbs(exe) {
+		t.Skip("requires the installed Codex app server")
+	}
+	for _, mode := range []string{"text", "command", "live"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+			defer cancel()
+			hits := atomic.Int32{}
+			blocked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, "responses") {
+					hits.Add(1)
+				}
+				http.Error(w, "quota exhausted", 429)
+			}))
+			defer blocked.Close()
+			receipt := rand.Text()
+			g := testGemini(t)
+			var calls atomic.Int32
+			prompt := "start"
+			const command = "sleep 2 && echo ONCE"
+			g.run = func(ctx context.Context, _ string, req antigravity.Request, emit func(string) error) (string, error) {
+				if calls.Add(1) != 1 || !strings.HasSuffix(req.Prompt, prompt) {
+					return "", fmt.Errorf("task replayed")
+				}
+				if mode == "command" {
+					out, err := geminiFixtureCall(ctx, req, "exec_command", map[string]any{"cmd": command, "yield_time_ms": 5000})
+					if err != nil || !strings.Contains(out, "ONCE") {
+						t.Errorf("command failed %v %s", err, out)
+						return "", fmt.Errorf("command failed")
+					}
+				} else if err := emit("before"); err != nil {
+					return "", err
+				}
+				select {
+				case s := <-req.Steer:
+					return "session", emit(s.Prompt)
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+			}
+			if mode == "live" {
+				if os.Getenv("CQ_GEMINI_INSTALLED_ACCEPTANCE") != "1" {
+					t.Skip("uses the signed-in Antigravity agent")
+				}
+				g = newGeminiDesktop()
+				if g == nil || !g.enabled() {
+					t.Fatal("Antigravity unavailable")
+				}
+				prompt = "Call the cq MCP exec_command tool exactly once with cmd set to \"" + command + "\" and yield_time_ms 5000. Reply ONLY with the command output unless I send another instruction. Never repeat the command."
+				g.run = func(c context.Context, binary string, req antigravity.Request, emit func(string) error) (string, error) {
+					calls.Add(1)
+					return antigravity.Run(c, binary, req, emit)
+				}
+			}
+			rpc, finish := geminiInstalledBridgeWithAgent(t, ctx, t.TempDir(), exe, blocked.URL, g)
+			defer finish()
+			id := cloudThreadID(rpc.call("thread/start", map[string]any{"model": geminiPrefix + "gemini-4-neon", "cwd": t.TempDir(), "permissions": ":read-only", "approvalPolicy": "never"}))
+			input := func(text string) any { return []map[string]string{{"type": "text", "text": text}} }
+			result := cloudHarnessObject(rpc.call("turn/start", map[string]any{"threadId": id, "input": input(prompt), "effort": "low"}))
+			turn := cloudHarnessString(cloudHarnessObject(result["turn"]), "id")
+			steered := false
+			var output strings.Builder
+			var commands int
+			for {
+				ev := rpc.next()
+				params := cloudHarnessObject(ev.Params)
+				kind := cloudHarnessString(cloudHarnessObject(params["item"]), "type")
+				if ev.Method == "item/started" && kind == "commandExecution" {
+					commands++
+				}
+				if !steered && ((mode == "text" && ev.Method == "item/agentMessage/delta") || (mode != "text" && commands == 1)) {
+					steered = true
+					text := receipt
+					if mode == "live" {
+						text = "Change of plan. Do not run any further commands. Reply only with this exact value: " + receipt
+					}
+					reply := cloudHarnessObject(rpc.call("turn/steer", map[string]any{"threadId": id, "expectedTurnId": turn, "input": input(text), "clientUserMessageId": rand.Text()}))
+					if cloudHarnessString(reply, "turnId") != turn {
+						t.Fatal("wrong steer acknowledgement")
+					}
+					continue
+				}
+				if ev.Method == "item/agentMessage/delta" && steered {
+					output.WriteString(cloudHarnessString(params, "delta"))
+				}
+				if ev.Method != "turn/completed" {
+					continue
+				}
+				status := cloudHarnessString(cloudHarnessObject(params["turn"]), "status")
+				if !steered || status != "completed" || strings.TrimSpace(output.String()) != receipt || calls.Load() != 1 || hits.Load() != 0 || (mode != "text" && commands != 1) {
+					t.Fatalf("steered=%v status=%s output=%q commands=%d ACP runs=%d OpenAI=%d", steered, status, output.String(), commands, calls.Load(), hits.Load())
+				}
+				break
+			}
+			var history struct {
+				Thread struct {
+					Turns []struct{ Items []struct{ Type string } }
+				}
+			}
+			if json.Unmarshal(rpc.call("thread/read", map[string]any{"threadId": id, "includeTurns": true}), &history) != nil || len(history.Thread.Turns) != 1 {
+				t.Fatal("turn count mismatch")
+			}
+			var users int
+			for _, item := range history.Thread.Turns[0].Items {
+				if item.Type == "userMessage" {
+					users++
+				}
+			}
+			if users != 2 {
+				t.Fatalf("wrong user message count %d", users)
+			}
+			t.Logf("1 turn, %d user messages, %d commands, %d ACP runs, %d OpenAI calls", users, commands, calls.Load(), hits.Load())
+		})
+	}
+}

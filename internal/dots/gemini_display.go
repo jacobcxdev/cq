@@ -1,0 +1,383 @@
+package dots
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jacobcxdev/cq/internal/antigravity"
+)
+
+// geminiDisplay lets the native client persist and display an ACP task. Only
+// the stdio bridge can start work. Each native tool result resumes that same task.
+type geminiDisplay struct {
+	ctx        context.Context
+	host, path string
+	server     *http.Server
+	mu         sync.Mutex
+	tasks      map[string]*geminiDisplayTask
+	children   geminiChildRegistry
+}
+
+type geminiDisplayTask struct {
+	thread, path string
+	assignments  map[string]*geminiAction
+	run          func(context.Context, func(string) error, geminiNative) error
+	expiry       *time.Timer
+	ctx          context.Context
+	cancel       context.CancelFunc
+	deltas       chan string
+	actions      chan *geminiAction
+	done         chan error
+	started      bool
+	waiting      *geminiAction
+	steering     geminiSteering
+}
+
+func newGeminiDisplay(ctx context.Context) (*geminiDisplay, error) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	d := &geminiDisplay{
+		ctx: ctx, host: l.Addr().String(), path: "/" + rand.Text(),
+		tasks: make(map[string]*geminiDisplayTask),
+	}
+	d.server = &http.Server{
+		Handler: http.HandlerFunc(d.serve), BaseContext: func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 64 << 10,
+	}
+	go func() {
+		defer func() { _ = recover() }()
+		defer d.close()
+		stop := context.AfterFunc(ctx, d.close)
+		defer stop()
+		_ = d.server.Serve(l)
+	}()
+	return d, nil
+}
+
+func (d *geminiDisplay) baseURL() string { return "http://" + d.host + d.path }
+
+func (d *geminiDisplay) register(threadID string, run func(context.Context, func(string) error, geminiNative) error) (string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.tasks == nil || len(d.tasks) >= 128 || threadID == "" || run == nil {
+		return "", errors.New("Gemini display unavailable")
+	}
+	ticket := rand.Text()
+	ctx, cancel := context.WithCancel(d.ctx)
+	task := &geminiDisplayTask{thread: threadID, run: run, ctx: ctx, cancel: cancel, deltas: make(chan string), actions: make(chan *geminiAction), done: make(chan error, 1)}
+	task.steering = geminiSteering{handoff: make(chan struct{}), input: make(chan antigravity.Steer, 8), wake: make(chan struct{}, 1), changed: make(chan struct{}, 1)}
+	task.expiry = time.AfterFunc(2*time.Minute, func() { d.discard(ticket) })
+	d.tasks[ticket] = task
+	return ticket, nil
+}
+
+func (task *geminiDisplayTask) stop() {
+	task.expiry.Stop()
+	task.cancel()
+}
+
+func (d *geminiDisplay) discard(ticket string) {
+	d.mu.Lock()
+	task := d.tasks[ticket]
+	delete(d.tasks, ticket)
+	d.mu.Unlock()
+	if task != nil {
+		task.stop()
+	}
+}
+
+func (d *geminiDisplay) close() {
+	d.mu.Lock()
+	if d.tasks == nil {
+		d.mu.Unlock()
+		return
+	}
+	tasks := d.tasks
+	d.tasks = nil
+	d.mu.Unlock()
+	for _, task := range tasks {
+		task.stop()
+	}
+	_ = d.server.Close()
+}
+
+// Only one HTTP response may own the ACP stream. A native tool ends that
+// response, but keeps the agent alive until the matching continuation arrives.
+func (d *geminiDisplay) claim(r *http.Request) (string, *geminiDisplayTask) {
+	var meta struct {
+		Ticket string `json:"cq_acp_task"`
+		Turn   string `json:"turn_id"`
+		Steer  string `json:"cq_acp_steer"`
+	}
+	if r.Method != "POST" || r.Host != d.host || r.RequestURI != d.path+"/responses" ||
+		len(r.Header.Values("Origin")) != 0 || len(r.Header.Values("Thread-Id")) != 1 ||
+		len(r.Header.Values("X-Codex-Turn-Metadata")) != 1 ||
+		json.Unmarshal([]byte(r.Header.Get("X-Codex-Turn-Metadata")), &meta) != nil {
+		return "", nil
+	}
+	d.mu.Lock()
+	task := d.tasks[meta.Ticket]
+	child := task == nil || task.thread != r.Header.Get("Thread-Id")
+	if child {
+		d.mu.Unlock()
+		meta.Ticket = d.claimChild(r)
+		meta.Steer = ""
+		d.mu.Lock()
+		task = d.tasks[meta.Ticket]
+	}
+	if task == nil || task.thread != r.Header.Get("Thread-Id") {
+		d.mu.Unlock()
+		return "", nil
+	}
+	if task.started && task.waiting == nil {
+		q := &task.steering
+		ready := q.handoff
+		if child && q.match(meta.Turn, meta.Steer) < 0 {
+			deadline := time.After(2 * time.Second)
+			for d.tasks[meta.Ticket] == task && q.match(meta.Turn, meta.Steer) < 0 {
+				changed := d.children.changed
+				d.mu.Unlock()
+				select {
+				case <-changed:
+				case <-r.Context().Done():
+					return "", nil
+				case <-task.ctx.Done():
+					return "", nil
+				case <-deadline:
+					return "", nil
+				}
+				d.mu.Lock()
+			}
+		}
+		known := q.match(meta.Turn, meta.Steer) >= 0
+		d.mu.Unlock()
+		if !known {
+			return "", nil
+		}
+		// Codex may start the continuation before closing the old stream.
+		select {
+		case <-ready:
+		case <-r.Context().Done():
+			return "", nil
+		case <-task.ctx.Done():
+			return "", nil
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.tasks[meta.Ticket] != task || q.handoff != ready || !q.receive(meta.Turn, meta.Steer) {
+			return "", nil
+		}
+		q.handoff = make(chan struct{})
+		return meta.Ticket, task
+	}
+	pending := task.waiting
+	if pending == nil {
+		if !task.expiry.Stop() {
+			d.mu.Unlock()
+			return "", nil
+		}
+		task.started = true
+		task.steering.receive(meta.Turn, meta.Steer)
+		d.mu.Unlock()
+		tools, err := task.nativeTools(r.Body)
+		if err != nil {
+			d.discard(meta.Ticket)
+			return "", nil
+		}
+		tools.steer = task.steering.input
+		go d.start(task, tools)
+		return meta.Ticket, task
+	}
+	d.mu.Unlock()
+	text, ok := pending.output(r.Body)
+	if !ok {
+		return "", nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.tasks[meta.Ticket] != task || task.waiting != pending {
+		return "", nil
+	}
+	task.waiting = nil
+	task.steering.receive(meta.Turn, meta.Steer)
+	pending.result <- text
+	return meta.Ticket, task
+}
+
+func (d *geminiDisplay) start(task *geminiDisplayTask, tools geminiNative) {
+	var err error
+	defer func() {
+		if recover() != nil {
+			err = errors.New("task panic")
+		}
+		task.done <- err
+	}()
+	if err = task.ctx.Err(); err != nil {
+		return
+	}
+	emit := func(s string) error {
+		select {
+		case <-task.ctx.Done():
+			return task.ctx.Err()
+		case task.deltas <- s:
+			return nil
+		}
+	}
+	for {
+		if err = task.run(task.ctx, emit, tools); err != nil {
+			return
+		}
+		tools.resume = d.nextSteer(task.ctx, task)
+		if tools.resume == nil {
+			return
+		}
+	}
+}
+
+func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
+	if d.serveAstra(w, r) {
+		return
+	}
+	ticket, task := d.claim(r)
+	if task == nil {
+		http.NotFound(w, r)
+		return
+	}
+	continued := false
+	defer func() {
+		if !continued && !d.yieldSteer(task, r.Context().Err() != nil) {
+			d.discard(ticket)
+		}
+	}()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	rc := http.NewResponseController(w)
+	write := func(format string, args ...any) bool {
+		if rc.SetWriteDeadline(time.Now().Add(10*time.Second)) != nil {
+			return false
+		}
+		_, err := fmt.Fprintf(w, format, args...)
+		return err == nil && rc.Flush() == nil
+	}
+	seq := 0
+	event := func(kind string, fields map[string]any) bool {
+		fields["type"], fields["sequence_number"] = kind, seq
+		seq++
+		data, err := json.Marshal(fields)
+		return err == nil && write("event: %s\ndata: %s\n\n", kind, data)
+	}
+	responseID, itemID := "resp_"+rand.Text(), "msg_"+rand.Text()
+	resp := map[string]any{"id": responseID, "status": "in_progress", "output": []any{}}
+	item := map[string]any{"id": itemID, "type": "message", "role": "assistant", "status": "in_progress", "content": []any{}}
+	if !event("response.created", map[string]any{"response": resp}) {
+		return
+	}
+	var answer strings.Builder
+	output := []any{}
+	finish := func(action *geminiAction, steer bool) bool {
+		if answer.Len() > 0 {
+			item["status"] = "completed"
+			if steer || action != nil {
+				item["phase"] = "commentary"
+			}
+			item["content"] = []any{map[string]any{"type": "output_text", "text": answer.String(), "annotations": []any{}}}
+			if !event("response.output_item.done", map[string]any{"item": item, "output_index": 0}) {
+				return false
+			}
+			output = append(output, item)
+		}
+		if action != nil {
+			call := action.item()
+			fields := map[string]any{"item": call, "output_index": len(output)}
+			if !event("response.output_item.added", fields) || !event("response.output_item.done", fields) {
+				return false
+			}
+			output = append(output, call)
+			d.mu.Lock()
+			task.waiting = action
+			action.recipient = task.path
+			if action.recipient == "" {
+				action.recipient = "/root"
+			}
+			if action.namespace == "collaboration" && (action.name == "spawn_agent" || action.name == "send_message" || action.name == "followup_task") {
+				if task.assignments == nil {
+					task.assignments = make(map[string]*geminiAction)
+				}
+				task.assignments[action.id] = action
+			}
+			d.mu.Unlock()
+		}
+		return event("response.completed", map[string]any{"response": map[string]any{"id": responseID, "status": "completed", "output": output}})
+	}
+	heartbeat := time.NewTicker(10 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-task.ctx.Done():
+			return
+		case <-heartbeat.C:
+			if !write(": keepalive\n\n") {
+				return
+			}
+		case delta := <-task.deltas:
+			if delta == "" {
+				continue
+			}
+			if answer.Len()+len(delta) > 8<<20 {
+				geminiDisplayFailed(event, responseID, nil)
+				return
+			}
+			if answer.Len() == 0 && !event("response.output_item.added", map[string]any{"item": item, "output_index": 0}) {
+				return
+			}
+			answer.WriteString(delta)
+			if !event("response.output_text.delta", map[string]any{"delta": delta, "item_id": itemID, "output_index": 0, "content_index": 0}) {
+				return
+			}
+		case <-task.steering.wake:
+			if d.split(task) {
+				finish(nil, true)
+				return
+			}
+		case action := <-task.actions:
+			continued = finish(action, false)
+			return
+		case err := <-task.done:
+			if err != nil || answer.Len() == 0 {
+				geminiDisplayFailed(event, responseID, err)
+				return
+			}
+			finish(nil, false)
+			return
+		}
+	}
+}
+
+func geminiDisplayFailed(event func(string, map[string]any) bool, id string, err error) {
+	message := "Gemini task failed. Check your agy sign-in and try again."
+	if safe, ok := err.(antigravity.ToolError); ok {
+		message = string(safe)
+	}
+	switch err {
+	case antigravity.ErrModelUnavailable, antigravity.ErrPermissionDenied, antigravity.ErrSessionUnavailable, antigravity.ErrUnavailable:
+		message = err.Error()
+	}
+	event("response.failed", map[string]any{"response": map[string]any{
+		"id": id, "status": "failed", "error": map[string]any{
+			"code": "gemini_task_failed", "message": message,
+		},
+	}})
+}

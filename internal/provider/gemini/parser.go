@@ -16,8 +16,14 @@ const (
 
 var errGeminiQuotaUnavailable = errors.New("Gemini quota not reported by Antigravity")
 
-type quotaSummary struct {
-	Groups []usageGroup `json:"groups"`
+type usageResponse struct {
+	Status  string `json:"status"`
+	Command struct {
+		Name string `json:"name"`
+		Data struct {
+			Groups []usageGroup `json:"groups"`
+		} `json:"data"`
+	} `json:"command"`
 }
 
 type usageGroup struct {
@@ -25,14 +31,14 @@ type usageGroup struct {
 }
 
 type usageBucket struct {
-	ID                string   `json:"bucketId"`
-	RemainingFraction *float64 `json:"remainingFraction"`
-	ResetTime         string   `json:"resetTime"`
+	ID                string   `json:"id"`
+	RemainingFraction *float64 `json:"remaining_fraction"`
+	ResetTime         string   `json:"reset_time"`
 }
 
 func parseQuotaSummary(data []byte) (quota.Result, error) {
-	var summary quotaSummary
-	if err := json.Unmarshal(data, &summary); err != nil {
+	var response usageResponse
+	if err := json.Unmarshal(data, &response); err != nil || response.Status != "SUCCESS" || response.Command.Name != "usage" {
 		return quota.Result{}, errors.New("decode quota summary")
 	}
 
@@ -42,7 +48,7 @@ func parseQuotaSummary(data []byte) (quota.Result, error) {
 		geminiWeeklyBucketID:   0,
 	}
 	thirdPartyQuota := false
-	for _, group := range summary.Groups {
+	for _, group := range response.Command.Data.Groups {
 		for _, bucket := range group.Buckets {
 			var name quota.WindowName
 			switch bucket.ID {

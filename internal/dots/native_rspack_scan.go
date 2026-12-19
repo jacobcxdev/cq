@@ -5,7 +5,10 @@ import (
 	"strings"
 )
 
-var rspackForOfDeclaration = regexp.MustCompile(`\bfor\s*\(\s*(?:const|let|var)\s+` + jsIdentifier + `\s+of$`)
+// A minifier can remove whitespace on both sides of a destructuring
+// binding. Keep the lookback within the loop header, including nested
+// patterns, without crossing a classic for-loop's semicolons.
+var rspackForOfDeclaration = regexp.MustCompile(`\bfor\s*\(\s*(?:const|let|var)(?:\s+` + jsIdentifier + `\s+|\s*(?:\{[^;()]*\}|\[[^;()]*\])\s*)of$`)
 
 // rspackBody scans delimiters without executing renderer code.
 func rspackBody(source string, start int) (string, bool) {

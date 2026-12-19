@@ -393,6 +393,24 @@ The overlay file is a versioned object: `{"version":1,"models":[]}`. Use `models
 
 Each model entry requires `provider` and `id`. Optional public fields are `aliases` (string array), `display_name`, `description`, `context_window`, `max_context_window`, `max_output_tokens`, `visibility`, `priority`, `source`, `clone_from`, `inferred_from` and `raw` provider JSON. `source` is `native` or `overlay`; an omitted source in an overlay file becomes `overlay`. Preserve downloaded `raw` metadata rather than inventing capabilities. Cross-provider duplicate model IDs, compared case-insensitively, are rejected. Cloning copies metadata for an upstream-supported alias; it does not establish provider availability, pricing or entitlement. The CLI and registry infer provider-specific metadata where supported, so prefer those commands to hand-editing a client cache.
 
+### Desktop model picker order
+
+ChatGPT via CQ groups local Codex models by provider. The default order is OpenAI (`codex`), Google (`gemini`), Z.ai (`zai`), xAI (`grok`), then OpenCode Go (`opencode-go`). Each provider keeps its own model order. This setting leaves the selected model, default model, and routing unchanged.
+
+To put Google first and Z.ai second, add the top-level `model_picker_provider_order` field to [`models.json`](#important-paths). Keep any existing entries in `models`.
+
+```json
+{
+  "version": 1,
+  "model_picker_provider_order": ["gemini", "zai"],
+  "models": []
+}
+```
+
+CQ reads the order when Desktop next requests the model list. Unlisted providers follow in the default order. Repeated and unknown names have no effect. Remove the field to restore the default order.
+
+The native desktop runtime adds non-selectable headings when it recognises multiple provider groups. A single provider, ambiguous labels, or a menu with its own sections keeps the ordinary Desktop layout. Headings never appear as choices in the model catalogue.
+
 ## Grok credentials and CodexBar sources
 
 Grok subscription sessions use CQ-owned `grok-accounts.json` and

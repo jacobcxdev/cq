@@ -17,7 +17,7 @@ CLI entry point using kong for command parsing.
 
 - `CLI` struct defines the kong command tree; `CheckCmd` is the default command
 - `runCheck` wires together cache, runner, and renderer — cache failure is non-fatal (nil cache)
-- `runCheck` passes one shared HTTP client and release-linked Gemini OAuth client secret to providers
+- `runCheck` uses the official Antigravity CLI for Gemini quota. Disconnecting disables the provider before cache access.
 - Provider IDs are the five constants in `internal/provider/provider.go`; keep `CheckCmd.Providers` and the provider wiring consistent
 - `dispatch` routes kong commands to the appropriate handler function
 

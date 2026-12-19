@@ -1,6 +1,6 @@
 # cq
 
-`cq` checks AI subscription quota, manages accounts and routes compatible local clients through Claude, Codex, Z.ai and Grok. Gemini quota comes from Antigravity. On macOS and Windows, CQ can bring Dots from multiple accounts into one ChatGPT sidebar. On macOS, CQ Network can also route native ChatGPT traffic through a US WireGuard profile.
+`cq` checks AI subscription quota, manages accounts and routes compatible local clients through Claude, Codex, Z.ai and Grok. Antigravity provides Gemini quota and runs [Gemini chats in the Codex picker](docs/usage.md#gemini-in-the-codex-picker). On macOS and Windows, CQ can bring Dots from multiple accounts into one ChatGPT sidebar. On macOS, CQ Network can also route native ChatGPT traffic through a US WireGuard profile.
 
 **For users and installation agents:** start with the [agent setup and feature guide](docs/agent-installation.md). **Agents: read that guide before installing or changing configuration.** Explain the relevant capabilities, help the user choose, then configure and verify their chosen setup. Users can send their agent this repository link; the guide covers desktop apps and CLIs, account routing, optional features and native ChatGPT integrations.
 
@@ -116,10 +116,9 @@ Plain `go install` builds CQ from source for development:
 go install github.com/jacobcxdev/cq/cmd/cq@latest
 ```
 
-This binary lacks official release provenance and release-time Gemini refresh
-material. It does not install or manage services. Direct release archives
-contain official binaries, but extraction also does not install or manage
-services. Use a complete installer when proxy and refresh lifecycle are wanted.
+This binary lacks official release provenance. It does not install or manage
+services. Direct release archives contain official binaries. Use a complete
+installer for proxy and refresh lifecycle management.
 
 `headroom-ai` remains a separate, optional integration. CQ installers do not
 install Python or optional integrations.
@@ -141,7 +140,7 @@ Check the providers you configured:
 
 ```sh
 cq check claude codex             # Select one or more providers
-cq check gemini                   # Requires Antigravity credentials
+cq check gemini                   # Requires a signed-in Antigravity CLI
 cq check zai                     # Z.ai Coding Plan or Start Plan
 cq check grok                    # Grok included subscription quota
 cq                               # Check every provider in parallel
@@ -197,7 +196,7 @@ guide](docs/agent-installation.md#5-verify-the-requested-outcome) for the checks
 
 | Area | Support |
 |---|---|
-| Quota | Concurrent Claude, Codex, Gemini, Z.ai and Grok checks; multi-account reports, cache, burn history, aggregate pace and availability. Gemini uses Antigravity's platform credential store. |
+| Quota | Concurrent Claude, Codex, Gemini, Z.ai and Grok checks; multi-account reports, cache, burn history, aggregate pace and availability. Gemini uses `agy usage --json`. |
 | Accounts | Claude/Codex OAuth and activation; read-only system discovery; coordinated renewal of eligible managed accounts; Z.ai browser/API-key accounts and billing-route selection; Grok subscription OAuth and borrowed CodexBar discovery. |
 | Proxy | Loopback Anthropic Messages and native Codex Responses HTTP/WebSocket routing; local authentication; provider-specific failover and native Codex durable continuity. Grok opaque-state bindings are process-local. |
 | Routing | Pins/defaults, account allowlists, pools/session bindings, system-account preservation and reserve, priming, leases and rescue. |
@@ -452,7 +451,7 @@ cq zai zcode status
 
 ## Development
 
-Source builds and the Go installer runner use the Go toolchain required by `go.mod` (currently Go 1.27.4). Official release binaries include release provenance and Gemini refresh material; development builds do not have the same provider-complete release contract.
+Source builds and the Go installer runner use the Go toolchain required by `go.mod` (currently Go 1.27.4). Official release binaries include release provenance. Gemini quota requires Antigravity CLI 1.5.22 or newer in all builds.
 
 ```sh
 go build ./...

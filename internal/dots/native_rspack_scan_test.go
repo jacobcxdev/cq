@@ -26,3 +26,16 @@ func TestRspackBodyRejectedMalformedAndDeepTemplates(t *testing.T) {
 		}
 	}
 }
+
+func TestRspackBodyForOfPatterns(t *testing.T) {
+	for _, body := range []string{
+		`{for(let{node:n,start:s,end:e}of/\[|</.test(text)?nodes:[])visit(n,s,e)}`,
+		`{for (const [k, {value: v}] of /[}]/.test(text) ? entries : []) visit(k,v)}`,
+		`{for(let{of}=obj;of/2;of--)visit(of)}`,
+		`{for(const {x} of list)visit(x.of/2)}`,
+	} {
+		if got, ok := rspackBody(body+"),next:(function(){})}", 0); !ok || got != body {
+			t.Errorf("wrong factory boundary for %q: got %q, valid %t", body, got, ok)
+		}
+	}
+}

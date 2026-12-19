@@ -2,6 +2,7 @@ package dots
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -1028,14 +1029,24 @@ func (h *cloudHarness) call(method string, params any) (cloudMessage, error) {
 }
 
 func (h *cloudHarness) callOn(source, method string, params any) (cloudMessage, error) {
-	if err := h.b.ctx.Err(); err != nil {
-		return nil, err
-	}
 	timeout := h.b.deps.harnessTimeout
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
+	return h.callContext(h.b.ctx, source, method, params, timeout)
+}
+
+func (h *cloudHarness) callContext(ctx context.Context, source, method string, params any, timeout time.Duration) (cloudMessage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := h.b.ctx.Err(); err != nil {
+		return nil, err
+	}
 	deadline := time.Now().Add(timeout)
+	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
+		deadline = limit
+	}
 	h.mu.Lock()
 	h.sequence++
 	id := h.prefix + fmt.Sprint(h.sequence)
@@ -1067,6 +1078,9 @@ func (h *cloudHarness) callOn(source, method string, params any) (cloudMessage, 
 		}
 		h.b.localWrite.Lock()
 		defer h.b.localWrite.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if writer, ok := h.b.local.input.(interface{ SetWriteDeadline(time.Time) error }); ok {
 			if writer.SetWriteDeadline(deadline) == nil {
 				defer writer.SetWriteDeadline(time.Time{})
@@ -1081,6 +1095,8 @@ func (h *cloudHarness) callOn(source, method string, params any) (cloudMessage, 
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
+	case <-ctx.Done():
+		return nil, &cloudHarnessRPCError{reason: "cancelled"}
 	case <-h.b.ctx.Done():
 		return nil, &cloudHarnessRPCError{reason: "cancelled"}
 	case <-timer.C:

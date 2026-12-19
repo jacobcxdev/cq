@@ -17,6 +17,7 @@ import (
 
 type cloudHarnessProfilePlan struct {
 	config              cloudMessage
+	mcpDefault          bool
 	plugins             []string
 	unsupported, issues []string
 	key                 string
@@ -125,6 +126,7 @@ func cloudHarnessSkillSettings(raw json.RawMessage) map[string]cloudMessage {
 
 func cloudHarnessCompileProfile(effective harness.Effective, inventory harness.Inventory, baseline cloudMessage, excluded []string) cloudHarnessProfilePlan {
 	plan := cloudHarnessProfilePlan{config: cloudHarnessClone(baseline), plugins: make([]string, 0)}
+	plan.mcpDefault = effective.Choose(harness.MCPKind, "*", true)
 	pluginBaseline := make(map[string]bool)
 	for _, id := range excluded {
 		pluginBaseline[id] = true
