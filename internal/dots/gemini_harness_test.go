@@ -26,6 +26,9 @@ func TestGeminiHarnessProfiles(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newCloudHarnessSelectiveFixture(t)
+			// Exercise inventory recovery, not the fixture's 100 ms RPC timeout.
+			// Keep the real deadline for background settings updates under -race.
+			f.deps.harnessTimeout = 0
 			if tc.minimal {
 				f.policy.Global.All = harness.Binding{Profiles: []string{"minimal"}}
 			}
@@ -99,7 +102,11 @@ func TestGeminiHarnessProfiles(t *testing.T) {
 			input := map[string]any{"threadId": id, "input": []map[string]string{{"type": "text", "text": "test"}}}
 			if tc.retry {
 				reject.Store(true)
-				if res := f.request(3, "turn/start", input); len(res["error"]) == 0 || len(f.messages("turn/start")) != 0 {
+				res := f.request(3, "turn/start", input)
+				if cloudHarnessString(cloudHarnessObject(res["error"]), "message") != "native harness inventory unavailable" {
+					t.Fatalf("expected missing inventory, got %s", res["error"])
+				}
+				if len(f.messages("turn/start")) != 0 {
 					t.Fatal("forwarded a turn without its profile")
 				}
 				reject.Store(false)
