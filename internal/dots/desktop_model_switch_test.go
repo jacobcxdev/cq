@@ -71,6 +71,7 @@ func TestDesktopModelSwitchInstalled(t *testing.T) {
 					defer ws.Close()
 					ws.SetReadLimit(1 << 20)
 					seen := ""
+					var prewarmID, prewarmModel string
 					for {
 						var frame struct {
 							Model    string
@@ -82,12 +83,17 @@ func TestDesktopModelSwitchInstalled(t *testing.T) {
 							return
 						}
 						if frame.Generate != nil && !*frame.Generate {
-							if ws.WriteJSON(map[string]any{"type": "response.completed", "response": map[string]any{"id": "pre", "status": "completed", "output": []any{}}}) != nil {
+							prewarmID, prewarmModel = "pre-"+rand.Text(), frame.Model
+							if ws.WriteJSON(map[string]any{"type": "response.completed", "response": map[string]any{"id": prewarmID, "status": "completed", "output": []any{}}}) != nil {
 								return
 							}
 							continue
 						}
-						if seen != "" && seen != frame.Model || frame.Previous != "" || len(frame.Input) == 0 {
+						// Codex may anchor the first request to its own prewarm.
+						// Never accept another socket, model, or completed turn.
+						stale := frame.Previous != "" && (frame.Previous != prewarmID || frame.Model != prewarmModel)
+						prewarmID, prewarmModel = "", ""
+						if seen != "" && seen != frame.Model || stale || len(frame.Input) == 0 {
 							t.Errorf("stale socket or continuation on %s to %s", seen, frame.Model)
 						}
 						verifyHistory(cloudHarnessRaw(frame.Input))
