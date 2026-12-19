@@ -63,12 +63,47 @@ borrowed, exported and uncertain credentials remain read-only outside that
 explicit owner capability. Ambiguous rotating exchanges are not replayed. See
 [Codex package rules](../internal/provider/codex/AGENTS.md).
 
-Gemini reads Antigravity's Keychain entry and project cache independently and
-concurrently. It keeps refreshed OAuth tokens in memory, resolves a missing
-project through `loadCodeAssist`, then reads quota through bounded HTTP. It never
-writes Antigravity-owned state or invokes `agy`. Its OAuth client secret is a
-release-time linker input, with no runtime environment, binary-scraping or CLI
-fallback. See [Gemini package rules](../internal/provider/gemini/AGENTS.md).
+Gemini uses the official Antigravity CLI. On a cache miss or explicit refresh,
+CQ runs `agy usage --json` with a ten-second deadline and a 1 MiB output limit.
+The CLI owns sign-in, project selection, and refresh. Explicit account listing
+also uses this command. A cached check does not launch a discovery process.
+See [Gemini package rules](../internal/provider/gemini/AGENTS.md).
+
+The local Desktop bridge discovers available Gemini models via `agy acp`
+in parallel with the native catalogue. It groups efforts by model family.
+A new Gemini thread selects a dedicated local provider. An expiring ticket
+binds each ACP task to its native thread and turn. CQ passes the user's
+task, local attachments, project instructions, and selected skills to
+Antigravity separately from the native transcript.
+
+The loopback Responses adapter takes the available command, terminal, and
+patch tools from the native request. A tool call completes one response.
+Codex executes it in the current turn, applying the selected permissions
+and approvals. Only the result with the expected thread, ticket, call ID,
+and output type resumes that agent. Prior messages stay out of its prompt.
+A native terminal session can span multiple calls and continue past a yield.
+
+The per-turn MCP endpoint exposes those actions to the signed-in ACP agent.
+Built-in profiles also have scoped directory and file reads with nested
+instructions. Custom profiles use native tools for file access. Connected
+tools and Desktop messages use the native tool namespace, schema, and
+approval policy for that turn. Codex handles delegation, depth limits,
+follow-up input, and child thread lifetime. CQ matches the child thread,
+parent, model, and turn to app-server events before accepting a child request.
+The ID-based interface supplies a child user message. The path-based collaboration interface instead emits `subAgentActivity`. CQ matches that event to the native call ID and uses the assignment from the parent. Only text messages from direct children following the matching tool result are returned to the parent. Both paths keep separate Antigravity sessions for Gemini children. Codex retains the
+parent provider on model overrides, so an explicit Astra child uses the
+configured loopback CQ Responses route. Its assignment excludes parent history.
+
+A steer uses the recorded user input and a per-request marker. CQ waits for
+both the app-server acknowledgement and the matching continuation before
+sending that input to the active Antigravity session. For native `send_input`, CQ checks that the same child turn was active when the operation started and completed. An assignment to an idle child starts one new turn.
+
+The Gemini provider exists in the thread configuration. Desktop also refreshes its picker through a global `model/list` query for that provider. CQ serves its local catalogue on the matching `modelProviderNotConfigured` response. Other provider configuration errors and access-policy failures remain visible.
+
+CQ saves the model choice and ACP session ID under the user's private
+state directory and resumes via `session/load`. Loss of the agent,
+permissions, or a saved session stops the task. Existing Codex chats
+cannot be silently converted into Gemini chats. See [picker usage](usage.md#gemini-in-the-codex-picker).
 
 The legacy Claude `internal/keyring` macOS backend invokes `security`; its
 `UpdateKeychainEntry` currently passes serialised credential JSON as the `-w`

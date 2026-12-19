@@ -186,11 +186,6 @@ jobs:
       - name: Bind reviewed Codex corpus provenance
         run: echo "CODEX_STAGE11_PROVENANCE_SHA256=$(go run ./.github/scripts/codex-stage11-provenance.go "${GITHUB_REF_NAME#v}" ./internal/proxy/testdata/codex_stage11_reviewed_manifest.json)" >> "$GITHUB_ENV"
 
-      - name: Verify Gemini OAuth client secret
-        env:
-          GEMINI_ANTIGRAVITY_CLIENT_SECRET: ${{ secrets.GEMINI_ANTIGRAVITY_CLIENT_SECRET }}
-        run: test -n "$GEMINI_ANTIGRAVITY_CLIENT_SECRET"
-
       - name: Mark the offline Cask with the source commit
         run: echo "CQ_NATIVE_NETWORK_PIN=$(jq -cn --arg source "$GITHUB_SHA" '{unbound_source:$source}')" >> "$GITHUB_ENV"
 
@@ -212,7 +207,6 @@ jobs:
           args: release --clean --skip=publish
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GEMINI_ANTIGRAVITY_CLIENT_SECRET: ${{ secrets.GEMINI_ANTIGRAVITY_CLIENT_SECRET }}
 
       - name: Stage release licence
         run: cp internal/provider/zai/zcode/third_party/zcode/LICENSE dist/ZCode-LICENSE.txt

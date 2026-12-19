@@ -1,9 +1,11 @@
 package modelregistry
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -272,5 +274,33 @@ func TestLoadOverlays_MalformedJSONWrapped(t *testing.T) {
 	// Must reference the path in the error message (wrapped with context).
 	if !strings.Contains(err.Error(), "models.json") {
 		t.Errorf("error message %q does not reference the file path", err.Error())
+	}
+}
+
+func TestPrunePreservesPickerOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "models.json")
+	const config = `{"version":1,"models":[{"provider":"zai","id":"model"}],"model_picker_provider_order":["gemini","zai"]}`
+	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fs := fsutil.OSFileSystem{}
+	overlay, err := LoadOverlays(fs, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruned, _ := PruneOverlays(overlay, overlay.Models)
+	if err := SaveOverlays(fs, path, pruned); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := LoadOverlays(fs, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	if err := json.Unmarshal(saved.ModelPickerProviderOrder, &order); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Models) != 0 || !slices.Equal(order, []string{"gemini", "zai"}) {
+		t.Fatalf("unexpected config after pruning: %+v", saved)
 	}
 }

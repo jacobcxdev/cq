@@ -114,6 +114,7 @@ func cloudStdioDefaults(cfg *Settings) cloudStdioDependencies {
 		receipts = harness.Receipts{FS: fsutil.OSFileSystem{}, Dir: filepath.Join(roots.State, "harness")}
 	}
 	return cloudStdioDependencies{
+		gemini:          newGeminiDesktop(),
 		harnessReceipts: receipts,
 		readHarnessContextPolicy: func(cwd string) (harness.Policy, error) {
 			roots, err := userdirs.Default()

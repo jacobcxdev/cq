@@ -3,191 +3,66 @@ package gemini
 import (
 	"context"
 	"errors"
-	"net/http"
-	"sync"
+	"os/exec"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
-	"github.com/jacobcxdev/cq/internal/httputil"
 	"github.com/jacobcxdev/cq/internal/provider"
 	"github.com/jacobcxdev/cq/internal/quota"
 )
 
-const (
-	antigravityOAuthClientID = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
-	tokenExpirySkew          = 30 * time.Second
-)
-
-var errLocalInputPanic = errors.New("Antigravity local input panic")
-
-// Provider implements provider.Provider through Antigravity's HTTP API.
+// Provider reads the signed-in account's quota through Antigravity CLI.
 type Provider struct {
-	client       httputil.Doer
-	fs           fsutil.FileSystem
-	credentials  credentialReader
-	clientSecret string
+	usage func(context.Context) ([]byte, error)
 }
 
-type localInputs struct {
-	Credentials credentials
-	ProjectID   string
+func New() *Provider {
+	return &Provider{usage: runUsage}
 }
 
-// New creates an HTTP-backed Gemini provider.
-func New(client httputil.Doer, clientSecret string) *Provider {
-	return newProvider(client, fsutil.OSFileSystem{}, systemCredentialReader{}, clientSecret)
-}
-
-func newProvider(client httputil.Doer, fsys fsutil.FileSystem, reader credentialReader, clientSecret string) *Provider {
-	return &Provider{
-		client:       client,
-		fs:           fsys,
-		credentials:  reader,
-		clientSecret: clientSecret,
-	}
-}
-
-// DiscoverAccounts reports the externally managed Antigravity identity when
-// its Keychain entry is present. It does not parse credentials or use network.
-func (p *Provider) DiscoverAccounts(_ context.Context) ([]provider.Account, error) {
-	_, err := p.credentials.Get(antigravityKeychainService, antigravityKeychainAccount)
-	if err != nil {
-		if isCredentialNotFound(err) {
+// Accounts is only called for explicit account listings. It runs agy, so it
+// must not implement provider.Discoverer, which runs even on cache hits.
+func (p *Provider) Accounts(ctx context.Context) ([]provider.Account, error) {
+	if failure := p.check(ctx).Error; failure != nil {
+		if failure.Code == "not_configured" {
 			return nil, nil
 		}
-		return nil, errCredentialRead
+		return nil, errors.New(failure.Message)
 	}
-	return []provider.Account{{
-		AccountID: antigravityAccountID,
-		Label:     "Antigravity CLI",
-		Active:    true,
-	}}, nil
+	return []provider.Account{{AccountID: antigravityAccountID, Label: "Antigravity CLI", Active: true}}, nil
 }
 
-func (p *Provider) readLocalInputs() (localInputs, error) {
-	var (
-		inputs        localInputs
-		credentialErr error
-		projectErr    error
-		wg            sync.WaitGroup
-	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		defer func() {
-			if recover() != nil {
-				credentialErr = errLocalInputPanic
-			}
-		}()
-		inputs.Credentials, credentialErr = readCredentials(p.credentials)
-	}()
-	go func() {
-		defer wg.Done()
-		defer func() {
-			if recover() != nil {
-				projectErr = errLocalInputPanic
-			}
-		}()
-		inputs.ProjectID, projectErr = readProjectID(p.fs)
-	}()
-	wg.Wait()
-	return inputs, errors.Join(credentialErr, projectErr)
+func (p *Provider) Fetch(ctx context.Context, _ time.Time) ([]quota.Result, error) {
+	return []quota.Result{p.check(ctx)}, nil
 }
 
-// Fetch reads Antigravity-owned local state and retrieves Gemini quota directly.
-func (p *Provider) Fetch(ctx context.Context, now time.Time) (results []quota.Result, err error) {
+func (p *Provider) check(ctx context.Context) (result quota.Result) {
 	defer func() {
 		if recover() != nil {
-			results = singleError("fetch_panic", "Gemini provider failed", 0)
-			err = nil
+			result = usageError("fetch_panic", "Gemini provider failed")
 		}
 	}()
-	inputs, err := p.readLocalInputs()
-	if err != nil {
-		switch {
-		case errors.Is(err, errLocalInputPanic):
-			return singleError("fetch_panic", "Gemini local input failed", 0), nil
-		case errors.Is(err, errInvalidCredentials), errors.Is(err, errInvalidProjectID):
-			return singleError("parse_error", "invalid Antigravity configuration", 0), nil
-		case errors.Is(err, errCredentialsNotFound):
-			return singleError("not_configured", "Antigravity credentials not found", 0), nil
-		default:
-			return singleError("fetch_error", "read Antigravity configuration", 0), nil
-		}
-	}
-
-	credential := inputs.Credentials
-	if credential.AccessToken == "" {
-		return singleError("no_token", "no token", 0), nil
-	}
-	accessToken := credential.AccessToken
-	if !credential.Expiry.After(now.Add(tokenExpirySkew)) {
-		if credential.RefreshToken == "" || p.clientSecret == "" {
-			return singleError("auth_expired", "auth expired", 0), nil
-		}
-		refreshed, status, refreshErr := refreshAccessToken(
-			ctx,
-			p.client,
-			antigravityOAuthClientID,
-			p.clientSecret,
-			credential.RefreshToken,
-		)
-		if refreshErr != nil {
-			if errors.Is(refreshErr, errOAuthRejected) || errors.Is(refreshErr, errInvalidRefreshResponse) {
-				return singleError("auth_expired", "auth expired", status), nil
-			}
-			return singleError("fetch_error", "Gemini token refresh failed", 0), nil
-		}
-		accessToken = refreshed.AccessToken
-		credential.AccessToken = refreshed.AccessToken
-		credential.Expiry = now.Add(time.Duration(refreshed.ExpiresIn) * time.Second)
-		if refreshed.RefreshToken != "" {
-			credential.RefreshToken = refreshed.RefreshToken
-		}
-	}
-
-	projectID := inputs.ProjectID
-	if projectID == "" {
-		var status int
-		projectID, status, err = loadCodeAssist(ctx, p.client, accessToken)
-		if err != nil {
-			if errors.Is(err, errInvalidProjectResponse) {
-				return singleError("parse_error", "invalid Antigravity project response", 0), nil
-			}
-			return singleError("fetch_error", "Gemini project request failed", 0), nil
-		}
-		switch {
-		case status == http.StatusUnauthorized:
-			return singleError("auth_expired", "auth expired", status), nil
-		case status != http.StatusOK:
-			return singleError("api_error", "Gemini API error", status), nil
-		}
-	}
-
-	body, status, err := retrieveUserQuotaSummary(ctx, p.client, accessToken, projectID)
-	if err != nil {
-		return singleError("fetch_error", "Gemini quota request failed", 0), nil
-	}
+	body, err := p.usage(ctx)
 	switch {
-	case status == http.StatusUnauthorized:
-		return singleError("auth_expired", "auth expired", status), nil
-	case status != http.StatusOK:
-		return singleError("api_error", "Gemini API error", status), nil
+	case errors.Is(err, exec.ErrNotFound):
+		return usageError("not_configured", "Antigravity CLI not installed")
+	case errors.Is(err, context.DeadlineExceeded):
+		return usageError("fetch_error", "Antigravity quota check timed out")
+	case err != nil:
+		return usageError("fetch_error", "Antigravity quota check failed. Run agy usage --json to check your sign-in")
 	}
-
-	result, err := parseQuotaSummary(body)
+	result, err = parseQuotaSummary(body)
+	if errors.Is(err, errGeminiQuotaUnavailable) {
+		return usageError("api_error", "Gemini quota not reported by Antigravity")
+	}
 	if err != nil {
-		if errors.Is(err, errGeminiQuotaUnavailable) {
-			return singleError("api_error", "Gemini quota not reported by Antigravity", 0), nil
-		}
-		return singleError("parse_error", "invalid Gemini quota response", 0), nil
+		return usageError("parse_error", "invalid Antigravity usage response")
 	}
-	return []quota.Result{result}, nil
+	return result
 }
 
-func singleError(code, message string, status int) []quota.Result {
-	result := quota.ErrorResult(code, message, status)
+func usageError(code, message string) quota.Result {
+	result := quota.ErrorResult(code, message, 0)
 	result.AccountID = antigravityAccountID
 	result.Active = true
-	return []quota.Result{result}
+	return result
 }

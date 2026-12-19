@@ -10,16 +10,20 @@ import (
 )
 
 const validGeminiBuckets = `
-	{"bucketId":"gemini-weekly","remainingFraction":0.734,"resetTime":"2026-08-27T06:56:51Z"},
-	{"bucketId":"gemini-5h","remainingFraction":0.426,"resetTime":"2026-08-20T11:56:51Z"}`
+	{"id":"gemini-weekly","remaining_fraction":0.734,"reset_time":"2026-08-27T06:56:51Z"},
+	{"id":"gemini-5h","remaining_fraction":0.426,"reset_time":"2026-08-20T11:56:51Z"}`
+
+func usageFixture(data string) []byte {
+	return []byte(fmt.Sprintf(`{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":%s}}`, data))
+}
 
 func quotaFixture(buckets string) []byte {
-	return []byte(fmt.Sprintf(`{
+	return usageFixture(fmt.Sprintf(`{
 		"groups":[
 			{"buckets":[%s]},
 			{"buckets":[
-				{"bucketId":"3p-weekly","remainingFraction":0.01,"resetTime":"2026-08-27T06:56:51Z"},
-				{"bucketId":"3p-5h","remainingFraction":0.02,"resetTime":"2026-08-20T11:56:51Z"}
+				{"id":"3p-weekly","remaining_fraction":0.01,"reset_time":"2026-08-27T06:56:51Z"},
+				{"id":"3p-5h","remaining_fraction":0.02,"reset_time":"2026-08-20T11:56:51Z"}
 			]}
 		]
 	}`, buckets))
@@ -73,22 +77,22 @@ func TestParseQuotaSummaryRequiresExactlyOneOfEachGeminiBucket(t *testing.T) {
 	}{
 		{
 			name:    "missing weekly",
-			buckets: `{"bucketId":"gemini-5h","remainingFraction":0.5,"resetTime":"2026-08-20T11:56:51Z"}`,
+			buckets: `{"id":"gemini-5h","remaining_fraction":0.5,"reset_time":"2026-08-20T11:56:51Z"}`,
 		},
 		{
 			name:    "missing five hour",
-			buckets: `{"bucketId":"gemini-weekly","remainingFraction":0.5,"resetTime":"2026-08-27T06:56:51Z"}`,
+			buckets: `{"id":"gemini-weekly","remaining_fraction":0.5,"reset_time":"2026-08-27T06:56:51Z"}`,
 		},
 		{
 			name: "duplicate weekly",
 			buckets: validGeminiBuckets + `,
-				{"bucketId":"gemini-weekly","remainingFraction":0.4,"resetTime":"2026-08-27T06:56:51Z"}`,
+				{"id":"gemini-weekly","remaining_fraction":0.4,"reset_time":"2026-08-27T06:56:51Z"}`,
 		},
 		{
 			name: "missing fraction",
 			buckets: `
-				{"bucketId":"gemini-weekly","resetTime":"2026-08-27T06:56:51Z"},
-				{"bucketId":"gemini-5h","remainingFraction":0.5,"resetTime":"2026-08-20T11:56:51Z"}`,
+				{"id":"gemini-weekly","reset_time":"2026-08-27T06:56:51Z"},
+				{"id":"gemini-5h","remaining_fraction":0.5,"reset_time":"2026-08-20T11:56:51Z"}`,
 		},
 	}
 
@@ -103,8 +107,8 @@ func TestParseQuotaSummaryRequiresExactlyOneOfEachGeminiBucket(t *testing.T) {
 
 func TestParseQuotaSummaryClampsFractionsAndMarksExhausted(t *testing.T) {
 	buckets := `
-		{"bucketId":"gemini-weekly","remainingFraction":1.4,"resetTime":"2026-08-27T06:56:51Z"},
-		{"bucketId":"gemini-5h","remainingFraction":-0.2,"resetTime":"2026-08-20T11:56:51Z"}`
+		{"id":"gemini-weekly","remaining_fraction":1.4,"reset_time":"2026-08-27T06:56:51Z"},
+		{"id":"gemini-5h","remaining_fraction":-0.2,"reset_time":"2026-08-20T11:56:51Z"}`
 	result, err := parseQuotaSummary(quotaFixture(buckets))
 	if err != nil {
 		t.Fatalf("parseQuotaSummary() error = %v", err)
@@ -122,8 +126,8 @@ func TestParseQuotaSummaryClampsFractionsAndMarksExhausted(t *testing.T) {
 
 func TestParseQuotaSummaryUsesZeroForInvalidResetTime(t *testing.T) {
 	buckets := `
-		{"bucketId":"gemini-weekly","remainingFraction":0.5,"resetTime":"invalid"},
-		{"bucketId":"gemini-5h","remainingFraction":0.5,"resetTime":""}`
+		{"id":"gemini-weekly","remaining_fraction":0.5,"reset_time":"invalid"},
+		{"id":"gemini-5h","remaining_fraction":0.5,"reset_time":""}`
 	result, err := parseQuotaSummary(quotaFixture(buckets))
 	if err != nil {
 		t.Fatalf("parseQuotaSummary() error = %v", err)
@@ -139,11 +143,11 @@ func TestParseQuotaSummaryDistinguishesUnreportedGeminiQuota(t *testing.T) {
 		body        string
 		unavailable bool
 	}{
-		{name: "third party only", body: `{"groups":[{"buckets":[{"bucketId":"3p-weekly","remainingFraction":1},{"bucketId":"3p-5h","remainingFraction":1}]}]}`, unavailable: true},
-		{name: "disabled third party only", body: `{"groups":[{"buckets":[{"bucketId":"3p-weekly"}]}]}`, unavailable: true},
-		{name: "empty groups", body: `{"groups":[]}`},
-		{name: "unknown buckets", body: `{"groups":[{"buckets":[{"bucketId":"unknown","remainingFraction":1}]}]}`},
-		{name: "partial Gemini", body: string(quotaFixture(`{"bucketId":"gemini-5h","remainingFraction":0.5}`))},
+		{name: "third party only", body: string(usageFixture(`{"groups":[{"buckets":[{"id":"3p-weekly","remaining_fraction":1},{"id":"3p-5h","remaining_fraction":1}]}]}`)), unavailable: true},
+		{name: "disabled third party only", body: string(usageFixture(`{"groups":[{"buckets":[{"id":"3p-weekly"}]}]}`)), unavailable: true},
+		{name: "empty groups", body: string(usageFixture(`{"groups":[]}`))},
+		{name: "unknown buckets", body: string(usageFixture(`{"groups":[{"buckets":[{"id":"unknown","remaining_fraction":1}]}]}`))},
+		{name: "partial Gemini", body: string(quotaFixture(`{"id":"gemini-5h","remaining_fraction":0.5}`))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -155,5 +159,18 @@ func TestParseQuotaSummaryDistinguishesUnreportedGeminiQuota(t *testing.T) {
 				t.Fatalf("windows = %#v, want no inferred Gemini quota", result.Windows)
 			}
 		})
+	}
+}
+
+func TestParseQuotaSummaryRequiresSuccessfulUsageCommand(t *testing.T) {
+	for _, data := range []string{
+		`{"status":"ERROR","command":{"name":"usage","data":{"groups":[]}}}`,
+		`{"status":"SUCCESS","command":{"name":"models","data":{"groups":[]}}}`,
+		`{"status":"SUCCESS","command":{"name":"usage"}}`,
+		`{"groups":[{"buckets":[` + validGeminiBuckets + `]}]}`,
+	} {
+		if _, err := parseQuotaSummary([]byte(data)); err == nil {
+			t.Fatalf("accepted invalid envelope: %s", data)
+		}
 	}
 }

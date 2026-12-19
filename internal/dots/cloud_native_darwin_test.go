@@ -38,6 +38,7 @@ func init() {
 		}
 		defer gateway.Close()
 		deps := cloudStdioDefaults(&cfg)
+		deps.gemini = nil // Process fixtures must not start a signed-in agent.
 		deps.gatewayListener = gateway
 		deps.readHarnessPolicy = nil
 		deps.readHarnessContextPolicy = nil

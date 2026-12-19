@@ -33,7 +33,7 @@ The [architecture guide](docs/architecture.md) covers runtime ownership, credent
 | `internal/provider` | Provider interface + ID constants | [AGENTS.md](internal/provider/AGENTS.md) |
 | `internal/provider/claude` | Multi-account, OAuth refresh, parallel profile+usage | [AGENTS.md](internal/provider/claude/AGENTS.md) |
 | `internal/provider/codex` | Multi-account, automatic reads only (shared system credentials) | [AGENTS.md](internal/provider/codex/AGENTS.md) |
-| `internal/provider/gemini` | Single account, direct Antigravity OAuth and quota HTTP | [AGENTS.md](internal/provider/gemini/AGENTS.md) |
+| `internal/provider/gemini` | Single account, Antigravity CLI quota | [AGENTS.md](internal/provider/gemini/AGENTS.md) |
 | `internal/provider/grok` | Subscription OAuth, quota, model catalogue and borrowed CodexBar discovery | Root rules and [usage](docs/usage.md#grok-subscriptions) |
 | `internal/provider/zai` | Multi-account Coding Plan, Start and ZCode quota/authentication | Root rules and [routing guide](docs/zcode-routing.md) |
 | `internal/proxy` | Supervisor/worker, routing, continuity, private control and transport | [Architecture](docs/architecture.md) |
@@ -56,7 +56,7 @@ The [architecture guide](docs/architecture.md) covers runtime ownership, credent
 
 ## Key Decisions (Do Not Re-Litigate)
 
-1. **Dependency injection everywhere.** `httputil.Doer` for HTTP, `fsutil.FileSystem` for filesystem, a narrow credential reader for Antigravity Keychain access, and `app.Cache` interface. All testable via fakes.
+1. **Dependency injection everywhere.** `httputil.Doer` for HTTP, `fsutil.FileSystem` for filesystem, an injected Antigravity usage command, and `app.Cache` interface. All testable via fakes.
 2. **Panic recovery is mandatory.** Every goroutine that calls external code must have `defer recover()`. Inner goroutines (Claude profile+usage) need their own recovery.
 3. **Atomic file writes.** All credential/cache persistence uses write-to-tmp + rename. No partial writes.
 4. **Nil-safe cache.** Runner guards all cache access on `r.Cache != nil`. Cache failure degrades gracefully.
@@ -109,8 +109,7 @@ Read `CONTRIBUTING.md` for the full git strategy. Key rules:
 ## Gotchas
 
 - Claude, Codex, Z.ai and Grok have **multi-account** support; Gemini is single-account
-- Gemini keeps provider ID `gemini`, reads Antigravity-owned local state concurrently, and calls private Antigravity HTTP endpoints directly
-- Gemini OAuth client secret is release-time link data; never add runtime environment, CLI, binary-scraping, or persistence fallbacks
+- Gemini keeps provider ID `gemini` and reads quota through `agy usage --json`. Keep credentials, project selection, and refresh inside the official Antigravity CLI.
 - `keyring.DiscoverClaudeAccounts()` calls real keychain — tests must mock at provider level
 - `mergeAnonymousFresh` uses token affinity (`sameStoredAccount`) to match anonymous entries — never merges blindly
 - `dedup` in Claude parser prefers usable results over errors on key collision
@@ -122,7 +121,7 @@ Read `CONTRIBUTING.md` for the full git strategy. Key rules:
 ## Testing
 
 - Run every Go test with `-race`; passing evidence applies to the tested source, toolchain and environment
-- HTTP provider tests use `urlRewriter` or an injected `httputil.Doer`; filesystem tests use `fakeFS` / `fsutil.MemFS`; Gemini tests inject credential, filesystem, and HTTP fakes
+- HTTP provider tests use `urlRewriter` or an injected `httputil.Doer`; filesystem tests use `fakeFS` / `fsutil.MemFS`; Gemini tests inject command results and use temporary executables
 - `t.Setenv` for environment-dependent and helper-process tests
 - `t.TempDir` for file-based tests
 - Every rule: test the happy path, the error path, and at least one edge case

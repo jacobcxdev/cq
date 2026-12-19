@@ -15,6 +15,8 @@ import (
 type OverlayFile struct {
 	Version int     `json:"version"`
 	Models  []Entry `json:"models"`
+	// Keep presentation preferences independent of model registry validation.
+	ModelPickerProviderOrder json.RawMessage `json:"model_picker_provider_order,omitempty"`
 }
 
 // OverlayPath returns the CQ model overlay path from resolved roots.
@@ -102,5 +104,6 @@ func PruneOverlays(overlays OverlayFile, natives []Entry) (OverlayFile, []Entry)
 		}
 	}
 
-	return OverlayFile{Version: overlays.Version, Models: kept}, pruned
+	overlays.Models = kept
+	return overlays, pruned
 }

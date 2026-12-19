@@ -82,6 +82,7 @@ type cloudSocket interface {
 }
 
 type cloudStdioDependencies struct {
+	gemini                   *geminiDesktop
 	gatewayListener          net.Listener
 	gatewayListenerForPID    func(int) (net.Listener, error)
 	localExecutable          string
@@ -310,6 +311,7 @@ type cloudBridge struct {
 }
 
 func runCloudStdio(ctx context.Context, cfg *Settings, accounts []Account, arguments []string, stdin io.Reader, stdout, stderr io.Writer, deps cloudStdioDependencies) error {
+	defer deps.gemini.close()
 	localOnly := deps.localExecutable != ""
 	path, environment := deps.localExecutable, deps.environment
 	var err error
@@ -360,6 +362,15 @@ func runCloudStdio(ctx context.Context, cfg *Settings, accounts []Account, argum
 		}
 	}
 	b.harness = newCloudHarness(b)
+	// Start discovery in parallel with native initialisation. A cold agy
+	// process can take several seconds while Desktop is starting up.
+	if deps.gemini.enabled() {
+		b.workers.Add(1)
+		go func() {
+			defer b.workers.Done()
+			b.guard("gemini_discovery", func() { _ = deps.gemini.discover(ctx) })
+		}()
+	}
 	if deps.gatewayListener != nil {
 		if b.harness == nil {
 			_ = deps.gatewayListener.Close()
@@ -429,7 +440,9 @@ func runCloudStdio(ctx context.Context, cfg *Settings, accounts []Account, argum
 					if !localOnly {
 						raw = b.localAccountResponse(raw)
 					}
-					b.emitRaw(raw)
+					if reply := deps.gemini.observe(raw); reply != nil {
+						b.emitRaw(reply)
+					}
 				}
 			}
 			if readErr != nil {
@@ -536,7 +549,20 @@ func runCloudStdio(ctx context.Context, cfg *Settings, accounts []Account, argum
 				b.fail(request, "Secondary Dot operation is not supported")
 			} else {
 				request, raw := b.routeThreadAppsRequest(request, next.raw)
-				forward, prepareErr := b.harness.prepare(request, raw)
+				forward, delegated, prepareErr := deps.gemini.prepare(b, request, raw)
+				if prepareErr == nil {
+					// Profile assembly and reloads must retain the thread's
+					// local provider and the display ticket for this turn.
+					if delegated {
+						request = cloudHarnessObject(forward)
+					}
+					forward, prepareErr = b.harness.prepare(request, forward)
+					if delegated && prepareErr != nil {
+						// Release the pending RPC and any registered task just
+						// as for a rejection from the native app server.
+						deps.gemini.observe(cloudHarnessRaw(cloudMessage{"id": request["id"], "error": cloudHarnessRaw(prepareErr.Error())}))
+					}
+				}
 				if prepareErr != nil {
 					b.fail(request, prepareErr.Error())
 					continue

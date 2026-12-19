@@ -1,0 +1,600 @@
+// Package antigravity delegates complete tasks to the official Antigravity
+// agent. The runtime owns authentication, inference, tools and conversation state.
+package antigravity
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode"
+
+	"github.com/jacobcxdev/cq/internal/executil"
+	"github.com/jacobcxdev/cq/internal/provider/gemini"
+)
+
+var (
+	ErrUnavailable        = errors.New("Antigravity unavailable. Install agy and sign in")
+	ErrModelUnavailable   = errors.New("Gemini model unavailable. Check agy models")
+	ErrSessionUnavailable = errors.New("Antigravity could not resume this session")
+	ErrPermissionDenied   = errors.New("Antigravity requested a permission that CQ cannot grant")
+	errProtocol           = errors.New("invalid response from Antigravity")
+	errTurn               = errors.New("Antigravity did not complete the task")
+	modelID               = regexp.MustCompile(`^gemini-[a-z0-9][a-z0-9._-]{0,95}$`)
+	sessionID             = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+	loopbackAddress       = regexp.MustCompile(`^http://127\.0\.0\.1:[0-9]{1,5}/[a-zA-Z0-9_-]+$`)
+)
+
+type Model struct {
+	ID   string `json:"modelId"`
+	Name string `json:"name"`
+}
+
+type Request struct {
+	Dir          string
+	SessionID    string
+	Model        string
+	Prompt       string
+	Instructions string
+	Images       []Image
+	MCPServers   []map[string]any
+	// Permission must explicitly approve each requested action. A nil
+	// callback, cancellation or missing allow_once option denies the action.
+	Permission func(context.Context, Permission) bool
+	OnTool     func(ToolUpdate)
+	// Steer accepts additional user input during this prompt only.
+	Steer <-chan Steer
+}
+
+type Steer struct {
+	Prompt string
+	Images []Image
+}
+
+func (s Steer) params(session string) fields {
+	var prompt []fields
+	if s.Prompt != "" {
+		prompt = append(prompt, fields{"type": "text", "text": s.Prompt})
+	}
+	for _, img := range s.Images {
+		prompt = append(prompt, fields{"type": "image", "data": img.Data, "mimeType": img.MIMEType})
+	}
+	return fields{"sessionId": session, "prompt": prompt}
+}
+
+const maxImageBytes = 10 << 20
+
+// Image is a base64-encoded, inline ACP prompt attachment. A request accepts
+// up to eight images with a combined decoded size of 10 MiB.
+type Image struct {
+	Data, MIMEType string
+}
+
+// Permission identifies one ACP tool invocation. RawInput is its original
+// JSON payload, which may contain private project data.
+type Permission struct {
+	ID, Title, Kind, RawInput string
+	Locations                 []string
+}
+
+// ToolUpdate omits tool inputs, outputs and model thoughts.
+type ToolUpdate struct {
+	ID, Title, Kind, Status string
+}
+
+// Models returns the Gemini variants offered by the signed-in runtime in its
+// original order. Discovery starts no prompt.
+func Models(ctx context.Context, binary, dir string) ([]Model, error) {
+	c, err := open(ctx, binary, Request{Dir: dir})
+	if err != nil {
+		return nil, err
+	}
+	defer c.close()
+	return c.models, nil
+}
+
+// Run forwards one user task and emits only new assistant text. SessionID is
+// an opaque ID returned by a previous successful turn in the same workspace.
+func Run(ctx context.Context, binary string, req Request, emit func(string) error) (string, error) {
+	if !modelID.MatchString(req.Model) {
+		return "", ErrModelUnavailable
+	}
+	if emit == nil || (strings.TrimSpace(req.Prompt) == "" && len(req.Images) == 0) || !validImages(req.Images) {
+		return "", errTurn
+	}
+	c, err := open(ctx, binary, req)
+	if err != nil {
+		return "", err
+	}
+	defer c.close()
+	if !slices.ContainsFunc(c.models, func(m Model) bool { return m.ID == req.Model }) {
+		return "", ErrModelUnavailable
+	}
+	if c.mode != "default" {
+		if err := c.call("session/set_mode", fields{"sessionId": c.id, "modeId": "default"}, nil); err != nil {
+			return "", err
+		}
+	}
+	if err := c.call("session/set_model", fields{"sessionId": c.id, "modelId": req.Model}, nil); err != nil {
+		if errors.Is(err, errTurn) {
+			return "", ErrModelUnavailable
+		}
+		return "", err
+	}
+	c.emit, c.onTool, c.permission, c.steer = emit, req.OnTool, req.Permission, req.Steer
+	prompt := Steer{req.Prompt, req.Images}
+	if err := c.call("session/prompt", prompt.params(c.id), nil); err != nil {
+		c.cancel()
+		return "", err
+	}
+	if !c.text {
+		return "", errTurn
+	}
+	return c.id, nil
+}
+
+func validImages(images []Image) bool {
+	if len(images) > 8 {
+		return false
+	}
+	remaining := maxImageBytes
+	for _, img := range images {
+		switch img.MIMEType {
+		case "image/png", "image/jpeg", "image/gif", "image/webp":
+		default:
+			return false
+		}
+		if len(img.Data) > base64.StdEncoding.EncodedLen(remaining) || strings.ContainsAny(img.Data, "\r\n") {
+			return false
+		}
+		data, err := base64.StdEncoding.Strict().DecodeString(img.Data)
+		if err != nil || len(data) > remaining || http.DetectContentType(data) != img.MIMEType {
+			return false
+		}
+		remaining -= len(data)
+	}
+	return true
+}
+
+type fields map[string]any
+type client struct {
+	ctx        context.Context
+	cmd        *exec.Cmd
+	in         io.WriteCloser
+	out        io.ReadCloser
+	incoming   chan message
+	closed     chan struct{}
+	steer      <-chan Steer
+	images     bool
+	seq        int
+	id         string
+	mode       string
+	models     []Model
+	emit       func(string) error
+	permission func(context.Context, Permission) bool
+	onTool     func(ToolUpdate)
+	tools      map[string]toolCall
+	text       bool
+	prompting  atomic.Bool
+	cancelOnce sync.Once
+}
+
+func open(ctx context.Context, binary string, req Request) (*client, error) {
+	if req.SessionID != "" && !sessionID.MatchString(req.SessionID) {
+		return nil, ErrSessionUnavailable
+	}
+	c, err := start(ctx, binary, req.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.initialise(req); err != nil {
+		c.close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *client) initialise(req Request) error {
+	var init struct {
+		ProtocolVersion   int
+		AgentCapabilities struct {
+			LoadSession        bool
+			PromptCapabilities struct{ Image bool }
+			MCPCapabilities    struct{ HTTP bool }
+			Meta               struct {
+				Antigravity struct{ SystemPrompt struct{ Append bool } }
+			} `json:"_meta"`
+		}
+	}
+	err := c.call("initialize", fields{"protocolVersion": 1, "clientCapabilities": fields{}, "clientInfo": fields{"name": "cq", "version": "1"}}, &init)
+	if err != nil || init.ProtocolVersion != 1 {
+		return ErrUnavailable
+	}
+
+	caps := init.AgentCapabilities
+	c.images = caps.PromptCapabilities.Image
+	if len(req.Images) > 0 && !caps.PromptCapabilities.Image || len(req.MCPServers) > 0 && !caps.MCPCapabilities.HTTP {
+		return ErrUnavailable
+	}
+	// Only CQ's ephemeral HTTP bridge may expose tools. Never pass a
+	// caller-provided command, environment or credentials to the runtime.
+	servers := make([]fields, 0, len(req.MCPServers))
+	for _, s := range req.MCPServers {
+		addr, _ := s["url"].(string)
+		if s["type"] != "http" || s["name"] != "cq" || !loopbackAddress.MatchString(addr) {
+			return ErrUnavailable
+		}
+		servers = append(servers, fields{"type": "http", "name": "cq", "url": addr, "headers": []fields{}})
+	}
+	id := req.SessionID
+	method := "session/new"
+	params := fields{"cwd": req.Dir, "mcpServers": servers}
+	if req.Instructions != "" {
+		if !caps.Meta.Antigravity.SystemPrompt.Append {
+			return ErrUnavailable
+		}
+		params["_meta"] = fields{"antigravity": fields{"systemPrompt": fields{"append": req.Instructions}}}
+	}
+	if id != "" {
+		if !init.AgentCapabilities.LoadSession {
+			return ErrSessionUnavailable
+		}
+		params["sessionId"] = id
+		method = "session/load"
+	}
+	var session struct {
+		SessionID string
+		Models    struct{ AvailableModels []Model }
+		Modes     struct{ CurrentModeID string }
+	}
+	if err := c.call(method, params, &session); err != nil {
+		if errors.Is(err, errTurn) {
+			if id != "" {
+				return ErrSessionUnavailable
+			}
+			return ErrUnavailable
+		}
+		return err
+	}
+	if id == "" {
+		id = session.SessionID
+	}
+	if !sessionID.MatchString(id) || session.SessionID != "" && session.SessionID != id {
+		return ErrSessionUnavailable
+	}
+	c.id, c.mode = id, session.Modes.CurrentModeID
+	seen := map[string]bool{}
+	for _, m := range session.Models.AvailableModels {
+		if !modelID.MatchString(m.ID) || seen[m.ID] || !strings.HasPrefix(m.Name, "Gemini ") ||
+			len(m.Name) > 128 || strings.IndexFunc(m.Name, unicode.IsControl) >= 0 {
+			continue
+		}
+		seen[m.ID] = true
+		c.models = append(c.models, m)
+	}
+	if len(c.models) == 0 {
+		return ErrModelUnavailable
+	}
+	return nil
+}
+
+// Keep the child's environment independent of any credentials in the proxy
+// process, including provider API keys that could change billing.
+func start(ctx context.Context, binary, dir string) (*client, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if binary == "" {
+		var err error
+		binary, err = gemini.Executable()
+		if err != nil {
+			return nil, ErrUnavailable
+		}
+	}
+	if !filepath.IsAbs(dir) || !filepath.IsAbs(binary) {
+		return nil, ErrUnavailable
+	}
+	cmd := exec.CommandContext(ctx, binary, "acp", "--disable-telemetry", "--include-default-customizations=false", "--sandbox")
+	executil.SuppressConsoleWindow(cmd)
+	cmd.Dir = dir
+	cmd.Env = gemini.CommandEnv()
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = in.Close()
+		return nil, ErrUnavailable
+	}
+	c := &client{ctx: ctx, cmd: cmd, in: in, out: out, incoming: make(chan message), closed: make(chan struct{})}
+	cmd.Cancel = func() error { c.cancel(); return nil }
+	if err := cmd.Start(); err != nil {
+		return nil, ErrUnavailable
+	}
+	go c.readMessages()
+	return c, nil
+}
+
+// A single reader leaves the caller free to steer an active prompt while
+// the agent is thinking or waiting for a tool. Only the caller dispatches RPCs.
+func (c *client) readMessages() {
+	defer func() { _ = recover(); close(c.incoming) }()
+	scanner := bufio.NewScanner(c.out)
+	// session/load can replay an entire encoded image in a single update.
+	scanner.Buffer(nil, (4<<20)+base64.StdEncoding.EncodedLen(maxImageBytes))
+	for scanner.Scan() {
+		var msg message
+		if json.Unmarshal(scanner.Bytes(), &msg) != nil || msg.JSONRPC != "2.0" {
+			return
+		}
+		select {
+		case c.incoming <- msg:
+		case <-c.closed:
+			return
+		}
+	}
+}
+
+// Bound shutdown even when a stalled process stops draining its pipes.
+func (c *client) stopTimer() *time.Timer {
+	return time.AfterFunc(time.Second, func() { _ = c.cmd.Process.Kill() })
+}
+
+func (c *client) cancel() {
+	c.cancelOnce.Do(func() {
+		timer := c.stopTimer()
+		defer timer.Stop()
+		if c.prompting.Load() {
+			_ = json.NewEncoder(c.in).Encode(fields{"jsonrpc": "2.0", "method": "session/cancel", "params": fields{"sessionId": c.id}})
+		}
+		_ = c.in.Close()
+		_ = c.out.Close()
+	})
+}
+
+func (c *client) close() {
+	close(c.closed)
+	timer := c.stopTimer()
+	defer timer.Stop()
+	_ = c.in.Close()
+	_ = c.out.Close()
+	_ = c.cmd.Wait()
+}
+
+type toolCall struct {
+	ToolCallID, Title, Kind, Status string
+	RawInput                        json.RawMessage
+	Locations                       []struct{ Path string }
+}
+
+type message struct {
+	JSONRPC string
+	ID      json.RawMessage
+	Method  string
+	Error   json.RawMessage
+	Result  json.RawMessage
+	Params  struct {
+		SessionID string
+		ToolCall  toolCall
+		Options   []struct{ OptionID, Kind string }
+		Update    struct {
+			toolCall
+			SessionUpdate string
+			Content       json.RawMessage
+		}
+	}
+}
+
+func (c *client) call(method string, params fields, result any) error {
+	pending := make(map[string]bool)
+	send := func(p fields) error {
+		if c.ctx.Err() != nil {
+			return c.ctx.Err()
+		}
+		c.seq++
+		if err := json.NewEncoder(c.in).Encode(fields{"jsonrpc": "2.0", "id": c.seq, "method": method, "params": p}); err != nil {
+			if c.ctx.Err() != nil {
+				return c.ctx.Err()
+			}
+			return errTurn
+		}
+		pending[strconv.Itoa(c.seq)] = true
+		return nil
+	}
+	if err := send(params); err != nil {
+		return err
+	}
+	var steer <-chan Steer
+	if method == "session/prompt" {
+		c.prompting.Store(true)
+		steer = c.steer
+	}
+	// agy steers on a concurrent session/prompt. It can acknowledge the
+	// superseded request before emitting any text for the latest prompt.
+	for len(pending) > 0 {
+		select {
+		case <-c.ctx.Done():
+			return c.ctx.Err()
+		case input, ok := <-steer:
+			if !ok {
+				steer = nil
+				continue
+			}
+			if len(input.Images) > 0 && !c.images {
+				return ErrUnavailable
+			}
+			if (strings.TrimSpace(input.Prompt) == "" && len(input.Images) == 0) || !validImages(input.Images) {
+				return errTurn
+			}
+			if err := send(input.params(c.id)); err != nil {
+				return err
+			}
+		case msg, ok := <-c.incoming:
+			if c.ctx.Err() != nil {
+				return c.ctx.Err()
+			}
+			if !ok {
+				return errProtocol
+			}
+			if msg.Method != "" {
+				if err := c.receive(msg); err != nil {
+					return err
+				}
+				continue
+			}
+			if !pending[string(msg.ID)] {
+				return errProtocol
+			}
+			delete(pending, string(msg.ID))
+			if len(msg.Error) > 0 {
+				return errTurn
+			}
+			// Mode and model switches require a successful ACP result object.
+			if len(msg.Result) == 0 || msg.Result[0] != '{' || result != nil && json.Unmarshal(msg.Result, result) != nil {
+				return errProtocol
+			}
+			if method == "session/prompt" {
+				var outcome struct{ StopReason string }
+				if json.Unmarshal(msg.Result, &outcome) != nil || outcome.StopReason != "end_turn" {
+					return errTurn
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (c *client) receive(msg message) error {
+	if len(msg.ID) > 0 {
+		reply := fields{"jsonrpc": "2.0", "id": msg.ID}
+		if msg.Method == "session/request_permission" {
+			option := c.approve(msg)
+			if err := c.ctx.Err(); err != nil {
+				return err
+			}
+			if option == "" {
+				reply["result"] = fields{"outcome": fields{"outcome": "cancelled"}}
+				_ = json.NewEncoder(c.in).Encode(reply)
+				return ErrPermissionDenied
+			}
+			reply["result"] = fields{"outcome": fields{"outcome": "selected", "optionId": option}}
+		} else {
+			reply["error"] = fields{"code": -32601, "message": "unsupported"}
+		}
+		if json.NewEncoder(c.in).Encode(reply) != nil {
+			return errProtocol
+		}
+		return nil
+	}
+	// session/load may replay the entire previous conversation.
+	if msg.Method == "session/update" && c.prompting.Load() && msg.Params.SessionID == c.id {
+		u := msg.Params.Update
+		switch u.SessionUpdate {
+		case "tool_call", "tool_call_update":
+			if u.ToolCallID == "" || c.permission == nil && c.onTool == nil {
+				return nil
+			}
+			call := u.toolCall
+			if u.SessionUpdate == "tool_call_update" {
+				call.merge(c.tools[call.ToolCallID])
+			}
+			if call.Status == "completed" || call.Status == "failed" {
+				delete(c.tools, call.ToolCallID)
+			} else {
+				if c.tools == nil {
+					c.tools = make(map[string]toolCall)
+				}
+				c.tools[call.ToolCallID] = call
+			}
+			if c.onTool != nil {
+				c.onTool(ToolUpdate{call.ToolCallID, call.Title, call.Kind, call.Status})
+			}
+		case "agent_message_chunk":
+			var content struct{ Type, Text string }
+			if json.Unmarshal(u.Content, &content) != nil {
+				return errProtocol
+			}
+			if content.Type == "text" && content.Text != "" {
+				c.text = true
+				return c.emit(content.Text)
+			}
+		}
+	}
+	return nil
+}
+
+// ACP updates and permission prompts may omit unchanged fields. The snapshot
+// comes exclusively from this prompt, scoped by both session and tool call ID.
+func (t *toolCall) merge(old toolCall) bool {
+	// Never present an earlier operation's input for a different tool.
+	if (old.Kind != "" && t.Kind != "" && old.Kind != t.Kind) ||
+		(old.Title != "" && t.Title != "" && old.Title != t.Title) {
+		return false
+	}
+	if t.Title == "" {
+		t.Title = old.Title
+	}
+	if t.Kind == "" {
+		t.Kind = old.Kind
+	}
+	if t.Status == "" {
+		t.Status = old.Status
+	}
+	if t.RawInput == nil {
+		t.RawInput = old.RawInput
+	}
+	if t.Locations == nil {
+		t.Locations = old.Locations
+	}
+	return true
+}
+
+func (c *client) approve(msg message) string {
+	p := msg.Params
+	call := p.ToolCall
+	if !c.prompting.Load() || p.SessionID != c.id || c.permission == nil || c.ctx.Err() != nil || strings.TrimSpace(call.ToolCallID) == "" {
+		return ""
+	}
+	var once string
+	ids := make(map[string]bool)
+	for _, o := range p.Options {
+		if strings.TrimSpace(o.OptionID) == "" || ids[o.OptionID] {
+			return ""
+		}
+		ids[o.OptionID] = true
+		if o.Kind == "allow_once" {
+			if once != "" {
+				return ""
+			}
+			once = o.OptionID
+		}
+	}
+	if once == "" || !call.merge(c.tools[call.ToolCallID]) ||
+		strings.TrimSpace(call.Title) == "" || strings.TrimSpace(call.Kind) == "" {
+		return ""
+	}
+	req := Permission{ID: call.ToolCallID, Title: call.Title, Kind: call.Kind, RawInput: string(call.RawInput)}
+	for _, loc := range call.Locations {
+		req.Locations = append(req.Locations, loc.Path)
+	}
+	if !c.permission(c.ctx, req) {
+		return ""
+	}
+	return once
+}

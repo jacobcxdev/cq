@@ -122,8 +122,6 @@ jobs:
         with:
           version: "~> v2"
           args: release --clean --skip=publish
-        env:
-          GEMINI_ANTIGRAVITY_CLIENT_SECRET: validation
 
       - uses: actions/upload-artifact@v7
         with:
