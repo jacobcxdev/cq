@@ -5,12 +5,71 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/chromedp/chromedp"
 	"github.com/jacobcxdev/cq/internal/modelregistry"
+	"github.com/jacobcxdev/cq/internal/userdirs"
 )
+
+func TestPickerWindowNotifications(t *testing.T) {
+	attached := map[string]bool{}
+	for _, tc := range []struct {
+		method, kind, url string
+		attached, want    bool
+	}{
+		{"Target.targetCreated", "page", "about:blank", false, false},
+		{"Target.targetInfoChanged", "page", "app://-/index.html", false, true},
+		// Attaching and detaching to install headings must not reinstall them.
+		{"Target.targetInfoChanged", "page", "app://-/index.html", true, false},
+		{"Target.targetInfoChanged", "page", "app://-/index.html", false, false},
+		{"Target.targetInfoChanged", "page", "app://-/index.html", false, true},
+		{"Target.targetInfoChanged", "page", "https://foreign.invalid/", false, false},
+		{"Target.targetCreated", "worker", "app://-/index.html", false, false},
+		{"Target.targetCreated", "page", "app://-/index.html?restoreLastRoute=true", true, true},
+		{"Target.targetDestroyed", "", "", false, false},
+	} {
+		info := map[string]any{"targetId": "a", "type": tc.kind, "url": tc.url, "attached": tc.attached}
+		event := map[string]any{"method": tc.method, "params": map[string]any{"targetId": "a", "targetInfo": info}}
+		if got := pickerWindowChanged(attached, event); got != tc.want {
+			t.Errorf("event %+v yielded %v", tc, got)
+		}
+	}
+	if len(attached) != 0 {
+		t.Error("retained closed windows")
+	}
+}
+
+func TestNativePickerInstallsBeforeRelay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	installed := make(chan string, 2)
+	p, _ := testNativePipe(t, func(r map[string]any) map[string]any {
+		if r["method"] == "Runtime.evaluate" {
+			params := r["params"].(map[string]any)
+			if strings.Contains(params["expression"].(string), "cq.model-picker.headings") {
+				select {
+				case installed <- r["sessionId"].(string):
+				case <-ctx.Done():
+				}
+			}
+		}
+		return nativeFixtureReply(r)
+	})
+	go p.watchModelPickerWindows(ctx, userdirs.Roots{})
+	for _, want := range []string{"a", "b"} {
+		select {
+		case got := <-installed:
+			if got != want {
+				t.Fatalf("installed in %s, want %s", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatal("headings waited for relay")
+		}
+	}
+}
 
 func TestNativePickerHeadings(t *testing.T) {
 	executable := os.Getenv("CQ_BROWSER_TEST_EXEC")
@@ -59,7 +118,12 @@ func TestNativePickerHeadings(t *testing.T) {
 		document.body.append(menu,other)
 		list.children[1].focus()
 	})()`
-	if err := chromedp.Do(browser, chromedp.Navigate("about:blank"), chromedp.Evaluate[chromedp.Void](script), chromedp.Evaluate[chromedp.Void](mount), chromedp.Evaluate[chromedp.Void](script)); err != nil {
+	// The broker can see a new window before its body or catalogue exists.
+	// Open the picker immediately and check the first frame without a refresh.
+	if err := chromedp.Do(browser, chromedp.Navigate("about:blank"),
+		chromedp.Evaluate[chromedp.Void](`document.body.remove()`),
+		chromedp.Evaluate[chromedp.Void](modelPickerScript(nil)),
+		chromedp.Evaluate[chromedp.Void](`document.documentElement.append(document.createElement('body'));`+mount)); err != nil {
 		t.Fatal(err)
 	}
 	check := func(want ...string) {
@@ -81,6 +145,13 @@ func TestNativePickerHeadings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	updateList(`document.querySelector('#models').append(...['Grok 4.7', 'GLM-5.4 (OpenCode Go)'].map(textContent => Object.assign(document.createElement('button'), {role:'menuitemradio', textContent})))`)
+	check("models/OpenAI", "models/Google", "models/Z.ai", "models/xAI", "models/OpenCode Go")
+	updateList(`document.querySelectorAll('#models button:nth-last-of-type(-n+2)').forEach(b => b.remove())`)
+	// A registry refresh replaces the initial observer without duplicating rows.
+	updateList(script)
+	updateList(script)
+	check("models/OpenAI", "models/Google", "models/Z.ai")
 	updateList(`document.querySelectorAll('#models button').forEach((b,i) => b.hidden = i > 1)`)
 	check()
 	updateList(`document.querySelectorAll('#models button').forEach(b => b.hidden = false)`)

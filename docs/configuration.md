@@ -409,7 +409,7 @@ To put Google first and Z.ai second, add the top-level `model_picker_provider_or
 
 CQ reads the order when Desktop next requests the model list. Unlisted providers follow in the default order. Repeated and unknown names have no effect. Remove the field to restore the default order.
 
-The native desktop runtime adds non-selectable headings when it recognises multiple provider groups. A single provider, ambiguous labels, or a menu with its own sections keeps the ordinary Desktop layout. Headings never appear as choices in the model catalogue.
+The native desktop runtime installs non-selectable headings as each window opens or reloads. Before the catalogue refreshes, it recognises familiar provider labels. Catalogue entries take precedence when available. A single provider, ambiguous labels, or a menu with its own sections keeps the ordinary Desktop layout. Headings never appear as choices in the model catalogue.
 
 ## Grok credentials and CodexBar sources
 

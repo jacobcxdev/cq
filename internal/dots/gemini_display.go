@@ -245,6 +245,12 @@ func (d *geminiDisplay) start(task *geminiDisplayTask, tools geminiNative) {
 }
 
 func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
+	// A native OpenAI-origin thread can prewarm a WebSocket. Tell the
+	// client immediately that this endpoint serves Responses over HTTP.
+	if r.Method == http.MethodGet && r.Host == d.host && r.RequestURI == d.path+"/responses" && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		w.WriteHeader(http.StatusUpgradeRequired)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 	if d.serveAstra(w, r) {
 		return

@@ -49,6 +49,9 @@ type cloudHarness struct {
 }
 
 type cloudHarnessThread struct {
+	route                *desktopRoute
+	boundModel           string
+	selectedModel        string
 	id, model, cwd       string
 	baseline             cloudMessage
 	settings             cloudMessage
@@ -1561,6 +1564,9 @@ func (h *cloudHarness) reconcile(id, model, cwd string) (resultErr error) {
 	if desiredPlan != nil || legacyFullConfig != nil || minimal {
 		params["config"] = cloudHarnessRaw(desiredConfig)
 	}
+	if snapshot.route != nil {
+		snapshot.route.apply(params)
+	}
 	attemptEpoch := snapshot.sourceEpoch
 	primary, restoreSubscriptions, err := h.suspendSubscriptions(id)
 	if err != nil {
@@ -1607,6 +1613,9 @@ func (h *cloudHarness) reconcile(id, model, cwd string) (resultErr error) {
 	}
 	if err != nil {
 		rollback := cloudHarnessResumeParams(snapshot, snapshot.model, snapshot.cwd)
+		if snapshot.route != nil {
+			snapshot.route.apply(rollback)
+		}
 		// Rollback must also release background owners of the attempted config.
 		rollbackStage := "release_subscriptions"
 		rollbackPrimary, rollbackRestore, rollbackErr := h.suspendSubscriptions(id)
@@ -2023,9 +2032,14 @@ func (h *cloudHarness) observeFrom(source string, raw []byte) bool {
 					thread = &cloudHarnessThread{id: threadID, baseline: cloudHarnessClone(pending.params)}
 					h.threads[threadID] = thread
 				} else if !thread.owned {
+					thread.route = nil
 					for key, value := range pending.params {
 						thread.baseline[key] = bytes.Clone(value)
 					}
+				}
+				if !thread.owned || thread.boundModel == "" {
+					thread.boundModel = cloudHarnessModel(result)
+					thread.selectedModel = thread.boundModel
 				}
 				cloudHarnessSubscription(thread, source, true)
 				if pending.method == "thread/start" {
@@ -2060,6 +2074,10 @@ func (h *cloudHarness) observeFrom(source string, raw []byte) bool {
 			}
 		case "turn/start":
 			if thread != nil {
+				if model := cloudHarnessRequestedModel(pending.params); model != "" {
+					thread.selectedModel = model
+				}
+				thread.boundModel = thread.selectedModel
 				turn := cloudHarnessObject(result["turn"])
 				turnID := cloudHarnessString(turn, "id")
 				status := cloudHarnessString(turn, "status")
@@ -2088,6 +2106,9 @@ func (h *cloudHarness) observeFrom(source string, raw []byte) bool {
 			}
 		case "thread/settings/update":
 			if thread != nil {
+				if model := cloudHarnessRequestedModel(pending.params); model != "" {
+					thread.selectedModel = model
+				}
 				cloudHarnessObserved(thread, result, source)
 				cloudHarnessCaptureSettings(thread, pending.params, false)
 				cloudHarnessCaptureSettings(thread, result, true)

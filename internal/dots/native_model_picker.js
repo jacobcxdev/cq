@@ -13,8 +13,8 @@
         if (provider === "OpenAI" && /^gpt [0-9]/.test(name)) register(name.slice(4), provider);
     }
 
-    // Gemini entries come from the local Antigravity catalogue. Explicit
-    // registry matches (including ambiguous ones) always take precedence.
+    // Desktop can restore the menu before CQ's catalogue has refreshed.
+    // Explicit registry matches (including ambiguous ones) take precedence.
     function provider(row) {
         const name = normalise(row.textContent);
         if (names.has(name)) return names.get(name);
@@ -22,7 +22,11 @@
         const text = document.createTreeWalker(row, NodeFilter.SHOW_TEXT).nextNode();
         const label = normalise(text?.data ?? "");
         if (names.has(label)) return names.get(label);
-        return /^gemini /.test(name) ? "Google" : undefined;
+        if (name.endsWith(" (opencode go)") || label.endsWith(" (opencode go)")) return "OpenCode Go";
+        if (/^gpt [0-9]/.test(name)) return "OpenAI";
+        if (/^gemini /.test(name)) return "Google";
+        if (/^glm [0-9]/.test(name)) return "Z.ai";
+        if (/^grok [0-9]/.test(name)) return "xAI";
     }
 
     function decorate(list) {
@@ -91,7 +95,8 @@
             }
         }
     });
-    menus.observe(document.body, {subtree:true, childList:true});
+    // A new renderer can be attached before the body exists.
+    menus.observe(document, {subtree:true, childList:true});
     globalThis[key] = {signature, disconnect() {
         menus.disconnect();
         for (const observer of active.values()) observer.disconnect();

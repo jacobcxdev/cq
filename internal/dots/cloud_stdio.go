@@ -549,7 +549,7 @@ func runCloudStdio(ctx context.Context, cfg *Settings, accounts []Account, argum
 				b.fail(request, "Secondary Dot operation is not supported")
 			} else {
 				request, raw := b.routeThreadAppsRequest(request, next.raw)
-				forward, delegated, prepareErr := deps.gemini.prepare(b, request, raw)
+				forward, delegated, prepareErr := b.prepareDesktopModel(deps.gemini, request, raw)
 				if prepareErr == nil {
 					// Profile assembly and reloads must retain the thread's
 					// local provider and the display ticket for this turn.

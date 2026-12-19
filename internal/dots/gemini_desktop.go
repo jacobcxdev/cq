@@ -103,6 +103,8 @@ type geminiDesktop struct {
 }
 
 type geminiRPC struct {
+	provider, lastTurn                    string
+	needsHistory                          bool
 	steer                                 *geminiSteer
 	method, model, effort, thread, ticket string
 	catalogueReply                        chan []byte
@@ -110,6 +112,8 @@ type geminiRPC struct {
 	scope                                 geminiScope
 }
 type geminiThread struct {
+	provider, lastTurn          string
+	needsHistory                bool
 	parent, path, assignment    string
 	model, effort, ticket, turn string
 	scope                       geminiScope
@@ -207,7 +211,25 @@ func (g *geminiDesktop) threadDir(id string) string {
 // resume, a model change, or an effort change.
 const geminiFirstUse = "@new"
 
+// Only threads that have used the agent need local state. Older selections
+// predate in-thread switching and always belong to the ACP provider.
+type desktopSelection struct {
+	Model        string `json:"model"`
+	Effort       string `json:"effort"`
+	Provider     string `json:"provider,omitempty"`
+	LastTurn     string `json:"last_turn,omitempty"`
+	NeedsHistory bool   `json:"needs_history,omitempty"`
+}
+
 func (g *geminiDesktop) saveSelection(id, model, effort string) error {
+	return g.saveDesktopSelection(id, desktopSelection{Model: model, Effort: effort, Provider: geminiProvider})
+}
+
+func (t geminiThread) selection() desktopSelection {
+	return desktopSelection{Model: t.model, Effort: t.effort, Provider: t.provider, LastTurn: t.lastTurn, NeedsHistory: t.needsHistory}
+}
+
+func (g *geminiDesktop) saveDesktopSelection(id string, saved desktopSelection) error {
 	dir := g.threadDir(id)
 	selection := filepath.Join(dir, "selection.json")
 	if _, err := ReadOwned(selection, dir); errors.Is(err, os.ErrNotExist) {
@@ -222,7 +244,7 @@ func (g *geminiDesktop) saveSelection(id, model, effort string) error {
 	} else if err != nil {
 		return err
 	}
-	return SaveJSON(selection, map[string]string{"model": model, "effort": effort})
+	return SaveJSON(selection, saved)
 }
 
 func (g *geminiDesktop) execute(ctx context.Context, id string, req antigravity.Request, emit func(string) error) error {

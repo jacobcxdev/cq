@@ -128,7 +128,7 @@ func geminiChildPrompt(raw json.RawMessage) string {
 func (g *geminiDesktop) observeChild(params cloudMessage, started bool) {
 	id, turn := cloudHarnessString(params, "threadId"), cloudHarnessString(params, "turnId")
 	t, ok := g.threads[id]
-	if turn == "" || !ok && g.earlyChildren[id].turn != turn {
+	if turn == "" || ok && t.parent == "" && t.ticket == "" || !ok && g.earlyChildren[id].turn != turn {
 		return
 	}
 	item := cloudHarnessObject(params["item"])
