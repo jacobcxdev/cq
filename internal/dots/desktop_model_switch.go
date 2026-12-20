@@ -285,10 +285,15 @@ func (h *cloudHarness) switchDesktopRoute(id, model, effort string, route deskto
 			return empty, errors.New("wait for the current turn to finish before switching model")
 		}
 		revision := t.activityRevision
+		ended := t.completedTurnID != "" && t.activeTurnID == ""
 		h.mu.Unlock()
 		live, err := h.call("thread/read", map[string]any{"threadId": id, "includeTurns": false})
 		info := cloudHarnessObject(live["thread"])
-		if err != nil || cloudThreadID(cloudHarnessRaw(live)) != id || cloudHarnessString(info, "modelProvider") != route.provider || cloudHarnessString(cloudHarnessObject(info["status"]), "type") != "idle" {
+		// A failed turn (including a quota rejection) can leave Codex in
+		// systemError. Require an observed completion before moving it.
+		status := cloudHarnessString(cloudHarnessObject(info["status"]), "type")
+		ready := status == "idle" || status == "systemError" && ended
+		if err != nil || cloudThreadID(cloudHarnessRaw(live)) != id || cloudHarnessString(info, "modelProvider") != route.provider || !ready {
 			return empty, errDesktopSwitch
 		}
 		h.mu.Lock()
