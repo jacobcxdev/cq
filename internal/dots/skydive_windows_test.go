@@ -3,6 +3,8 @@
 package dots
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -62,5 +64,31 @@ func TestWindowsSkydivePackageImage(t *testing.T) {
 		if windowsSkydiveImage(root, test.path) != test.ok {
 			t.Errorf("wrong image admission for %q", test.path)
 		}
+	}
+}
+
+func TestWindowsSkydiveTunnelReceipt(t *testing.T) {
+	root := filepath.Join(windowsDotsTestRoot(t), "runtime")
+	if err := PrivateDirectory(root); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "realtime-events.jsonl")
+	event := realtimeEventSink(root)
+	event(map[string]any{"opaque_tunnel_host": "chatgpt.com", "skydive": false})
+	event(map[string]any{"signalling_status": 200})
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("unexpected event file for unrelated connections: %v", err)
+	}
+	event(map[string]any{"opaque_tunnel_host": "chatgpt.com", "skydive": true, "unrelated": "omit"})
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row map[string]any
+	if json.Unmarshal(data, &row) != nil || len(row) != 3 || row["skydive"] != true || row["opaque_tunnel_host"] != "chatgpt.com" || row["at"] == nil {
+		t.Fatal("expected only a timestamp and the verified tunnel metadata")
+	}
+	if err := windowsValidatePrivateFile(path); err != nil {
+		t.Fatal(err)
 	}
 }

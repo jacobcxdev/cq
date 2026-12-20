@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,17 +54,22 @@ func realtimeEventSink(root string) func(map[string]any) {
 		if privateDirectory(root) != nil {
 			return
 		}
-		file, err := openDotsPrivateLog(filepath.Join(root, "realtime-events.jsonl"))
-		if err != nil {
-			return
+		// Windows only needs evidence of a verified Skydive tunnel.
+		// Keep unrelated signalling and account data out of this log.
+		if runtime.GOOS == "windows" {
+			if value["skydive"] != true {
+				return
+			}
+			value = map[string]any{"skydive": true, "opaque_tunnel_host": value["opaque_tunnel_host"]}
 		}
-		defer file.Close()
 		row := make(map[string]any, len(value)+1)
 		for key, field := range value {
 			row[key] = field
 		}
 		row["at"] = float64(time.Now().UnixNano()) / 1e9
-		_ = json.NewEncoder(file).Encode(row)
+		if record, err := json.Marshal(row); err == nil {
+			_ = appendProbeLog(filepath.Join(root, "realtime-events.jsonl"), append(record, '\n'), 8<<20)
+		}
 	}
 }
 

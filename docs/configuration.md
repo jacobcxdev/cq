@@ -162,7 +162,9 @@ loopback connection owner, Windows user, session, Store package identity,
 and exact packaged executable. It tunnels the original TLS stream through
 the existing broker. Skydive keeps its own authentication and certificate
 checks. An entry with `skydive: true` in `realtime-events.jsonl` identifies
-a tunnel opened for that process. It does not establish account eligibility.
+a tunnel opened for that process. On Windows, this log contains only the
+timestamp, tunnel host, and Skydive flag. It resets at 8 MiB. A successful
+tunnel does not establish account eligibility.
 
 ## Native ChatGPT network routing
 
