@@ -220,6 +220,7 @@ func (c *CredentialCoordinator) List(ctx context.Context) (Inventory, error) {
 	if err := ctx.Err(); err != nil {
 		return Inventory{}, err
 	}
+	c.recoverRefreshOnList(ctx)
 	var renewalDone <-chan struct{}
 	if c.codexBarRenewal != nil && c.RefreshExchange != nil {
 		renewalDone = c.codexBarRenewal.start(ctx, c.ExternalSources, c.RefreshExchange, c.Now)

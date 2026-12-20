@@ -222,6 +222,10 @@ func (c *CredentialCoordinator) refreshOnce(ctx context.Context, ref CandidateRe
 	if c.RefreshMutations == nil || c.CredentialOwner == nil {
 		return RefreshResult{}, errors.New("Codex refresh mutation authority unavailable")
 	}
+	// A failed write for a different account may still own the single journal.
+	if err := c.finishInterruptedRefresh(ctx); err != nil {
+		return RefreshResult{}, err
+	}
 	if mutation, ok := c.RefreshMutations.(*RefreshMutationStore); ok {
 		if owner, ok := c.CredentialOwner.(*CredentialOwnerStore); ok {
 			if err := pruneCompletedRefresh(mutation, owner); err != nil {
@@ -451,8 +455,24 @@ func isDefinitiveRefreshError(err error) bool {
 	return errors.As(err, &definitive) && definitive.RefreshDefinitive()
 }
 
-// finishInterruptedRefresh runs before serving calls or when a fresh login
-// supersedes a pending result under the coordinator lock.
+// recoverRefreshOnList lets the next scheduled inventory repair a transient
+// storage failure even when no other login needs renewing. Never wait for an
+// in-flight exchange or hide healthy accounts if storage is still unavailable.
+func (c *CredentialCoordinator) recoverRefreshOnList(ctx context.Context) {
+	if !c.mu.TryLock() {
+		return
+	}
+	defer c.mu.Unlock()
+	if c.refreshAuthorityErr != nil || len(c.refreshRetained) == 0 {
+		return
+	}
+	if _, removing, err := c.Journal.Load(); err != nil || removing {
+		return
+	}
+	_ = c.finishInterruptedRefresh(ctx)
+}
+
+// finishInterruptedRefresh runs at startup or under the coordinator lock.
 // Inventory omits busy records, so waiting for a caller to retry one would
 // strand the journal and prevent unrelated accounts from renewing.
 func (c *CredentialCoordinator) finishInterruptedRefresh(ctx context.Context) error {
@@ -465,8 +485,9 @@ func (c *CredentialCoordinator) finishInterruptedRefresh(ctx context.Context) er
 		// A manual login, removal, or already committed rotation wins.
 		if err == nil && meta.Version == 1 && meta.Provenance == ProvenanceCQOAuth && meta.RefreshOwnership == RefreshCQOwnedNeverExported &&
 			meta.OperationID == pending.operationID && (meta.OperationState == OperationRefreshing || meta.OperationState == OperationRotationUncertain) {
-			if pending.resultPersisted {
-				// Only a recorded result can enter this path. Never send an exchange on startup.
+			// A live owner can still hold the reply in memory after a failed
+			// write. On restart only a durable reply has a known outcome.
+			if pending.resultPersisted || pending.materialReady || pending.resultErr != nil {
 				if !pending.materialReady && pending.resultErr == nil {
 					return ErrRefreshOutcomeIndeterminate
 				}
