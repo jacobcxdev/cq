@@ -85,11 +85,22 @@ func openZAICompaction(localToken, encrypted string) (string, error) {
 	return string(plain), nil
 }
 
+// Restore sealed state before removing any historical local agent wrappers.
+// This is the common decoded-input boundary for HTTP and WebSocket transport.
+func normaliseCQCompactionInput(body []byte, localToken string) ([]byte, bool, error) {
+	restored, changed, err := restoreSealedCQCompaction(body, localToken)
+	if err != nil {
+		return nil, false, err
+	}
+	clean, removed := stripGeminiHistoryWrappers(restored)
+	return clean, changed || removed, nil
+}
+
 // CQ-owned compaction state is restored only in the top-level input sequence.
 // Foreign opaque state and requests without CQ items retain their exact bytes.
 // The selected provider owns the overall request budget; only individual
 // encrypted summaries are bounded here.
-func normaliseCQCompactionInput(body []byte, localToken string) ([]byte, bool, error) {
+func restoreSealedCQCompaction(body []byte, localToken string) ([]byte, bool, error) {
 	// Ordinary Codex requests have their own validation and larger body budget.
 	// Unicode escapes may encode the CQ marker, so probe those rare requests too.
 	if !bytes.Contains(body, []byte(zaiCompactionPrefix)) && !bytes.Contains(body, []byte(`\u`)) {
