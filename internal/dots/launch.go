@@ -206,6 +206,9 @@ func prepareLaunch(s *Settings, baseURL, executable string, env []string) ([]str
 		return nil, nil, err
 	}
 	args = append(args, "--ignore-certificate-errors-spki-list="+spki, "--proxy-server=http://127.0.0.1:"+strconv.Itoa(realtime), "--proxy-bypass-list=localhost;127.0.0.1")
+	if native {
+		env = desktopSkydiveEnvironment(s, env, realtime)
+	}
 	env = setEnvironment(env, "CQ_DOTS_CONFIG", filepath.Join(filepath.Dir(s.RuntimeRoot), "settings.json"))
 	env = setEnvironment(env, "CQ_DOTS_CQ_PATH", executable)
 	env = setEnvironment(env, "OPENAI_BASE_URL", baseURL)

@@ -537,3 +537,37 @@ func TestRealtimeServeClosesOnContextCancellation(t *testing.T) {
 		t.Fatal("proxy stayed alive after cancellation")
 	}
 }
+
+func TestRealtimeSkydiveUsesOpaqueTLS(t *testing.T) {
+	for _, host := range []string{"chatgpt.com", "realtime.chatgpt.com", "ws.chatgpt.com"} {
+		t.Run(host, func(t *testing.T) {
+			p, client, _ := realtimeTestProxy(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Error("Skydive entered the Dot HTTP path")
+			}))
+			origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Host != host || r.TLS.ServerName != host {
+					t.Error("origin changed")
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			origin.TLS = p.dependencies.signallingTLS.Clone()
+			origin.StartTLS()
+			defer origin.Close()
+			p.dependencies.skydivePeer = func(*Settings, net.Conn) bool { return true }
+			p.dependencies.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+				if address != host+":443" {
+					return nil, errors.New("unexpected upstream")
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, origin.Listener.Addr().String())
+			}
+			response, err := client.Get("https://" + host + "/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			if response.StatusCode != http.StatusNoContent {
+				t.Fatalf("unexpected response %d", response.StatusCode)
+			}
+		})
+	}
+}

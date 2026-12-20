@@ -28,6 +28,7 @@ var realtimeCelsiusPath = regexp.MustCompile(`^/cq-owner-events/[A-Za-z0-9_-]{43
 
 type realtimeDependencies struct {
 	inventory                func() (Inventory, error)
+	skydivePeer              func(*Settings, net.Conn) bool
 	require                  func(context.Context, http.Header) error
 	roots                    func(context.Context, map[string]Account, http.Header) (map[string]RootOwner, error)
 	dial                     func(context.Context, string, string) (net.Conn, error)
@@ -112,6 +113,9 @@ func newRealtimeProxy(s *Settings, d realtimeDependencies) (*realtimeProxy, erro
 	}
 	if d.roots == nil {
 		d.roots = catalogue.PrimaryRoots
+	}
+	if d.skydivePeer == nil {
+		d.skydivePeer = desktopSkydivePeer
 	}
 	if d.dial == nil {
 		d.dial = dotsDialContext
@@ -271,9 +275,12 @@ func (p *realtimeProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	stop := context.AfterFunc(r.Context(), func() { defer func() { _ = recover() }(); _ = client.Close() })
 	defer stop()
-	if host != "ws.chatgpt.com" && host != "realtime.chatgpt.com" {
+	signalling := host == "ws.chatgpt.com" || host == "realtime.chatgpt.com"
+	// Skydive owns its TLS connection, including the canonical API origin.
+	skydive := p.settings.IntegrationMode == "native" && (host == "chatgpt.com" || signalling) && p.dependencies.skydivePeer(p.settings, client)
+	if skydive || !signalling {
 		address := net.JoinHostPort(host, "443")
-		if host == "chatgpt.com" && p.settings.IntegrationMode == "native" {
+		if !skydive && host == "chatgpt.com" && p.settings.IntegrationMode == "native" {
 			// Preserve the canonical URL, SNI and signed enrollment origin while
 			// reusing the app's SPKI-pinned private Probe TLS transport.
 			port, err := realtimePort(filepath.Join(p.settings.RuntimeRoot, "port"), p.settings.RuntimeRoot, false)
@@ -299,7 +306,7 @@ func (p *realtimeProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if host == "chatgpt.com" || strings.HasSuffix(host, ".chatgpt.com") {
 			label = host
 		}
-		p.dependencies.event(map[string]any{"opaque_tunnel_host": label})
+		p.dependencies.event(map[string]any{"opaque_tunnel_host": label, "skydive": skydive})
 		realtimeTunnel(r.Context(), client, buffer.Reader, upstream)
 		return
 	}
