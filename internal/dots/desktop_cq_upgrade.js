@@ -4,8 +4,20 @@
   const host = bridge.getSharedObjectSnapshotValue?.('host_config')?.id ?? 'local';
   if (host !== 'local') return false;
 
+  // A generated suggestion is a decoration inside an empty paragraph.
+  // Check both editor state and live DOM so pending input still blocks a restart.
+  const suggestionOnly = field => {
+    const doc = field.pmViewDesc?.node;
+    if (!field.matches?.('.ProseMirror[data-codex-composer]') ||
+        doc?.textContent !== '' || doc.content?.size !== 2 || field.childNodes.length !== 1) return false;
+    const paragraph = field.childNodes[0];
+    return paragraph.matches?.('p[data-empty-paragraph]') &&
+      [...paragraph.childNodes].every(node => node.matches?.(
+        'span.ProseMirror-widget[contenteditable="false"][aria-hidden="true"], img.ProseMirror-separator, br.ProseMirror-trailingBreak'
+      ));
+  };
   const hasDraft = () => [...document.querySelectorAll('[contenteditable="true"], textarea, input[type="file"]')]
-    .some(field => (field.value ?? field.textContent ?? '').trim() || field.files?.length);
+    .some(field => field.files?.length || ((field.value ?? field.textContent ?? '').trim() && !suggestionOnly(field)));
   if (hasDraft()) return false;
 
   // Recent builds route app-server RPCs through the desktop service.
@@ -95,12 +107,23 @@
     // Older and non-interactive threads may be loaded but missing from recent history.
     for (const id of before) {
       if (workChanged) return false;
-      if (statuses.has(id)) {
-        if (statuses.get(id) !== 'idle') return false;
-      } else {
-        const result = await read('thread/read', { threadId: id, includeTurns: false });
-        if (result?.thread?.id !== id || result.thread.status?.type !== 'idle') return false;
-      }
+      const listed = statuses.get(id);
+      if (listed === 'idle') continue;
+      if (statuses.has(id) && listed !== 'systemError') return false;
+      const result = await read('thread/read', { threadId: id, includeTurns: false });
+      if (result?.thread?.id !== id) return false;
+      const status = result.thread.status?.type;
+      if (!statuses.has(id) && status === 'idle') continue;
+      // A failed turn can leave systemError set indefinitely. Require
+      // positive evidence of termination without loading any messages.
+      if (status !== 'systemError') return false;
+      const latest = await read('thread/turns/list', {
+        threadId: id, itemsView: 'notLoaded', deferImages: true, sortDirection: 'desc', limit: 1
+      });
+      const turn = latest?.data?.[0];
+      if (!Array.isArray(latest?.data) || latest.data.length !== 1 ||
+          typeof turn?.id !== 'string' || !turn.id || turn.status !== 'failed' ||
+          !Number.isSafeInteger(turn.completedAt) || turn.completedAt <= 0 || turn.completedAt > Date.now() / 1000) return false;
     }
     const after = await loadedIDs();
     return after?.size === before.size && [...before].every(id => after.has(id)) &&
