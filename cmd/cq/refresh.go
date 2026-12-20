@@ -18,6 +18,7 @@ import (
 	"github.com/jacobcxdev/cq/internal/provider"
 	claudeprov "github.com/jacobcxdev/cq/internal/provider/claude"
 	codexprov "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/proxy"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
@@ -125,9 +126,11 @@ func refreshAccounts() (returnErr error) {
 		defer func() { returnErr = errors.Join(returnErr, err) }()
 	}
 
-	codexChanged, err := refreshCodexAccountsFn(ctx, httpClient, now)
-	if err != nil {
-		return err
+	codexChanged, codexErr := refreshCodexAccountsFn(ctx, httpClient, now)
+	if codexErr != nil {
+		// Failed renewals must not hide successes or prevent other providers
+		// from renewing their own credentials.
+		defer func() { returnErr = errors.Join(returnErr, codexErr) }()
 	}
 	if codexChanged {
 		invalidateProviderCacheFn(provider.Codex)
@@ -184,7 +187,7 @@ func refreshAccounts() (returnErr error) {
 
 func refreshCodexAccounts(ctx context.Context, client httputil.Doer, nowMs int64) (bool, error) {
 	fs := codexRefreshFSFactory()
-	control, err := codexprov.OpenDefaultCredentialRefreshControl(ctx, fs, client)
+	control, err := codexprov.OpenDefaultCredentialRefreshControl(ctx, fs, client, proxy.OpenCodexRefreshAuthority)
 	if err != nil {
 		return false, codexRefreshAuthorityError(err)
 	}
@@ -213,16 +216,36 @@ func refreshManagedCodexAuthority(ctx context.Context, authority codexRefreshAut
 
 	threshold := now.Add(time.Duration(refreshMarginMs) * time.Millisecond)
 	changed := false
+	failed := 0
 	for _, logical := range inventory.Accounts {
 		for _, candidate := range codexprov.ResolveCandidate(logical, "", now) {
-			if candidate.Source != codexprov.SourceManaged || candidate.AccessExpiresAt.IsZero() || candidate.AccessExpiresAt.After(threshold) {
+			if candidate.Source != codexprov.SourceManaged || !candidate.CQAuthored || !candidate.RefreshEligible {
 				continue
 			}
+			if candidate.AccessExpiresAt.IsZero() || candidate.AccessExpiresAt.After(threshold) {
+				continue
+			}
+			if err := ctx.Err(); err != nil {
+				return changed, err
+			}
 			if _, err := authority.Refresh(ctx, candidate.Ref, candidate.Revision); err != nil {
+				// Another operation may have renewed or transferred this login
+				// since the inventory snapshot. Never retry the old revision.
+				if errors.Is(err, codexprov.ErrStaleRevision) || errors.Is(err, codexprov.ErrRefreshIneligible) {
+					continue
+				}
+				failed++
 				continue
 			}
 			changed = true
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return changed, err
+	}
+	if failed > 0 {
+		// Broker errors can contain sensitive account details.
+		return changed, fmt.Errorf("%w (%d failed)", codexprov.ErrRefreshUnavailable, failed)
 	}
 	return changed, nil
 }

@@ -49,6 +49,8 @@ type refreshFlight struct {
 }
 
 type retainedRefresh struct {
+	issuedAt             time.Time
+	ref                  CandidateRef
 	operationID          string
 	selection            RefreshMutationSelection
 	commitDigest         string
@@ -72,44 +74,84 @@ func RefreshEligible(record ManagedRecord) bool {
 		record.Credential.RefreshToken != ""
 }
 
-func OpenDefaultCredentialRefreshControl(ctx context.Context, fs fsutil.DurableFileSystem, client httputil.Doer) (*CredentialControl, error) {
-	return openDefaultCredentialRefreshControl(ctx, fs, client, OpenDefaultCredentialControl)
+// CredentialAuthorityOpener is called exclusively by the elected endpoint
+// owner, before serving RPCs. Clients never open a second journal.
+type CredentialAuthorityOpener func(context.Context, CredentialOwnerCapability, fsutil.DurableFileSystem, string) (CredentialAuthorityCapabilities, func() error, error)
+
+func refreshOwnerInitializer(open CredentialAuthorityOpener) CredentialOwnerInitializer {
+	return func(ctx context.Context, c *CredentialCoordinator, owner CredentialOwnerCapability) error {
+		if err := initialiseCredentialOwner(ctx, c, owner); err != nil {
+			return err
+		}
+		if open == nil {
+			return nil
+		}
+		// Local journal failure must block rotation without taking healthy sessions offline.
+		caps, release, err := open(ctx, owner, c.Store.FS, c.StateDir)
+		if err != nil {
+			c.refreshAuthorityErr = err
+			return ctx.Err()
+		}
+		defer clear(caps.RootKey)
+		if err := c.bindRefreshAuthority(caps); err != nil {
+			c.refreshAuthorityErr = errors.Join(err, release())
+			return nil
+		}
+		closeStores := c.closeRefresh
+		c.closeRefresh = func() error { return errors.Join(closeStores(), release()) }
+		c.refreshAuthorityErr = c.finishInterruptedRefresh(ctx)
+		return nil
+	}
+}
+
+func newRefreshCoordinator(fs fsutil.DurableFileSystem, client httputil.Doer) (*CredentialCoordinator, string, error) {
+	if client == nil {
+		return nil, "", errors.New("Codex refresh HTTP client unavailable")
+	}
+	return newDefaultCredentialCoordinator(fs, func(ctx context.Context, refreshToken string) (*auth.CodexTokenResponse, error) {
+		return auth.RefreshCodexToken(ctx, client, refreshToken)
+	})
+}
+
+func OpenDefaultCredentialRefreshControl(ctx context.Context, fs fsutil.DurableFileSystem, client httputil.Doer, authority CredentialAuthorityOpener) (*CredentialControl, error) {
+	c, path, err := newRefreshCoordinator(fs, client)
+	if err != nil {
+		return nil, err
+	}
+	return OpenCredentialControlPrepared(ctx, path, c, refreshOwnerInitializer(authority))
 }
 
 // OpenDefaultRecoveringCredentialRefreshControl is reserved for supervised
 // owner startup that may replace an exactly proved stale endpoint.
-func OpenDefaultRecoveringCredentialRefreshControl(ctx context.Context, fs fsutil.DurableFileSystem, client httputil.Doer) (*CredentialControl, error) {
-	return openDefaultCredentialRefreshControl(ctx, fs, client, OpenDefaultRecoveringCredentialControl)
+func OpenDefaultRecoveringCredentialRefreshControl(ctx context.Context, fs fsutil.DurableFileSystem, client httputil.Doer, authority CredentialAuthorityOpener) (*CredentialControl, error) {
+	c, path, err := newRefreshCoordinator(fs, client)
+	if err != nil {
+		return nil, err
+	}
+	return OpenRecoveringCredentialControlPrepared(ctx, path, c, refreshOwnerInitializer(authority))
 }
 
 // OpenDefaultRecoveringCredentialRefreshControlWithLegacyMaintenanceVerifier
 // is the supervised proxy-owner opener with explicit online-finalise runtime
 // verification. Automatic refresh and ordinary credential paths never invoke
 // the verifier.
-func OpenDefaultRecoveringCredentialRefreshControlWithLegacyMaintenanceVerifier(ctx context.Context, fs fsutil.DurableFileSystem, client httputil.Doer, verifier LegacyMaintenanceFinaliseVerifier) (*CredentialControl, error) {
-	return openDefaultCredentialRefreshControl(ctx, fs, client, func(ctx context.Context, fs fsutil.DurableFileSystem, exchanges ...RefreshExchange) (*CredentialControl, error) {
-		return OpenDefaultRecoveringCredentialControlWithLegacyMaintenanceVerifier(ctx, fs, verifier, exchanges...)
-	})
+func OpenDefaultRecoveringCredentialRefreshControlWithLegacyMaintenanceVerifier(ctx context.Context, fs fsutil.DurableFileSystem, client httputil.Doer, verifier LegacyMaintenanceFinaliseVerifier, authority CredentialAuthorityOpener) (*CredentialControl, error) {
+	c, path, err := newRefreshCoordinator(fs, client)
+	if err != nil {
+		return nil, err
+	}
+	return OpenRecoveringCredentialControlPreparedWithLegacyMaintenanceVerifier(ctx, path, c, refreshOwnerInitializer(authority), verifier)
 }
 
 // OpenDefaultRecoveringCredentialRefreshControlWithLegacyMaintenanceVerifierAndRecoveryRecorder
 // forwards the privacy-safe exact-recovery gate through the refresh-control
 // facade used by supervised proxy startup.
-func OpenDefaultRecoveringCredentialRefreshControlWithLegacyMaintenanceVerifierAndRecoveryRecorder(ctx context.Context, fs fsutil.DurableFileSystem, client httputil.Doer, verifier LegacyMaintenanceFinaliseVerifier, recorder CredentialEndpointRecoveryRecorder) (*CredentialControl, error) {
-	return openDefaultCredentialRefreshControl(ctx, fs, client, func(ctx context.Context, fs fsutil.DurableFileSystem, exchanges ...RefreshExchange) (*CredentialControl, error) {
-		return OpenDefaultRecoveringCredentialControlWithLegacyMaintenanceVerifierAndRecoveryRecorder(ctx, fs, verifier, recorder, exchanges...)
-	})
-}
-
-type defaultCredentialControlOpener func(context.Context, fsutil.DurableFileSystem, ...RefreshExchange) (*CredentialControl, error)
-
-func openDefaultCredentialRefreshControl(ctx context.Context, fs fsutil.DurableFileSystem, client httputil.Doer, open defaultCredentialControlOpener) (*CredentialControl, error) {
-	if client == nil {
-		return nil, errors.New("Codex refresh HTTP client unavailable")
+func OpenDefaultRecoveringCredentialRefreshControlWithLegacyMaintenanceVerifierAndRecoveryRecorder(ctx context.Context, fs fsutil.DurableFileSystem, client httputil.Doer, verifier LegacyMaintenanceFinaliseVerifier, recorder CredentialEndpointRecoveryRecorder, authority CredentialAuthorityOpener) (*CredentialControl, error) {
+	c, path, err := newRefreshCoordinator(fs, client)
+	if err != nil {
+		return nil, err
 	}
-	return open(ctx, fs, func(ctx context.Context, refreshToken string) (*auth.CodexTokenResponse, error) {
-		return auth.RefreshCodexToken(ctx, client, refreshToken)
-	})
+	return OpenRecoveringCredentialControlPreparedWithLegacyMaintenanceVerifierAndRecoveryRecorder(ctx, path, c, refreshOwnerInitializer(authority), verifier, recorder)
 }
 
 func (c *CredentialCoordinator) Refresh(ctx context.Context, ref CandidateRef, expected Revision) (RefreshResult, error) {
@@ -155,6 +197,9 @@ func (c *CredentialCoordinator) refreshOnce(ctx context.Context, ref CandidateRe
 	if record.Metadata.Revision != expected {
 		return RefreshResult{}, ErrStaleRevision
 	}
+	if c.refreshAuthorityErr != nil {
+		return RefreshResult{}, ErrCredentialAuthorityUnavailable
+	}
 	if result, ok, err := c.retryRetainedLocked(ctx, record); ok || err != nil {
 		return result, err
 	}
@@ -177,11 +222,18 @@ func (c *CredentialCoordinator) refreshOnce(ctx context.Context, ref CandidateRe
 	if c.RefreshMutations == nil || c.CredentialOwner == nil {
 		return RefreshResult{}, errors.New("Codex refresh mutation authority unavailable")
 	}
+	if mutation, ok := c.RefreshMutations.(*RefreshMutationStore); ok {
+		if owner, ok := c.CredentialOwner.(*CredentialOwnerStore); ok {
+			if err := pruneCompletedRefresh(mutation, owner); err != nil {
+				return RefreshResult{}, err
+			}
+		}
+	}
 	selection, err := c.RefreshMutations.SelectRefreshMutation(operationID, ref, expected, fullRefreshMutationCapacity())
 	if err != nil {
 		return RefreshResult{}, err
 	}
-	c.retainRefresh(record.Metadata.CandidateID, retainedRefresh{operationID: operationID, selection: selection})
+	c.retainRefresh(record.Metadata.CandidateID, retainedRefresh{ref: ref, operationID: operationID, selection: selection})
 	result, _, err := c.retryRetainedLocked(ctx, record)
 	return result, err
 }
@@ -249,6 +301,11 @@ func (c *CredentialCoordinator) retryRetainedLocked(ctx context.Context, record 
 			if tokens == nil || tokens.AccessToken == "" {
 				return CredentialMaterial{}, 0, errors.New("Codex refresh returned empty access token")
 			}
+			now := time.Now
+			if c.Now != nil {
+				now = c.Now
+			}
+			retained.issuedAt = now().UTC()
 			material := record.Credential
 			material.AccessToken = tokens.AccessToken
 			if tokens.RefreshToken != "" {
@@ -277,14 +334,9 @@ func (c *CredentialCoordinator) retryRetainedLocked(ctx context.Context, record 
 				}
 			} else {
 				record.Credential = state.Material
-				now := time.Now()
-				if c.Now != nil {
-					now = c.Now()
-				}
-				record.Document["last_refresh"] = now.UTC().Format(time.RFC3339Nano)
-				if state.ExpiresIn > 0 {
-					record.Document["cq_expires_at"] = now.Add(time.Duration(state.ExpiresIn) * time.Second).UnixMilli()
-				}
+				// Recovery must not extend the token lifetime by the downtime.
+				record.Document["last_refresh"] = retained.issuedAt.Format(time.RFC3339Nano)
+				record.setAccessExpiry(retained.issuedAt, state.ExpiresIn)
 			}
 			if err := c.Store.Commit(&record, record.Metadata.Revision); err != nil {
 				if state.ResultErr == nil {
@@ -330,7 +382,7 @@ func (c *CredentialCoordinator) persistRefreshResult(retained retainedRefresh) e
 	if !ok {
 		return nil
 	}
-	result := CredentialOwnerRefreshResult{Material: retained.material, ExpiresIn: retained.expiresIn}
+	result := CredentialOwnerRefreshResult{Material: retained.material, IssuedAt: retained.issuedAt, ExpiresIn: retained.expiresIn}
 	if retained.resultErr != nil {
 		result.Error = retained.resultErr.Error()
 		result.Definitive = isDefinitiveRefreshError(retained.resultErr)
@@ -397,4 +449,53 @@ type definitiveRefreshError interface{ RefreshDefinitive() bool }
 func isDefinitiveRefreshError(err error) bool {
 	var definitive definitiveRefreshError
 	return errors.As(err, &definitive) && definitive.RefreshDefinitive()
+}
+
+// finishInterruptedRefresh runs before serving calls or when a fresh login
+// supersedes a pending result under the coordinator lock.
+// Inventory omits busy records, so waiting for a caller to retry one would
+// strand the journal and prevent unrelated accounts from renewing.
+func (c *CredentialCoordinator) finishInterruptedRefresh(ctx context.Context) error {
+	for _, pending := range c.refreshRetained {
+		record, err := c.loadRef(pending.ref)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		meta := record.Metadata
+		// A manual login, removal, or already committed rotation wins.
+		if err == nil && meta.Version == 1 && meta.Provenance == ProvenanceCQOAuth && meta.RefreshOwnership == RefreshCQOwnedNeverExported &&
+			meta.OperationID == pending.operationID && (meta.OperationState == OperationRefreshing || meta.OperationState == OperationRotationUncertain) {
+			if pending.resultPersisted {
+				// Only a recorded result can enter this path. Never send an exchange on startup.
+				if !pending.materialReady && pending.resultErr == nil {
+					return ErrRefreshOutcomeIndeterminate
+				}
+				_, _, err := c.retryRetainedLocked(ctx, record)
+				if _, stillPending := c.refreshRetained[meta.CandidateID]; stillPending {
+					return err
+				}
+				continue
+			}
+			if pending.attemptIndeterminate {
+				record.Metadata.OperationState = OperationRotationUncertain
+			} else {
+				record.Metadata.OperationState = OperationReady
+				record.Metadata.OperationID = ""
+			}
+			if err := c.Store.Commit(&record, meta.Revision); err != nil {
+				return err
+			}
+		}
+		if pending.commitDigest == "" {
+			pending.commitDigest, err = c.CredentialOwner.PublishCommit(pending.operationID, pending.selection.ReservationDigest, pending.selection.CapacityLeaseDigest)
+			if err != nil {
+				return err
+			}
+		}
+		if err := c.completeRefreshMutation(pending.operationID, pending.commitDigest); err != nil {
+			return err
+		}
+		c.clearRetained(pending.ref.CandidateID)
+	}
+	return nil
 }

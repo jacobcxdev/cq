@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -151,10 +152,20 @@ func (s *ManagedStore) saveNewForAccount(credential LoginCredential, existingAcc
 			"last_refresh": credential.CreatedAt.UTC().Format(time.RFC3339Nano),
 		},
 	}
+	record.setAccessExpiry(credential.CreatedAt, credential.Tokens.ExpiresIn)
 	if err := s.Commit(&record, ""); err != nil {
 		return ManagedRecord{}, err
 	}
 	return record, nil
+}
+
+// Opaque access tokens have no embedded expiry. Never carry an old
+// lifetime across sign-ins or rotations.
+func (record *ManagedRecord) setAccessExpiry(issued time.Time, seconds int64) {
+	delete(record.Document, "cq_expires_at")
+	if seconds > 0 && seconds <= int64(math.MaxInt64)/int64(time.Second) {
+		record.Document["cq_expires_at"] = issued.Add(time.Duration(seconds) * time.Second).UnixMilli()
+	}
 }
 
 func (s *ManagedStore) Load(path string) (ManagedRecord, error) {

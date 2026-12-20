@@ -29,7 +29,7 @@ func TestDefaultRecoveringRefreshControlForwardsRecoveryRecorder(t *testing.T) {
 		CredentialEndpointRecoveryRecorderFunc(func() error {
 			calls.Add(1)
 			return nil
-		}),
+		}), nil,
 	)
 	if err != nil {
 		t.Fatal(err)

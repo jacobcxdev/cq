@@ -38,6 +38,7 @@ type logicalInventoryAccount struct {
 // Provider implements provider.Provider for Codex (OpenAI).
 type Provider struct {
 	ExtraCreditsPolicy *ExtraCreditsPolicy
+	RefreshAuthority   CredentialAuthorityOpener
 	client             httputil.Doer
 	fs                 fsutil.FileSystem
 	inventory          CredentialInventory
@@ -63,7 +64,7 @@ func (p *Provider) Fetch(ctx context.Context, now time.Time) ([]quota.Result, er
 	if broker == nil && inventoryReader == nil && secrets == nil {
 		if durableFS, ok := p.fs.(fsutil.DurableFileSystem); ok {
 			var err error
-			control, err = OpenDefaultCredentialRefreshControl(ctx, durableFS, p.client)
+			control, err = OpenDefaultCredentialRefreshControl(ctx, durableFS, p.client, p.RefreshAuthority)
 			if err != nil {
 				return p.credentialInventoryFailureResults(), nil
 			}
@@ -260,6 +261,9 @@ func (p *Provider) fetchLogicalAccount(ctx context.Context, logical LogicalAccou
 	}
 	for _, planned := range refreshable {
 		refreshed, err := broker.Refresh(ctx, planned.Ref, planned.Revision)
+		if errors.Is(err, ErrStaleRevision) && ctx.Err() == nil {
+			refreshed, err = resolveConcurrentRenewal(ctx, inventory, secrets, planned, now)
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			last = quota.ErrorResult("transport_error", ctxErr.Error(), 0)
 			last.Email = logical.Identity.Email
@@ -272,7 +276,7 @@ func (p *Provider) fetchLogicalAccount(ctx context.Context, logical LogicalAccou
 			}
 			continue
 		}
-		if refreshed.Ref != planned.Ref || refreshed.Revision == "" ||
+		if refreshed.Ref != planned.Ref || refreshed.Revision == "" || refreshed.Material.AccessToken == "" ||
 			!credentialMaterialMatchesIdentity(refreshed.Material, planned.Identity) {
 			continue
 		}
@@ -293,6 +297,30 @@ func (p *Provider) fetchLogicalAccount(ctx context.Context, logical LogicalAccou
 		return credentialInventoryDegradedResult(logical.Identity, logical.Active)
 	}
 	return last
+}
+
+// A background renewal may have won between List and Refresh. Read its exact
+// revision once, without submitting a second exchange or changing accounts.
+func resolveConcurrentRenewal(ctx context.Context, inventory CredentialInventory, secrets ExactSecretResolver, planned PlannedCandidate, now time.Time) (RefreshResult, error) {
+	current, err := inventory.List(ctx)
+	if err != nil {
+		return RefreshResult{}, ErrCredentialAuthorityUnavailable
+	}
+	for _, logical := range current.Accounts {
+		if !logical.Routable || logical.Key != planned.Ref.AccountKey || !sameStrongIdentity(logical.Identity, planned.Identity) {
+			continue
+		}
+		for _, candidate := range logical.Candidates {
+			if candidate.Ref != planned.Ref || candidate.Source != planned.Source || !candidate.CQAuthored ||
+				candidate.Revision == "" || candidate.Revision == planned.Revision || candidate.AccessExpiresAt.IsZero() ||
+				CandidateAvailabilityAt(candidate, now) != CandidateReady {
+				continue
+			}
+			material, err := secrets.ResolveExact(ctx, PlanCandidate(logical, candidate))
+			return RefreshResult{Ref: candidate.Ref, Revision: candidate.Revision, Material: material}, err
+		}
+	}
+	return RefreshResult{}, ErrStaleRevision
 }
 
 func authExpiredResult(identity AccountIdentity, message string, status int) quota.Result {
@@ -389,7 +417,7 @@ func (p *Provider) discoverAccountInventory(ctx context.Context) (Inventory, err
 	if inventoryReader == nil {
 		if durableFS, ok := p.fs.(fsutil.DurableFileSystem); ok {
 			var err error
-			control, err = OpenDefaultCredentialRefreshControl(ctx, durableFS, p.client)
+			control, err = OpenDefaultCredentialRefreshControl(ctx, durableFS, p.client, p.RefreshAuthority)
 			if err != nil {
 				return Inventory{}, fmt.Errorf("open Codex credential inventory: %w", err)
 			}

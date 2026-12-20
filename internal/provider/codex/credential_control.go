@@ -261,6 +261,10 @@ func credentialRPCError(err error) error {
 	var serverError rpc.ServerError
 	if errors.As(err, &serverError) {
 		switch serverError.Error() {
+		case ErrStaleRevision.Error():
+			return ErrStaleRevision
+		case ErrRefreshIneligible.Error():
+			return ErrRefreshIneligible
 		case ErrCredentialAuthorityUnavailable.Error():
 			return ErrCredentialAuthorityUnavailable
 		case context.Canceled.Error():
@@ -295,6 +299,7 @@ func (c *CredentialControl) Close() error {
 	if c == nil {
 		return nil
 	}
+	var refreshErr error
 	c.ownerMu.Lock()
 	if c.owner {
 		c.ownerClosing = true
@@ -304,15 +309,23 @@ func (c *CredentialControl) Close() error {
 			condition.Wait()
 		}
 		c.ownerRevoked = true
+		if c.coordinator != nil && c.coordinator.closeRefresh != nil {
+			refreshErr = c.coordinator.closeRefresh()
+			c.coordinator.closeRefresh = nil
+		}
 	}
 	c.ownerMu.Unlock()
 	if c.close != nil {
-		return c.close()
+		closeErr := c.close()
+		if refreshErr != nil {
+			return errors.Join(refreshErr, closeErr)
+		}
+		return closeErr
 	}
 	if c.client != nil {
 		return c.client.Close()
 	}
-	return nil
+	return refreshErr
 }
 
 type SaveLoginRPCArgs struct{ Credential LoginCredential }

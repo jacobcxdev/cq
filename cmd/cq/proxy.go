@@ -993,6 +993,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		return codexprov.OpenDefaultRecoveringCredentialRefreshControlWithLegacyMaintenanceVerifierAndRecoveryRecorder(
 			ctx, fsys, codexHTTPClient, legacyFinaliseVerifier,
 			codexprov.CredentialEndpointRecoveryRecorderFunc(codexCanaryEndpointRecoveryRecorder(activeCanary)),
+			proxy.OpenCodexRefreshAuthority,
 		)
 	}
 	credentialControl, err := openProxyCredentialAuthority(workerRole != nil, configuredPort, opts.Port, openCredentialControl)

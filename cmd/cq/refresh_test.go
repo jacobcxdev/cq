@@ -64,12 +64,17 @@ func TestRunRefreshResolvesCQRootsBeforeCredentialDiscovery(t *testing.T) {
 
 func TestRunRefreshReconcilesPendingRuntimeAfterCredentialFailure(t *testing.T) {
 	originalDiscover, originalCodex := discoverClaudeAccountsFn, refreshCodexAccountsFn
+	originalGrok, originalRoots := refreshGrokAccountsFn, resolveRefreshRootsFn
 	originalReconcile := reconcileRefreshRuntimeFn
 	t.Cleanup(func() {
 		discoverClaudeAccountsFn, refreshCodexAccountsFn = originalDiscover, originalCodex
+		refreshGrokAccountsFn, resolveRefreshRootsFn = originalGrok, originalRoots
 		reconcileRefreshRuntimeFn = originalReconcile
 	})
 	discoverClaudeAccountsFn = func() []keyring.ClaudeOAuth { return nil }
+	dir := t.TempDir()
+	resolveRefreshRootsFn = func() (userdirs.Roots, error) { return userdirs.Roots{Config: dir}, nil }
+	refreshGrokAccountsFn = func(context.Context) (bool, error) { return false, nil }
 	passes := 0
 	refreshCodexAccountsFn = func(context.Context, httputil.Doer, int64) (bool, error) {
 		passes++
@@ -480,37 +485,45 @@ func TestRunRefreshUsesBrokeredCodexRefreshPass(t *testing.T) {
 	}
 }
 
-func TestRunRefreshReturnsTypedCodexAuthorityErrorWithoutInvalidatingCache(t *testing.T) {
+func TestRefreshAccountsKeepsPartialCodexSuccessAndRefreshesOtherProviders(t *testing.T) {
 	origDiscover := discoverClaudeAccountsFn
-	origNewClient := newHTTPClientFn
-	origRefreshCodex := refreshCodexAccountsFn
+	origRoots := resolveRefreshRootsFn
+	origRefreshCodex, origRefreshGrok := refreshCodexAccountsFn, refreshGrokAccountsFn
 	origInvalidate := invalidateProviderCacheFn
 	defer func() {
 		discoverClaudeAccountsFn = origDiscover
-		newHTTPClientFn = origNewClient
-		refreshCodexAccountsFn = origRefreshCodex
+		resolveRefreshRootsFn = origRoots
+		refreshCodexAccountsFn, refreshGrokAccountsFn = origRefreshCodex, origRefreshGrok
 		invalidateProviderCacheFn = origInvalidate
 	}()
 
 	discoverClaudeAccountsFn = func() []keyring.ClaudeOAuth { return nil }
-	newHTTPClientFn = func(time.Duration, string) httputil.Doer { return nil }
-	refreshCodexAccountsFn = func(context.Context, httputil.Doer, int64) (bool, error) {
-		return false, codexprov.ErrCredentialAuthorityUnavailable
+	dir := t.TempDir()
+	resolveRefreshRootsFn = func() (userdirs.Roots, error) {
+		return userdirs.Roots{Config: dir}, nil
 	}
-	cacheInvalidated := false
-	invalidateProviderCacheFn = func(id provider.ID) {
-		if id == provider.Codex {
-			cacheInvalidated = true
-		}
-	}
-
-	err := runRefresh()
-
-	if !errors.Is(err, codexprov.ErrCredentialAuthorityUnavailable) {
-		t.Fatalf("runRefresh error = %T %v, want typed credential authority unavailable", err, err)
-	}
-	if cacheInvalidated {
-		t.Fatal("Codex cache was invalidated after credential authority failure")
+	for _, tc := range []struct {
+		name    string
+		changed bool
+		err     error
+	}{
+		{"authority unavailable", false, codexprov.ErrCredentialAuthorityUnavailable},
+		{"partial renewal", true, codexprov.ErrRefreshUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refreshCodexAccountsFn = func(context.Context, httputil.Doer, int64) (bool, error) {
+				return tc.changed, tc.err
+			}
+			refreshGrokAccountsFn = func(context.Context) (bool, error) { return true, nil }
+			invalidated := make(map[provider.ID]bool)
+			invalidateProviderCacheFn = func(id provider.ID) { invalidated[id] = true }
+			if err := refreshAccounts(); !errors.Is(err, tc.err) {
+				t.Fatalf("refreshAccounts error = %v, want %v", err, tc.err)
+			}
+			if invalidated[provider.Codex] != tc.changed || !invalidated[provider.Grok] {
+				t.Fatalf("incorrect cache invalidation: %v", invalidated)
+			}
+		})
 	}
 }
 
@@ -518,6 +531,7 @@ type testCodexRefreshAuthority struct {
 	inventory codexprov.Inventory
 	listErr   error
 	calls     []testCodexRefreshCall
+	refresh   func(int) error
 }
 
 type testCodexRefreshCall struct {
@@ -531,7 +545,58 @@ func (a *testCodexRefreshAuthority) List(context.Context) (codexprov.Inventory, 
 
 func (a *testCodexRefreshAuthority) Refresh(_ context.Context, ref codexprov.CandidateRef, revision codexprov.Revision) (codexprov.RefreshResult, error) {
 	a.calls = append(a.calls, testCodexRefreshCall{ref: ref, revision: revision})
+	if a.refresh != nil {
+		return codexprov.RefreshResult{}, a.refresh(len(a.calls))
+	}
 	return codexprov.RefreshResult{}, nil
+}
+
+func TestRefreshManagedCodexAuthorityReportsFailures(t *testing.T) {
+	now := time.Now()
+	var inventory codexprov.Inventory
+	for _, id := range []codexprov.CandidateID{"first", "second", "third"} {
+		inventory.Accounts = append(inventory.Accounts, codexprov.LogicalAccount{
+			Candidates: []codexprov.CredentialCandidate{{
+				Ref:    codexprov.CandidateRef{CandidateID: id},
+				Source: codexprov.SourceManaged, CQAuthored: true, RefreshEligible: true,
+				AccessExpiresAt: now.Add(30 * time.Minute),
+			}},
+		})
+	}
+	failure := errors.New("private broker detail")
+	for _, tc := range []struct {
+		name     string
+		outcomes []error
+		changed  bool
+		wantErr  error
+	}{
+		{"all failed", []error{failure, failure, failure}, false, codexprov.ErrRefreshUnavailable},
+		{"partial success", []error{failure, nil, failure}, true, codexprov.ErrRefreshUnavailable},
+		{"concurrent change", []error{codexprov.ErrStaleRevision, codexprov.ErrRefreshIneligible, codexprov.ErrStaleRevision}, false, nil},
+		{"cancelled", []error{nil, context.Canceled}, true, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			authority := &testCodexRefreshAuthority{inventory: inventory, refresh: func(call int) error {
+				if call > len(tc.outcomes) {
+					t.Fatal("attempted renewal after cancellation")
+				}
+				err := tc.outcomes[call-1]
+				if err == context.Canceled {
+					cancel()
+				}
+				return err
+			}}
+			changed, err := refreshManagedCodexAuthority(ctx, authority, now)
+			if len(authority.calls) != len(tc.outcomes) || changed != tc.changed || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("calls=%d, changed=%t, error=%v", len(authority.calls), changed, err)
+			}
+			if err != nil && strings.Contains(err.Error(), failure.Error()) {
+				t.Fatal("broker error leaked into scheduled refresh output")
+			}
+		})
+	}
 }
 
 func TestRefreshManagedCodexAuthorityFailsClosedWhenListUnavailable(t *testing.T) {
@@ -560,8 +625,12 @@ func TestRefreshManagedCodexAuthorityUsesSanitisedExpiryForManagedCandidateOnly(
 			{
 				Ref:      codexprov.CandidateRef{AccountKey: "managed", CandidateID: "managed-candidate"},
 				Revision: "managed-revision", Source: codexprov.SourceManaged,
+				CQAuthored: true, RefreshEligible: true,
 				AccessExpiresAt: now.Add(-time.Minute),
 			},
+			{Source: codexprov.SourceManaged, CQAuthored: true, AccessExpiresAt: now.Add(-time.Minute)},
+			{Source: codexprov.SourceManaged, RefreshEligible: true, AccessExpiresAt: now.Add(-time.Minute)},
+			{Source: codexprov.SourceManaged, CQAuthored: true, RefreshEligible: true, AccessExpiresAt: now, DispatchBlocked: true},
 			{
 				Ref:      codexprov.CandidateRef{AccountKey: "system", CandidateID: "system-candidate"},
 				Revision: "system-revision", Source: codexprov.SourceSystem,
@@ -575,6 +644,7 @@ func TestRefreshManagedCodexAuthorityUsesSanitisedExpiryForManagedCandidateOnly(
 			{
 				Ref:      codexprov.CandidateRef{AccountKey: "fresh", CandidateID: "fresh-candidate"},
 				Revision: "fresh-revision", Source: codexprov.SourceManaged,
+				CQAuthored: true, RefreshEligible: true,
 				AccessExpiresAt: now.Add(time.Hour),
 			},
 		},
@@ -603,6 +673,7 @@ func TestRefreshManagedCodexAuthorityFailsClosedWhenConfiguredInventoryDegraded(
 		Accounts: []codexprov.LogicalAccount{{Candidates: []codexprov.CredentialCandidate{{
 			Ref:      codexprov.CandidateRef{AccountKey: "managed", CandidateID: "managed-candidate"},
 			Revision: "managed-revision", Source: codexprov.SourceManaged, AccessExpiresAt: now.Add(-time.Minute),
+			CQAuthored: true, RefreshEligible: true,
 		}}}},
 		ExternalSources: []codexprov.ExternalSourceStatus{{Name: "configured", ErrorCode: "unavailable"}},
 	}}
@@ -628,6 +699,7 @@ func TestRefreshManagedCodexAuthorityAllowsOptionalAbsentExternalInventory(t *te
 	managed := codexprov.CredentialCandidate{
 		Ref:      codexprov.CandidateRef{AccountKey: "managed", CandidateID: "managed-candidate"},
 		Revision: "managed-revision", Source: codexprov.SourceManaged, AccessExpiresAt: now.Add(-time.Minute),
+		CQAuthored: true, RefreshEligible: true,
 	}
 	authority := &testCodexRefreshAuthority{inventory: codexprov.Inventory{
 		Accounts: []codexprov.LogicalAccount{{Candidates: []codexprov.CredentialCandidate{managed}}},

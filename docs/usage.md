@@ -597,6 +597,8 @@ cq agent uninstall
 
 `cq refresh` refreshes eligible Claude, Codex, CQ-owned Grok and OpenCode Go OAuth credentials before expiry. Borrowed CodexBar Grok credentials remain read-only. Complete installers schedule this work using the platform user service manager. Expired accounts or uncertain rotating-token outcomes can still require interactive login with their credential owner.
 
+The scheduled job renews eligible CQ-managed Codex sign-ins that have expired or will expire within 30 minutes. It delegates renewal to the running credential owner or takes ownership when the service is absent. If a renewal fails, CQ continues through the remaining accounts, reports a failure count, and exits with a non-zero status. Successful renewals invalidate the quota cache even if another account fails.
+
 Ordinary quota and account commands do not change background service registration. Complete installers use `cq service install`; focused `cq agent` commands remain available for maintenance.
 
 After an explicit account switch, already-running clients or MCP servers may need reconnection to reload credential state.

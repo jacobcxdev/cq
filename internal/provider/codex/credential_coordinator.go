@@ -40,24 +40,26 @@ type CredentialRefreshBroker interface {
 }
 
 type CredentialCoordinator struct {
-	Store            *ManagedStore
-	StateDir         string
-	Activator        *FileSystemActivator
-	Registry         AccountCatalogue
-	Journal          RemovalJournal
-	RefreshExchange  RefreshExchange
-	RefreshMutations RefreshMutationRecorder
-	CredentialOwner  CredentialOwnerRecorder
-	Now              func() time.Time
-	ExternalSources  []ExternalCredentialSource
-	mu               sync.Mutex
-	externalStateMu  sync.Mutex
-	knownExternal    map[string]bool
-	externalPlans    map[externalPlanKey]string
-	refreshMu        sync.Mutex
-	refreshFlights   map[string]*refreshFlight
-	refreshRetained  map[CandidateID]retainedRefresh
-	codexBarRenewal  *codexBarRenewal
+	Store               *ManagedStore
+	StateDir            string
+	Activator           *FileSystemActivator
+	Registry            AccountCatalogue
+	Journal             RemovalJournal
+	RefreshExchange     RefreshExchange
+	RefreshMutations    RefreshMutationRecorder
+	CredentialOwner     CredentialOwnerRecorder
+	Now                 func() time.Time
+	ExternalSources     []ExternalCredentialSource
+	mu                  sync.Mutex
+	externalStateMu     sync.Mutex
+	knownExternal       map[string]bool
+	externalPlans       map[externalPlanKey]string
+	closeRefresh        func() error
+	refreshAuthorityErr error
+	refreshMu           sync.Mutex
+	refreshFlights      map[string]*refreshFlight
+	refreshRetained     map[CandidateID]retainedRefresh
+	codexBarRenewal     *codexBarRenewal
 }
 
 // LegacyManagedMigrationResult reports explicit, revision-fenced upgrades of
@@ -128,43 +130,51 @@ type CredentialAuthorityCapabilities struct {
 }
 
 func NewCredentialCoordinatorWithAuthority(store *ManagedStore, stateDir string, capabilities CredentialAuthorityCapabilities) (*CredentialCoordinator, error) {
-	if capabilities.Role != CredentialAuthorityPrimary || !capabilities.LifecycleBound || len(capabilities.RootKey) != 32 || capabilities.RefreshMutationBackend == nil || capabilities.CredentialOwnerBackend == nil {
-		return nil, errors.New("lifecycle-bound primary credential authority unavailable")
-	}
 	coordinator, err := NewCredentialCoordinator(store, stateDir)
 	if err != nil {
 		return nil, err
+	}
+	if err := coordinator.bindRefreshAuthority(capabilities); err != nil {
+		return nil, err
+	}
+	return coordinator, nil
+}
+
+func (coordinator *CredentialCoordinator) bindRefreshAuthority(capabilities CredentialAuthorityCapabilities) error {
+	if capabilities.Role != CredentialAuthorityPrimary || !capabilities.LifecycleBound || len(capabilities.RootKey) != 32 || capabilities.RefreshMutationBackend == nil || capabilities.CredentialOwnerBackend == nil {
+		return errors.New("lifecycle-bound primary credential authority unavailable")
 	}
 	root := append([]byte(nil), capabilities.RootKey...)
 	defer clear(root)
 	mutationKey, err := hkdf.Key(sha256.New, root, nil, "cq/credential-owner/refresh-capacity/key/v1", 32)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer clear(mutationKey)
 	ownerKey, err := hkdf.Key(sha256.New, root, nil, "cq/credential-owner/commit/key/v1", 32)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer clear(ownerKey)
 	mutation, err := OpenRefreshMutationStore(context.Background(), capabilities.RefreshMutationBackend, mutationKey, capabilities.RefreshMutationHook)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	owner, err := OpenCredentialOwnerStore(context.Background(), capabilities.CredentialOwnerBackend, ownerKey, capabilities.CredentialOwnerHook)
 	if err != nil {
 		_ = mutation.Close()
-		return nil, err
+		return err
 	}
-	coordinator.RefreshMutations = mutation
-	coordinator.CredentialOwner = owner
 	if err := coordinator.hydrateCredentialRefresh(mutation, owner); err != nil {
 		_ = owner.Close()
 		_ = mutation.Close()
-		return nil, err
+		return err
 	}
 	coordinator.enableCodexBarRenewal()
-	return coordinator, nil
+	coordinator.RefreshMutations = mutation
+	coordinator.CredentialOwner = owner
+	coordinator.closeRefresh = func() error { return errors.Join(owner.Close(), mutation.Close()) }
+	return nil
 }
 
 func (c *CredentialCoordinator) hydrateCredentialRefresh(mutation *RefreshMutationStore, owner *CredentialOwnerStore) error {
@@ -177,6 +187,7 @@ func (c *CredentialCoordinator) hydrateCredentialRefresh(mutation *RefreshMutati
 		return err
 	}
 	retained := retainedRefresh{
+		ref:                  recovery.Ref,
 		operationID:          recovery.OperationID,
 		selection:            recovery.Selection,
 		commitDigest:         ownerRecovery.CommitDigest,
@@ -186,6 +197,7 @@ func (c *CredentialCoordinator) hydrateCredentialRefresh(mutation *RefreshMutati
 	if ownerRecovery.Result != nil {
 		retained.material = ownerRecovery.Result.Material
 		retained.materialReady = ownerRecovery.Result.Error == ""
+		retained.issuedAt = ownerRecovery.Result.IssuedAt
 		retained.expiresIn = ownerRecovery.Result.ExpiresIn
 		retained.resultPersisted = true
 		if ownerRecovery.Result.Error != "" {
@@ -340,8 +352,14 @@ func (c *CredentialCoordinator) SaveLogin(ctx context.Context, credential LoginC
 		existing.Metadata.LineageID = LineageID(lineageID)
 		existing.Metadata.RefreshOwnership = RefreshCQOwnedNeverExported
 		existing.Metadata.OperationState = OperationReady
+		existing.Metadata.OperationID = ""
+		existing.setAccessExpiry(credential.CreatedAt, credential.Tokens.ExpiresIn)
 		if err := c.Store.Commit(&existing, expected); err != nil {
 			return CandidateRef{}, "", err
+		}
+		// A new lineage supersedes any retained reply from the old login.
+		if _, pending := c.refreshRetained[existing.Metadata.CandidateID]; pending && c.refreshAuthorityErr == nil {
+			c.refreshAuthorityErr = c.finishInterruptedRefresh(ctx)
 		}
 		if err := c.projectManagedRecordLocked(existing); err != nil {
 			return CandidateRef{}, "", err
