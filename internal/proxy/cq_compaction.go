@@ -75,3 +75,22 @@ func sealCQCompactionSummary(localToken string, model json.RawMessage, completed
 	_ = json.Unmarshal(item, &identity)
 	return zaiCompactResponse{ID: identity.ID + "_response", Object: "response", CreatedAt: time.Now().Unix(), Status: "completed", Model: model, Output: []json.RawMessage{item}, Usage: completed.Usage}, nil
 }
+
+// SealDesktopCompaction returns one CQ compaction item for the native transcript.
+// Use the existing proxy configuration so future turns can restore this item.
+func (c *Config) SealDesktopCompaction(summary string) (json.RawMessage, error) {
+	if c == nil || strings.TrimSpace(c.LocalToken) == "" {
+		return nil, errors.New("CQ compaction key unavailable")
+	}
+	return sealZAICompaction(c.LocalToken, summary)
+}
+
+// DesktopCompactionTrigger recognises a single terminal trigger in a decoded
+// Responses request using the same validation as the routed providers.
+func DesktopCompactionTrigger(body []byte) (bool, error) {
+	requested, err := zaiCompactionRequested(body)
+	if err != nil {
+		return false, errors.New("invalid CQ compaction trigger")
+	}
+	return requested, nil
+}

@@ -171,13 +171,21 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 	var msg cloudMessage
 	defer g.mu.Unlock()
 	if len(g.pending) == 0 && (len(g.threads) == 0 ||
-		!bytes.Contains(raw, []byte("item/completed")) && !bytes.Contains(raw, []byte("sendInput")) && !bytes.Contains(raw, []byte("thread/settings/updated")) && !bytes.Contains(raw, []byte("turn/started")) && !bytes.Contains(raw, []byte("turn/completed")) && !bytes.Contains(raw, []byte("thread/closed"))) {
+		!bytes.Contains(raw, []byte("thread/tokenUsage/updated")) && !bytes.Contains(raw, []byte("item/completed")) && !bytes.Contains(raw, []byte("sendInput")) && !bytes.Contains(raw, []byte("thread/settings/updated")) && !bytes.Contains(raw, []byte("turn/started")) && !bytes.Contains(raw, []byte("turn/completed")) && !bytes.Contains(raw, []byte("thread/closed"))) {
 		return raw
 	}
 	if msg == nil && json.Unmarshal(raw, &msg) != nil {
 		return raw
 	}
 	method := msg.method()
+	if method == "thread/tokenUsage/updated" {
+		// Local envelope estimates have no provider window and include the
+		// display transcript. ACP readings go directly to the Desktop client.
+		if t := g.threads[cloudThreadID(msg["params"])]; desktopUsesACP(t.model) || t.ticket != "" {
+			return nil
+		}
+		return raw
+	}
 	if (method == "item/completed" || method == "item/started") && g.display != nil {
 		g.observeChild(cloudHarnessObject(msg["params"]), method == "item/started")
 	}
@@ -214,7 +222,24 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 			if current.ticket != "" {
 				g.display.discard(current.ticket)
 				current.ticket = ""
+				compact := current.compact
+				current.compact = nil
 				if method == "turn/completed" && current.parent == "" && completed != "" && cloudHarnessString(cloudHarnessObject(cloudHarnessObject(msg["params"])["turn"]), "status") == "completed" {
+					if compact != nil && (compact.next == "" || SaveJSON(filepath.Join(g.threadDir(id), "session.json"), compact.next) != nil) {
+						g.threads[id] = current
+						params := cloudHarnessObject(msg["params"])
+						turn := cloudHarnessObject(params["turn"])
+						turn["status"] = cloudHarnessRaw("failed")
+						turn["error"] = cloudHarnessRaw(map[string]any{"message": "Could not save the Gemini checkpoint. The previous conversation remains active."})
+						params["turn"] = cloudHarnessRaw(turn)
+						return geminiMessage(msg, params)
+					}
+					if compact != nil && compact.model == current.model {
+						current.usage = compact.usage
+						if current.usage != nil {
+							raw = bytes.Join([][]byte{cloudHarnessRaw(current.usage.notification(id, completed)), raw}, []byte("\n"))
+						}
+					}
 					current.lastTurn, current.needsHistory = completed, false
 					// If persistence fails, a later switch can replay a larger
 					// prefix. It must never lose an acknowledged turn.
@@ -254,10 +279,14 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 					delete(g.threads, rpc.thread)
 				} else {
 					t.ticket = ""
+					t.compact = nil
 					g.threads[rpc.thread] = t
 				}
 			}
 		}
+		return raw
+	}
+	if rpc.method == "thread/compact/start" {
 		return raw
 	}
 	result := cloudHarnessObject(msg["result"])
@@ -290,7 +319,10 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 	}
 	previous := t.selection()
 	t.model, t.effort, t.provider = rpc.model, rpc.effort, rpc.provider
-	if rpc.method == "thread/resume" || rpc.method == "thread/start" {
+	// A turn may have completed while this resume was in flight.
+	if rpc.method == "thread/resume" && previous.Model == rpc.model {
+		rpc.needsHistory = previous.NeedsHistory
+	} else if rpc.method == "thread/resume" || rpc.method == "thread/start" {
 		t.lastTurn = rpc.lastTurn
 		t.usage = rpc.usage
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/jacobcxdev/cq/internal/antigravity"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/provider/gemini"
+	"github.com/jacobcxdev/cq/internal/proxy"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
@@ -90,6 +91,7 @@ func (e *geminiEntry) native() map[string]any {
 
 type geminiDesktop struct {
 	root, config, cache, binary string
+	seal                        func(string) (json.RawMessage, error)
 	models                      func(context.Context, string, string) ([]antigravity.Model, error)
 	run                         func(context.Context, string, antigravity.Request, func(string) error) (string, error)
 	catalogue                   sync.Mutex
@@ -113,6 +115,7 @@ type geminiRPC struct {
 	scope                                 geminiScope
 }
 type geminiThread struct {
+	compact                     *geminiCompact
 	usage                       *geminiUsage
 	provider, lastTurn          string
 	needsHistory                bool
@@ -132,7 +135,13 @@ func newGeminiDesktop() *geminiDesktop {
 	if err != nil {
 		binary = ""
 	}
-	return &geminiDesktop{config: roots.Config, cache: roots.Cache, root: filepath.Join(roots.State, "gemini-acp"), binary: binary, models: antigravity.Models, run: antigravity.Run}
+	return &geminiDesktop{config: roots.Config, cache: roots.Cache, root: filepath.Join(roots.State, "gemini-acp"), binary: binary, models: antigravity.Models, run: antigravity.Run, seal: func(text string) (json.RawMessage, error) {
+		cfg, err := proxy.LoadExistingConfig()
+		if err != nil {
+			return nil, err
+		}
+		return cfg.SealDesktopCompaction(text)
+	}}
 }
 
 func (g *geminiDesktop) enabled() bool {
@@ -250,6 +259,19 @@ func (g *geminiDesktop) saveDesktopSelection(id string, saved desktopSelection) 
 	return SaveJSON(selection, saved)
 }
 
+func (g *geminiDesktop) session(id string) (string, error) {
+	dir := g.threadDir(id)
+	raw, err := ReadOwned(filepath.Join(dir, "session.json"), dir)
+	var session string
+	if err != nil || json.Unmarshal(raw, &session) != nil || session == "" {
+		return "", antigravity.ErrSessionUnavailable
+	}
+	if session == geminiFirstUse {
+		return "", nil
+	}
+	return session, nil
+}
+
 func (g *geminiDesktop) execute(ctx context.Context, id string, req antigravity.Request, emit func(string) error) error {
 	if !g.enabled() {
 		return antigravity.ErrUnavailable
@@ -259,16 +281,11 @@ func (g *geminiDesktop) execute(ctx context.Context, id string, req antigravity.
 	if err := PrivateDirectory(workspace); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, "session.json")
-	var session string
-	raw, err := ReadOwned(path, dir)
-	if err != nil || json.Unmarshal(raw, &session) != nil || session == "" {
-		return antigravity.ErrSessionUnavailable
+	session, err := g.session(id)
+	if err != nil {
+		return err
 	}
-	if session == geminiFirstUse {
-		session = ""
-	}
-	req.Dir, req.SessionID = workspace, session
+	req.Dir, req.SessionID, req.CodexProfile = workspace, session, true
 	next, err := g.run(ctx, g.binary, req, emit)
 	if err != nil {
 		return err
@@ -277,7 +294,7 @@ func (g *geminiDesktop) execute(ctx context.Context, id string, req antigravity.
 		return antigravity.ErrSessionUnavailable
 	}
 	if session != next {
-		return SaveJSON(path, next)
+		return SaveJSON(filepath.Join(dir, "session.json"), next)
 	}
 	return nil
 }

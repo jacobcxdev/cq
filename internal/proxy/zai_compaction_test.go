@@ -17,14 +17,15 @@ import (
 const zaiTestSummaryMessage = `{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Keep fixture-marker."}]}`
 
 func TestCQCompactionRestoredBeforeCodexHTTPWithoutZAI(t *testing.T) {
-	item, err := sealZAICompaction("owner-token", "Keep fixture-marker.")
+	cfg := &Config{LocalToken: "owner-token"}
+	item, err := cfg.SealDesktopCompaction("Keep fixture-marker.")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, compressed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("compressed=%t", compressed), func(t *testing.T) {
 			capture := &cqCompactionCapturingHTTP{}
-			s := &Server{Config: &Config{LocalToken: "owner-token"}, CodexNativeHTTP: capture}
+			s := &Server{Config: cfg, CodexNativeHTTP: capture}
 			body := []byte(`{"model":"gpt-test","input":[` + string(item) + `]}`)
 			if compressed {
 				body = encodeCodexZstd(t, body)
@@ -39,6 +40,38 @@ func TestCQCompactionRestoredBeforeCodexHTTPWithoutZAI(t *testing.T) {
 				t.Fatalf("CQ state not restored before Codex dispatch: status=%d", w.Code)
 			}
 		})
+	}
+}
+
+func TestDesktopCompactionRejectsInvalidState(t *testing.T) {
+	for _, cfg := range []*Config{nil, {}, {LocalToken: "  "}} {
+		if item, err := cfg.SealDesktopCompaction(zaiCodecTestSummary); err == nil || item != nil {
+			t.Error("sealed without existing local configuration")
+		}
+	}
+	cfg := &Config{LocalToken: zaiCodecTestToken}
+	for _, summary := range []string{"", "  ", strings.Repeat("x", zaiCompactionMaxSummaryBytes+1)} {
+		if item, err := cfg.SealDesktopCompaction(summary); err == nil || item != nil {
+			t.Error("sealed invalid summary")
+		}
+	}
+}
+
+func TestDesktopCompactionTrigger(t *testing.T) {
+	for _, tc := range []struct {
+		input         string
+		want, invalid bool
+	}{
+		{`[{"type":"message","content":"compaction_trigger"}]`, false, false},
+		{`[{"type":"message"},{"type":"compaction_trigger"}]`, true, false},
+		{`[{"type":"compaction_trigger"},{"type":"message"}]`, false, true},
+		{`[{"type":"compaction_trigger","extra":true}]`, false, true},
+		{`[{"type":"message","type":"compaction_trigger"}]`, false, true},
+	} {
+		got, err := DesktopCompactionTrigger([]byte(`{"input":` + tc.input + `}`))
+		if got != tc.want || (err != nil) != tc.invalid {
+			t.Errorf("input %s: got %t, %v", tc.input, got, err)
+		}
 	}
 }
 

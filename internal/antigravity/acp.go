@@ -43,6 +43,9 @@ type Model struct {
 }
 
 type Request struct {
+	// CodexProfile is only for CQ's private, per-thread ACP workspace.
+	// Never enable it for a user's project or the discovery directory.
+	CodexProfile bool
 	Dir          string
 	SessionID    string
 	Model        string
@@ -199,7 +202,7 @@ func open(ctx context.Context, binary string, req Request) (*client, error) {
 	if req.SessionID != "" && !sessionID.MatchString(req.SessionID) {
 		return nil, ErrSessionUnavailable
 	}
-	c, err := start(ctx, binary, req.Dir)
+	c, err := start(ctx, binary, req.Dir, req.CodexProfile)
 	if err != nil {
 		return nil, err
 	}
@@ -299,7 +302,7 @@ func (c *client) initialise(req Request) error {
 
 // Keep the child's environment independent of any credentials in the proxy
 // process, including provider API keys that could change billing.
-func start(ctx context.Context, binary, dir string) (*client, error) {
+func start(ctx context.Context, binary, dir string, codexProfile bool) (*client, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -313,7 +316,14 @@ func start(ctx context.Context, binary, dir string) (*client, error) {
 	if !filepath.IsAbs(dir) || !filepath.IsAbs(binary) {
 		return nil, ErrUnavailable
 	}
-	cmd := exec.CommandContext(ctx, binary, "acp", "--disable-telemetry", "--include-default-customizations=false", "--sandbox")
+	args := []string{"acp", "--disable-telemetry", "--include-default-customizations=false", "--sandbox"}
+	if codexProfile {
+		if err := ensureCodexProfile(dir); err != nil {
+			return nil, errors.New("could not prepare the private Codex agent profile")
+		}
+		args = append(args, "--agent", "cq-codex")
+	}
+	cmd := exec.CommandContext(ctx, binary, args...)
 	executil.SuppressConsoleWindow(cmd)
 	cmd.Dir = dir
 	cmd.Env = gemini.CommandEnv()

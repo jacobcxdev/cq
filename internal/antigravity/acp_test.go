@@ -35,8 +35,11 @@ func TestMain(m *testing.M) {
 // Run this test executable as the stdio agent, avoiding shell scripts or
 // reliance on an installed CLI, credentials, or network.
 func fakeAgent() bool {
+	const base = "acp --disable-telemetry --include-default-customizations=false --sandbox"
+	args := strings.Join(os.Args[1:], " ")
+	profile := args == base+" --agent cq-codex"
 	if os.Getenv("OPENAI_API_KEY") != "" || os.Getenv("GEMINI_API_KEY") != "" || os.Getenv("CQ_FIXTURE") != "" ||
-		strings.Join(os.Args[1:], " ") != "acp --disable-telemetry --include-default-customizations=false --sandbox" {
+		!profile && args != base {
 		return false
 	}
 	dec := json.NewDecoder(os.Stdin)
@@ -118,6 +121,12 @@ func fakeAgent() bool {
 				return false
 			}
 			switch msg.Params.Prompt[0].Text {
+			case "profile":
+				if !profile || !project {
+					return false
+				}
+				update("active", "agent_message_chunk", "profile active")
+				reply(`{"stopReason":"end_turn"}`)
 			case "usage":
 				send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"foreign","update":{"sessionUpdate":"usage_update","used":4,"size":5}}}`)
 				for _, used := range []string{"null", "-1", "1001", "0", "900", "250"} {

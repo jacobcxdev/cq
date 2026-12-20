@@ -19,7 +19,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 	switch method {
 	case "config/value/write", "config/batchWrite":
 		return geminiConfigWrite(msg, raw), false, nil
-	case "model/list", "thread/list", "thread/start", "thread/resume", "thread/settings/update", "thread/fork", "turn/start", "turn/steer", "thread/queue/add", "thread/queue/start":
+	case "model/list", "thread/list", "thread/start", "thread/resume", "thread/settings/update", "thread/fork", "turn/start", "turn/steer", "thread/queue/add", "thread/queue/start", "thread/compact/start":
 	default:
 		return raw, false, nil
 	}
@@ -66,6 +66,14 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 		}
 	}
 	acp := desktopUsesACP(rpc.model)
+	if method == "thread/compact/start" {
+		if !acp && !desktopUsesACP(bound) {
+			return raw, false, nil
+		}
+		if !known || bound != rpc.model || origin != thread.provider || thread.model != rpc.model {
+			return nil, true, errDesktopSwitch
+		}
+	}
 	tracked := known || acp || provider == geminiProvider
 	if !tracked {
 		// Ordinary native requests keep their exact bytes. Only a change
@@ -132,6 +140,8 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 			config["model_reasoning_effort"] = cloudHarnessRaw(rpc.effort)
 			params["config"] = cloudHarnessRaw(config)
 		}
+	case "thread/compact/start":
+		return g.prepareCompact(b, key, raw, thread, rpc, variant)
 	case "thread/settings/update":
 		// Native settings apply to the next turn. Never detach an active one.
 	case "turn/start":

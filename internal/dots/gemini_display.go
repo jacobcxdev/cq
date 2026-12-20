@@ -27,6 +27,7 @@ type geminiDisplay struct {
 }
 
 type geminiDisplayTask struct {
+	compact      *geminiCompact
 	thread, path string
 	assignments  map[string]*geminiAction
 	run          func(context.Context, func(string) error, geminiNative) error
@@ -68,6 +69,10 @@ func newGeminiDisplay(ctx context.Context) (*geminiDisplay, error) {
 func (d *geminiDisplay) baseURL() string { return "http://" + d.host + d.path }
 
 func (d *geminiDisplay) register(threadID string, run func(context.Context, func(string) error, geminiNative) error) (string, error) {
+	return d.registerTask(threadID, nil, run)
+}
+
+func (d *geminiDisplay) registerTask(threadID string, compact *geminiCompact, run func(context.Context, func(string) error, geminiNative) error) (string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.tasks == nil || len(d.tasks) >= 128 || threadID == "" || run == nil {
@@ -75,9 +80,14 @@ func (d *geminiDisplay) register(threadID string, run func(context.Context, func
 	}
 	ticket := rand.Text()
 	ctx, cancel := context.WithCancel(d.ctx)
-	task := &geminiDisplayTask{thread: threadID, run: run, ctx: ctx, cancel: cancel, deltas: make(chan string), actions: make(chan *geminiAction), done: make(chan error, 1)}
+	task := &geminiDisplayTask{compact: compact, thread: threadID, run: run, ctx: ctx, cancel: cancel, deltas: make(chan string), actions: make(chan *geminiAction), done: make(chan error, 1)}
 	task.steering = geminiSteering{handoff: make(chan struct{}), input: make(chan antigravity.Steer, 8), wake: make(chan struct{}, 1), changed: make(chan struct{}, 1)}
-	task.expiry = time.AfterFunc(2*time.Minute, func() { d.discard(ticket) })
+	task.expiry = time.AfterFunc(2*time.Minute, func() {
+		d.discard(ticket)
+		if compact != nil {
+			compact.expire(ticket)
+		}
+	})
 	d.tasks[ticket] = task
 	return ticket, nil
 }
@@ -116,6 +126,8 @@ func (d *geminiDisplay) close() {
 // response, but keeps the agent alive until the matching continuation arrives.
 func (d *geminiDisplay) claim(r *http.Request) (string, *geminiDisplayTask) {
 	var meta struct {
+		Kind   string `json:"request_kind"`
+		Thread string `json:"thread_id"`
 		Ticket string `json:"cq_acp_task"`
 		Turn   string `json:"turn_id"`
 		Steer  string `json:"cq_acp_steer"`
@@ -125,6 +137,9 @@ func (d *geminiDisplay) claim(r *http.Request) (string, *geminiDisplayTask) {
 		len(r.Header.Values("X-Codex-Turn-Metadata")) != 1 ||
 		json.Unmarshal([]byte(r.Header.Get("X-Codex-Turn-Metadata")), &meta) != nil {
 		return "", nil
+	}
+	if meta.Kind == "compaction" && meta.Ticket == "" && meta.Steer == "" {
+		return d.claimCompact(r, meta.Thread, meta.Turn)
 	}
 	d.mu.Lock()
 	task := d.tasks[meta.Ticket]
@@ -136,7 +151,7 @@ func (d *geminiDisplay) claim(r *http.Request) (string, *geminiDisplayTask) {
 		d.mu.Lock()
 		task = d.tasks[meta.Ticket]
 	}
-	if task == nil || task.thread != r.Header.Get("Thread-Id") {
+	if task == nil || task.compact != nil || task.thread != r.Header.Get("Thread-Id") {
 		d.mu.Unlock()
 		return "", nil
 	}
@@ -410,6 +425,14 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 			continued = finish(action, false)
 			return
 		case err := <-task.done:
+			if c := task.compact; err == nil && c != nil && c.remote && len(c.sealed) > 0 {
+				fields := map[string]any{"item": c.sealed, "output_index": 0}
+				if event("response.output_item.added", fields) && event("response.output_item.done", fields) {
+					output = append(output, c.sealed)
+					finish(nil, false)
+				}
+				return
+			}
 			if err != nil || answer.Len() == 0 {
 				geminiDisplayFailed(event, responseID, err)
 				return

@@ -143,7 +143,11 @@ func geminiInstalledBridge(t *testing.T, ctx context.Context, home, exe, url str
 func geminiInstalledBridgeWithAgent(t *testing.T, ctx context.Context, home, exe, url string, g *geminiDesktop) (*harnessInstalledRPC, func()) {
 	t.Helper()
 	privateWindowsDotsTestAnchor(t, home)
-	g.root = filepath.Join(home, "agent")
+	resolved, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.root = filepath.Join(resolved, "agent")
 	stdin, write := io.Pipe()
 	read, stdout := io.Pipe()
 	// Windows SQLite migrations need a writable temporary directory.

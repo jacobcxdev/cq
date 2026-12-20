@@ -60,6 +60,13 @@ func (g *geminiDesktop) startTurn(id, turn string) {
 			t.turn = turn
 			g.assignChild(id, t)
 		} else if t.parent == "" && t.ticket != "" {
+			if c := t.compact; c != nil {
+				if c.turn != "" {
+					return
+				}
+				c.turn = turn
+				close(c.ready)
+			}
 			t.turn = turn
 			g.threads[id] = t
 		}
