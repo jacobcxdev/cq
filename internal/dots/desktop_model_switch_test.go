@@ -293,9 +293,59 @@ func TestDesktopModelSwitchLiveGemini(t *testing.T) {
 
 // A model change must neither displace an active turn nor send a request on
 // the old route when native settings or a secondary subscription fails.
+func TestDesktopModelSwitchInstalledAfterQuotaError(t *testing.T) {
+	exe := os.Getenv("CQ_DOTS_HARNESS_INSTALLED_CODEX")
+	if !filepath.IsAbs(exe) {
+		t.Skip("set CQ_DOTS_HARNESS_INSTALLED_CODEX")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusUpgradeRequired)
+			return
+		}
+		data, err := httputil.ReadBody(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		switch cloudHarnessString(cloudHarnessObject(data), "model") {
+		case "glm-5.4":
+			http.Error(w, "exhausted", http.StatusTooManyRequests)
+		case "gpt-6.3-astra":
+			switchReply(w, "example")
+		default:
+			t.Error("unexpected model")
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer upstream.Close()
+	home := t.TempDir()
+	rpc, done := geminiInstalledBridgeWithAgent(t, ctx, home, exe, upstream.URL, testGemini(t))
+	defer done()
+	id := cloudThreadID(rpc.call("thread/start", map[string]any{"model": "gpt-6.3-astra", "cwd": home, "sandbox": "read-only", "approvalPolicy": "never"}))
+	for _, step := range []struct{ model, want string }{
+		{"gpt-6.3-astra", "completed"}, {"glm-5.4", "failed"}, {"gpt-6.3-astra", "completed"},
+	} {
+		rpc.call("thread/settings/update", map[string]any{"threadId": id, "model": step.model, "effort": "high"})
+		rpc.call("turn/start", map[string]any{"threadId": id, "input": []map[string]string{{"type": "text", "text": "test"}}})
+		for {
+			e := rpc.next()
+			if e.Method != "turn/completed" || cloudThreadID(e.Params) != id {
+				continue
+			}
+			if got := cloudHarnessString(cloudHarnessObject(cloudHarnessObject(e.Params)["turn"]), "status"); got != step.want {
+				t.Fatalf("%s turn %s, want %s", step.model, got, step.want)
+			}
+			break
+		}
+	}
+}
+
 func TestDesktopModelSwitchRecovery(t *testing.T) {
 	const old, next = "gpt-6.3-astra", "cq-agy-gemini-4-neon"
-	for _, failure := range []string{"busy", "foreign", "remote-only", "changed", "resume", "settings", "gateway", "rollback", ""} {
+	for _, failure := range []string{"busy", "foreign", "remote-only", "changed", "unconfirmed", "failed-turn", "resume", "settings", "gateway", "rollback", ""} {
 		t.Run(failure, func(t *testing.T) {
 			thread := &cloudHarnessThread{
 				id: "target", boundModel: old, model: next, selectedModel: next,
@@ -305,6 +355,9 @@ func TestDesktopModelSwitchRecovery(t *testing.T) {
 			}
 			if failure == "remote-only" {
 				delete(thread.subscriptions, "stdio")
+			}
+			if failure == "failed-turn" {
+				cloudHarnessTurnCompleted(thread, "failed")
 			}
 			h := &cloudHarness{b: &cloudBridge{ctx: t.Context()}, threads: map[string]*cloudHarnessThread{"target": thread}, calls: make(map[string]chan cloudMessage), prefix: "cq-harness/test/"}
 			current := old
@@ -327,7 +380,11 @@ func TestDesktopModelSwitchRecovery(t *testing.T) {
 					if failure == "changed" {
 						thread.activityRevision++
 					}
-					result = map[string]any{"thread": map[string]any{"id": "target", "modelProvider": provider, "status": map[string]string{"type": "idle"}}}
+					status := "idle"
+					if failure == "unconfirmed" || failure == "failed-turn" {
+						status = "systemError"
+					}
+					result = map[string]any{"thread": map[string]any{"id": "target", "modelProvider": provider, "status": map[string]string{"type": status}}}
 				case "thread/unsubscribe":
 					detached = true
 					status := "unsubscribed"
@@ -377,11 +434,11 @@ func TestDesktopModelSwitchRecovery(t *testing.T) {
 			h.gateway = cloudHarnessSourceGateway{write: write}
 			h.b.local = &cloudLocal{input: cloudTestWriter{write: func(raw []byte) (int, error) { return len(raw), write("stdio", raw) }}}
 			scope, err := h.switchDesktopRoute("target", next, "low", desktopRoute{provider: "openai", base: "http://127.0.0.1:1234/display", acp: true})
-			if (err != nil) != (failure != "") {
+			if (err != nil) != (failure != "" && failure != "failed-turn") {
 				t.Fatalf("unexpected error %v", err)
 			}
 			switch failure {
-			case "busy", "remote-only", "foreign", "changed":
+			case "busy", "remote-only", "foreign", "changed", "unconfirmed":
 				if detached {
 					t.Fatal("unverified thread detached")
 				}
@@ -399,7 +456,7 @@ func TestDesktopModelSwitchRecovery(t *testing.T) {
 				if !thread.owned || thread.boundModel != old || thread.routeUnverified {
 					t.Fatal("reopening the chat did not restore the route")
 				}
-			case "":
+			case "", "failed-turn":
 				if current != next || !scope.plan || scope.profile != ":read-only" || thread.boundModel != next || len(owners) != 3 {
 					t.Fatal("lost settings or subscriptions")
 				}
