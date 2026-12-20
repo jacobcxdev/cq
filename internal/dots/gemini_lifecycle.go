@@ -14,7 +14,7 @@ func publicActivity(text string) bool {
 // Each ACP reader owns one turn. Map provider IDs to local item IDs and
 // discard replayed or late updates after a model switch.
 func (t geminiTurn) activityFor(variant string) (func(antigravity.Activity), func()) {
-	model := geminiEntries([]antigravity.Model{{ID: variant}})[0].Slug
+	entry := geminiEntries([]antigravity.Model{{ID: variant}})[0]
 	items := make(map[string]string)
 	warn := func(text string) {
 		t.b.emit(map[string]any{"method": "warning", "params": map[string]any{"threadId": t.thread, "message": text}})
@@ -25,7 +25,7 @@ func (t geminiTurn) activityFor(variant string) (func(antigravity.Activity), fun
 		}
 		t.g.mu.Lock()
 		thread := t.g.threads[t.thread]
-		if thread.turn != t.turn || thread.ticket == "" || thread.model != model || thread.compact != nil {
+		if thread.turn != t.turn || thread.ticket == "" || !thread.matchesGeminiSelection(entry.Slug, entry.Default) || thread.compact != nil {
 			t.g.mu.Unlock()
 			return
 		}

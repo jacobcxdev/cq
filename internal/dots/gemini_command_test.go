@@ -91,12 +91,21 @@ func TestGeminiNativeToolCancellation(t *testing.T) {
 	if !strings.Contains(s, "function_call") {
 		t.Fatal(s)
 	}
-	d.discard(ticket)
+	d.mu.Lock()
+	call := d.tasks[ticket].waiting.id
+	d.mu.Unlock()
+	g := &geminiDesktop{display: d, threads: map[string]geminiThread{"cancel": {turn: "turn", ticket: ticket}}}
+	g.observe([]byte(`{"method":"turn/completed","params":{"threadId":"cancel","turn":{"id":"turn","status":"interrupted"}}}`))
 	select {
 	case <-stopped:
 	case <-time.After(2 * time.Second):
 		t.Fatal("turn still running")
 	}
+	// A result in flight when Stop was pressed cannot reopen the task.
+	req = geminiDisplayRequest(t, d.baseURL(), "cancel", ticket)
+	body = `{"input":[{"type":"function_call_output","call_id":"` + call + `","output":"late"}]}`
+	req.Body, req.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+	geminiDisplayResponse(t, req, http.StatusNotFound)
 }
 
 func TestGeminiNativeDelegationFollowsCatalogue(t *testing.T) {

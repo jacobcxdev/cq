@@ -247,9 +247,21 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 				current.ticket = ""
 				compact := current.compact
 				current.compact = nil
-				if method == "turn/completed" && current.parent == "" && completed != "" && cloudHarnessString(cloudHarnessObject(cloudHarnessObject(msg["params"])["turn"]), "status") == "completed" {
-					if compact != nil && (compact.next == "" || SaveJSON(filepath.Join(g.threadDir(id), "session.json"), compact.next) != nil) {
-						g.threads[id] = current
+				status := cloudHarnessString(cloudHarnessObject(cloudHarnessObject(msg["params"])["turn"]), "status")
+				if status == "interrupted" && compact == nil && current.parent == "" && current.usage != nil {
+					// Stop retains the chat, but a partial reading cannot drive the next compact.
+					current.usage = &geminiUsage{Total: current.usage.Total}
+					_ = g.saveDesktopSelection(id, current.selection())
+				}
+				if method == "turn/completed" && current.parent == "" && completed != "" && status == "completed" {
+					prior := current
+					current.lastTurn, current.needsHistory = completed, false
+					matchingCompact := compact != nil && current.matchesGeminiSelection(compact.model, compact.effort)
+					if matchingCompact {
+						current.usage = compact.usage
+					}
+					if compact != nil && g.saveCheckpoint(id, compact.next, prior.selection(), current.selection()) != nil {
+						g.threads[id] = prior
 						params := cloudHarnessObject(msg["params"])
 						turn := cloudHarnessObject(params["turn"])
 						turn["status"] = cloudHarnessRaw("failed")
@@ -257,16 +269,12 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 						params["turn"] = cloudHarnessRaw(turn)
 						return geminiMessage(msg, params)
 					}
-					if compact != nil && compact.model == current.model {
-						current.usage = compact.usage
-						if current.usage != nil && current.usage.Window > 0 {
-							raw = bytes.Join([][]byte{cloudHarnessRaw(current.usage.notification(id, completed)), raw}, []byte("\n"))
-						}
+					if compact == nil {
+						// A later switch can replay a larger prefix if persistence fails.
+						_ = g.saveDesktopSelection(id, current.selection())
+					} else if matchingCompact && current.usage != nil && current.usage.Window > 0 {
+						raw = bytes.Join([][]byte{cloudHarnessRaw(current.usage.notification(id, completed)), raw}, []byte("\n"))
 					}
-					current.lastTurn, current.needsHistory = completed, false
-					// If persistence fails, a later switch can replay a larger
-					// prefix. It must never lose an acknowledged turn.
-					_ = g.saveDesktopSelection(id, current.selection())
 				}
 				g.threads[id] = current
 			}
@@ -349,6 +357,7 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 		}
 	}
 	previous := t.selection()
+	t.usage = t.selectionUsage(rpc.model, rpc.effort)
 	t.model, t.effort, t.provider = rpc.model, rpc.effort, rpc.provider
 	// A turn may have completed while this resume was in flight.
 	if rpc.method == "thread/resume" && previous.Model == rpc.model {
@@ -356,9 +365,6 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 	} else if opening {
 		t.lastTurn = rpc.lastTurn
 		t.usage = rpc.usage
-	}
-	if t.model != previous.Model && previous.Model != "" {
-		t.usage = nil
 	}
 	t.needsHistory = rpc.needsHistory
 	g.threads[id] = t

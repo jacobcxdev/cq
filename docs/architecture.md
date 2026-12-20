@@ -84,7 +84,10 @@ binds each ACP task to its native thread and turn. CQ passes the user's
 task, local attachments, project instructions, and selected skills to
 Antigravity. When the user switches to Gemini, CQ reads visible messages
 from the same local thread via `thread/turns/list`. It quotes up to 512 KiB
-of recent user and assistant text since the last completed Gemini turn.
+of recent user and assistant text, public summaries, plan steps, and eligible
+tool results since the last completed Gemini turn. CQ excludes tool arguments,
+hidden reasoning, and opaque provider state. Quoted history grants no authority.
+Codex supplies fresh schemas and permissions for the destination turn.
 The handoff stays out of the native user message and CQ's selection file.
 A confirmed rewind invalidates the previous ACP session and meter. A fork
 gets its own session after CQ verifies the new thread and parent identities.
@@ -112,7 +115,14 @@ During a live prompt, ACP session usage updates drive the Desktop context
 meter. The most recent window measurement is stored with the model selection
 for resume. Completed prompt totals are counted separately and do not drive
 Codex compaction. Neither replayed messages nor another session's measurements
-advance the meter. A model switch clears the old reading.
+advance the meter. Changing model or effort clears the old reading, as does
+interrupting a turn. The session remains available after an interruption.
+
+Before the next prompt, CQ can start a new ACP session from a verified
+checkpoint. It records the sealed handoff in the same native response.
+The regular provider adapters restore this item on a later switch, including
+after a fork or edit that retained the checkpoint. A failed confirmation
+keeps the previous session active.
 
 The per-turn MCP endpoint exposes those actions to the signed-in ACP agent.
 Built-in profiles also have scoped directory and file reads with nested

@@ -18,7 +18,7 @@ func TestGeminiActivityRequiresLiveSelection(t *testing.T) {
 	const model = geminiPrefix + "gemini-helium"
 	g.threads = map[string]geminiThread{"A": {model: model, turn: "current", ticket: "ticket", provider: geminiProvider}}
 	turn := geminiTurn{g: g, b: &cloudBridge{ctx: t.Context(), output: &out}, thread: "A", turn: "current"}
-	turn.usage(model, antigravity.Usage{Used: 997, Size: 1000, Turn: &antigravity.TurnUsage{TotalTokens: 1050}})
+	turn.usageFor("gemini-helium-low")(antigravity.Usage{Used: 997, Size: 1000, Turn: &antigravity.TurnUsage{TotalTokens: 1050}})
 	out.Reset()
 	receive, finish := turn.activityFor("gemini-helium-low")
 	step := antigravity.Activity{Kind: "plan", Plan: []antigravity.PlanEntry{{Content: "Check status", Status: "in_progress"}}}
@@ -50,7 +50,7 @@ func TestGeminiActivityRequiresLiveSelection(t *testing.T) {
 	if u := g.threads["A"].usage; u.due(0) || u.Last.Tokens != 0 || u.Total.Tokens != 1050 {
 		t.Fatalf("stale meter %+v", u)
 	}
-	turn.usage(model, antigravity.Usage{Used: 230, Size: 1000})
+	turn.usageFor("gemini-helium-low")(antigravity.Usage{Used: 230, Size: 1000})
 	if g.threads["A"].usage.Last.Tokens != 230 {
 		t.Fatal("fresh reading ignored")
 	}

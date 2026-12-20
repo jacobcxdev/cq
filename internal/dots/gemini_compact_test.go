@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,6 +36,7 @@ func TestGeminiCompactFailurePreservesSession(t *testing.T) {
 		{"cancelled", `["project","result"]`, "interrupted"},
 		{"success", `["project","result"]`, "completed"},
 		{"unmeasured", `["project","result"]`, "completed"},
+		{"save_failure", `["project","result"]`, "completed"},
 	} {
 		t.Run(test.phase, func(t *testing.T) {
 			g := testGemini(t)
@@ -102,9 +104,16 @@ func TestGeminiCompactFailurePreservesSession(t *testing.T) {
 			if session, _ := g.session("chat"); session != "original" {
 				t.Fatal("checkpoint committed early")
 			}
+			if test.phase == "save_failure" {
+				blockGeminiSelection(t, g)
+			}
 			reply := g.observe([]byte(`{"method":"turn/completed","params":{"threadId":"chat","turn":{"id":"compact","status":"` + test.status + `"}}}`))
 			want, used := "original", int64(900)
-			if test.status == "completed" {
+			if test.phase == "save_failure" {
+				if !bytes.Contains(reply, []byte(`"status":"failed"`)) {
+					t.Fatal("announced success after a failed checkpoint save")
+				}
+			} else if test.status == "completed" {
 				want, used = "next", 75
 			}
 			if test.phase == "unmeasured" {
@@ -117,6 +126,17 @@ func TestGeminiCompactFailurePreservesSession(t *testing.T) {
 				t.Fatal("incorrect session, meter or ticket after completion")
 			}
 		})
+	}
+}
+
+func blockGeminiSelection(t *testing.T, g *geminiDesktop) {
+	t.Helper()
+	path := filepath.Join(g.threadDir("chat"), "selection.json")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -270,11 +290,11 @@ func TestGeminiAutomaticCompactRetry(t *testing.T) {
 
 func TestGeminiAutomaticCompactHandoff(t *testing.T) {
 	const model = "cq-agy-gemini-helium"
-	for _, test := range []string{"measured", "unmeasured", "next_model", "superseded"} {
+	for _, test := range []string{"measured", "unmeasured", "next_model", "next_effort", "superseded", "save_failure"} {
 		t.Run(test, func(t *testing.T) {
 			g := testGemini(t)
 			prior := &geminiUsage{Window: 1000, Last: geminiTokenCounts{Tokens: 900}, Total: geminiTokenCounts{Tokens: 2000}}
-			thread := geminiThread{model: model, provider: geminiProvider, lastTurn: "first", turn: "second", ticket: "ticket", usage: prior}
+			thread := geminiThread{model: model, effort: "low", provider: geminiProvider, lastTurn: "first", turn: "second", ticket: "ticket", usage: prior}
 			g.threads = map[string]geminiThread{"chat": thread}
 			if err := g.saveDesktopSelection("chat", thread.selection()); err != nil {
 				t.Fatal(err)
@@ -295,6 +315,11 @@ func TestGeminiAutomaticCompactHandoff(t *testing.T) {
 						r.OnUsage(antigravity.Usage{Used: 75, Size: 1000})
 					}
 					switch test {
+					case "save_failure":
+						blockGeminiSelection(t, g)
+					case "next_effort":
+						g.track("1", geminiRPC{thread: "chat", method: "thread/settings/update", provider: geminiProvider, model: model, effort: "high"})
+						g.observe([]byte(`{"id":1,"result":{}}`))
 					case "next_model":
 						g.track("1", geminiRPC{thread: "chat", method: "thread/settings/update", provider: geminiProvider, model: "gpt-6.3-astra"})
 						g.observe([]byte(`{"id":1,"result":{}}`))
@@ -313,9 +338,9 @@ func TestGeminiAutomaticCompactHandoff(t *testing.T) {
 			}
 			err := g.runTask(t.Context(), b, "chat", "gemini-helium-low", geminiScope{}, geminiTask{Prompt: "continue"}, func(string) error { return nil }, geminiNative{})
 			session, _ := g.session("chat")
-			if test == "superseded" {
-				if err == nil || session != "old" || calls != 0 {
-					t.Fatal("committed a superseded checkpoint")
+			if test == "superseded" || test == "save_failure" {
+				if err == nil || session != "old" || calls != 0 || g.threads["chat"].usage != prior {
+					t.Fatal("committed a superseded or failed checkpoint")
 				}
 				return
 			}
@@ -326,6 +351,12 @@ func TestGeminiAutomaticCompactHandoff(t *testing.T) {
 			saved, ok, err := g.desktopThread("thread/resume", "chat")
 			if err != nil || !ok || saved.lastTurn != "first" {
 				t.Fatal("lost prior turn on restart")
+			}
+			if test == "next_effort" {
+				if saved.effort != "high" || saved.usage == nil || saved.usage.Window != 0 || strings.Contains(out.String(), "tokenUsage") {
+					t.Fatal("carried a stale reading across effort change")
+				}
+				return
 			}
 			if test == "next_model" {
 				if saved.model != "gpt-6.3-astra" || saved.usage != nil || strings.Contains(out.String(), "tokenUsage") {

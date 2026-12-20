@@ -67,6 +67,11 @@ func TestGeminiCatalogueAccountChange(t *testing.T) {
 	if err := PrivateDirectory(g.config); err != nil {
 		t.Fatal(err)
 	}
+	fsys, err := fsutil.NewPrivateDestinationFileSystem(g.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.configFS = fsys
 	account := filepath.Join(g.config, gemini.ConnectionFile)
 	loads := 0
 	g.models = func(context.Context, string, string) ([]antigravity.Model, error) {
@@ -80,7 +85,7 @@ func TestGeminiCatalogueAccountChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, state := range []string{"connected", "disconnected", "connected"} {
-		if err := fsutil.SecureAtomicWrite(fsutil.OSFileSystem{}, account, []byte(state+"\n")); err != nil {
+		if err := fsutil.SecureAtomicWrite(fsys, account, []byte(state+"\n")); err != nil {
 			t.Fatal(err)
 		}
 		if err := g.discover(t.Context()); (err == nil) != (i == 2) {
@@ -137,5 +142,31 @@ func TestGeminiCatalogueCancelledWaiter(t *testing.T) {
 	}
 	if err := g.discover(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGeminiUnspecifiedEffort(t *testing.T) {
+	plain := antigravity.Model{ID: "gemini-helium", Name: "Gemini Helium"}
+	medium := antigravity.Model{ID: "gemini-helium-medium", Name: "Gemini Helium (Medium)"}
+	for _, models := range [][]antigravity.Model{{plain}, {medium, plain}, {plain, medium}} {
+		entries := geminiEntries(models)
+		if len(entries) != 1 || entries[0].variants["default"] != plain.ID || len(entries[0].Efforts) != len(models) || len(models) > 1 && entries[0].variants["medium"] != medium.ID {
+			t.Fatal("unsuffixed model changed or replaced an advertised effort")
+		}
+	}
+}
+
+func TestGeminiCatalogueHealth(t *testing.T) {
+	for _, tc := range []struct{ failure, want error }{
+		{antigravity.ErrIncompatible, antigravity.ErrIncompatible},
+		{antigravity.ErrModelUnavailable, antigravity.ErrModelUnavailable},
+		{nil, antigravity.ErrModelUnavailable},
+		{errors.New("private provider text"), antigravity.ErrUnavailable},
+	} {
+		g := testGemini(t)
+		g.models = func(context.Context, string, string) ([]antigravity.Model, error) { return nil, tc.failure }
+		if err := g.discover(t.Context()); !errors.Is(err, tc.want) {
+			t.Errorf("catalogue failure = %v, want %v", err, tc.want)
+		}
 	}
 }

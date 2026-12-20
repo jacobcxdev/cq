@@ -344,6 +344,9 @@ func TestGeminiNativeResultIntegrity(t *testing.T) {
 		{"MCP error", `"type":"mcpToolCall","status":"completed","result":{"isError":true}`, `"output":"private"`, "failed", ""},
 		{"dynamic error", `"type":"dynamicToolCall","success":false`, good, "failed", ""},
 		{"declined", `"type":"dynamicToolCall","status":"declined"`, good, "declined", ""},
+		{"interrupted native item", `"type":"commandExecution","status":"interrupted"`, good, "interrupted", ""},
+		{"interrupted response", "", `"status":"interrupted","output":"private"`, "interrupted", ""},
+		{"empty parts", "", `"output":[]`, "", ""},
 		{"response error", "", `"isError":true,"output":"private"`, "failed", ""},
 		{"unsupported", "", `"output":[{"type":"input_file","file_id":"private"}]`, "unsupported", ""},
 		{"missing", "", `"output":null`, "unsupported", ""},
@@ -394,5 +397,39 @@ func TestGeminiNativeResultIntegrity(t *testing.T) {
 			}
 			post(input, http.StatusNotFound)
 		})
+	}
+}
+
+func TestGeminiDisplayUsageBoundary(t *testing.T) {
+	d := testGeminiDisplay(t)
+	ticket, err := d.register("thread", func(_ context.Context, emit func(string) error, native geminiNative) error {
+		for _, reply := range []string{"Earlier.", "Later."} {
+			for _, part := range []string{reply[:1], reply[1:]} {
+				if err := emit(part); err != nil {
+					return err
+				}
+			}
+			native.task.onReplyEnd()
+			native.task.onReplyEnd()
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := geminiDisplayResponse(t, geminiDisplayRequest(t, d.baseURL(), "thread", ticket), http.StatusOK)
+	var done []cloudMessage
+	for line := range strings.SplitSeq(body, "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		event := cloudHarnessObject([]byte(data))
+		if cloudHarnessString(event, "type") == "response.output_item.done" {
+			done = append(done, cloudHarnessObject(event["item"]))
+		}
+	}
+	if len(done) != 2 || cloudHarnessString(done[0], "phase") != "commentary" || !strings.Contains(string(done[0]["content"]), "Earlier.") || cloudHarnessString(done[1], "phase") != "final_answer" || !strings.Contains(string(done[1]["content"]), "Later.") {
+		t.Fatalf("unexpected response items %s", done)
 	}
 }

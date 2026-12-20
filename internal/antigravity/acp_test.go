@@ -382,7 +382,7 @@ func TestMissingCapabilities(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := Run(t.Context(), os.Args[0], req, func(string) error { return nil })
-		if !errors.Is(err, ErrUnavailable) {
+		if !errors.Is(err, ErrIncompatible) {
 			t.Errorf("unsupported capability: %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(req.Dir, "unexpected")); !errors.Is(err, os.ErrNotExist) {

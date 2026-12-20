@@ -190,8 +190,11 @@ func (catalog *geminiHostCatalogue) find(ctx context.Context, raw json.RawMessag
 		matches = append(matches, e)
 	}
 	query := strings.TrimSpace(req.Query)
+	exact := func(e geminiHostEntry) bool {
+		return strings.EqualFold(e.Tool, query) || e.Server+" "+e.Tool == query
+	}
 	slices.SortFunc(matches, func(a, b geminiHostEntry) int {
-		exactA, exactB := strings.EqualFold(a.Tool, query), strings.EqualFold(b.Tool, query)
+		exactA, exactB := exact(a), exact(b)
 		if exactA != exactB {
 			if exactA {
 				return -1
@@ -204,15 +207,27 @@ func (catalog *geminiHostCatalogue) find(ctx context.Context, raw json.RawMessag
 	// If even its storage limit would be exceeded, return a complete index.
 	hits := make([]json.RawMessage, 0, len(matches))
 	budget := httputil.MaxResponseBody - 1024
+	exactHits := 0
 	for _, e := range matches {
 		buf := cloudHarnessRaw(e)
 		budget -= len(cloudHarnessRaw(string(buf))) + 1
 		if budget < 0 {
+			// Deferred search can return related names even on an exact
+			// lookup. Don't send the caller back to the same broad index.
+			if exactHits > 0 && !exact(e) {
+				return string(cloudHarnessRaw(hits[:exactHits])), nil
+			}
+			if len(hits) == 0 && exact(e) {
+				return "", antigravity.ToolError("The requested tool schema exceeds the 1 MiB result limit.")
+			}
 			names := make([]map[string]string, len(matches))
 			for i, entry := range matches {
 				names[i] = map[string]string{"server": entry.Server, "tool": entry.Tool}
 			}
-			return string(cloudHarnessRaw(map[string]any{"tools": names, "hint": "Search by exact tool name for input schemas."})), nil
+			return string(cloudHarnessRaw(map[string]any{"tools": names, "hint": "Search by exact tool name, or by server and tool name separated by a space."})), nil
+		}
+		if exact(e) {
+			exactHits++
 		}
 		hits = append(hits, buf)
 	}
@@ -267,6 +282,12 @@ func (e geminiHostEntry) invoke(ctx context.Context, raw json.RawMessage, call g
 	answer, err := call(ctx, e.namespace, e.Tool, raw)
 	if err != nil {
 		return "", err
+	}
+	// Some app-server versions advertise this even in disabled Default
+	// mode and return the refusal as ordinary text instead of a failure.
+	if (e.namespace == "message_user" || e.namespace == "") && e.Tool == "request_user_input" &&
+		answer == "request_user_input is unavailable in Default mode" {
+		return "", antigravity.ToolError(answer)
 	}
 	// Reserve space for the MCP envelope and request ID, including JSON escaping.
 	// Never split a structured response or repeat an operation on the caller's behalf.

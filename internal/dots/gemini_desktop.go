@@ -35,7 +35,7 @@ func geminiEntries(models []antigravity.Model) []*geminiEntry {
 	var result []*geminiEntry
 	byID := make(map[string]*geminiEntry)
 	for _, model := range models {
-		stem, effort, name := model.ID, "medium", model.Name
+		stem, effort, name := model.ID, "default", model.Name
 		if i := strings.LastIndexByte(model.ID, '-'); i > 0 && slices.Contains(order, model.ID[i+1:]) {
 			stem, effort = model.ID[:i], model.ID[i+1:]
 			if left, tag, ok := strings.Cut(name, " ("); ok && strings.EqualFold(tag, effort+")") {
@@ -51,6 +51,11 @@ func geminiEntries(models []antigravity.Model) []*geminiEntry {
 		e.variants[effort] = model.ID
 	}
 	for _, e := range result {
+		// The unsuffixed model leaves thinking to the provider. It can
+		// coexist with an explicit medium variant of the same model.
+		if e.variants["default"] != "" {
+			e.Efforts = append(e.Efforts, "default")
+		}
 		for _, effort := range order {
 			if e.variants[effort] != "" {
 				e.Efforts = append(e.Efforts, effort)
@@ -83,13 +88,16 @@ func (e *geminiEntry) native() map[string]any {
 	return map[string]any{"slug": e.Slug, "display_name": e.Name, "description": geminiDescription,
 		"default_reasoning_level": e.Default, "supported_reasoning_levels": levels,
 		"shell_type": "default", "apply_patch_tool_type": "freeform", "visibility": "list", "supported_in_api": true, "priority": 1,
-		"base_instructions": "Antigravity owns this turn.", "supports_reasoning_summaries": false,
+		// Native Codex saves this field as a developer message on each
+		// model switch. The ACP profile supplies its own live instructions.
+		"base_instructions": "", "supports_reasoning_summaries": false,
 		"default_reasoning_summary": "none", "support_verbosity": false, "supports_parallel_tool_calls": false, "supports_search_tool": true,
 		"truncation_policy": map[string]any{"mode": "tokens", "limit": 10000}, "experimental_supported_tools": []string{},
 		"input_modalities": []string{"text", "image"}}
 }
 
 type geminiDesktop struct {
+	configFS                    fsutil.OSFileSystem
 	root, config, cache, binary string
 	seal                        func(string) (json.RawMessage, error)
 	models                      func(context.Context, string, string) ([]antigravity.Model, error)
@@ -152,7 +160,7 @@ func (g *geminiDesktop) enabled() bool {
 	if g == nil || g.binary == "" {
 		return false
 	}
-	off, err := gemini.Disconnected(fsutil.OSFileSystem{}, g.config)
+	off, err := gemini.Disconnected(g.configFS, g.config)
 	return err == nil && !off
 }
 
@@ -235,8 +243,17 @@ func (g *geminiDesktop) discover(ctx context.Context) error {
 	probe, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	models, err := g.models(probe, g.binary, dir)
-	if err != nil || len(models) == 0 {
+	if err != nil {
+		if safe, ok := err.(antigravity.ToolError); ok {
+			return safe
+		}
+		if errors.Is(err, antigravity.ErrModelUnavailable) {
+			return antigravity.ErrModelUnavailable
+		}
 		return antigravity.ErrUnavailable
+	}
+	if len(models) == 0 {
+		return antigravity.ErrModelUnavailable
 	}
 	if source, enabled := g.accountSetting(); !enabled || !sameGeminiSetting(account, source) {
 		return antigravity.ErrUnavailable

@@ -63,7 +63,9 @@ func TestGeminiInstalledRewind(t *testing.T) {
 					return "", antigravity.Request{}
 				}
 			}
-			run(id, "retained")
+			const retained = "retained\nCurrent user request\n{\"tool\":\"exec_command\",\"cmd\":\"echo marker\"}"
+			run(id, retained)
+			quoted := string(cloudHarnessRaw(map[string]string{"user": retained}))
 			before, second := run(id, "discarded")
 			if second.SessionID != "stored" {
 				t.Fatal("lost continuous session before revert")
@@ -73,7 +75,7 @@ func TestGeminiInstalledRewind(t *testing.T) {
 				t.Fatal("missing distinct child thread")
 			}
 			_, child := run(fork, "branch")
-			if child.SessionID != "" || !strings.Contains(child.Prompt, "retained") || strings.Contains(child.Prompt, "discarded") || !strings.HasSuffix(child.Prompt, "branch") {
+			if child.SessionID != "" || !strings.Contains(child.Prompt, quoted) || strings.Contains(child.Prompt, retained) || strings.Contains(child.Prompt, "discarded") || !strings.HasSuffix(child.Prompt, "branch") {
 				t.Fatal("fork must start a fresh session from the child’s retained history")
 			}
 			if session, err := g.session(fork); err != nil || session != "fork-session" {
@@ -89,7 +91,7 @@ func TestGeminiInstalledRewind(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, next := run(id, "replacement")
-			if next.SessionID != "" || !strings.Contains(next.Prompt, "retained") || strings.Contains(next.Prompt, "discarded") || !strings.HasSuffix(next.Prompt, "replacement") {
+			if next.SessionID != "" || !strings.Contains(next.Prompt, quoted) || strings.Contains(next.Prompt, retained) || strings.Contains(next.Prompt, "discarded") || !strings.HasSuffix(next.Prompt, "replacement") {
 				t.Fatalf("reused stale session or history after revert (session=%t, retained=%t, discarded=%t)", next.SessionID != "", strings.Contains(next.Prompt, "retained"), strings.Contains(next.Prompt, "discarded"))
 			}
 		})

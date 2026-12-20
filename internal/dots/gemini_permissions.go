@@ -69,6 +69,7 @@ func (s geminiScope) directReads() bool {
 }
 
 type geminiTurn struct {
+	display      *geminiDisplayTask
 	g            *geminiDesktop
 	b            *cloudBridge
 	thread, turn string

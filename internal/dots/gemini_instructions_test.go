@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -145,5 +146,27 @@ func TestGeminiSkillInventoryPrefersLocations(t *testing.T) {
 	opts.skillChars = 1
 	if !strings.Contains(opts.skillIndex(skills), "codex_skills") {
 		t.Fatal("missing discovery fallback")
+	}
+}
+
+func TestGeminiSelectedSkillsUseDistinctPaths(t *testing.T) {
+	home := t.TempDir()
+	first := filepath.Join(home, "skills", "review", "SKILL.md")
+	nested := filepath.Join(home, "project", ".agents", "skills", "review", "SKILL.md")
+	// Native Codex inserts one body for repeated selections of a path.
+	// Equal names in different scopes must still identify distinct skills.
+	task, err := geminiTurnInput(cloudMessage{
+		"input": cloudHarnessRaw([]map[string]string{
+			{"type": "text", "text": "explicit context"},
+			{"type": "skill", "name": "review", "path": first},
+			{"type": "skill", "name": "review", "path": nested},
+			{"type": "skill", "name": "review", "path": first},
+		}),
+		"additionalContext": cloudHarnessRaw(map[string]any{
+			"app": map[string]string{"kind": "application", "value": "private context"},
+		}),
+	})
+	if err != nil || task.Prompt != "explicit context" || !slices.Equal(task.skills, []string{first, nested}) {
+		t.Fatal("lost explicit context, included private context, or repeated a selected skill")
 	}
 }

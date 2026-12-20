@@ -16,15 +16,15 @@ func TestGeminiWindowIsScopedAndRestored(t *testing.T) {
 	g.threads = map[string]geminiThread{"A": {model: model, turn: "current", provider: geminiProvider, ticket: "ticket"}}
 	turn := geminiTurn{g: g, b: b, thread: "A", turn: "old"}
 	u := antigravity.Usage{Used: 970, Size: 1000}
-	turn.usage(model, u)
+	turn.usage(model, "low", u)
 	if out.Len() != 0 {
 		t.Fatal("accepted stale turn")
 	}
 	turn.turn = "current"
-	turn.usage(model, u)
+	turn.usage(model, "low", u)
 	u.Used = 225
 	u.Turn = &antigravity.TurnUsage{InputTokens: 1450, OutputTokens: 50, ThoughtTokens: 17, TotalTokens: 1500}
-	turn.usage(model, u)
+	turn.usage(model, "low", u)
 	got := g.threads["A"].usage
 	if got == nil || got.Last.Tokens != 225 || got.Total.Tokens != 1500 || got.Total.Reasoning != 17 || got.Window != 1000 {
 		t.Fatalf("incorrect post-compaction usage %+v", got)
@@ -65,5 +65,42 @@ func TestGeminiWindowIgnoresPreviousModelWhileTurnFinishes(t *testing.T) {
 	report(snapshot)
 	if g.threads["A"].usage != nil || out.Len() != 0 {
 		t.Fatal("a late Neon report reached Carbon")
+	}
+}
+
+func TestGeminiMeterInterruptionAndEffortChange(t *testing.T) {
+	for _, change := range []string{"effort", "interrupt"} {
+		t.Run(change, func(t *testing.T) {
+			g := testGemini(t)
+			g.display = testGeminiDisplay(t)
+			var out bytes.Buffer
+			const model = geminiPrefix + "gemini-4-neon"
+			thread := geminiThread{model: model, effort: "low", turn: "pending", lastTurn: "known", provider: geminiProvider, ticket: "ticket"}
+			g.threads = map[string]geminiThread{"chat": thread}
+			if err := g.saveDesktopSelection("chat", thread.selection()); err != nil {
+				t.Fatal(err)
+			}
+			turn := geminiTurn{g: g, b: &cloudBridge{output: &out}, thread: "chat", turn: "pending"}
+			report := turn.usageFor("gemini-4-neon-low")
+			report(antigravity.Usage{Used: 1, Size: 1000, Turn: &antigravity.TurnUsage{TotalTokens: 1210}})
+			report(antigravity.Usage{Used: 920, Size: 1000})
+			if change == "effort" {
+				g.track("1", geminiRPC{method: "thread/settings/update", thread: "chat", model: model, effort: "high", provider: geminiProvider})
+				g.observe([]byte(`{"id":1,"result":{}}`))
+			} else {
+				g.observe([]byte(`{"method":"turn/completed","params":{"threadId":"chat","turn":{"id":"pending","status":"interrupted"}}}`))
+			}
+			out.Reset()
+			report(antigravity.Usage{Used: 945, Size: 1000})
+			active := g.threads["chat"]
+			if out.Len() != 0 || active.usage == nil || active.usage.Window != 0 || active.usage.Last.Tokens != 0 || active.usage.Total.Tokens != 1210 {
+				t.Fatalf("stale provider reading or lost totals: %+v", active.usage)
+			}
+			delete(g.threads, "chat")
+			saved, ok, err := g.desktopThread("thread/resume", "chat")
+			if err != nil || !ok || saved.lastTurn != "known" || saved.usage == nil || *active.usage != *saved.usage {
+				t.Fatal("resumed with a stale meter or advanced the cursor")
+			}
+		})
 	}
 }

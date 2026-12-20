@@ -117,9 +117,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 		rpc.effort = thread.effort
 	}
 	rpc.lastTurn = thread.lastTurn
-	if rpc.model == thread.model {
-		rpc.usage = thread.usage
-	}
+	rpc.usage = thread.selectionUsage(rpc.model, rpc.effort)
 	rpc.needsHistory = thread.needsHistory || acp && method != "thread/start" && !desktopUsesACP(thread.model)
 	var variant string
 	if acp {

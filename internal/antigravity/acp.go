@@ -25,6 +25,9 @@ import (
 )
 
 var (
+	ErrIncompatible       = ToolError("This Antigravity CLI lacks the ACP features required for this task. Update agy and try again.")
+	ErrModeUnavailable    = ToolError("Antigravity could not select the required permission mode. Check agy settings.")
+	ErrDisconnected       = ToolError("Antigravity disconnected before finishing. Check the last action before retrying.")
 	ErrUnavailable        = errors.New("Antigravity unavailable. Install agy and sign in")
 	ErrModelUnavailable   = errors.New("Gemini model unavailable. Check agy models")
 	ErrSessionUnavailable = errors.New("Antigravity could not resume this session")
@@ -245,14 +248,17 @@ func (c *client) initialise(req Request) error {
 		}
 	}
 	err := c.call("initialize", fields{"protocolVersion": 1, "clientCapabilities": req.clientCapabilities(), "clientInfo": fields{"name": "cq", "version": "1"}}, &init)
-	if err != nil || init.ProtocolVersion != 1 {
-		return ErrUnavailable
+	if err != nil {
+		return err
+	}
+	if init.ProtocolVersion != 1 {
+		return ErrIncompatible
 	}
 
 	caps := init.AgentCapabilities
 	c.images = caps.PromptCapabilities.Image
 	if len(req.Images) > 0 && !caps.PromptCapabilities.Image || len(req.MCPServers) > 0 && !caps.MCPCapabilities.HTTP {
-		return ErrUnavailable
+		return ErrIncompatible
 	}
 	// Only CQ's ephemeral HTTP bridge may expose tools. Never pass a
 	// caller-provided command, environment or credentials to the runtime.
@@ -269,7 +275,7 @@ func (c *client) initialise(req Request) error {
 	params := fields{"cwd": req.Dir, "mcpServers": servers}
 	if req.Instructions != "" {
 		if !caps.Meta.Antigravity.SystemPrompt.Append {
-			return ErrUnavailable
+			return ErrIncompatible
 		}
 		params["_meta"] = fields{"antigravity": fields{"systemPrompt": fields{"append": req.Instructions}}}
 	}
@@ -504,7 +510,7 @@ func (c *client) call(method string, params fields, result any) error {
 				return c.ctx.Err()
 			}
 			if !ok {
-				return errProtocol
+				return ErrDisconnected
 			}
 			if msg.Method != "" {
 				if err := c.receive(msg); err != nil {
@@ -527,7 +533,11 @@ func (c *client) call(method string, params fields, result any) error {
 			}
 			delete(pending, string(msg.ID))
 			if len(msg.Error) > 0 {
-				return rpcFailure(msg.Error)
+				err := rpcFailure(msg.Error)
+				if errors.Is(err, errTurn) && (method == "session/set_mode" || method == "session/set_config_option" && params["configId"] == c.config["mode"].id && c.config["mode"].id != "") {
+					return ErrModeUnavailable
+				}
+				return err
 			}
 			// Mode and model switches require a successful ACP result object.
 			if len(msg.Result) == 0 || msg.Result[0] != '{' || result != nil && json.Unmarshal(msg.Result, result) != nil {
@@ -617,10 +627,23 @@ func (c *client) receive(msg message) error {
 			if json.Unmarshal(u.Content, &content) != nil {
 				return errProtocol
 			}
-			if content.Type == "text" && content.Text != "" {
-				c.text = true
-				return c.emit(content.Text)
+			// Codex assistant messages are text-only. Never dereference an
+			// agent-supplied URI or print opaque binary data as a fallback.
+			switch content.Type {
+			case "":
+				return errProtocol
+			case "text":
+				if content.Text == "" {
+					return nil
+				}
+			case "image", "audio", "resource", "resource_link":
+				kind := strings.ReplaceAll(content.Type, "_", " ")
+				content.Text = "\n[CQ cannot display this Gemini " + kind + " in a text reply.]\n"
+			default:
+				content.Text = "\n[CQ cannot display this Gemini reply format.]\n"
 			}
+			c.text = true
+			return c.emit(content.Text)
 		}
 	}
 	return nil

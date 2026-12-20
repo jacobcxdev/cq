@@ -10,13 +10,21 @@ import (
 	"github.com/jacobcxdev/cq/internal/antigravity"
 )
 
+const geminiAdapterSearch = "spawn_agent send_input wait_agent resume_agent close_agent list_agents send_message followup_task interrupt_agent send_message_to_thread"
+
 type geminiHostSearch func(context.Context, string) ([]geminiOffer, error)
 
 // Search through the current Codex turn. Only the result paired with this
-// fresh call ID can add tools. No thread registration or transcript changes.
+// fresh call ID can add tools. The result remains scoped to this turn.
 func (task *geminiDisplayTask) searchNative(ctx context.Context, query string) ([]geminiOffer, error) {
 	args := cloudHarnessRaw(map[string]any{"query": query, "limit": 20})
-	out, err := task.sendAction(ctx, &geminiAction{id: "call_" + rand.Text(), kind: "tool_search_call", args: string(args), result: make(chan geminiToolOutput, 1)})
+	// Mark only the automatic adapter lookup. Destination providers
+	// neither need its schemas nor have authority to reuse them.
+	prefix := "call_"
+	if query == geminiAdapterSearch {
+		prefix = "call_cq_discovery_"
+	}
+	out, err := task.sendAction(ctx, &geminiAction{id: prefix + rand.Text(), kind: "tool_search_call", args: string(args), result: make(chan geminiToolOutput, 1)})
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +56,7 @@ func (n *geminiNative) hostTools(ctx context.Context, profile *cloudHarnessProfi
 		}
 		// Delegation and the Desktop mailbox have direct adapters in ACP.
 		// Ask for their schemas before advertising the per-turn MCP server.
-		found, err := search(ctx, "spawn_agent send_input wait_agent resume_agent close_agent list_agents send_message followup_task interrupt_agent send_message_to_thread")
+		found, err := search(ctx, geminiAdapterSearch)
 		if err != nil {
 			return nil, err
 		}

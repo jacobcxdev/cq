@@ -36,8 +36,11 @@ const (
 )
 
 func geminiToolFailure(status string, failed bool) antigravity.ToolError {
-	if status == "declined" {
+	switch status {
+	case "declined":
 		return geminiToolDeclined
+	case "interrupted":
+		return antigravity.ToolError("Codex tool request interrupted.")
 	}
 	if status == "failed" || failed {
 		return geminiToolFailed

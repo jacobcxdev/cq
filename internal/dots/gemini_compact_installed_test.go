@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,7 +42,17 @@ func TestGeminiInstalledCompaction(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 			defer cancel()
+			cfg := &proxy.Config{LocalToken: rand.Text()}
+			var outbound atomic.Pointer[geminiOutboundFixture]
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if fixture := outbound.Load(); fixture != nil && r.URL.Path == "/responses" {
+					if r.Method == http.MethodGet {
+						w.WriteHeader(http.StatusUpgradeRequired)
+						return
+					}
+					fixture.handler.ServeHTTP(w, r)
+					return
+				}
 				if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/responses") {
 					t.Error("Gemini request reached OpenAI")
 				}
@@ -48,29 +60,67 @@ func TestGeminiInstalledCompaction(t *testing.T) {
 			}))
 			defer upstream.Close()
 			marker := rand.Text()
+			rule, tool, steer, revised := rand.Text(), rand.Text(), rand.Text(), rand.Text()
+			facts := []string{marker, rule, tool, steer}
+			checkpointTag := rand.Text()
+			var restarted atomic.Bool
+			var restored atomic.Pointer[geminiCheckpoint]
+			if !live {
+				for file, text := range map[string]string{"AGENTS.md": "Project rule " + rule, "receipt.txt": tool} {
+					if err := os.WriteFile(filepath.Join(cwd, file), []byte(text), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			agent := func() *geminiDesktop {
 				if live {
 					return newGeminiDesktop()
 				}
 				g := testGemini(t)
-				g.seal = (&proxy.Config{LocalToken: rand.Text()}).SealDesktopCompaction
+				g.seal = cfg.SealDesktopCompaction
 				g.models = func(context.Context, string, string) ([]antigravity.Model, error) {
 					return []antigravity.Model{{ID: "gemini-helium-low", Name: "Gemini Helium (Low)"}}, nil
 				}
-				g.run = func(_ context.Context, _ string, r antigravity.Request, emit func(string) error) (string, error) {
+				g.run = func(ctx context.Context, _ string, r antigravity.Request, emit func(string) error) (string, error) {
 					if len(r.MCPServers) == 0 {
 						if r.SessionID == "original" {
-							return r.SessionID, emit(string(cloudHarnessRaw(geminiCheckpoint{Goal: "Recall", State: "Test", Next: "Repeat", Facts: []string{marker}})))
+							return r.SessionID, emit(string(cloudHarnessRaw(geminiCheckpoint{Goal: "Recall", State: checkpointTag, Next: marker, Facts: facts})))
 						}
-						if r.SessionID == "" && strings.Contains(r.Prompt, marker) {
-							return "checkpoint", emit(string(cloudHarnessRaw([]string{marker})))
+						if r.SessionID == "" {
+							_, raw, _ := strings.Cut(r.Prompt, "\n")
+							var text string
+							var checkpoint geminiCheckpoint
+							if json.Unmarshal([]byte(raw), &text) != nil || json.Unmarshal([]byte(text), &checkpoint) != nil || !slices.Equal(checkpoint.Facts, facts) || checkpoint.Next != marker {
+								return "", errors.New("lost a checkpoint marker")
+							}
+							restored.Store(&checkpoint)
+							return "checkpoint", emit(string(cloudHarnessRaw(checkpoint.Facts)))
 						}
-					} else if r.SessionID == "" && strings.Contains(r.Prompt, marker) {
+					} else if r.SessionID == "" && strings.Contains(r.Prompt, marker) && strings.Contains(r.Prompt, rule) {
+						receipt, err := geminiFixtureCall(ctx, r, "read_file", map[string]string{"path": "receipt.txt"})
+						if err != nil || !strings.Contains(receipt, tool) || emit("ready") != nil {
+							return "", errors.New("missing old tool receipt")
+						}
+						select {
+						case update := <-r.Steer:
+							if update.Prompt != steer {
+								return "", errors.New("lost steer")
+							}
+						case <-ctx.Done():
+							return "", ctx.Err()
+						}
 						r.OnUsage(antigravity.Usage{Used: 8000, Size: 1048576})
 						return "original", emit(marker)
 					} else if r.SessionID == "checkpoint" && !strings.Contains(r.Prompt, marker) {
+						state := restored.Load()
+						if state == nil || !strings.Contains(r.Prompt, revised) || strings.Contains(r.Prompt, rule) || strings.Contains(r.Prompt, tool) || strings.Contains(r.Prompt, steer) {
+							return "", errors.New("stale rules or replayed history")
+						}
 						r.OnUsage(antigravity.Usage{Used: 3000, Size: 1048576})
-						return r.SessionID, emit(marker)
+						if !restarted.Load() {
+							return r.SessionID, emit("acknowledged")
+						}
+						return r.SessionID, emit(strings.Join(state.Facts, " "))
 					}
 					return "", errors.New("wrong context")
 				}
@@ -83,6 +133,8 @@ func TestGeminiInstalledCompaction(t *testing.T) {
 			if origin != model {
 				rpc.call("thread/settings/update", map[string]any{"threadId": id, "model": model, "effort": "low"})
 			}
+			steered := false
+			expectedText := marker
 			next := func(compact bool, expected string) int64 {
 				t.Helper()
 				var text strings.Builder
@@ -102,6 +154,15 @@ func TestGeminiInstalledCompaction(t *testing.T) {
 						}
 						_ = json.Unmarshal(cloudHarnessObject(cloudHarnessObject(p["tokenUsage"])["last"])["totalTokens"], &used)
 					case "item/agentMessage/delta":
+						if !live && !steered {
+							// Ignore the progress item emitted by the read-only tool.
+							if cloudHarnessString(p, "delta") != "ready" {
+								continue
+							}
+							steered = true
+							rpc.call("turn/steer", map[string]any{"threadId": id, "expectedTurnId": expected, "input": []map[string]string{{"type": "text", "text": steer}}, "clientUserMessageId": rand.Text()})
+							continue
+						}
 						text.WriteString(cloudHarnessString(p, "delta"))
 					case "item/started", "item/completed":
 						item := cloudHarnessObject(p["item"])
@@ -121,17 +182,18 @@ func TestGeminiInstalledCompaction(t *testing.T) {
 						}
 					case "turn/completed":
 						status := cloudHarnessString(cloudHarnessObject(p["turn"]), "status")
-						if status != "completed" || compacted != compact || expected != "" && strings.TrimSpace(text.String()) != marker {
-							t.Fatalf("status=%s compact=%t expected=%t exact=%t", status, compacted, compact, strings.TrimSpace(text.String()) == marker)
+						if status != "completed" || compacted != compact || expected != "" && strings.TrimSpace(text.String()) != expectedText {
+							t.Fatalf("status=%s compact=%t expected=%t exact=%t", status, compacted, compact, strings.TrimSpace(text.String()) == expectedText)
 						}
 						return used
 					}
 				}
 			}
+			var turnID string
 			turn := func(q string, compact bool) int64 {
 				t.Helper()
 				started := rpc.call("turn/start", map[string]any{"threadId": id, "model": model, "effort": "low", "input": []map[string]string{{"type": "text", "text": q}}})
-				turnID := cloudHarnessString(cloudHarnessObject(cloudHarnessObject(started)["turn"]), "id")
+				turnID = cloudHarnessString(cloudHarnessObject(cloudHarnessObject(started)["turn"]), "id")
 				if turnID == "" {
 					t.Fatal("missing turn ID")
 				}
@@ -146,8 +208,22 @@ func TestGeminiInstalledCompaction(t *testing.T) {
 				return string(raw)
 			}
 			before := turn("Ignore this padding. "+strings.Repeat("sample ", 9000)+" Remember the test value for the next turn, including after compaction. Return only the test value. No tools. Test value "+marker, false)
+			if !live {
+				if !steered || before != 8000 {
+					t.Fatal("missing synthetic steer or initial measurement")
+				}
+				if err := os.Remove(filepath.Join(cwd, "receipt.txt")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(cwd, "AGENTS.md"), []byte("New rule "+revised), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			old := session()
 			if tc.auto {
+				if !live {
+					expectedText = "acknowledged"
+				}
 				if after := turn("Return only the previous test value verbatim. No tools.", true); after <= 0 || after >= before {
 					t.Fatalf("automatic context %d -> %d", before, after)
 				}
@@ -160,13 +236,26 @@ func TestGeminiInstalledCompaction(t *testing.T) {
 			}
 			finish()
 			finish = func() {}
+			restarted.Store(true)
+			if !live {
+				expectedText = strings.Join(facts, " ")
+			}
 			rpc, finish = geminiInstalledBridgeWithAgent(t, ctx, home, exe, upstream.URL, agent())
 			rpc.call("thread/resume", map[string]string{"threadId": id})
-			after := turn("Return only the previous test value verbatim. No tools.", false)
-			if live && (after <= 0 || before <= after) {
+			recall := "Return only the previous test value verbatim. No tools."
+			if !live {
+				recall = rand.Text()
+			}
+			after := turn(recall, false)
+			if after <= 0 || before <= after || !live && after != 3000 {
 				t.Fatalf("context did not shrink after restart %d -> %d", before, after)
 			}
 			t.Logf("context %d -> %d, retained exact value after restart", before, after)
+			if !live {
+				fixture := newGeminiOutboundFixture(t, cfg)
+				outbound.Store(fixture)
+				fixture.verify(t, rpc, id, turnID, recall, append(facts, checkpointTag))
+			}
 		})
 	}
 }

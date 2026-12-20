@@ -167,26 +167,62 @@ func TestGeminiInstalledProjectCommand(t *testing.T) {
 			}
 			rpc.call("turn/start", turn)
 			var declined, executed bool
+			var progressThread, progressTurn, commandID string
+			var firstProgress time.Time
+			var checked bool
 			for {
 				var msg cloudMessage
 				if err := rpc.decoder.Decode(&msg); err != nil {
 					t.Fatal(err)
 				}
 				params := cloudHarnessObject(msg["params"])
+				thread, turn := cloudHarnessString(params, "threadId"), cloudHarnessString(params, "turnId")
+				item := cloudHarnessObject(params["item"])
 				switch msg.method() {
+				case "item/started":
+					if tc.request && cloudHarnessString(item, "type") == "commandExecution" {
+						if commandID != "" || progressThread != thread || progressTurn != turn {
+							t.Fatal("expected one child command after its progress notification")
+						}
+						commandID = cloudHarnessString(item, "id")
+					}
 				case "item/commandExecution/requestApproval":
-					if !tc.request || cloudHarnessString(params, "threadId") == id {
-						t.Fatal("unexpected approval")
+					if !tc.request || declined || thread == id || thread != progressThread || turn != progressTurn || commandID == "" || cloudHarnessString(params, "itemId") != commandID {
+						t.Fatal("unexpected approval or wrong command owner")
 					}
 					declined = true
 					if err := rpc.encoder.Encode(map[string]any{"id": msg["id"], "result": map[string]string{"decision": "decline"}}); err != nil {
 						t.Fatal(err)
 					}
 				case "item/completed":
-					executed = executed || cloudHarnessString(cloudHarnessObject(params["item"]), "type") == "commandExecution"
+					if (tc.request || tc.slow) && thread != id && cloudHarnessString(item, "type") == "agentMessage" && cloudHarnessString(item, "phase") == "commentary" {
+						text := cloudHarnessString(item, "text")
+						switch {
+						case firstProgress.IsZero() && thread != "" && turn != "" && text == geminiActionStatus("exec_command"):
+							progressThread, progressTurn = thread, turn
+							firstProgress = time.Now()
+						case tc.slow && !checked && thread == progressThread && turn == progressTurn && text == geminiActionStatus("write_stdin"):
+							// Allow for delivery time of the first notification.
+							if time.Since(firstProgress) < 59*time.Second {
+								t.Fatal("premature command reminder")
+							}
+							checked = true
+						default:
+							t.Fatal("unexpected or duplicate child progress")
+						}
+					}
+					if cloudHarnessString(item, "type") == "commandExecution" {
+						if tc.request && (!declined || executed || cloudHarnessString(item, "id") != commandID || cloudHarnessString(item, "status") != "declined" || thread != progressThread || turn != progressTurn) {
+							t.Fatal("missing or misattributed declined command")
+						}
+						executed = true
+					}
 				case "turn/completed":
 					if cloudHarnessString(params, "threadId") != id {
 						continue
+					}
+					if tc.slow && !checked {
+						t.Fatal("missing command progress after one minute")
 					}
 					data, err := os.ReadFile(filepath.Join(cwd, "result"))
 					if err != nil && !os.IsNotExist(err) {
@@ -195,7 +231,7 @@ func TestGeminiInstalledProjectCommand(t *testing.T) {
 					if _, err := os.Stat(filepath.Join(cwd, "denied.txt")); !os.IsNotExist(err) {
 						t.Fatal("read-only patch created a file")
 					}
-					if cloudHarnessString(cloudHarnessObject(params["turn"]), "status") != "completed" || (tc.write && !executed) || declined != tc.request || (err == nil) != tc.write || tc.write && strings.TrimSpace(string(data)) != "written" || (hits.Load() > 0) != tc.network {
+					if cloudHarnessString(cloudHarnessObject(params["turn"]), "status") != "completed" || ((tc.write || tc.request) && !executed) || declined != tc.request || (err == nil) != tc.write || tc.write && strings.TrimSpace(string(data)) != "written" || (hits.Load() > 0) != tc.network {
 						t.Fatalf("unexpected turn status=%s command=%v decline=%v write=%v network=%d", cloudHarnessString(cloudHarnessObject(params["turn"]), "status"), executed, declined, err == nil, hits.Load())
 					}
 					return

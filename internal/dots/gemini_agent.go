@@ -3,6 +3,7 @@ package dots
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -85,7 +86,7 @@ func (t geminiTurn) harnessProfile() *cloudHarnessProfilePlan {
 
 func (g *geminiDesktop) runTask(ctx context.Context, b *cloudBridge, thread, model string, scope geminiScope, task geminiTask, emit func(string) error, native geminiNative) error {
 	g.mu.Lock()
-	t := geminiTurn{g: g, b: b, thread: thread, turn: g.threads[thread].turn}
+	t := geminiTurn{g: g, b: b, thread: thread, display: native.task, turn: g.threads[thread].turn}
 	g.mu.Unlock()
 	if native.resume != nil {
 		task = geminiTask{Prompt: native.resume.Prompt, images: native.resume.Images}
@@ -95,6 +96,13 @@ func (g *geminiDesktop) runTask(ctx context.Context, b *cloudBridge, thread, mod
 	req := antigravity.Request{Model: model, OnUsage: t.usageFor(model), OnActivity: activity, Prompt: task.Prompt, Images: task.images, Steer: native.steer}
 	if native.task != nil {
 		req.OnTool = native.task.onTool
+		measure := req.OnUsage
+		req.OnUsage = func(u antigravity.Usage) {
+			measure(u)
+			if u.Turn == nil && u.Size > 0 && native.task.onReplyEnd != nil {
+				native.task.onReplyEnd()
+			}
+		}
 	}
 	home, root, cwd := geminiProject(scope.cwd, b.deps.environment)
 	if cwd == "" && len(task.skills) > 0 || cwd != "" && !scope.directReads() && len(native.tools) == 0 {
@@ -229,15 +237,23 @@ func geminiTools(ctx context.Context, req *antigravity.Request, tools []antigrav
 		}
 	}
 	req.ToolActive = func() bool { return active.Load() > 0 }
+	// The active profile can omit project, command or host tools. A stale
+	// tool name from earlier context must never imply current permission.
+	names := []string{antigravity.ReadToolResult}
+	for _, tool := range tools {
+		names = append(names, tool.Name)
+	}
+	req.Instructions += "\nThis turn only exposes these cq tools: " + strings.Join(names, ", ") + ". Use only this list, even if earlier guidance mentions other tools."
 	server, close, err := antigravity.ServeTools(ctx, tools)
 	if err != nil {
 		return nil, err
 	}
 	req.MCPServers = []map[string]any{server}
-	req.Permission = func(ctx context.Context, p antigravity.Permission) bool {
+	req.Permission = func(call context.Context, p antigravity.Permission) bool {
 		var input struct{ ServerName, ToolName string }
-		return ctx.Err() == nil && p.Kind == "execute" && json.Unmarshal([]byte(p.RawInput), &input) == nil && input.ServerName == server["name"] &&
-			(input.ToolName == antigravity.ReadToolResult || slices.ContainsFunc(tools, func(tool antigravity.Tool) bool { return input.ToolName == tool.Name }))
+		return ctx.Err() == nil && call.Err() == nil && p.Kind == "execute" &&
+			jsonv2.Unmarshal([]byte(p.RawInput), &input, jsonv2.MatchCaseInsensitiveNames(true), json.MatchCaseSensitiveDelimiter(true)) == nil &&
+			input.ServerName == server["name"] && slices.Contains(names, input.ToolName)
 	}
 	return close, nil
 }
@@ -250,11 +266,18 @@ func geminiPlanOffers(offers []geminiOffer) []geminiOffer {
 		switch {
 		case group.Type == "function" && (group.Name == "request_user_input" || group.Name == "request_user_input_async" || group.Name == "update_plan"):
 			safe = append(safe, group)
-		case group.Type == "namespace" && (group.Name == "codex_app" || group.Name == "mcp__codex_app"):
+		case group.Type == "namespace":
 			group.Tools = slices.DeleteFunc(slices.Clone(group.Tools), func(tool geminiOffer) bool {
-				switch tool.Name {
-				case "list_threads", "read_thread", "read_thread_terminal", "wait_threads", "list_projects", "list_attachments", "list_cloud_environments":
-					return false
+				switch group.Name {
+				case "message_user":
+					return tool.Name != "request_user_input" && tool.Name != "request_user_input_async"
+				case "goals":
+					return tool.Name != "get_goal"
+				case "codex_app", "mcp__codex_app":
+					switch tool.Name {
+					case "list_threads", "read_thread", "read_thread_terminal", "wait_threads", "list_projects", "list_attachments", "list_cloud_environments":
+						return false
+					}
 				}
 				return true
 			})

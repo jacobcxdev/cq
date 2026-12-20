@@ -28,6 +28,7 @@ type geminiDisplay struct {
 }
 
 type geminiDelta struct {
+	sealed     json.RawMessage
 	text       string
 	commentary bool
 }
@@ -43,6 +44,7 @@ type geminiDisplayTask struct {
 	cancel       context.CancelFunc
 	deltas       chan geminiDelta
 	onTool       func(antigravity.ToolUpdate)
+	onReplyEnd   func()
 	actions      chan *geminiAction
 	done         chan error
 	started      bool
@@ -283,17 +285,26 @@ func (d *geminiDisplay) start(task *geminiDisplayTask, tools geminiNative) {
 	// ACP delivers text and tool updates in order. Local tools do not end
 	// the Responses stream, so mark the preceding message as commentary
 	// before accepting any new text. Never forward a tool's private payload.
-	textOpen := false
+	textOpen, replyEnded := false, false
+	// A final usage event can be followed by a second reply to a steer.
+	// Wait for the next delta before demoting the preceding answer.
+	task.onReplyEnd = func() { replyEnded = textOpen }
 	emit := func(s string) error {
 		if s == "" {
 			return nil
+		}
+		if replyEnded {
+			replyEnded = false
+			if err := send(""); err != nil {
+				return err
+			}
 		}
 		textOpen = true
 		return send(s)
 	}
 	task.onTool = func(update antigravity.ToolUpdate) {
 		if textOpen && (update.Status == "" || update.Status == "pending" || update.Status == "in_progress") {
-			textOpen = false
+			textOpen, replyEnded = false, false
 			_ = send("")
 		}
 	}
@@ -424,6 +435,14 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case chunk := <-task.deltas:
+			if len(chunk.sealed) > 0 {
+				fields := map[string]any{"item": chunk.sealed, "output_index": len(output)}
+				if !event("response.output_item.added", fields) || !event("response.output_item.done", fields) {
+					return
+				}
+				output = append(output, chunk.sealed)
+				continue
+			}
 			if chunk.commentary && !finishText(true) {
 				return
 			}

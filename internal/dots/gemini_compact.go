@@ -21,6 +21,7 @@ import (
 // and observed turn instead. Never use HTTP history as the source of a task.
 type geminiCompact struct {
 	model  string
+	effort string
 	ready  chan struct{}
 	expire func(string)
 	turn   string // published by closing ready
@@ -34,7 +35,7 @@ func (g *geminiDesktop) prepareCompact(b *cloudBridge, key string, raw []byte, t
 	if g.display == nil || t.ticket != "" || t.parent != "" || t.lastTurn == "" || rpc.needsHistory {
 		return nil, true, errors.New("finish a Gemini turn before compacting this chat")
 	}
-	c := &geminiCompact{model: rpc.model, ready: make(chan struct{}), remote: rpc.provider == "openai"}
+	c := &geminiCompact{model: rpc.model, effort: t.effort, ready: make(chan struct{}), remote: rpc.provider == "openai"}
 	c.expire = func(ticket string) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -264,6 +265,24 @@ func (t geminiTurn) compactionItem(id string, started bool) {
 	t.b.emit(map[string]any{"method": method, "params": map[string]any{"threadId": t.thread, "turnId": t.turn, "item": item, timestamp: time.Now().UnixMilli()}})
 }
 
+// Publish the new session last. If either write fails, leave the original
+// conversation active and restore its selection before releasing the lock.
+func (g *geminiDesktop) saveCheckpoint(id, next string, prior, after desktopSelection) error {
+	if next == "" {
+		return antigravity.ErrSessionUnavailable
+	}
+	if after != prior {
+		if err := g.saveDesktopSelection(id, after); err != nil {
+			return err
+		}
+	}
+	err := SaveJSON(filepath.Join(g.threadDir(id), "session.json"), next)
+	if err != nil && after != prior {
+		return errors.Join(err, g.saveDesktopSelection(id, prior))
+	}
+	return err
+}
+
 // Compact only between ACP prompts in an accepted local turn. The user
 // request hasn't been sent yet. It runs once with the current tool scope.
 // Keep the display transcript intact for other providers and for switches.
@@ -290,9 +309,19 @@ func (t geminiTurn) autoCompact(ctx context.Context, variant string, limit int64
 		}
 	}()
 	usage := prior.usage
-	_, next, err := t.checkpoint(ctx, variant, func(u antigravity.Usage) { usage = usage.updated(u) })
+	text, next, err := t.checkpoint(ctx, variant, func(u antigravity.Usage) { usage = usage.updated(u) })
 	if err != nil {
 		return err
+	}
+	var sealed json.RawMessage
+	if t.display != nil {
+		if g.seal == nil {
+			return antigravity.ErrUnavailable
+		}
+		sealed, err = g.seal(text)
+		if err != nil {
+			return err
+		}
 	}
 	g.mu.Lock()
 	current := g.threads[t.thread]
@@ -302,18 +331,29 @@ func (t geminiTurn) autoCompact(ctx context.Context, variant string, limit int64
 	}
 	// A picker change applies to the next turn. Finish the accepted turn
 	// on its own session without assigning its meter to the new selection.
-	err = SaveJSON(filepath.Join(g.threadDir(t.thread), "session.json"), next)
-	if err == nil && current.model == prior.model {
+	before := current.selection()
+	matches := current.matchesGeminiSelection(prior.model, prior.effort)
+	if matches {
 		current.usage = usage
+	}
+	err = g.saveCheckpoint(t.thread, next, before, current.selection())
+	if err == nil {
 		g.threads[t.thread] = current
-		// The following user prompt may be interrupted before turn/completed.
-		err = g.saveDesktopSelection(t.thread, current.selection())
 	}
 	g.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if current.model == prior.model && usage.Window > 0 {
+	// Preserve the handoff as an ordinary CQ compaction item in the same
+	// native response, before any output from the next agent prompt.
+	if len(sealed) > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case t.display.deltas <- geminiDelta{sealed: sealed}:
+		}
+	}
+	if matches && usage.Window > 0 {
 		replacement = usage
 	}
 	return nil
