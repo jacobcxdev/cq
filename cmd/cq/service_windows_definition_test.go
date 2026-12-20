@@ -962,6 +962,21 @@ func TestWindowsTaskDefinitionServiceInspectCombinesSchedulerAndRuntime(t *testi
 	if !status.Refresh.Registered || status.Refresh.Running || !status.Refresh.Healthy || status.Refresh.LastResult != "success" || status.Refresh.ConfiguredExecutable != platform.executable {
 		t.Fatalf("refresh status = %#v", status.Refresh)
 	}
+	for _, tc := range []struct {
+		exit       uint32
+		healthy    bool
+		lastResult string
+	}{
+		{42, true, "account_rejected"},
+		{1, false, "failed"},
+		{0x8007002a, false, "failed"},
+	} {
+		runner.lastResult[windowsRefreshTaskPath] = tc.exit
+		status, err := platform.Inspect(t.Context())
+		if err != nil || status.Refresh.Healthy != tc.healthy || status.Refresh.LastResult != tc.lastResult {
+			t.Errorf("exit %d, refresh status = %#v, err=%v", tc.exit, status.Refresh, err)
+		}
+	}
 }
 
 func TestWindowsTaskDefinitionServiceKeepsSchedulerPIDAuthoritative(t *testing.T) {

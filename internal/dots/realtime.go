@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ var realtimeCelsiusPath = regexp.MustCompile(`^/cq-owner-events/[A-Za-z0-9_-]{43
 
 type realtimeDependencies struct {
 	inventory                func() (Inventory, error)
+	skydivePeer              func(*Settings, net.Conn) bool
 	require                  func(context.Context, http.Header) error
 	roots                    func(context.Context, map[string]Account, http.Header) (map[string]RootOwner, error)
 	dial                     func(context.Context, string, string) (net.Conn, error)
@@ -52,17 +54,22 @@ func realtimeEventSink(root string) func(map[string]any) {
 		if privateDirectory(root) != nil {
 			return
 		}
-		file, err := openDotsPrivateLog(filepath.Join(root, "realtime-events.jsonl"))
-		if err != nil {
-			return
+		// Windows only needs evidence of a verified Skydive tunnel.
+		// Keep unrelated signalling and account data out of this log.
+		if runtime.GOOS == "windows" {
+			if value["skydive"] != true {
+				return
+			}
+			value = map[string]any{"skydive": true, "opaque_tunnel_host": value["opaque_tunnel_host"]}
 		}
-		defer file.Close()
 		row := make(map[string]any, len(value)+1)
 		for key, field := range value {
 			row[key] = field
 		}
 		row["at"] = float64(time.Now().UnixNano()) / 1e9
-		_ = json.NewEncoder(file).Encode(row)
+		if record, err := json.Marshal(row); err == nil {
+			_ = appendProbeLog(filepath.Join(root, "realtime-events.jsonl"), append(record, '\n'), 8<<20)
+		}
 	}
 }
 
@@ -112,6 +119,9 @@ func newRealtimeProxy(s *Settings, d realtimeDependencies) (*realtimeProxy, erro
 	}
 	if d.roots == nil {
 		d.roots = catalogue.PrimaryRoots
+	}
+	if d.skydivePeer == nil {
+		d.skydivePeer = desktopSkydivePeer
 	}
 	if d.dial == nil {
 		d.dial = dotsDialContext
@@ -271,9 +281,12 @@ func (p *realtimeProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	stop := context.AfterFunc(r.Context(), func() { defer func() { _ = recover() }(); _ = client.Close() })
 	defer stop()
-	if host != "ws.chatgpt.com" && host != "realtime.chatgpt.com" {
+	signalling := host == "ws.chatgpt.com" || host == "realtime.chatgpt.com"
+	// Skydive owns its TLS connection, including the canonical API origin.
+	skydive := p.settings.IntegrationMode == "native" && (host == "chatgpt.com" || signalling) && p.dependencies.skydivePeer(p.settings, client)
+	if skydive || !signalling {
 		address := net.JoinHostPort(host, "443")
-		if host == "chatgpt.com" && p.settings.IntegrationMode == "native" {
+		if !skydive && host == "chatgpt.com" && p.settings.IntegrationMode == "native" {
 			// Preserve the canonical URL, SNI and signed enrollment origin while
 			// reusing the app's SPKI-pinned private Probe TLS transport.
 			port, err := realtimePort(filepath.Join(p.settings.RuntimeRoot, "port"), p.settings.RuntimeRoot, false)
@@ -299,7 +312,7 @@ func (p *realtimeProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if host == "chatgpt.com" || strings.HasSuffix(host, ".chatgpt.com") {
 			label = host
 		}
-		p.dependencies.event(map[string]any{"opaque_tunnel_host": label})
+		p.dependencies.event(map[string]any{"opaque_tunnel_host": label, "skydive": skydive})
 		realtimeTunnel(r.Context(), client, buffer.Reader, upstream)
 		return
 	}

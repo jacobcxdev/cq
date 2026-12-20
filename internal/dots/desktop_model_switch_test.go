@@ -52,6 +52,9 @@ func TestDesktopModelSwitchInstalled(t *testing.T) {
 				if i == 0 {
 					return
 				}
+				if bytes.Contains(data, []byte("Antigravity owns this turn.")) {
+					t.Errorf("turn %d kept the old provider instruction on %s", i, models[i])
+				}
 				previous := models[i-1]
 				answer := "proxy reply " + previous
 				if desktopUsesACP(previous) {
@@ -226,17 +229,18 @@ func switchReply(w http.ResponseWriter, text string) {
 	}
 }
 
-// This test sends only a synthetic answer and a recall question to Google.
+// Two synthetic replies exercise fresh and resumed Helium across a restart.
 // The native side uses a temporary home and has no OpenAI credentials.
 func TestDesktopModelSwitchLiveGemini(t *testing.T) {
 	if os.Getenv("CQ_GEMINI_INSTALLED_ACCEPTANCE") != "1" {
-		t.Skip("uses one turn through the signed-in Antigravity CLI")
+		t.Skip("uses two Helium turns through the signed-in Antigravity CLI")
 	}
 	exe := os.Getenv("CQ_DOTS_HARNESS_INSTALLED_CODEX")
 	if !filepath.IsAbs(exe) {
 		t.Fatal("set CQ_DOTS_HARNESS_INSTALLED_CODEX")
 	}
-	value := rand.Text()
+	values := []string{rand.Text(), rand.Text()}
+	const helium = geminiPrefix + "gemini-helium"
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.Header.Get("Upgrade") == "websocket" {
@@ -247,22 +251,41 @@ func TestDesktopModelSwitchLiveGemini(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if calls.Add(1) != 1 {
+		body, err := httputil.ReadBody(r.Body)
+		i := int(calls.Add(1)) - 1
+		if err != nil || i >= len(values) {
 			http.Error(w, "exhausted", http.StatusTooManyRequests)
 			return
 		}
-		switchReply(w, value)
+		if i == 1 && (cloudHarnessString(cloudHarnessObject(body), "model") != "glm-5.4" || bytes.Count(body, []byte(values[0])) < 2) {
+			t.Error("proxy did not receive both the original and Gemini's answer")
+		}
+		switchReply(w, values[i])
 	}))
 	defer upstream.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 	defer cancel()
 	home := t.TempDir()
 	rpc, finish := geminiInstalledBridge(t, ctx, home, exe, upstream.URL)
-	defer finish()
+	defer func() { finish() }()
 	id := cloudThreadID(rpc.call("thread/start", map[string]any{"model": "gpt-6.3-astra", "cwd": home, "sandbox": "read-only", "approvalPolicy": "never"}))
-	for i, prompt := range []string{"Give me a random test word.", "Reply with only the exact test word from the previous assistant reply. Do not use any tools."} {
-		if i == 1 {
-			rpc.call("thread/settings/update", map[string]any{"threadId": id, "model": geminiPrefix + "gemini-4-neon", "effort": "low"})
+	for i, prompt := range []string{"Give me a random test word.", "What was that test word? Reply with only the word.", "Give me a second random test word.", "What were both test words? Reply with only the two words in order, separated by a space."} {
+		if i > 0 {
+			model := helium
+			if i == 2 {
+				model = "glm-5.4"
+			}
+			rpc.call("thread/settings/update", map[string]any{"threadId": id, "model": model, "effort": "low"})
+		}
+		if i == 3 {
+			finish()
+			finish = func() {}
+			rpc, finish = geminiInstalledBridge(t, ctx, home, exe, upstream.URL)
+			rpc.call("thread/resume", map[string]string{"threadId": id})
+		}
+		expected := values[i/2]
+		if i == 3 {
+			expected = strings.Join(values, " ")
 		}
 		rpc.call("turn/start", map[string]any{"threadId": id, "input": []map[string]string{{"type": "text", "text": prompt}}})
 		var reply strings.Builder
@@ -273,20 +296,20 @@ func TestDesktopModelSwitchLiveGemini(t *testing.T) {
 			}
 			if event.Method == "item/completed" {
 				item := cloudHarnessObject(cloudHarnessObject(event.Params)["item"])
-				if cloudHarnessString(item, "type") == "agentMessage" {
+				if cloudHarnessString(item, "type") == "agentMessage" && cloudHarnessString(item, "phase") != "commentary" {
 					reply.WriteString(cloudHarnessString(item, "text"))
 				}
 			}
 			if event.Method == "turn/completed" {
 				status := cloudHarnessString(cloudHarnessObject(cloudHarnessObject(event.Params)["turn"]), "status")
-				if status != "completed" || strings.TrimSpace(reply.String()) != value {
+				if status != "completed" || strings.TrimSpace(reply.String()) != expected {
 					t.Fatalf("turn %d status=%s, receipt length=%d", i, status, reply.Len())
 				}
 				break
 			}
 		}
 	}
-	if calls.Load() != 1 {
+	if calls.Load() != 2 {
 		t.Fatalf("unexpected requests to exhausted endpoint, total %d", calls.Load())
 	}
 }
@@ -518,5 +541,58 @@ func TestDesktopModelSwitchRejectedFirstTurn(t *testing.T) {
 	retry, _, err := geminiPrepare(t, g, h.b, `{"id":10,"method":"turn/start","params":{"threadId":"target","input":[{"type":"text","text":"retry"}]}}`)
 	if err != nil || !bytes.Contains(retry, []byte("cq_acp_task")) || !g.pending["10"].needsHistory {
 		t.Fatalf("retry without model lost selection or history: %v", err)
+	}
+}
+
+func TestDesktopModelSwitchRequiresEmptyRollout(t *testing.T) {
+	for _, failure := range []string{"active", "unknown", "started", "refused", "more", "changed", ""} {
+		t.Run(failure, func(t *testing.T) {
+			thread := &cloudHarnessThread{
+				id: "fresh", owned: true, awaitingRollout: true, active: failure == "active", subscriptions: map[string]bool{"stdio": true},
+				settings: cloudMessage{"modelProvider": cloudHarnessRaw("openai")},
+			}
+			h := &cloudHarness{b: &cloudBridge{ctx: t.Context()}, threads: map[string]*cloudHarnessThread{"fresh": thread}, calls: make(map[string]chan cloudMessage), prefix: "cq-harness/first/"}
+			h.b.local = &cloudLocal{input: cloudTestWriter{write: func(raw []byte) (int, error) {
+				msg := cloudHarnessObject(raw)
+				params := cloudHarnessObject(msg["params"])
+				if cloudHarnessString(params, "threadId") != "fresh" || thread.active {
+					t.Fatal("read a foreign or busy chat")
+				}
+				reply := cloudMessage{"id": msg["id"]}
+				switch msg.method() {
+				case "thread/read":
+					if !cloudHarnessBool(params, "includeTurns", false) {
+						t.Fatal("metadata-only read cannot create a rollout")
+					}
+					info := cloudHarnessObject([]byte(`{"thread":{"id":"fresh","modelProvider":"openai","status":{"type":"idle"},"turns":[]}}`))
+					if failure == "unknown" {
+						info["thread"] = bytes.Replace(info["thread"], []byte("fresh"), []byte("foreign"), 1)
+					}
+					if failure == "started" {
+						info["thread"] = bytes.Replace(info["thread"], []byte("[]"), []byte("[{}]"), 1)
+					}
+					reply["result"] = cloudHarnessRaw(info)
+				case "thread/turns/list":
+					reply["result"] = json.RawMessage(`{"data":[]}`)
+					switch failure {
+					case "refused":
+						delete(reply, "result")
+						reply["error"] = json.RawMessage(`{"code":-32600}`)
+					case "more":
+						reply["result"] = json.RawMessage(`{"data":[],"nextCursor":"next"}`)
+					case "changed":
+						thread.activityRevision++
+					}
+				default:
+					t.Fatalf("unexpected %s", msg.method())
+				}
+				h.observe(cloudHarnessRaw(reply))
+				return len(raw), nil
+			}}}
+			err := h.prepareFirstDesktopSwitch("fresh", "openai")
+			if (err != nil) != (failure != "") || thread.awaitingRollout != (failure != "") {
+				t.Fatalf("admission %v, waiting %t", err, thread.awaitingRollout)
+			}
+		})
 	}
 }

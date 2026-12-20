@@ -64,7 +64,10 @@ func TestWindowsCodexLoginPersistsAndLists(t *testing.T) {
 	for range 2 {
 		control := openControl()
 		var output bytes.Buffer
-		err := runCodexLoginWithAdmin(ctx, nil, false, fakeAppCodexLogin(tokens, claims), time.Now, &output, control)
+		err := runCodexLoginWithAdmin(ctx, nil, false, fakeAppCodexLogin(tokens, claims), time.Now, &output, func() (codexprov.CredentialAdmin, error) {
+			// Retain ownership here so the test also checks the close result.
+			return struct{ codexprov.CredentialAdmin }{control}, nil
+		})
 		closeErr := control.Close()
 		if err != nil || closeErr != nil || !strings.Contains(output.String(), "Logged in as "+claims.Email) {
 			t.Fatalf("login error = %v, close error = %v, output = %q", err, closeErr, output.String())

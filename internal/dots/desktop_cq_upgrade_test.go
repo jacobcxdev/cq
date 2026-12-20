@@ -70,7 +70,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync(0, 'utf8');
 
-async function check({ transport = 'legacy', draft = false, draftDuringProbe = false, activityDuringProbe = false, threads = [], cursor = null, pageSize = 32, listed = threads.length, after, wrongID = false, failedRead = false, probeFailed = false, host = 'local', expected }) {
+async function check({ transport = 'legacy', draft = false, fields = [], draftDuringProbe = false, activityDuringProbe = false, threads = [], latest, live, cursor = null, pageSize = 32, listed = threads.length, after, wrongID = false, failedRead = false, probeFailed = false, host = 'local', expected }) {
   const listeners = new Set();
   let checked = false;
   const window = {
@@ -90,7 +90,14 @@ async function check({ transport = 'legacy', draft = false, draftDuringProbe = f
         if (request.method === 'thread/read') {
           const id = request.params.threadId;
           assert.equal(request.params.includeTurns, false);
-          result = failedRead ? null : { thread: { id: wrongID ? 'unexpected' : id, status: { type: threads[id] } } };
+          result = failedRead ? null : { thread: { id: wrongID ? 'unexpected' : id, status: { type: live ?? threads[id] } } };
+        }
+        if (request.method === 'thread/turns/list') {
+          assert.equal(request.params.threadId, '0');
+          assert.equal(request.params.limit, 1);
+          assert.equal(request.params.itemsView, 'notLoaded');
+          assert.equal(request.params.sortDirection, 'desc');
+          result = { data: latest ? [latest] : [] };
         }
         if (request.method === 'thread/list') {
           checked = true;
@@ -105,7 +112,7 @@ async function check({ transport = 'legacy', draft = false, draftDuringProbe = f
       }
     }
   };
-  const document = { querySelectorAll: () => draft ? [{ textContent: 'unsent' }] : [] };
+  const document = { querySelectorAll: () => draft ? [{ textContent: 'unsent' }] : fields };
   const send = window.electronBridge.sendMessageFromView;
   const service = { request: request => send({type:'mcp-request', ...request}) };
   const runtime = () => ({ appServices: { appServer: transport === 'missing' ? null : service } });
@@ -128,6 +135,19 @@ async function check({ transport = 'legacy', draft = false, draftDuringProbe = f
   await check({ threads: ['idle'], expected: true });
   await check({ threads: ['idle', 'active'], expected: false });
   await check({ threads: ['notLoaded'], expected: false });
+  const failed = { id: 'ended', status: 'failed', completedAt: 100 };
+  const failedThread = { threads: ['systemError'], latest: failed };
+  await check({ ...failedThread, expected: true });
+  await check({ ...failedThread, listed: 0, expected: true });
+  await check({ ...failedThread, live: 'active', expected: false });
+  await check({ ...failedThread, wrongID: true, expected: false });
+  await check({ ...failedThread, failedRead: true, expected: false });
+  await check({ ...failedThread, activityDuringProbe: true, expected: false });
+  await check({ ...failedThread, draftDuringProbe: true, expected: false });
+  for (const latest of [null, { ...failed, status: 'inProgress' }, { ...failed, id: '' },
+      { ...failed, completedAt: null }, { ...failed, completedAt: '100' }, { ...failed, completedAt: -1 }, { ...failed, completedAt: Date.now() }]) {
+    await check({ ...failedThread, latest, expected: false });
+  }
   await check({ cursor: 'more', expected: false });
   await check({ threads: Array(34).fill('idle'), expected: true });
   await check({ threads: [...Array(32).fill('idle'), 'active'], expected: false });
@@ -139,6 +159,25 @@ async function check({ transport = 'legacy', draft = false, draftDuringProbe = f
   await check({ threads: ['idle', 'idle'], pageSize: 1, after: ['0', '0'], expected: false });
   await check({ probeFailed: true, expected: false });
   await check({ draft: true, expected: false });
+  // Desktop renders a generated suggestion inside the otherwise empty editor.
+  const widget = { matches: selector => selector.includes('.ProseMirror-widget[contenteditable="false"][aria-hidden="true"]') };
+  const paragraph = { matches: selector => selector === 'p[data-empty-paragraph]', childNodes: [widget] };
+  const composer = {
+    matches: selector => selector === '.ProseMirror[data-codex-composer]',
+    childNodes: [paragraph], textContent: 'Suggested next question',
+    pmViewDesc: { node: { textContent: '', content: { size: 2 } } },
+  };
+  await check({ fields: [composer], threads: ['idle'], expected: true });
+  await check({ fields: [composer], threads: ['active'], expected: false });
+  await check({ fields: [composer], draftDuringProbe: true, expected: false });
+  await check({ fields: [composer, { value: 'typed' }], expected: false });
+  await check({ fields: [composer, { files: [{}] }], expected: false });
+  await check({ fields: [{ ...composer, pmViewDesc: undefined }], expected: false });
+  await check({ fields: [{ ...composer, pmViewDesc: { node: { textContent: 'typed', content: { size: 7 } } } }], expected: false });
+  for (const extra of [{ textContent: 'pending input' }, { matches: () => false }]) {
+    const mixed = { ...paragraph, childNodes: [widget, extra] };
+    await check({ fields: [{ ...composer, childNodes: [mixed] }], expected: false });
+  }
   await check({ threads: ['idle'], draftDuringProbe: true, expected: false });
   await check({ threads: ['idle', 'idle'], activityDuringProbe: true, expected: false });
   await check({ host: 'remote', expected: false });

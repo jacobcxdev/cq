@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -137,13 +138,14 @@ func (d *egressProfileSequenceDirectory) OpenNoFollow(name string) (fsutil.Secur
 }
 func TestEgressManagerHashesAndParsesOneProfileSnapshot(t *testing.T) {
 	fs := &egressProfileSequenceFS{MemFS: fsutil.NewMemFS()}
-	if err := fs.MkdirAll("/profiles", 0o700); err != nil {
+	profile := filepath.Join(t.TempDir(), "profiles", "vpn.conf")
+	if err := fs.MkdirAll(filepath.Dir(profile), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := fs.WriteFile("/profiles/vpn.conf", []byte(wgTestProfile()), 0o600); err != nil {
+	if err := fs.WriteFile(profile, []byte(wgTestProfile()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manager, err := NewCodexEgressManager(&Config{CodexWireGuardProfile: "/profiles/vpn.conf"}, fs)
+	manager, err := NewCodexEgressManager(&Config{CodexWireGuardProfile: profile}, fs)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -580,7 +580,7 @@ func TestCICoversSupportedNativePlatforms(t *testing.T) {
 		"validate-windows-msi.ps1",
 		"go build ./...",
 		"go vet ./...",
-		"go test -race -count=1 ./...",
+		"go test -race -count=1 ./internal/proxy ./...",
 		"./internal/installer",
 		"./cmd/cq-install",
 	} {
@@ -610,7 +610,7 @@ func TestCICoversSupportedNativePlatforms(t *testing.T) {
 	if count := strings.Count(text, "runs-on: macos-15"); count != 4 {
 		t.Fatalf("CI has %d macOS jobs, want native companion, package build, Codex and Homebrew", count)
 	}
-	if count := strings.Count(text, "go test -race -count=1 ./..."); count != 1 {
+	if count := strings.Count(text, "go test -race -count=1 ./internal/proxy ./..."); count != 1 {
 		t.Fatalf("full race suite appears in %d job definitions, want Linux matrix only", count)
 	}
 }
@@ -739,21 +739,22 @@ func TestNativeInstallationScriptsHaveExactCleanupGuards(t *testing.T) {
 		t.Error("Windows MSI validation cleanup leaks expected missing-task exit status")
 	}
 	foregroundIndex := strings.Index(windowsMSIText, `Start-Process -FilePath $serviceProbe -ArgumentList @("proxy", "start")`)
-	directInstallIndex := strings.Index(windowsMSIText, `& $serviceProbe service install --owner=winget`)
-	directUninstallIndex := strings.Index(windowsMSIText, `& $serviceProbe service uninstall --owner=winget`)
+	directInstallIndex := strings.Index(windowsMSIText, `Invoke-MSICommand $serviceProbe @("service", "install", "--owner=winget")`)
+	directUninstallIndex := strings.Index(windowsMSIText, `Invoke-MSICommand $serviceProbe @("service", "uninstall", "--owner=winget")`)
 	msiInstallIndex := strings.Index(windowsMSIText, `Invoke-MSI -Action install -Path $PreviousMSI`)
 	if foregroundIndex < 0 || directInstallIndex < foregroundIndex || directUninstallIndex < directInstallIndex || msiInstallIndex < directUninstallIndex {
 		t.Error("Windows MSI validation does not expose and clean direct service lifecycle before installer execution")
 	}
 	for _, script := range []struct {
-		text string
-		seal string
+		text    string
+		seal    string
+		fixture string
 	}{
-		{text: windowsText, seal: "Set-PrivateTree -Root $localCQ"},
-		{text: windowsMSIText, seal: "Set-PrivateTree -Root $localCQ"},
+		{text: windowsText, seal: "Set-PrivateTree -Root $localCQ", fixture: "fixtures --config"},
+		{text: windowsMSIText, seal: "Set-PrivateTree -Root $localCQ", fixture: `"fixtures", "--config"`},
 	} {
 		sealIndex := strings.Index(script.text, script.seal)
-		fixtureIndex := strings.Index(script.text, "fixtures --config")
+		fixtureIndex := strings.Index(script.text, script.fixture)
 		if sealIndex < 0 || fixtureIndex < 0 || sealIndex > fixtureIndex {
 			t.Errorf("Windows installation script does not seal fixture state before initialisation: %q", script.seal)
 		}

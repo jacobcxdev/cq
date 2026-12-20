@@ -33,7 +33,7 @@ type geminiSteer struct {
 func (g *geminiDesktop) prepareSteer(b *cloudBridge, id string, thread geminiThread, msg, params cloudMessage) ([]byte, bool, error) {
 	turn := cloudHarnessString(params, "expectedTurnId")
 	key := cloudHarnessID(msg["id"])
-	if g.display == nil || thread.ticket == "" || turn == "" || thread.turn != turn || key == "" || key == "null" {
+	if g.display == nil || thread.compact != nil || thread.ticket == "" || turn == "" || thread.turn != turn || key == "" || key == "null" {
 		return nil, true, errors.New("Gemini turn is no longer active. Send a new message")
 	}
 	input, err := geminiInput(params["input"])
@@ -207,7 +207,7 @@ func (d *geminiDisplay) nextSteer(ctx context.Context, task *geminiDisplayTask) 
 		q.finished = len(q.pending) == 0 && len(q.input) == 0
 		done := q.finished
 		d.mu.Unlock()
-		if done {
+		if done || ctx.Err() != nil {
 			return nil
 		}
 		select {

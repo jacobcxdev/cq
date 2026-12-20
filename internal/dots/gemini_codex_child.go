@@ -60,6 +60,13 @@ func (g *geminiDesktop) startTurn(id, turn string) {
 			t.turn = turn
 			g.assignChild(id, t)
 		} else if t.parent == "" && t.ticket != "" {
+			if c := t.compact; c != nil {
+				if c.turn != "" {
+					return
+				}
+				c.turn = turn
+				close(c.ready)
+			}
 			t.turn = turn
 			g.threads[id] = t
 		}
@@ -156,6 +163,7 @@ func (g *geminiDesktop) observeChild(params cloudMessage, started bool) {
 	if turn != t.turn {
 		return
 	}
+	d.observeToolResult(t.ticket, id, item)
 	switch kind {
 	case "subAgentActivity":
 		g.collaboration(id, t, item)
@@ -252,7 +260,7 @@ func (g *geminiDesktop) bindChild(id string, t geminiThread, task geminiTask) {
 	}
 	if t.model != geminiAstra {
 		var variant string
-		for _, entry := range g.entries {
+		for _, entry := range g.modelEntries() {
 			if entry.Slug == t.model {
 				variant = entry.variants[t.effort]
 			}

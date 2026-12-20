@@ -192,7 +192,10 @@ Before first Scoop publication, dispatch **Published Windows validation** with
 runners verify the Scoop lifecycle with that release and its predecessor. The
 workflow seeds the candidate in a temporary checkout of the public tap.
 
-Some jobs run in parallel; dependency edges in the workflow remain authoritative.
+Each Windows MSI release check has a six-minute step deadline. The validator
+logs each short-lived CLI and probe operation and fails it after 45 seconds.
+Windows Installer keeps its separate three-minute deadline and diagnostic
+logs. A timeout fails the check. Inspect the last operation before retrying.
 The post-publication checks can fail after GitHub or tap publication. Report
 which channels are already public and the exact failed stage. Do not describe a
 partially published attempt as either an unpublished draft or completed delivery.
@@ -290,22 +293,28 @@ and contents remain available for installer compatibility. The `cq` and
 same bundle URL and SHA-256 for the host architecture. The companion dependency
 applies on macOS 13 and later, preserving core CQ's macOS 12 support.
 
-CI runs Windows MSI lifecycle checks on fresh runners alongside the Windows
-component tests. The main CI package job and the release draft builder use the
-same macOS runner image so Go compiler outputs can be reused for the same source.
+The PR and Linux CI race suites put the longest package first. Go
+de-duplicates the overlapping package patterns and runs the full suite once.
+CI tests Windows standalone and legacy upgrades on separate fresh runners for
+each architecture, alongside the component tests. Both upgrade paths exercise
+rollback.
 
-CI tests the current native source and downloads the latest published companion
-as a packaging fixture. The release workflow verifies the new same-version
-companion before assembly, then verifies
-its signatures and notarisation again after extracting the final bundle. It has
-no Apple signing or notarisation credentials. Preserve the third-party ZCode licence, published
+CI tests current native source alongside the archive build, which uses the
+latest published companion as a packaging fixture. Homebrew validation waits
+for both jobs. The release workflow verifies the new same-version companion
+before assembly, then verifies its signatures and notarisation again after
+extracting the final bundle. The assembly job has no Apple signing or
+notarisation credentials. Preserve the third-party ZCode licence, published
 as the checksummed `ZCode-LICENSE.txt` asset, alongside the project's [MIT
 licence](../LICENCE).
 
-The shared setup action uses Go from `go.mod` and separate module/compiler
-caches, scoped by runner image, architecture and toolchain. Current workflows
-use upgraded Node24-or-later action generations. Cache hits are a performance
-optimisation; they do not replace source provenance or test gates.
+The shared setup action uses Go from `go.mod`. It caches modules by runner
+image, architecture, toolchain, and dependencies. Compiler cache keys also
+include the Go source and job scope. Tagged builds, Homebrew checks, and MSI
+checks use the corresponding CI compiler caches. The bundle, WinGet manifest,
+and publication jobs use only standard-library Go tooling and skip restoring
+the CLI caches. All jobs retain their own build, provenance, and test gates.
+Workflows use Node24-or-later action generations.
 
 ## Credentials and publication permissions
 

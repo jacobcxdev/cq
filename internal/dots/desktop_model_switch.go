@@ -19,7 +19,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 	switch method {
 	case "config/value/write", "config/batchWrite":
 		return geminiConfigWrite(msg, raw), false, nil
-	case "model/list", "thread/list", "thread/start", "thread/resume", "thread/settings/update", "thread/fork", "turn/start", "turn/steer", "thread/queue/add", "thread/queue/start":
+	case "model/list", "thread/list", "thread/start", "thread/resume", "thread/settings/update", "thread/fork", "turn/start", "turn/steer", "thread/queue/add", "thread/queue/start", "thread/compact/start":
 	default:
 		return raw, false, nil
 	}
@@ -66,6 +66,26 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 		}
 	}
 	acp := desktopUsesACP(rpc.model)
+	if method == "thread/fork" {
+		if !acp && !desktopUsesACP(bound) && provider != geminiProvider {
+			return raw, false, nil
+		}
+		// A rollout path overrides threadId. Only fork the selected, local
+		// subscription by ID, with Codex deciding the retained range.
+		if !acp || !known || thread.parent != "" || bound != thread.model || !desktopUsesACP(bound) ||
+			origin == "" || origin != thread.provider || provider != "" && provider != origin ||
+			len(params["path"]) != 0 && string(params["path"]) != "null" || string(params["ephemeral"]) == "true" {
+			return nil, true, errDesktopSwitch
+		}
+	}
+	if method == "thread/compact/start" {
+		if !acp && !desktopUsesACP(bound) {
+			return raw, false, nil
+		}
+		if !known || bound != rpc.model || origin != thread.provider || thread.model != rpc.model {
+			return nil, true, errDesktopSwitch
+		}
+	}
 	tracked := known || acp || provider == geminiProvider
 	if !tracked {
 		// Ordinary native requests keep their exact bytes. Only a change
@@ -97,6 +117,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 		rpc.effort = thread.effort
 	}
 	rpc.lastTurn = thread.lastTurn
+	rpc.usage = thread.selectionUsage(rpc.model, rpc.effort)
 	rpc.needsHistory = thread.needsHistory || acp && method != "thread/start" && !desktopUsesACP(thread.model)
 	var variant string
 	if acp {
@@ -114,15 +135,20 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 	}
 	rpc.scope = thread.scope.updated(params)
 	switch method {
-	case "thread/start", "thread/resume":
+	case "thread/start", "thread/resume", "thread/fork":
+		if method == "thread/fork" {
+			// The parent ACP session may contain turns the fork discards.
+			// Import visible history only from the new native child.
+			rpc.lastTurn, rpc.usage, rpc.needsHistory = "", nil, true
+			if rpc.scope.cwd != "" {
+				params["cwd"] = cloudHarnessRaw(rpc.scope.cwd)
+			}
+		}
 		route, err := g.route(b, rpc.provider, acp)
 		if err != nil {
 			return nil, true, err
 		}
 		route.apply(params)
-		if tools := params["dynamicTools"]; acp && len(tools) > 0 {
-			params["dynamicTools"] = geminiMailboxTools(tools)
-		}
 		params["model"] = cloudHarnessRaw(rpc.model)
 		if method == "thread/start" {
 			params["allowProviderModelFallback"] = cloudHarnessRaw(false)
@@ -132,15 +158,23 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 			config["model_reasoning_effort"] = cloudHarnessRaw(rpc.effort)
 			params["config"] = cloudHarnessRaw(config)
 		}
+	case "thread/compact/start":
+		return g.prepareCompact(b, key, raw, thread, rpc, variant)
 	case "thread/settings/update":
 		// Native settings apply to the next turn. Never detach an active one.
 	case "turn/start":
 		if thread.ticket != "" {
 			return nil, true, errors.New("wait for the current Gemini turn to finish")
 		}
+		rebind := desktopNeedsRebind(bound, rpc.model, userdirs.Roots{Config: g.config, Cache: g.cache})
+		if rebind && (acp || desktopUsesACP(bound)) {
+			if err := b.harness.prepareFirstDesktopSwitch(id, rpc.provider); err != nil {
+				return nil, true, err
+			}
+		}
 		var task geminiTask
 		if acp {
-			task, err = geminiInput(params["input"])
+			task, err = geminiTurnInput(params)
 			if err != nil {
 				return nil, true, err
 			}
@@ -155,7 +189,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 				task.Prompt = prefix + task.Prompt
 			}
 		}
-		if desktopNeedsRebind(bound, rpc.model, userdirs.Roots{Config: g.config, Cache: g.cache}) {
+		if rebind {
 			route, err := g.route(b, rpc.provider, acp)
 			if err != nil {
 				return nil, true, err
@@ -185,6 +219,14 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 	}
 	g.track(key, rpc)
 	return geminiMessage(msg, params), true, nil
+}
+
+func validDesktopFork(result cloudMessage, parent, child, provider, model string) bool {
+	info := cloudHarnessObject(result["thread"])
+	return parent != "" && child != "" && child != parent && cloudHarnessString(info, "id") == child &&
+		cloudHarnessString(info, "forkedFromId") == parent && string(info["ephemeral"]) == "false" &&
+		cloudHarnessString(info, "modelProvider") == provider && cloudHarnessString(result, "modelProvider") == provider &&
+		cloudHarnessString(result, "model") == model
 }
 
 // The native provider is fixed for the lifetime of a Codex thread. The
@@ -264,6 +306,52 @@ func (h *cloudHarness) desktopBinding(id string) (provider, bound, selected stri
 	return cloudHarnessString(t.settings, "modelProvider"), t.boundModel, t.selectedModel
 }
 
+func (t *cloudHarnessThread) canSwitchDesktopRoute(provider string) bool {
+	return t != nil && t.owned && t.subscriptions["stdio"] && !t.ephemeral && !t.active &&
+		t.pendingTurns == 0 && t.pendingSettings == 0 && !t.goalMutationPending && t.goalHold == nil &&
+		cloudHarnessString(t.settings, "modelProvider") == provider
+}
+
+// Codex defers writing a new chat until its first message. Detaching before
+// that loses the thread. An explicit read with turns materialises the empty
+// rollout. Confirm it is addressable before allowing the ordinary switch.
+func (h *cloudHarness) prepareFirstDesktopSwitch(id, provider string) error {
+	if h == nil {
+		return errDesktopSwitch
+	}
+	h.op.Lock()
+	defer h.op.Unlock()
+	h.mu.Lock()
+	t := h.threads[id]
+	if t == nil || !t.awaitingRollout {
+		h.mu.Unlock()
+		return nil
+	}
+	if !t.canSwitchDesktopRoute(provider) || t.activeTurnID != "" || t.completedTurnID != "" {
+		h.mu.Unlock()
+		return errDesktopSwitch
+	}
+	revision, epoch := t.activityRevision, t.sourceEpoch
+	h.mu.Unlock()
+	live, err := h.call("thread/read", map[string]any{"threadId": id, "includeTurns": true})
+	info := cloudHarnessObject(live["thread"])
+	if err != nil || cloudHarnessString(info, "id") != id || cloudHarnessString(info, "modelProvider") != provider ||
+		cloudHarnessString(cloudHarnessObject(info["status"]), "type") != "idle" || string(info["turns"]) != "[]" {
+		return errDesktopSwitch
+	}
+	page, err := h.call("thread/turns/list", map[string]any{"threadId": id, "limit": 1, "itemsView": "summary", "deferImages": true})
+	if err != nil || string(page["data"]) != "[]" || len(page["nextCursor"]) > 0 && string(page["nextCursor"]) != "null" {
+		return errDesktopSwitch
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.threads[id] != t || t.activityRevision != revision || t.sourceEpoch != epoch || !t.canSwitchDesktopRoute(provider) {
+		return errDesktopSwitch
+	}
+	t.awaitingRollout = false
+	return nil
+}
+
 // A settings update selects the next model. Wait for its turn boundary
 // before changing transport, so edits during generation never kill a stream.
 func (h *cloudHarness) switchDesktopRoute(id, model, effort string, route desktopRoute) (geminiScope, error) {
@@ -280,7 +368,7 @@ func (h *cloudHarness) switchDesktopRoute(id, model, effort string, route deskto
 	for attempt := 0; ; attempt++ {
 		h.mu.Lock()
 		t = h.threads[id]
-		if t == nil || !t.owned || !t.subscriptions["stdio"] || t.ephemeral || t.awaitingRollout || t.active || t.pendingTurns != 0 || t.pendingSettings != 0 || t.goalMutationPending || t.goalHold != nil || cloudHarnessString(t.settings, "modelProvider") != route.provider {
+		if !t.canSwitchDesktopRoute(route.provider) || t.awaitingRollout {
 			h.mu.Unlock()
 			return empty, errors.New("wait for the current turn to finish before switching model")
 		}

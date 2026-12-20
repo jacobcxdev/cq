@@ -91,12 +91,21 @@ func TestGeminiNativeToolCancellation(t *testing.T) {
 	if !strings.Contains(s, "function_call") {
 		t.Fatal(s)
 	}
-	d.discard(ticket)
+	d.mu.Lock()
+	call := d.tasks[ticket].waiting.id
+	d.mu.Unlock()
+	g := &geminiDesktop{display: d, threads: map[string]geminiThread{"cancel": {turn: "turn", ticket: ticket}}}
+	g.observe([]byte(`{"method":"turn/completed","params":{"threadId":"cancel","turn":{"id":"turn","status":"interrupted"}}}`))
 	select {
 	case <-stopped:
 	case <-time.After(2 * time.Second):
 		t.Fatal("turn still running")
 	}
+	// A result in flight when Stop was pressed cannot reopen the task.
+	req = geminiDisplayRequest(t, d.baseURL(), "cancel", ticket)
+	body = `{"input":[{"type":"function_call_output","call_id":"` + call + `","output":"late"}]}`
+	req.Body, req.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+	geminiDisplayResponse(t, req, http.StatusNotFound)
 }
 
 func TestGeminiNativeDelegationFollowsCatalogue(t *testing.T) {
@@ -113,6 +122,63 @@ func TestGeminiNativeDelegationFollowsCatalogue(t *testing.T) {
 		if err != nil || slices.ContainsFunc(native.tools, func(t antigravity.Tool) bool { return t.Name == "spawn_agent" }) != tc.want {
 			t.Errorf("wrong capabilities for %s: %+v %v", tc.tools, native, err)
 		}
+	}
+}
+
+func TestGeminiNativeDirectToolDuplicates(t *testing.T) {
+	const spawn = `{"type":"function","name":"spawn_agent","parameters":{"type":"object","required":["message"]}}`
+	const group = `{"type":"namespace","name":"collaboration","tools":[` + spawn + `]}`
+	for _, tc := range []struct{ name, extra, deferred string }{
+		{"initial", "," + group, group},
+		{"deferred", "", group},
+		{"conflict", "", strings.NewReplacer("collaboration", "multi_agent_v1", "message", "task").Replace(group)},
+		{"unqualified", "," + spawn, spawn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := new(geminiDisplayTask).nativeTools(strings.NewReader(`{"tools":[` + group + tc.extra + `]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			offer := geminiFixtureOffer(t, tc.deferred)
+			n.search = func(context.Context, string) ([]geminiOffer, error) {
+				return []geminiOffer{offer}, nil
+			}
+			host, err := n.hostTools(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closeTools, err := geminiTools(t.Context(), &antigravity.Request{}, append(host, n.tools...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeTools()
+			if len(n.tools) != 1 || n.tools[0].Name != "spawn_agent" || string(cloudHarnessRaw(n.tools[0].InputSchema["required"])) != `["message"]` {
+				t.Fatal("expected one original spawn_agent schema")
+			}
+			if got, err := host[0].Call(t.Context(), json.RawMessage(`{"query":"spawn_agent"}`)); err != nil || got != "[]" {
+				t.Fatalf("duplicate exposed by generic discovery: %q %v", got, err)
+			}
+		})
+	}
+}
+
+func TestGeminiNativeDirectMailboxRepeatedBySearch(t *testing.T) {
+	const initial = `{"type":"namespace","name":"codex_app","tools":[{"type":"function","name":"send_message_to_thread","parameters":{"type":"object","required":["threadId"]}}]}`
+	n, err := new(geminiDisplayTask).nativeTools(strings.NewReader(`{"tools":[` + initial + `]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := geminiFixtureOffer(t, initial)
+	group.Tools = append(group.Tools, geminiFixtureOffer(t, `{"type":"function","name":"read_thread","parameters":{"type":"object"}}`))
+	n.search = func(context.Context, string) ([]geminiOffer, error) {
+		return []geminiOffer{group}, nil
+	}
+	host, err := n.hostTools(t.Context(), nil)
+	if err != nil || len(host) != 3 || host[0].Name != "send_message_to_thread" {
+		t.Fatalf("lost direct mailbox after deferred lookup: %v", err)
+	}
+	if got, err := host[1].Call(t.Context(), json.RawMessage(`{"query":"read_thread"}`)); err != nil || !strings.Contains(got, "read_thread") || strings.Contains(got, "send_message_to_thread") {
+		t.Fatalf("wrong search results: %q %v", got, err)
 	}
 }
 
@@ -149,8 +215,8 @@ func TestGeminiNativeNamespaceAndResults(t *testing.T) {
 		{`null`, "", false},
 	} {
 		got, ok := a.output(strings.NewReader(`{"input":[{"type":"function_call_output","call_id":"unrelated","output":"private"},{"type":"function_call_output","call_id":"current","output":` + tc.parts + `}]}`))
-		if ok != tc.valid || got != tc.want {
-			t.Errorf("output = %q, %t", got, ok)
+		if !ok || (got.failure == "") != tc.valid || got.text != tc.want {
+			t.Errorf("output = %q, %t", got.text, ok)
 		}
 	}
 }
@@ -164,7 +230,7 @@ func TestGeminiOnlyReturnsCurrentChildMessages(t *testing.T) {
 		{"type":"agent_message","author":"/root/branch/leaf/subtask","recipient":"/root/branch","content":[{"type":"input_text","text":"wrong depth"}]},
 		{"type":"agent_message","author":"/root/branch/leaf","recipient":"/root/branch","content":[{"type":"encrypted_content","text":"private"},{"type":"input_text","text":"result"}]}
 	]}`
-	if got, ok := a.output(strings.NewReader(body)); !ok || got != "done\nresult" {
+	if got, ok := a.output(strings.NewReader(body)); !ok || got.text != "done\nresult" {
 		t.Fatal("child reply lost or unrelated input included")
 	}
 }

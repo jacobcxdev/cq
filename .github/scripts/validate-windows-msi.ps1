@@ -23,6 +23,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+. "$PSScriptRoot/msi-command.ps1"
 
 $taskPath = "\cq\"
 $proxyTask = "\cq\Proxy"
@@ -182,19 +183,23 @@ function Wait-File {
 
 function Wait-ServiceStatus {
     param([string]$Version)
-    for ($attempt = 0; $attempt -lt 90; $attempt++) {
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    $lastError = "service status did not meet readiness requirements"
+    while ($elapsed.Elapsed.TotalSeconds -lt 90) {
         try {
-            $reportedVersion = (& $installedCQ --version).TrimStart("v")
-            $status = (& $installedCQ service status --json | ConvertFrom-Json)
+            $reportedVersion = (Invoke-MSICommand $installedCQ @("--version") -Capture).TrimStart("v")
+            $status = Invoke-MSICommand $installedCQ @("service", "status", "--json") -Capture | ConvertFrom-Json
             if ($reportedVersion -eq $Version -and $status.owner -eq "winget" -and $status.proxy.running -and $status.proxy.healthy -and $status.refresh.healthy) {
                 return $status
             }
         }
+        catch [TimeoutException] { throw }
         catch {
+            $lastError = $_.Exception.Message
         }
         Start-Sleep -Seconds 1
     }
-    throw "CQ $Version services did not become healthy"
+    throw "CQ $Version services did not become healthy. $lastError"
 }
 
 function Wait-StandaloneProxy {
@@ -265,12 +270,7 @@ function Assert-Installed {
     if ($normalisedUserPath -notcontains $normalisedInstallRoot) {
         throw "CQ MSI PATH entry is absent"
     }
-    $probeOutput = & $probeExecutable probe --address "http://127.0.0.1:$Port" --token "cq-native-local"
-    $probeExitCode = $LASTEXITCODE
-    if ($probeExitCode -ne 0) {
-        throw "installed HTTP/SSE/WebSocket probe failed"
-    }
-    $probeOutput | Write-Host
+    Invoke-MSICommand $probeExecutable @("probe", "--address", "http://127.0.0.1:$Port", "--token", "cq-native-local")
     return $status
 }
 
@@ -351,6 +351,7 @@ try {
 
     $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
     $probeSource = Join-Path $repositoryRoot ".github\scripts\native-transport-probe.go"
+    Write-Host "Building transport and service probes."
     & go build -o $probeExecutable $probeSource
     if ($LASTEXITCODE -ne 0) {
         throw "failed to build native transport probe"
@@ -365,6 +366,7 @@ try {
     if ($env:PROCESSOR_ARCHITECTURE -eq "AMD64") {
         $env:CQ_TEST_DOTS_MSI_SOURCE = $installedCQ
         try {
+            Write-Host "Staging installed MSI executable as a Dots helper."
             & go test -race -count=1 -timeout 2m ./internal/dots -run '^TestWindowsDotsStagesInstalledMSIExecutable$'
             if ($LASTEXITCODE -ne 0) {
                 throw "failed to stage the installed MSI executable as a Dots helper"
@@ -397,10 +399,7 @@ try {
     New-Item -ItemType Directory -Path $proxyState, $codexRoot -Force | Out-Null
     Set-PrivateTree -Root $localCQ
     Set-PrivateTree -Root $codexRoot
-    & $probeExecutable fixtures --config $proxyConfig --auth $codexAuth --state-root $proxyState --upstream $upstream --port $Port
-    if ($LASTEXITCODE -ne 0) {
-        throw "failed to write synthetic acceptance fixtures"
-    }
+    Invoke-MSICommand $probeExecutable @("fixtures", "--config", $proxyConfig, "--auth", $codexAuth, "--state-root", $proxyState, "--upstream", $upstream, "--port", $Port)
     foreach ($root in @($codexRoot, $roamingCQ, $localCQ)) {
         Set-PrivateTree -Root $root
     }
@@ -427,11 +426,13 @@ try {
         }
         throw "foreground CQ proxy failed to start"
     }
-    & $probeExecutable probe --address "http://127.0.0.1:$Port" --token "cq-native-local"
-    if ($LASTEXITCODE -ne 0) {
+    try {
+        Invoke-MSICommand $probeExecutable @("probe", "--address", "http://127.0.0.1:$Port", "--token", "cq-native-local")
+    }
+    catch {
         Select-String -LiteralPath $foregroundStderr -Pattern '^cq: Codex route trace transport=http event=(plan_failed|session_failed) ' |
             Select-Object -Last 10 | ForEach-Object { Write-Host "foreground CQ: $($_.Line)" }
-        throw "foreground CQ proxy transport probe failed"
+        throw
     }
     Stop-Process -Id $foregroundProxy.Id -Force
     if (-not $foregroundProxy.WaitForExit(15000)) { throw "Test proxy did not exit after stop" }
@@ -443,25 +444,16 @@ try {
         Start-Sleep -Milliseconds 100
     }
 
-    & $serviceProbe service install --owner=winget
-    if ($LASTEXITCODE -ne 0) {
-        throw "direct CQ service install failed"
-    }
-    $directStatus = (& $serviceProbe service status --json | ConvertFrom-Json)
-    if ($LASTEXITCODE -ne 0 -or $directStatus.owner -ne "winget" -or -not $directStatus.proxy.running -or -not $directStatus.proxy.healthy -or -not $directStatus.refresh.healthy) {
+    Invoke-MSICommand $serviceProbe @("service", "install", "--owner=winget")
+    $directStatus = Invoke-MSICommand $serviceProbe @("service", "status", "--json") -Capture | ConvertFrom-Json
+    if ($directStatus.owner -ne "winget" -or -not $directStatus.proxy.running -or -not $directStatus.proxy.healthy -or -not $directStatus.refresh.healthy) {
         throw "direct CQ service lifecycle is unhealthy"
     }
     if ($directStatus.proxy.configured_executable -ne $serviceProbe -or $directStatus.proxy.live_executable -ne $serviceProbe -or $directStatus.proxy.listener -ne "127.0.0.1:$Port") {
         throw "direct CQ service process identity differs"
     }
-    & $probeExecutable probe --address "http://127.0.0.1:$Port" --token "cq-native-local"
-    if ($LASTEXITCODE -ne 0) {
-        throw "direct CQ service transport probe failed"
-    }
-    & $serviceProbe service uninstall --owner=winget
-    if ($LASTEXITCODE -ne 0) {
-        throw "direct CQ service uninstall failed"
-    }
+    Invoke-MSICommand $probeExecutable @("probe", "--address", "http://127.0.0.1:$Port", "--token", "cq-native-local")
+    Invoke-MSICommand $serviceProbe @("service", "uninstall", "--owner=winget")
 
     Invoke-MSI -Action install -Path $PreviousMSI -Log (Join-Path $temporaryRoot "install-previous.log")
     $previous = Assert-Installed -Version $PreviousVersion
@@ -545,10 +537,7 @@ try {
             throw "CQ Desktop commit action failed after MSI commit"
         }
         # Exercise the installed CLI entry point even when Desktop is absent.
-        & $installedCQ service __package-committed
-        if ($LASTEXITCODE -ne 0) {
-            throw "installed CQ rejected the Desktop commit action"
-        }
+        Invoke-MSICommand $installedCQ @("service", "__package-committed")
     }
     if ($legacyMigration) {
         Assert-PatchedLegacyUninstall -Log $upgradeLog
@@ -570,10 +559,7 @@ try {
 
     $previousProxyPID = $status.proxy.pid
     $restart = [Diagnostics.Stopwatch]::StartNew()
-    & $installedCQ proxy restart
-    if ($LASTEXITCODE -ne 0) {
-        throw "installed CQ proxy restart failed"
-    }
+    Invoke-MSICommand $installedCQ @("proxy", "restart")
     $restart.Stop()
     $listener = Get-NetTCPConnection -LocalAddress "127.0.0.1" -LocalPort $Port -State Listen
     if ($listener.OwningProcess -eq $previousProxyPID -or (Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 5).StatusCode -ne 200) {

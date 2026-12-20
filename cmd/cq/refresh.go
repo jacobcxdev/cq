@@ -31,7 +31,7 @@ var (
 	refreshCodexAccountsFn    = refreshCodexAccounts
 	refreshGrokAccountsFn     = refreshGrokAccounts
 	invalidateProviderCacheFn = invalidateProviderCache
-	codexRefreshFSFactory     = func() fsutil.DurableFileSystem { return fsutil.OSFileSystem{} }
+	refreshFSFactory          = func() fsutil.DurableFileSystem { return fsutil.OSFileSystem{} }
 	persistRefreshedTokenFn   = keyring.PersistRefreshedToken
 	storeCQAccountFn          = keyring.StoreCQAccount
 	activeClaudeEmailFn       = keyring.ActiveClaudeEmail
@@ -186,7 +186,7 @@ func refreshAccounts() (returnErr error) {
 }
 
 func refreshCodexAccounts(ctx context.Context, client httputil.Doer, nowMs int64) (bool, error) {
-	fs := codexRefreshFSFactory()
+	fs := refreshFSFactory()
 	control, err := codexprov.OpenDefaultCredentialRefreshControl(ctx, fs, client, proxy.OpenCodexRefreshAuthority)
 	if err != nil {
 		return false, codexRefreshAuthorityError(err)
@@ -216,13 +216,19 @@ func refreshManagedCodexAuthority(ctx context.Context, authority codexRefreshAut
 
 	threshold := now.Add(time.Duration(refreshMarginMs) * time.Millisecond)
 	changed := false
-	failed := 0
+	failed, rejected := 0, 0
 	for _, logical := range inventory.Accounts {
+		freshExternal := hasFreshExternalCodexLogin(logical, threshold)
 		for _, candidate := range codexprov.ResolveCandidate(logical, "", now) {
 			if candidate.Source != codexprov.SourceManaged || !candidate.CQAuthored || !candidate.RefreshEligible {
 				continue
 			}
 			if candidate.AccessExpiresAt.IsZero() || candidate.AccessExpiresAt.After(threshold) {
+				continue
+			}
+			// Keep renewing live CQ logins. An already expired duplicate can
+			// wait while the same account has a usable external sign-in.
+			if freshExternal && candidate.Ref.AccountKey == logical.Key && !candidate.AccessExpiresAt.After(now) {
 				continue
 			}
 			if err := ctx.Err(); err != nil {
@@ -235,6 +241,9 @@ func refreshManagedCodexAuthority(ctx context.Context, authority codexRefreshAut
 					continue
 				}
 				failed++
+				if isCodexAccountRejection(err) {
+					rejected++
+				}
 				continue
 			}
 			changed = true
@@ -245,9 +254,27 @@ func refreshManagedCodexAuthority(ctx context.Context, authority codexRefreshAut
 	}
 	if failed > 0 {
 		// Broker errors can contain sensitive account details.
-		return changed, fmt.Errorf("%w (%d failed)", codexprov.ErrRefreshUnavailable, failed)
+		cause := codexprov.ErrRefreshUnavailable
+		if failed == rejected {
+			cause = errCodexAccountRejected
+		}
+		return changed, fmt.Errorf("%w (%d failed)", cause, failed)
 	}
 	return changed, nil
+}
+
+func hasFreshExternalCodexLogin(logical codexprov.LogicalAccount, threshold time.Time) bool {
+	if !logical.Routable || logical.Unstable || logical.Key == "" || logical.Identity.AccountID == "" || logical.Identity.UserID == "" {
+		return false
+	}
+	for _, candidate := range logical.Candidates {
+		if candidate.Source == codexprov.SourceExternal && candidate.Ref.AccountKey == logical.Key &&
+			candidate.Ref.CandidateID != "" && candidate.Revision != "" && !candidate.AccessExpiresAt.IsZero() &&
+			codexprov.CandidateAvailabilityAt(candidate, threshold) == codexprov.CandidateReady {
+			return true
+		}
+	}
+	return false
 }
 
 func codexRefreshAuthorityError(err error) error {

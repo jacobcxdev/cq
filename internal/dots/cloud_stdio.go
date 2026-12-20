@@ -209,6 +209,7 @@ func cloudInvocation(cfg *Settings, arguments, environment []string) (string, []
 	}
 	if runtime.GOOS == "windows" {
 		environment = setEnvironment(environment, "CODEX_APP_RUNTIME_CLI_PATH", path)
+		environment = withoutDesktopProxy(environment)
 		environment = slices.DeleteFunc(environment, func(entry string) bool {
 			return matchesEnvironmentKey(entry, WindowsCloudRootEnv)
 		})

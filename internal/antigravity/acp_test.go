@@ -35,8 +35,11 @@ func TestMain(m *testing.M) {
 // Run this test executable as the stdio agent, avoiding shell scripts or
 // reliance on an installed CLI, credentials, or network.
 func fakeAgent() bool {
+	const base = "acp --disable-telemetry --include-default-customizations=false --sandbox"
+	args := strings.Join(os.Args[1:], " ")
+	profile := args == base+" --agent cq-codex"
 	if os.Getenv("OPENAI_API_KEY") != "" || os.Getenv("GEMINI_API_KEY") != "" || os.Getenv("CQ_FIXTURE") != "" ||
-		strings.Join(os.Args[1:], " ") != "acp --disable-telemetry --include-default-customizations=false --sandbox" {
+		!profile && args != base {
 		return false
 	}
 	dec := json.NewDecoder(os.Stdin)
@@ -118,9 +121,42 @@ func fakeAgent() bool {
 				return false
 			}
 			switch msg.Params.Prompt[0].Text {
+			case "profile":
+				if !profile || !project {
+					return false
+				}
+				update("active", "agent_message_chunk", "profile active")
+				reply(`{"stopReason":"end_turn"}`)
+			case "usage":
+				send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"foreign","update":{"sessionUpdate":"usage_update","used":4,"size":5}}}`)
+				for _, used := range []string{"null", "-1", "1001", "0", "900", "250"} {
+					send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"active","update":{"sessionUpdate":"usage_update","used":%s,"size":1000}}}`, used)
+				}
+				update("active", "agent_message_chunk", "OK")
+				reply(`{"stopReason":"end_turn","usage":{"inputTokens":980,"outputTokens":20,"cachedReadTokens":140,"thoughtTokens":13,"totalTokens":1000}}`)
 			case "steer-start":
 				active = msg.ID
 				update("active", "agent_message_chunk", "before")
+			case "queued-thought", "queued-tool", "queued-stop":
+				active = msg.ID
+				update("foreign", "agent_message_chunk", "foreign")
+				update("active", "user_message_chunk", "echo")
+				send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"active","update":{"sessionUpdate":"usage_update","used":0,"size":100}}}`)
+				if msg.Params.Prompt[0].Text == "queued-stop" {
+					continue
+				}
+				// A request/response barrier proves no second prompt was
+				// written while only passive notifications had arrived.
+				send(`{"jsonrpc":"2.0","method":"fixture/barrier","id":"gate","params":{}}`)
+				var barrier struct{ ID string }
+				if dec.Decode(&barrier) != nil || barrier.ID != "gate" {
+					return false
+				}
+				if msg.Params.Prompt[0].Text == "queued-tool" {
+					send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"active","update":{"sessionUpdate":"tool_call","toolCallId":"abc","status":"pending"}}}`)
+				} else {
+					update("active", "agent_thought_chunk", "private")
+				}
 			case "steer":
 				if active == 0 || msg.ID != active+1 || len(msg.Params.Prompt) != 2 || msg.Params.Prompt[1].Data != testPNG {
 					return false
@@ -346,7 +382,7 @@ func TestMissingCapabilities(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := Run(t.Context(), os.Args[0], req, func(string) error { return nil })
-		if !errors.Is(err, ErrUnavailable) {
+		if !errors.Is(err, ErrIncompatible) {
 			t.Errorf("unsupported capability: %v", err)
 		}
 		if _, err := os.Stat(filepath.Join(req.Dir, "unexpected")); !errors.Is(err, os.ErrNotExist) {
@@ -460,5 +496,15 @@ func TestPermissionDecisions(t *testing.T) {
 				t.Errorf("callback %v, error %v, response %s", asked, err, buf.String())
 			}
 		})
+	}
+}
+
+func TestPromptUsageDistinguishesCompactionAndTotals(t *testing.T) {
+	var got []Usage
+	req := Request{Dir: t.TempDir(), Model: testModel, Prompt: "usage", OnUsage: func(u Usage) { got = append(got, u) }}
+	_, err := Run(t.Context(), os.Args[0], req, func(string) error { return nil })
+	want := []Usage{{0, 1000, nil}, {900, 1000, nil}, {250, 1000, nil}, {250, 1000, &TurnUsage{InputTokens: 980, OutputTokens: 20, CachedReadTokens: 140, ThoughtTokens: 13, TotalTokens: 1000}}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("usage=%+v err=%v", got, err)
 	}
 }

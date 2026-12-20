@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,23 @@ type Tool struct {
 	Call        func(context.Context, json.RawMessage) (string, error) `json:"-"`
 }
 
+type toolImagesKey struct{}
+
+// AttachToolImages stages inline images for this MCP call only. The server
+// discards them if the tool or its host-side result checks fail.
+func AttachToolImages(ctx context.Context, images []Image) bool {
+	dst, ok := ctx.Value(toolImagesKey{}).(chan []Image)
+	if !ok || len(images) == 0 || !validImages(images) {
+		return false
+	}
+	select {
+	case dst <- images:
+		return true
+	default:
+		return false
+	}
+}
+
 // ToolError is a diagnostic explicitly safe to return to the agent.
 // All other errors are private to the host.
 type ToolError string
@@ -38,8 +56,10 @@ type toolServer struct {
 	catalogue  json.RawMessage
 	tools      map[string]Tool
 
-	mu     sync.Mutex
-	active map[string]context.CancelFunc
+	mu           sync.Mutex
+	active       map[string]context.CancelFunc
+	pages        [16]resultPages
+	nextPageSlot int
 }
 
 // ServeTools gives one ACP turn its own loopback MCP endpoint. Pass the returned
@@ -49,6 +69,9 @@ func ServeTools(ctx context.Context, tools []Tool) (map[string]any, func(), erro
 		return nil, nil, err
 	}
 	s := &toolServer{tools: make(map[string]Tool), active: make(map[string]context.CancelFunc)}
+	if len(tools) > 0 {
+		tools = append(slices.Clip(tools), s.readResultTool())
+	}
 	for _, t := range tools {
 		if !toolName.MatchString(t.Name) || t.Call == nil || s.tools[t.Name].Call != nil || t.InputSchema["type"] != "object" {
 			return nil, nil, errors.New("invalid Antigravity tool")
@@ -170,7 +193,11 @@ func (s *toolServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out["error"] = fields{"code": -32601, "message": "Method not found"}
 	}
 	payload, err := json.Marshal(out)
-	if err != nil || len(payload) > httputil.MaxResponseBody {
+	if req.Method == "tools/call" && len(payload) > toolWireLimit && len(payload) <= httputil.MaxResponseBody {
+		s.pageResult(req.Params.Name, out)
+		payload, err = json.Marshal(out)
+	}
+	if err != nil || len(payload) > httputil.MaxResponseBody || req.Method == "tools/call" && len(payload) > toolWireLimit {
 		out["result"] = toolResult("Tool response too large", true)
 		payload, _ = json.Marshal(out)
 	}
@@ -209,7 +236,8 @@ func (s *toolServer) call(ctx context.Context, id string, t Tool, args json.RawM
 	if ctx.Err() != nil {
 		return toolResult("Tool cancelled", true)
 	}
-	text, err := t.Call(ctx, args)
+	images := make(chan []Image, 1)
+	text, err := t.Call(context.WithValue(ctx, toolImagesKey{}, images), args)
 	if ctx.Err() != nil {
 		return toolResult("Tool cancelled", true)
 	}
@@ -219,5 +247,27 @@ func (s *toolServer) call(ctx context.Context, id string, t Tool, args json.RawM
 		}
 		return toolResult("Tool failed", true)
 	}
-	return toolResult(text, false)
+	select {
+	case attachments := <-images:
+		if len(text) > httputil.MaxResponseBody {
+			return toolResult("Tool response too large", true)
+		}
+		// Keep the original text when images would overflow the response.
+		encoded, _ := json.Marshal(text)
+		budget := httputil.MaxResponseBody - 2048 - len(encoded)
+		var content []fields
+		if text != "" {
+			content = append(content, fields{"type": "text", "text": text})
+		}
+		for _, image := range attachments {
+			budget -= len(image.Data)
+			if budget < 0 {
+				return toolResult(imagesOmitted+text, false)
+			}
+			content = append(content, fields{"type": "image", "data": image.Data, "mimeType": image.MIMEType})
+		}
+		return fields{"content": content, "isError": false}
+	default:
+		return toolResult(text, false)
+	}
 }

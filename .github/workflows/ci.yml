@@ -37,25 +37,10 @@ jobs:
           go-version-file: go.mod
       - name: Test current native source
         run: swift test --package-path native/macos-network --sanitize thread
-      - name: Validate published native packaging fixture
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          go test -race -count=1 ./internal/tools/nativepackage
-          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName |
-            jq -er 'map(.tagName | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | sort_by(ltrimstr("v") | split(".") | map(tonumber)) | last')
-          mkdir -p dist/native
-          .github/scripts/resolve-native-network.sh "$tag" dist/native/native-network-release.json --published-fixture
-          .github/scripts/prepare-native-network.sh dist/native/native-network-release.json dist/native --published-fixture
-      - uses: actions/upload-artifact@v7
-        with:
-          name: native-network-cask
-          path: dist/native/*
-          if-no-files-found: error
-          retention-days: 1
+      - run: go test -race -count=1 ./internal/tools/nativepackage
 
   packages:
-    needs: native-network
+    if: ${{ !inputs.windows_only }}
     # Match draft-build so it can restore this commit's cross-build cache.
     runs-on: macos-15
     timeout-minutes: 15
@@ -72,10 +57,23 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - uses: actions/download-artifact@v8
+      # The fixture comes from the published release. Only the downstream
+      # Homebrew lifecycle needs both this archive and native test success.
+      - name: Validate published native packaging fixture
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName |
+            jq -er 'map(.tagName | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | sort_by(ltrimstr("v") | split(".") | map(tonumber)) | last')
+          mkdir -p dist/native
+          .github/scripts/resolve-native-network.sh "$tag" dist/native/native-network-release.json --published-fixture
+          .github/scripts/prepare-native-network.sh dist/native/native-network-release.json dist/native --published-fixture
+      - uses: actions/upload-artifact@v7
         with:
           name: native-network-cask
-          path: dist/native
+          path: dist/native/*
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Create isolated release candidate tag
         id: candidate
@@ -311,8 +309,9 @@ jobs:
         run: |
           set -euo pipefail
           test_log="$RUNNER_TEMP/linux-tests.log"
+          # Put the longest package first. Go de-duplicates overlapping patterns.
           # Includes ./internal/installer and ./cmd/cq-install once per architecture.
-          if ! go test -race -count=1 ./... -v >"$test_log" 2>&1; then
+          if ! go test -race -count=1 ./internal/proxy ./... -v >"$test_log" 2>&1; then
             cat "$test_log" >&2
             exit 1
           fi
@@ -357,7 +356,7 @@ jobs:
         if: matrix.architecture == 'amd64'
       - run: go test -race -count=1 ./cmd/cq-install
         if: matrix.architecture == 'amd64'
-      - run: go test -race -count=1 ./cmd/cq -run '^(TestWindows|TestRunService|TestServiceSnapshot|TestGrokCommandsManageOnlyCQAccounts|TestZCodeOuterLogin)'
+      - run: go test -race -count=1 ./cmd/cq -run '^(TestWindows|TestRefreshAccountsRenewsOpenCode|TestRefreshManagedCodexAuthority|TestRefreshExitCode|TestRunService|TestServiceSnapshot|TestGrokCommandsManageOnlyCQAccounts|TestZCodeOuterLogin)'
         if: matrix.architecture == 'amd64'
         env:
           CQ_NATIVE_WINDOWS_SCHEDULER_TEST: "1"
@@ -376,22 +375,23 @@ jobs:
         run: go test -race -count=1 ./internal/proxy -run '^(TestConfig|TestSaveConfig|TestLoadExistingConfig|TestRescueBootstrap|TestGeneratedConfig|TestCodexEgressRescue|TestWireGuardConfigurationPersists|TestStandaloneCallerIngress)'
       - name: Validate mapped Windows Dots helper recovery
         if: matrix.architecture == 'amd64'
-        run: go test -race -count=1 ./internal/dots -run '^(TestDesktopLaunchRetriesMappedHelperAfterReleasingWorkers|TestWindowsDesktopStagesBeforeMappedWatchdog|TestWindowsDotsTaskbarPropertiesUseCQIconAndRelaunch)$'
+        run: go test -race -count=1 ./internal/dots -run '^(TestDesktopLaunchRetriesMappedHelperAfterReleasingWorkers|TestWindowsDesktopStagesBeforeMappedWatchdog|TestWindowsDotsTaskbarPropertiesUseCQIconAndRelaunch|TestWindowsSkydive.*|TestWindowsGatewayTCP.*)$'
       - name: Validate isolated Codex routing
         if: matrix.architecture == 'amd64'
         run: go test -race -count=1 ./internal/proxy -run '^(TestCodexInstalledHTTPValidationRuntimeCore|TestCodexInstalledHTTPValidationExercise|TestCodexRefreshAuthority$)'
 
   windows-msi:
-    # Installer validation needs a fresh user profile. It can run alongside
-    # the Windows component tests on separate hosted runners.
+    # Exercise both upgrade paths concurrently in separate, clean profiles.
     strategy:
       fail-fast: false
       matrix:
+        architecture: [amd64, arm64]
+        predecessor: [standalone, legacy]
         include:
-          - runner: windows-latest
-            architecture: amd64
-          - runner: windows-11-arm
-            architecture: arm64
+          - architecture: amd64
+            runner: windows-latest
+          - architecture: arm64
+            runner: windows-11-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     defaults:
@@ -408,10 +408,15 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
+      - name: Test the installer command timeout and error handling
+        run: .\.github\scripts\test-msi-command.ps1
+
       - name: Validate per-user MSI install, upgrade, and uninstall
+        timeout-minutes: 10
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CQ_PREDECESSOR: ${{ matrix.predecessor }}
           CQ_WINDOWS_ARCHITECTURE: ${{ matrix.architecture }}
         run: |
           $ErrorActionPreference = "Stop"
@@ -426,21 +431,25 @@ jobs:
           $previousRoot = Join-Path $packages "previous"
           $currentRoot = Join-Path $packages "current"
           New-Item -ItemType Directory -Path $previousRoot, $currentRoot -Force | Out-Null
-          Write-Host "Building the predecessor CLI ($architecture)."
-          go build -ldflags "-X main.version=0.0.1" -o (Join-Path $previousRoot "cq.exe") ./cmd/cq
-          if ($LASTEXITCODE -ne 0) { throw "failed to build previous MSI fixture" }
           $currentExecutable = Join-Path $currentRoot "cq.exe"
           Write-Host "Building the candidate CLI ($architecture)."
           go build -ldflags "-X main.version=$version" -o $currentExecutable ./cmd/cq
           if ($LASTEXITCODE -ne 0) { throw "failed to build current MSI fixture" }
           $previousMSI = Join-Path $packages "cq_0.0.1_windows_${architecture}.msi"
           $currentMSI = Join-Path $packages "cq_${version}_windows_${architecture}.msi"
-          Write-Host "Packaging the predecessor MSI ($architecture)."
-          .\.github\scripts\build-windows-msi.ps1 -Executable (Join-Path $previousRoot "cq.exe") -Version 0.0.1 -Architecture $architecture -Output $previousMSI -Wix $wix
           Write-Host "Packaging the candidate MSI ($architecture)."
           .\.github\scripts\build-windows-msi.ps1 -Executable $currentExecutable -Version $version -Architecture $architecture -Output $currentMSI -Wix $wix
-          .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.0.1 -CurrentVersion $version -VerifyDesktopCommit
 
+          if ($env:CQ_PREDECESSOR -eq "standalone") {
+              Write-Host "Building the predecessor CLI ($architecture)."
+              go build -ldflags "-X main.version=0.0.1" -o (Join-Path $previousRoot "cq.exe") ./cmd/cq
+              if ($LASTEXITCODE -ne 0) { throw "failed to build previous MSI fixture" }
+              Write-Host "Packaging the predecessor MSI ($architecture)."
+              .\.github\scripts\build-windows-msi.ps1 -Executable (Join-Path $previousRoot "cq.exe") -Version 0.0.1 -Architecture $architecture -Output $previousMSI -Wix $wix
+              .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.0.1 -CurrentVersion $version -VerifyDesktopCommit
+              return
+          }
+          if ($env:CQ_PREDECESSOR -ne "legacy") { throw "unexpected MSI predecessor" }
           $legacyName = "cq_0.53.5_windows_${architecture}.msi"
           $legacyMSI = Join-Path $packages $legacyName
           $legacyPatch = Join-Path $packages "cq_0.53.5_windows_${architecture}_quiet-upgrade.msp"

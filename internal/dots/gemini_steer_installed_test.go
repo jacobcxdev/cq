@@ -61,7 +61,9 @@ func TestGeminiInstalledSteering(t *testing.T) {
 					return "", ctx.Err()
 				}
 			}
+			model := geminiPrefix + "gemini-4-neon"
 			if mode == "live" {
+				model = geminiPrefix + "gemini-helium"
 				if os.Getenv("CQ_GEMINI_INSTALLED_ACCEPTANCE") != "1" {
 					t.Skip("uses the signed-in Antigravity agent")
 				}
@@ -77,7 +79,7 @@ func TestGeminiInstalledSteering(t *testing.T) {
 			}
 			rpc, finish := geminiInstalledBridgeWithAgent(t, ctx, t.TempDir(), exe, blocked.URL, g)
 			defer finish()
-			id := cloudThreadID(rpc.call("thread/start", map[string]any{"model": geminiPrefix + "gemini-4-neon", "cwd": t.TempDir(), "permissions": ":read-only", "approvalPolicy": "never"}))
+			id := cloudThreadID(rpc.call("thread/start", map[string]any{"model": model, "cwd": t.TempDir(), "permissions": ":read-only", "approvalPolicy": "never"}))
 			input := func(text string) any { return []map[string]string{{"type": "text", "text": text}} }
 			result := cloudHarnessObject(rpc.call("turn/start", map[string]any{"threadId": id, "input": input(prompt), "effort": "low"}))
 			turn := cloudHarnessString(cloudHarnessObject(result["turn"]), "id")

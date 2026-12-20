@@ -392,6 +392,11 @@ func writeServiceStatus(output io.Writer, status serviceStatus) error {
 			return err
 		}
 	}
+	if status.Refresh.LastResult == refreshAccountResult {
+		if _, err = fmt.Fprintln(output, "Refresh warning: Codex rejected an account renewal. Run cq check codex to identify the affected account."); err != nil {
+			return err
+		}
+	}
 	if status.Refresh.Error != "" {
 		if _, err = fmt.Fprintf(output, "Refresh error: %s\n", status.Refresh.Error); err != nil {
 			return err

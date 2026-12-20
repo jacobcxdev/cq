@@ -338,11 +338,8 @@ func (platform *darwinServicePlatform) inspectRefreshComponent(ctx context.Conte
 		return status, nil
 	}
 	status.Running = state == "running"
-	if runs > 0 && lastExit == 0 {
-		status.Healthy = true
-		status.LastResult = "success"
-	} else if runs > 0 && lastExit >= 0 {
-		status.LastResult = "failed"
+	if runs > 0 && lastExit >= 0 {
+		status.recordRefreshExit(lastExit)
 	}
 	return status, nil
 }

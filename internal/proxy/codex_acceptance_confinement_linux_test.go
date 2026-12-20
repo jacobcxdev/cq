@@ -144,8 +144,13 @@ func TestLinuxAcceptanceCancellationReapsDescendants(t *testing.T) {
 	root := t.TempDir()
 	readyPaths := []string{filepath.Join(root, "same.pid"), filepath.Join(root, "setsid.pid")}
 	ctx, cancel := context.WithCancel(context.Background())
+	// Use the same startup budget as the confinement fixture above for both
+	// race-instrumented children together. Cancellation is timed separately.
+	startup, stopWaiting := context.WithTimeout(ctx, 20*time.Second)
+	defer stopWaiting()
 	done := make(chan error, 1)
 	go func() {
+		defer stopWaiting()
 		_, err := (linuxCodexAcceptanceConfinement{}).Execute(ctx, codexAcceptanceExecution{
 			executable: os.Args[0],
 			args:       []string{"-test.run=^TestLinuxAcceptanceDescendantClientProcess$"},
@@ -165,12 +170,12 @@ func TestLinuxAcceptanceCancellationReapsDescendants(t *testing.T) {
 
 	pids := make([]int, 0, len(readyPaths))
 	cleanupPIDs := true
+	var startupErr error
 	for _, path := range readyPaths {
-		pid, err := waitLinuxAcceptanceDescendantPID(path)
+		pid, err := waitLinuxAcceptanceDescendantPID(startup, path)
 		if err != nil {
-			cancel()
-			<-done
-			t.Fatal(err)
+			startupErr = fmt.Errorf("waiting for %s: %w", filepath.Base(path), err)
+			break
 		}
 		pids = append(pids, pid)
 	}
@@ -185,6 +190,9 @@ func TestLinuxAcceptanceCancellationReapsDescendants(t *testing.T) {
 	cancel()
 	select {
 	case err := <-done:
+		if startupErr != nil {
+			t.Fatalf("%v (helper exit: %v)", startupErr, err)
+		}
 		if err == nil || err.Error() != "Codex acceptance command timed out" {
 			t.Fatalf("cancelled execution error = %v", err)
 		}
@@ -248,19 +256,25 @@ func TestLinuxAcceptanceDescendantProcess(t *testing.T) {
 	}
 }
 
-func waitLinuxAcceptanceDescendantPID(path string) (int, error) {
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+func waitLinuxAcceptanceDescendantPID(ctx context.Context, path string) (int, error) {
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
 		encoded, err := os.ReadFile(path)
 		if err == nil {
 			pid, parseErr := strconv.Atoi(string(encoded))
 			if parseErr == nil && pid > 1 {
 				return pid, nil
 			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return 0, err
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-poll.C:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
 	}
-	return 0, errors.New("Linux acceptance descendant did not start")
 }
 
 func linuxAcceptanceProcessExists(pid int) bool {

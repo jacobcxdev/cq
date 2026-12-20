@@ -151,6 +151,21 @@ these requests instead of falling back to the host route. The adapter must be
 running; a normal app launch does not acquire the multi-account catalogue.
 Local IPC and unrelated desktop connections retain their existing route.
 
+On Windows, **ChatGPT via CQ** supplies a loopback HTTPS proxy to the
+Desktop process tree at launch when the Store package includes Skydive
+and CQ has a WireGuard profile. Existing HTTPS or all-protocol proxy
+settings take precedence. CQ removes its own proxy settings before
+launching the stock Codex CLI. Windows system proxy settings stay unchanged.
+
+For Skydive's API and signalling connections, the adapter verifies the
+loopback connection owner, Windows user, session, Store package identity,
+and exact packaged executable. It tunnels the original TLS stream through
+the existing broker. Skydive keeps its own authentication and certificate
+checks. An entry with `skydive: true` in `realtime-events.jsonl` identifies
+a tunnel opened for that process. On Windows, this log contains only the
+timestamp, tunnel host, and Skydive flag. It resets at 8 MiB. A successful
+tunnel does not establish account eligibility.
+
 ## Native ChatGPT network routing
 
 Use this integration to access Dots when they have not yet rolled out in your

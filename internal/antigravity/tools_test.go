@@ -226,3 +226,43 @@ func TestServeToolsCancellation(t *testing.T) {
 		})
 	}
 }
+
+func TestToolImagesOnlyOnMatchingSuccessfulCall(t *testing.T) {
+	png := Image{Data: "iVBORw0KGgo=", MIMEType: "image/png"}
+	if AttachToolImages(t.Context(), []Image{png}) {
+		t.Error("image attached outside an MCP call")
+	}
+	for _, mode := range []string{"image", "redacted", "overflow", "text"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg, stop, err := ServeTools(t.Context(), []Tool{toolFixture(func(ctx context.Context, _ json.RawMessage) (string, error) {
+				if AttachToolImages(ctx, nil) || AttachToolImages(ctx, []Image{{Data: png.Data, MIMEType: "image/jpeg"}}) {
+					t.Error("accepted invalid attachment")
+				}
+				if mode == "text" {
+					return "only text", nil
+				}
+				if !AttachToolImages(ctx, []Image{png}) || AttachToolImages(ctx, []Image{png}) {
+					t.Error("expected one attachment set per call")
+				}
+				switch mode {
+				case "redacted":
+					return "", ToolError("withheld")
+				case "overflow":
+					return strings.Repeat("x", httputil.MaxResponseBody-1500), nil
+				}
+				return "", nil
+			})})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stop()
+			out := toolRequest(t, cfg["url"].(string), callFixture, nil, http.StatusOK)
+			if strings.Contains(out, png.Data) != (mode == "image") || strings.Contains(out, `"isError":true`) != (mode == "redacted") {
+				t.Error("wrong text or image result")
+			}
+			if mode == "overflow" && !strings.Contains(out, "Images omitted") {
+				t.Error("lost text near wire limit")
+			}
+		})
+	}
+}

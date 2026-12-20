@@ -599,13 +599,8 @@ func (platform *windowsTaskServicePlatform) inspectTask(ctx context.Context, kin
 	if !validWindowsTaskSecurityDescriptor(runtimeState.SecurityDescriptor, platform.sid, false) {
 		return status, runtimeState, fmt.Errorf("%w: Windows task security descriptor differs", installstate.ErrOwnershipConflict)
 	}
-	if kind == windowsRefreshTask {
-		if runtimeState.HasLastResult && runtimeState.LastResult == 0 {
-			status.Healthy = true
-			status.LastResult = "success"
-		} else if runtimeState.HasLastResult {
-			status.LastResult = "failed"
-		}
+	if kind == windowsRefreshTask && runtimeState.HasLastResult {
+		status.recordRefreshExit(int(runtimeState.LastResult))
 	}
 	return status, runtimeState, nil
 }

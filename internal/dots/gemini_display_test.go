@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/antigravity"
 )
 
 func testGeminiDisplay(t *testing.T) *geminiDisplay {
@@ -108,7 +110,7 @@ func TestGeminiDisplaySingleUse(t *testing.T) {
 			t.Fatal("lost final answer")
 		}
 	}
-	if strings.Join(types, ",") != "response.created,response.output_item.added,response.output_text.delta,response.output_text.delta,response.output_item.done,response.completed" || strings.Join(parts, "") != first+" 🦉" {
+	if strings.Join(types, ",") != "response.created,response.in_progress,response.output_item.added,response.content_part.added,response.output_text.delta,response.output_text.delta,response.output_text.done,response.content_part.done,response.output_item.done,response.completed" || strings.Join(parts, "") != first+" 🦉" {
 		t.Fatalf("wrong lifecycle %v", types)
 	}
 	geminiDisplayResponse(t, request(), http.StatusNotFound)
@@ -214,5 +216,220 @@ func TestGeminiDisplayPendingTicket(t *testing.T) {
 			}
 		}
 		geminiDisplayResponse(t, geminiDisplayRequest(t, d.baseURL(), "t", ticket), 404)
+	}
+}
+
+func TestGeminiDisplayToolBoundaries(t *testing.T) {
+	d := testGeminiDisplay(t)
+	ticket, err := d.register("thread", func(ctx context.Context, emit func(string) error, native geminiNative) error {
+		if err := emit("Reading."); err != nil {
+			return err
+		}
+		for _, status := range []string{"pending", "in_progress", "completed"} {
+			native.task.onTool(antigravity.ToolUpdate{ID: "local", Title: "private title", Status: status})
+		}
+		if err := emit("Checking."); err != nil {
+			return err
+		}
+		if _, err := native.task.callNative(ctx, "", "exec_command", json.RawMessage(`{"cmd":"echo test"}`)); err != nil {
+			return err
+		}
+		return emit("Passed.")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(input string) []cloudMessage {
+		r := geminiDisplayRequest(t, d.baseURL(), "thread", ticket)
+		r.Body = io.NopCloser(strings.NewReader(input))
+		r.ContentLength = int64(len(input))
+		body := geminiDisplayResponse(t, r, http.StatusOK)
+		if strings.Contains(body, "private") {
+			t.Fatal("local tool metadata exposed")
+		}
+		var completed []cloudMessage
+		var index int
+		for line := range strings.SplitSeq(body, "\n") {
+			data, ok := strings.CutPrefix(line, "data: ")
+			if !ok {
+				continue
+			}
+			event := cloudHarnessObject([]byte(data))
+			if raw := event["output_index"]; raw != nil {
+				var got int
+				if json.Unmarshal(raw, &got) != nil || got != index {
+					t.Fatalf("unexpected output index %s, want %d", raw, index)
+				}
+			}
+			switch cloudHarnessString(event, "type") {
+			case "response.output_item.done":
+				index++
+			case "response.completed":
+				if json.Unmarshal(cloudHarnessObject(event["response"])["output"], &completed) != nil || len(completed) != index {
+					t.Fatal("invalid response output")
+				}
+			}
+		}
+		return completed
+	}
+	items := post(`{"tools":[{"type":"function","name":"exec_command","parameters":{"type":"object"}}]}`)
+	if len(items) != 3 || cloudHarnessString(items[0], "phase") != "commentary" || cloudHarnessString(items[1], "phase") != "commentary" ||
+		cloudHarnessString(items[0], "id") == cloudHarnessString(items[1], "id") || cloudHarnessString(items[2], "type") != "function_call" {
+		t.Fatal("expected separate progress messages before the native tool")
+	}
+	result := post(`{"input":[{"type":"function_call_output","call_id":"` + cloudHarnessString(items[2], "call_id") + `","output":"test"}]}`)
+	if len(result) != 1 || cloudHarnessString(result[0], "phase") != "final_answer" || !strings.Contains(string(result[0]["content"]), "Passed.") {
+		t.Fatal("missing final answer after native tool")
+	}
+}
+
+func TestGeminiSilentToolsAndExplicitProgress(t *testing.T) {
+	d := testGeminiDisplay(t)
+	var calls atomic.Int32
+	ticket, err := d.register("thread", func(ctx context.Context, emit func(string) error, native geminiNative) error {
+		tools := native.task.progressTools([]antigravity.Tool{{Name: "read_file", Call: func(context.Context, json.RawMessage) (string, error) {
+			calls.Add(1)
+			return "private result", nil
+		}}})
+		for range 2 {
+			if _, err := tools[0].Call(ctx, json.RawMessage("{\"path\":\"private path\"}")); err != nil {
+				return err
+			}
+		}
+		report := tools[1]
+		for _, msg := range []string{"", strings.Repeat("a", 513), "token=private"} {
+			if _, err := report.Call(ctx, cloudHarnessRaw(map[string]string{"message": msg})); err == nil {
+				return errors.New("invalid progress")
+			}
+		}
+		if _, err := report.Call(ctx, cloudHarnessRaw(map[string]string{"message": "Both files agree."})); err != nil {
+			return err
+		}
+		return emit("Done.")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := geminiDisplayResponse(t, geminiDisplayRequest(t, d.baseURL(), "thread", ticket), 200)
+	if calls.Load() != 2 || strings.Contains(body, "private") {
+		t.Fatal("incorrect dispatch or disclosure")
+	}
+	var phases []string
+	for _, line := range strings.Split(body, "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		event := cloudHarnessObject([]byte(data))
+		if cloudHarnessString(event, "type") == "response.output_item.done" {
+			item := cloudHarnessObject(event["item"])
+			var parts []struct{ Text string }
+			if json.Unmarshal(item["content"], &parts) != nil || len(parts) != 1 {
+				t.Fatal("missing content")
+			}
+			phases = append(phases, cloudHarnessString(item, "phase")+":"+parts[0].Text)
+		}
+	}
+	if strings.Join(phases, "|") != "commentary:Inspecting project files.|commentary:Both files agree.|final_answer:Done." {
+		t.Fatalf("unexpected phases %q", phases)
+	}
+}
+
+func TestGeminiNativeResultIntegrity(t *testing.T) {
+	const good = `"output":"ok"`
+	for _, tc := range []struct {
+		name, item, payload, wantError, wantText string
+	}{
+		{"failed", `"type":"mcpToolCall","status":"failed"`, `"output":"private"`, "failed", ""},
+		{"MCP error", `"type":"mcpToolCall","status":"completed","result":{"isError":true}`, `"output":"private"`, "failed", ""},
+		{"dynamic error", `"type":"dynamicToolCall","success":false`, good, "failed", ""},
+		{"declined", `"type":"dynamicToolCall","status":"declined"`, good, "declined", ""},
+		{"interrupted native item", `"type":"commandExecution","status":"interrupted"`, good, "interrupted", ""},
+		{"interrupted response", "", `"status":"interrupted","output":"private"`, "interrupted", ""},
+		{"empty parts", "", `"output":[]`, "", ""},
+		{"response error", "", `"isError":true,"output":"private"`, "failed", ""},
+		{"unsupported", "", `"output":[{"type":"input_file","file_id":"private"}]`, "unsupported", ""},
+		{"missing", "", `"output":null`, "unsupported", ""},
+		{"duplicate", "", `"output":"private"},{"type":"function_call_output","call_id":"CALL","output":"other"`, "duplicate", ""},
+		{"empty", "", `"output":""`, "", ""},
+		{"text", "", `"output":"{\"isError\":true}"`, "", `{"isError":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testGeminiDisplay(t)
+			ticket, err := d.register("thread", func(ctx context.Context, emit func(string) error, native geminiNative) error {
+				got, err := native.task.callNative(ctx, "mcp__fixture", "read", json.RawMessage(`{}`))
+				if tc.wantError != "" {
+					var safe antigravity.ToolError
+					if !errors.As(err, &safe) || !strings.Contains(strings.ToLower(err.Error()), tc.wantError) || strings.Contains(err.Error(), "private") || got != "" {
+						t.Errorf("expected a safe %s error, got %q, %v", tc.wantError, got, err)
+					}
+				} else if err != nil || got != tc.wantText {
+					t.Errorf("unexpected result %q, %v", got, err)
+				}
+				return emit("continued")
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			post := func(input string, status int) string {
+				r := geminiDisplayRequest(t, d.baseURL(), "thread", ticket)
+				r.Body, r.ContentLength = io.NopCloser(strings.NewReader(input)), int64(len(input))
+				return geminiDisplayResponse(t, r, status)
+			}
+			post(`{}`, http.StatusOK)
+			d.mu.Lock()
+			id := d.tasks[ticket].waiting.id
+			d.mu.Unlock()
+			g := &geminiDesktop{display: d, threads: map[string]geminiThread{"thread": {turn: "turn", ticket: ticket}}}
+			observe := func(turn, call, fields string) {
+				g.observe([]byte(`{"method":"item/completed","params":{"threadId":"thread","turnId":"` + turn + `","item":{"id":"` + call + `",` + fields + `}}}`))
+			}
+			const failed = `"type":"mcpToolCall","status":"failed"`
+			observe("turn", "unrelated", failed)
+			observe("earlier", id, failed)
+			if tc.item != "" {
+				observe("turn", id, tc.item)
+			}
+			post(`{"input":[{"type":"function_call_output","call_id":"wrong","output":"private"}]}`, http.StatusNotFound)
+			input := strings.ReplaceAll(`{"input":[{"type":"function_call_output","call_id":"CALL",`+tc.payload+`}]}`, "CALL", id)
+			if !strings.Contains(post(input, http.StatusOK), "continued") {
+				t.Fatal("matching result did not resume the original turn")
+			}
+			post(input, http.StatusNotFound)
+		})
+	}
+}
+
+func TestGeminiDisplayUsageBoundary(t *testing.T) {
+	d := testGeminiDisplay(t)
+	ticket, err := d.register("thread", func(_ context.Context, emit func(string) error, native geminiNative) error {
+		for _, reply := range []string{"Earlier.", "Later."} {
+			for _, part := range []string{reply[:1], reply[1:]} {
+				if err := emit(part); err != nil {
+					return err
+				}
+			}
+			native.task.onReplyEnd()
+			native.task.onReplyEnd()
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := geminiDisplayResponse(t, geminiDisplayRequest(t, d.baseURL(), "thread", ticket), http.StatusOK)
+	var done []cloudMessage
+	for line := range strings.SplitSeq(body, "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		event := cloudHarnessObject([]byte(data))
+		if cloudHarnessString(event, "type") == "response.output_item.done" {
+			done = append(done, cloudHarnessObject(event["item"]))
+		}
+	}
+	if len(done) != 2 || cloudHarnessString(done[0], "phase") != "commentary" || !strings.Contains(string(done[0]["content"]), "Earlier.") || cloudHarnessString(done[1], "phase") != "final_answer" || !strings.Contains(string(done[1]["content"]), "Later.") {
+		t.Fatalf("unexpected response items %s", done)
 	}
 }

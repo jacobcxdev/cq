@@ -63,6 +63,23 @@ func TestProjectScope(t *testing.T) {
 	}
 }
 
+func TestReadReportsPageBoundary(t *testing.T) {
+	root := t.TempDir()
+	body := strings.Repeat("α", 30<<10)
+	first := "START" + body + "\nMIDDLE" + body + "\n"
+	last := body + "END\n"
+	write(t, filepath.Join(root, "brief"), first+last)
+	read := toolset(t, Project{Root: root})["read_file"]
+	text, err := read(t.Context(), []byte(`{"path":"brief","max_lines":2}`))
+	if err != nil || !strings.HasPrefix(text, first) || !strings.Contains(text, "start_line=3") {
+		t.Fatalf("missing continuation (%d bytes), %v", len(text), err)
+	}
+	text, err = read(t.Context(), []byte(`{"path":"brief","start_line":3,"max_lines":1}`))
+	if err != nil || text != last {
+		t.Fatalf("unexpected final page (%d bytes), %v", len(text), err)
+	}
+}
+
 func TestReadWithScopedInstructions(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "pkg", "nested", "tool.go")

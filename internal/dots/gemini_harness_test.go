@@ -70,6 +70,9 @@ func TestGeminiHarnessProfiles(t *testing.T) {
 				return nil, nil, false
 			}
 			g.run = func(ctx context.Context, _ string, req antigravity.Request, emit func(string) error) (string, error) {
+				if strings.Contains(req.Instructions, " keep") == tc.minimal || strings.Contains(req.Instructions, " drop") {
+					t.Error("skill inventory did not follow the active profile")
+				}
 				for _, check := range []struct{ tool, query, keep, drop string }{
 					{"codex_skills", "", "keep", "drop"},
 					{"find_codex_tools", "lookup", "first", "second"},

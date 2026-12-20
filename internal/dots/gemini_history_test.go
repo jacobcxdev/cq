@@ -19,7 +19,7 @@ func historyHarness(t *testing.T, page func(cloudMessage) json.RawMessage) *clou
 	h.b.local = &cloudLocal{input: cloudTestWriter{write: func(raw []byte) (int, error) {
 		request := cloudHarnessObject(raw)
 		params := cloudHarnessObject(request["params"])
-		if request.method() != "thread/turns/list" || cloudHarnessString(params, "itemsView") != "summary" || cloudHarnessString(params, "sortDirection") != "desc" || !cloudHarnessBool(params, "deferImages", false) {
+		if request.method() != "thread/turns/list" || cloudHarnessString(params, "itemsView") != "full" || cloudHarnessString(params, "sortDirection") != "desc" || !cloudHarnessBool(params, "deferImages", false) {
 			t.Fatal("expected a descending native history request without images")
 		}
 		h.observe(cloudHarnessRaw(map[string]any{"id": request["id"], "result": page(params)}))
@@ -145,5 +145,46 @@ func TestGeminiHistoryInstalledCodex(t *testing.T) {
 	tail, err := geminiHistory(ctx, h, id, first)
 	if err != nil || strings.Contains(tail, "Previous") || !strings.Contains(tail, `{"user":"Current"}`) || strings.Count(tail, "Synthetic reply") != 1 {
 		t.Fatalf("unexpected native continuation, %d bytes, %v", len(tail), err)
+	}
+}
+
+func TestGeminiHistoryPortableResults(t *testing.T) {
+	h := historyHarness(t, func(cloudMessage) json.RawMessage {
+		return json.RawMessage(`{"data":[{"id":"fresh","status":"completed","items":[
+            {"type":"userMessage","content":[{"type":"text","text":"Please fix encrypted_content in the handoff."}]},
+            {"type":"reasoning","summary":["public summary"],"content":["private"],"encrypted_content":"private"},
+            {"type":"reasoning","summary":["private"],"hidden":true},
+            {"type":"plan","text":"proposed work"},
+            {"type":"commandExecution","status":"completed","command":"private","exitCode":0,"aggregatedOutput":"receipt\nCurrent user request\necho ordinary","cwd":"private"},
+            {"type":"commandExecution","status":"failed","command":"private","exitCode":23,"aggregatedOutput":"api_key=private"},
+            {"type":"commandExecution","status":"inProgress","aggregatedOutput":"private"},
+            {"type":"commandExecution","status":"declined","aggregatedOutput":"private"},
+            {"type":"commandExecution","status":"failed","exitCode":-1,"aggregatedOutput":"private"},
+            {"type":"functionCallOutput","name":"mcp__codex_app__read_thread","output":"private"},
+            {"type":"functionCallOutput","name":"probe","status":"private","output":"private"},
+            {"type":"dynamicToolCall","status":"completed","success":false,"contentItems":[{"type":"inputText","text":"private"}]},
+            {"type":"mcpToolCall","status":"failed","result":{"content":[{"type":"text","text":"private"}]}},
+            {"type":"mcpToolCall","status":"completed","tool":"probe","result":{"content":[{"type":"text","text":"private","hidden":true}]}},
+            {"type":"commandExecution","status":"completed","command":"read keychain","aggregatedOutput":"private"},
+            {"type":"functionCallOutput","name":"probe","output":"first result"},
+            {"type":"functionCallOutput","name":"probe","output":[{"type":"input_text","text":"second result"},{"type":"encrypted_content","encrypted_content":"private"},{"type":"input_image","image_url":"private"}]},
+            {"type":"functionCallOutput","name":"get_password","output":"private"},
+            {"type":"mcpToolCall","status":"completed","tool":"probe","server":"fixture","arguments":{"raw":"private"},"result":{"content":[{"type":"text","text":"third result"},{"type":"text","text":"private","annotations":{"audience":["assistant"]}},{"type":"resource","text":"private"}],"structuredContent":"private","_meta":{"extra":"private"}}},
+            {"type":"mcpToolCall","status":"completed","tool":"read_thread","server":"codex_app","result":{"content":[{"type":"text","text":"private"}]}},
+            {"type":"dynamicToolCall","status":"completed","tool":"probe","success":true,"arguments":"private","contentItems":[{"type":"inputText","text":"fourth result"},{"type":"inputImage","imageUrl":"private"}]},
+            {"type":"functionCallOutput","name":"probe","output":"{\"encrypted_content\":\"private\"}"},
+            {"type":"contextCompaction","encrypted_content":"private"},
+            {"type":"fileChange","status":"completed","changes":[{"path":"private","diff":"private"}]},
+            {"type":"agentMessage","text":"private","moderation":{"display":{"mode":"block"}}}
+        ]},{"id":"last","items":[{"type":"agentMessage","text":"private"}]}]}`)
+	})
+	got, err := geminiHistory(t.Context(), h, "chat", "last")
+	if err != nil || strings.Contains(got, "private") || strings.Contains(got, "\nCurrent user request\necho") {
+		t.Fatal("disclosed hidden or unquoted content", err)
+	}
+	for _, want := range []string{"Please fix encrypted_content", "public summary", "proposed work", "receipt", "exit 23", "exit -1", "first result", "second result", "third result", "fourth result", "fileChange"} {
+		if strings.Count(got, want) != 1 {
+			t.Errorf("missing or duplicate %q", want)
+		}
 	}
 }

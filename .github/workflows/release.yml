@@ -182,6 +182,7 @@ jobs:
       - uses: ./.github/actions/setup-go
         with:
           go-version-file: go.mod
+          build-cache-scope: packages
 
       - name: Bind reviewed Codex corpus provenance
         run: echo "CODEX_STAGE11_PROVENANCE_SHA256=$(go run ./.github/scripts/codex-stage11-provenance.go "${GITHUB_REF_NAME#v}" ./internal/proxy/testdata/codex_stage11_reviewed_manifest.json)" >> "$GITHUB_ENV"
@@ -254,9 +255,11 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-go
+      # Only standard-library Go tooling runs here. Avoid restoring the CLI caches.
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
       - uses: actions/download-artifact@v8
         with:
           name: release-cli-inputs
@@ -318,6 +321,7 @@ jobs:
       - uses: ./.github/actions/setup-go
         with:
           go-version-file: go.mod
+          build-cache-scope: homebrew-lifecycle
 
       - uses: actions/download-artifact@v8
         with:
@@ -420,6 +424,7 @@ jobs:
       - uses: ./.github/actions/setup-go
         with:
           go-version-file: go.mod
+          build-cache-scope: windows-msi
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
@@ -536,6 +541,7 @@ jobs:
           }
 
       - name: Validate native MSI upgrade
+        timeout-minutes: 6
         shell: pwsh
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -574,9 +580,11 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-go
+      # Only standard-library Go tooling runs here. Avoid restoring the CLI caches.
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
       - uses: actions/download-artifact@v8
         with:
           pattern: windows-msi-*
@@ -660,9 +668,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: ./.github/actions/setup-go
+      # Only standard-library Go tooling runs here. Avoid restoring the CLI caches.
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
 
       - uses: actions/download-artifact@v8
         with:
@@ -839,6 +849,7 @@ jobs:
       - uses: ./.github/actions/setup-go
         with:
           go-version-file: go.mod
+          build-cache-scope: ${{ matrix.gate == 'MSI' && 'windows-msi' || github.job }}
 
       - uses: actions/download-artifact@v8
         if: matrix.gate == 'package-manager' && matrix.architecture == 'amd64'
@@ -1001,6 +1012,7 @@ jobs:
           .\.github\scripts\validate-windows-install.ps1 -SkipWinGet -ExpectedVersion $version -PreviousGoVersion $previousGoVersion
 
       - name: Validate deployed native MSI upgrade
+        timeout-minutes: 6
         if: matrix.gate == 'MSI'
         shell: pwsh
         env:
