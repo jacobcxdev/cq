@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/antigravity"
@@ -26,7 +27,13 @@ type geminiDisplay struct {
 	children   geminiChildRegistry
 }
 
+type geminiDelta struct {
+	text       string
+	commentary bool
+}
+
 type geminiDisplayTask struct {
+	lastMessage  atomic.Int64
 	compact      *geminiCompact
 	thread, path string
 	assignments  map[string]*geminiAction
@@ -34,7 +41,7 @@ type geminiDisplayTask struct {
 	expiry       *time.Timer
 	ctx          context.Context
 	cancel       context.CancelFunc
-	deltas       chan string
+	deltas       chan geminiDelta
 	onTool       func(antigravity.ToolUpdate)
 	actions      chan *geminiAction
 	done         chan error
@@ -80,7 +87,7 @@ func (d *geminiDisplay) registerTask(threadID string, compact *geminiCompact, ru
 	}
 	ticket := rand.Text()
 	ctx, cancel := context.WithCancel(d.ctx)
-	task := &geminiDisplayTask{compact: compact, thread: threadID, run: run, ctx: ctx, cancel: cancel, deltas: make(chan string), actions: make(chan *geminiAction), done: make(chan error, 1)}
+	task := &geminiDisplayTask{compact: compact, thread: threadID, run: run, ctx: ctx, cancel: cancel, deltas: make(chan geminiDelta), actions: make(chan *geminiAction), done: make(chan error, 1)}
 	task.steering = geminiSteering{handoff: make(chan struct{}), input: make(chan antigravity.Steer, 8), wake: make(chan struct{}, 1), changed: make(chan struct{}, 1)}
 	task.expiry = time.AfterFunc(2*time.Minute, func() {
 		d.discard(ticket)
@@ -245,7 +252,7 @@ func (d *geminiDisplay) start(task *geminiDisplayTask, tools geminiNative) {
 		select {
 		case <-task.ctx.Done():
 			return task.ctx.Err()
-		case task.deltas <- s:
+		case task.deltas <- geminiDelta{text: s}:
 			return nil
 		}
 	}
@@ -392,7 +399,11 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 			if !write(": keepalive\n\n") {
 				return
 			}
-		case delta := <-task.deltas:
+		case chunk := <-task.deltas:
+			if chunk.commentary && !finishText(true) {
+				return
+			}
+			delta := chunk.text
 			if delta == "" {
 				if !finishText(true) {
 					return
@@ -407,6 +418,9 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 			if answer.Len() == 0 {
 				itemID = "msg_" + rand.Text()
 				item = map[string]any{"id": itemID, "type": "message", "role": "assistant", "status": "in_progress", "content": []any{}}
+				if chunk.commentary {
+					item["phase"] = "commentary"
+				}
 				if !event("response.output_item.added", map[string]any{"item": item, "output_index": len(output)}) ||
 					!textEvent("response.content_part.added", "part", part("")) {
 					return
@@ -414,6 +428,10 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			answer.WriteString(delta)
 			if !textEvent("response.output_text.delta", "delta", delta) {
+				return
+			}
+			task.lastMessage.Store(time.Now().UnixNano())
+			if chunk.commentary && !finishText(true) {
 				return
 			}
 		case <-task.steering.wake:

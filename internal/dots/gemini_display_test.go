@@ -282,3 +282,55 @@ func TestGeminiDisplayToolBoundaries(t *testing.T) {
 		t.Fatal("missing final answer after native tool")
 	}
 }
+
+func TestGeminiSilentToolsAndExplicitProgress(t *testing.T) {
+	d := testGeminiDisplay(t)
+	var calls atomic.Int32
+	ticket, err := d.register("thread", func(ctx context.Context, emit func(string) error, native geminiNative) error {
+		tools := native.task.progressTools([]antigravity.Tool{{Name: "read_file", Call: func(context.Context, json.RawMessage) (string, error) {
+			calls.Add(1)
+			return "private result", nil
+		}}})
+		for range 2 {
+			if _, err := tools[0].Call(ctx, json.RawMessage("{\"path\":\"private path\"}")); err != nil {
+				return err
+			}
+		}
+		report := tools[1]
+		for _, msg := range []string{"", strings.Repeat("a", 513), "token=private"} {
+			if _, err := report.Call(ctx, cloudHarnessRaw(map[string]string{"message": msg})); err == nil {
+				return errors.New("invalid progress")
+			}
+		}
+		if _, err := report.Call(ctx, cloudHarnessRaw(map[string]string{"message": "Both files agree."})); err != nil {
+			return err
+		}
+		return emit("Done.")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := geminiDisplayResponse(t, geminiDisplayRequest(t, d.baseURL(), "thread", ticket), 200)
+	if calls.Load() != 2 || strings.Contains(body, "private") {
+		t.Fatal("incorrect dispatch or disclosure")
+	}
+	var phases []string
+	for _, line := range strings.Split(body, "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		event := cloudHarnessObject([]byte(data))
+		if cloudHarnessString(event, "type") == "response.output_item.done" {
+			item := cloudHarnessObject(event["item"])
+			var parts []struct{ Text string }
+			if json.Unmarshal(item["content"], &parts) != nil || len(parts) != 1 {
+				t.Fatal("missing content")
+			}
+			phases = append(phases, cloudHarnessString(item, "phase")+":"+parts[0].Text)
+		}
+	}
+	if strings.Join(phases, "|") != "commentary:Inspecting project files.|commentary:Both files agree.|final_answer:Done." {
+		t.Fatalf("unexpected phases %q", phases)
+	}
+}

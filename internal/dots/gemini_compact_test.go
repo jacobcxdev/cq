@@ -170,3 +170,47 @@ func TestGeminiCompactExpiryAndLateResume(t *testing.T) {
 		t.Error("stale resume replaced checkpoint")
 	}
 }
+
+func TestGeminiAutomaticCompactUsesLiveOccupancy(t *testing.T) {
+	for _, tc := range []struct {
+		used, size, limit int64
+		want              bool
+	}{
+		{899, 1000, 0, false}, {900, 1000, 0, true}, {901, 1000, 0, true},
+		{699, 1000, 700, false}, {700, 1000, 700, true}, {240, 1000, 700, false},
+		{0, 0, 0, false}, {-1, 1000, 0, false}, {1001, 1000, 0, false}, {0, 1000, 0, false},
+	} {
+		u := geminiUsage{Window: tc.size, Last: geminiTokenCounts{Tokens: tc.used}, Total: geminiTokenCounts{Tokens: 1200000}}
+		if u.due(tc.limit) != tc.want {
+			t.Errorf("incorrect trigger for %+v", tc)
+		}
+	}
+}
+
+func TestGeminiAutomaticCompactRejected(t *testing.T) {
+	g := testGemini(t)
+	const model = "cq-agy-gemini-helium"
+	if err := g.saveSelection("chat", model, "low"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveJSON(filepath.Join(g.threadDir("chat"), "session.json"), "old"); err != nil {
+		t.Fatal(err)
+	}
+	prior := &geminiUsage{Window: 1000, Last: geminiTokenCounts{Tokens: 900}}
+	g.threads = map[string]geminiThread{"chat": {model: model, provider: geminiProvider, lastTurn: "first", turn: "second", ticket: "second-ticket", usage: prior}}
+	var out bytes.Buffer
+	turn := geminiTurn{g: g, b: &cloudBridge{output: &out}, thread: "chat", turn: "second"}
+	g.run = func(_ context.Context, _ string, r antigravity.Request, emit func(string) error) (string, error) {
+		if r.SessionID == "old" {
+			return "old", emit(string(cloudHarnessRaw(geminiCheckpoint{Goal: "test", State: "checked", Next: "done", Facts: []string{"project", "tool"}})))
+		}
+		r.OnUsage(antigravity.Usage{Used: 125, Size: 1000})
+		return "unverified", emit("[\"project\"]")
+	}
+	if err := turn.autoCompact(t.Context(), "gemini-helium-low", 0); err == nil {
+		t.Fatal("accepted a partial receipt")
+	}
+	if active, err := g.session("chat"); err != nil || active != "old" || g.threads["chat"].usage != prior || strings.Contains(out.String(), "item/completed") {
+		t.Fatal("rejected handoff displaced live state or announced success")
+	}
+}

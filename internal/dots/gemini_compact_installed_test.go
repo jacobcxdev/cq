@@ -25,10 +25,19 @@ func TestGeminiInstalledCompaction(t *testing.T) {
 		t.Skip("requires installed Codex")
 	}
 	const model = "cq-agy-gemini-helium"
-	for _, origin := range []string{model, "gpt-6.3-astra"} {
-		t.Run(origin, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, origin string
+		auto         bool
+	}{{model, model, false}, {"gpt-6.3-astra", "gpt-6.3-astra", false}, {"automatic", model, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			origin := tc.origin
 			live := os.Getenv("CQ_GEMINI_INSTALLED_ACCEPTANCE") == "1" && origin == model
 			home, cwd := t.TempDir(), t.TempDir()
+			if tc.auto {
+				if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("model_auto_compact_token_limit = 8000\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 			defer cancel()
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,8 +66,10 @@ func TestGeminiInstalledCompaction(t *testing.T) {
 							return "checkpoint", emit(string(cloudHarnessRaw([]string{marker})))
 						}
 					} else if r.SessionID == "" && strings.Contains(r.Prompt, marker) {
+						r.OnUsage(antigravity.Usage{Used: 8000, Size: 1048576})
 						return "original", emit(marker)
 					} else if r.SessionID == "checkpoint" && !strings.Contains(r.Prompt, marker) {
+						r.OnUsage(antigravity.Usage{Used: 3000, Size: 1048576})
 						return r.SessionID, emit(marker)
 					}
 					return "", errors.New("wrong context")
@@ -77,6 +88,7 @@ func TestGeminiInstalledCompaction(t *testing.T) {
 				var text strings.Builder
 				var used int64
 				var compacted bool
+				var started string
 				for {
 					ev := rpc.next()
 					p := cloudHarnessObject(ev.Params)
@@ -85,33 +97,45 @@ func TestGeminiInstalledCompaction(t *testing.T) {
 						if cloudThreadID(ev.Params) != id || expected != "" && cloudHarnessString(p, "turnId") != expected {
 							continue
 						}
-						if !live || string(cloudHarnessObject(p["tokenUsage"])["modelContextWindow"]) == "null" {
+						if string(cloudHarnessObject(p["tokenUsage"])["modelContextWindow"]) == "null" {
 							t.Fatal("native estimate displaced provider meter")
 						}
 						_ = json.Unmarshal(cloudHarnessObject(cloudHarnessObject(p["tokenUsage"])["last"])["totalTokens"], &used)
 					case "item/agentMessage/delta":
 						text.WriteString(cloudHarnessString(p, "delta"))
-					case "item/completed":
-						if cloudHarnessString(cloudHarnessObject(p["item"]), "type") == "contextCompaction" {
+					case "item/started", "item/completed":
+						item := cloudHarnessObject(p["item"])
+						if cloudHarnessString(item, "type") == "contextCompaction" {
+							action := cloudHarnessString(item, "id")
+							if ev.Method == "item/started" {
+								if started != "" || action == "" {
+									t.Fatal("duplicate or unidentified compaction")
+								}
+								started = action
+								continue
+							}
+							if started == "" || started != action || compacted {
+								t.Fatal("unmatched compaction completion")
+							}
 							compacted = true
 						}
 					case "turn/completed":
 						status := cloudHarnessString(cloudHarnessObject(p["turn"]), "status")
-						if status != "completed" || compacted != compact || !compact && strings.TrimSpace(text.String()) != marker {
+						if status != "completed" || compacted != compact || expected != "" && strings.TrimSpace(text.String()) != marker {
 							t.Fatalf("status=%s compact=%t expected=%t exact=%t", status, compacted, compact, strings.TrimSpace(text.String()) == marker)
 						}
 						return used
 					}
 				}
 			}
-			turn := func(q string) int64 {
+			turn := func(q string, compact bool) int64 {
 				t.Helper()
 				started := rpc.call("turn/start", map[string]any{"threadId": id, "model": model, "effort": "low", "input": []map[string]string{{"type": "text", "text": q}}})
 				turnID := cloudHarnessString(cloudHarnessObject(cloudHarnessObject(started)["turn"]), "id")
 				if turnID == "" {
 					t.Fatal("missing turn ID")
 				}
-				return next(false, turnID)
+				return next(compact, turnID)
 			}
 			session := func() string {
 				d := g.threadDir(id)
@@ -121,10 +145,16 @@ func TestGeminiInstalledCompaction(t *testing.T) {
 				}
 				return string(raw)
 			}
-			before := turn("Ignore this padding. " + strings.Repeat("sample ", 9000) + " Remember the test value for the next turn, including after compaction. Return only the test value. No tools. Test value " + marker)
+			before := turn("Ignore this padding. "+strings.Repeat("sample ", 9000)+" Remember the test value for the next turn, including after compaction. Return only the test value. No tools. Test value "+marker, false)
 			old := session()
-			rpc.call("thread/compact/start", map[string]string{"threadId": id})
-			next(true, "")
+			if tc.auto {
+				if after := turn("Return only the previous test value verbatim. No tools.", true); after <= 0 || after >= before {
+					t.Fatalf("automatic context %d -> %d", before, after)
+				}
+			} else {
+				rpc.call("thread/compact/start", map[string]string{"threadId": id})
+				next(true, "")
+			}
 			if old == session() {
 				t.Fatal("compact left old ACP conversation active")
 			}
@@ -132,7 +162,7 @@ func TestGeminiInstalledCompaction(t *testing.T) {
 			finish = func() {}
 			rpc, finish = geminiInstalledBridgeWithAgent(t, ctx, home, exe, upstream.URL, agent())
 			rpc.call("thread/resume", map[string]string{"threadId": id})
-			after := turn("Return only the previous test value verbatim. No tools.")
+			after := turn("Return only the previous test value verbatim. No tools.", false)
 			if live && (after <= 0 || before <= after) {
 				t.Fatalf("context did not shrink after restart %d -> %d", before, after)
 			}

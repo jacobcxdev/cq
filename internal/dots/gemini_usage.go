@@ -28,7 +28,7 @@ func (t geminiTurn) usageFor(variant string) func(antigravity.Usage) {
 	return func(u antigravity.Usage) { t.usage(model, u) }
 }
 
-// Antigravity owns automatic compaction. Send the actual session size to Desktop,
+// Send the actual session size to Desktop,
 // separately from the prompt totals. Feeding cumulative totals into the
 // Responses shim would make Codex compact the wrong conversation.
 func (t geminiTurn) usage(model string, u antigravity.Usage) {
@@ -41,11 +41,25 @@ func (t geminiTurn) usage(model string, u antigravity.Usage) {
 		t.g.mu.Unlock()
 		return
 	}
-	report := geminiUsage{Window: u.Size, Last: geminiTokenCounts{Tokens: u.Used}}
 	prior := thread.usage
 	if c := thread.compact; c != nil && c.usage != nil {
 		prior = c.usage
 	}
+	report := prior.updated(u)
+	// A failed or interrupted compact must not replace the visible meter.
+	if c := thread.compact; c != nil {
+		c.usage = report
+		t.g.mu.Unlock()
+		return
+	}
+	thread.usage = report
+	t.g.threads[t.thread] = thread
+	t.g.mu.Unlock()
+	t.b.emit(report.notification(t.thread, t.turn))
+}
+
+func (prior *geminiUsage) updated(u antigravity.Usage) *geminiUsage {
+	report := geminiUsage{Window: u.Size, Last: geminiTokenCounts{Tokens: u.Used}}
 	if prior != nil {
 		report.Total = prior.Total
 	}
@@ -61,14 +75,5 @@ func (t geminiTurn) usage(model string, u antigravity.Usage) {
 			report.Last = geminiTokenCounts{Input: p.InputTokens, Output: p.OutputTokens, Cached: p.CachedReadTokens, Written: p.CachedWriteTokens, Reasoning: p.ThoughtTokens, Tokens: u.Used}
 		}
 	}
-	// A failed or interrupted compact must not replace the visible meter.
-	if c := thread.compact; c != nil {
-		c.usage = &report
-		t.g.mu.Unlock()
-		return
-	}
-	thread.usage = &report
-	t.g.threads[t.thread] = thread
-	t.g.mu.Unlock()
-	t.b.emit(report.notification(t.thread, t.turn))
+	return &report
 }

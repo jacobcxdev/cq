@@ -12,6 +12,7 @@ import (
 
 type geminiContextSettings struct {
 	instructions string
+	compactLimit int64
 	descriptions bool
 	skillChars   int
 }
@@ -31,6 +32,7 @@ func (t geminiTurn) contextSettings(ctx context.Context, cwd string) geminiConte
 func geminiSettings(result cloudMessage) geminiContextSettings {
 	cfg := cloudHarnessObject(result["config"])
 	settings := geminiContextSettings{skillChars: 8000}
+	_ = json.Unmarshal(cfg["model_auto_compact_token_limit"], &settings.compactLimit)
 	origin := cloudHarnessObject(cloudHarnessObject(result["origins"])["developer_instructions"])
 	switch cloudHarnessString(cloudHarnessObject(origin["name"]), "type") {
 	case "user", "project":
