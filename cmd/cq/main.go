@@ -392,7 +392,7 @@ func main() {
 		case "refresh":
 			if err := runRefreshCommand(os.Args[2:]); err != nil {
 				fmt.Fprintf(os.Stderr, "cq: %v\n", err)
-				os.Exit(1)
+				os.Exit(refreshExitCode(err))
 			}
 			return
 		case "agent":

@@ -483,6 +483,7 @@ func TestDarwinRefreshInspectionReportsNeverExited(t *testing.T) {
 		{"running first invocation", "running", "(never exited)", true, false, "", false},
 		{"waiting first invocation", "waiting", "(never exited)", false, false, "", false},
 		{"completed success", "exited", "0", false, true, "success", false},
+		{"account rejected", "exited", "42", false, true, "account_rejected", false},
 		{"completed failure", "exited", "1", false, false, "failed", false},
 		{"running after previous failure", "running", "1", true, false, "failed", false},
 		{"malformed sentinel", "running", "(never exit)", false, false, "", true},

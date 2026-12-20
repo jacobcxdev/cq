@@ -599,6 +599,19 @@ cq agent uninstall
 
 The scheduled job renews eligible CQ-managed Codex sign-ins that have expired or will expire within 30 minutes. It delegates renewal to the running credential owner or takes ownership when the service is absent. If a renewal fails, CQ continues through the remaining accounts, reports a failure count, and exits with a non-zero status. Successful renewals invalidate the quota cache even if another account fails.
 
+If the same Codex account has a verified, usable external sign-in with more
+than 30 minutes left, CQ defers renewing an already expired managed duplicate.
+It still renews a managed sign-in approaching expiry. The two stores keep
+separate credentials. Interactive login connects to the credential service
+after browser authorisation so a service handoff during sign-in is safe.
+CQ never repeats a save after losing its acknowledgement.
+
+When the only failures are rejected Codex renewals, `cq refresh` exits
+with status 42. The service reports `account_rejected` and an upgrade can
+finish. Run `cq check codex` to identify any account needing attention.
+A credential service outage, storage error, or mixed failure still fails
+the health check.
+
 Ordinary quota and account commands do not change background service registration. Complete installers use `cq service install`; focused `cq agent` commands remain available for maintenance.
 
 After an explicit account switch, already-running clients or MCP servers may need reconnection to reload credential state.

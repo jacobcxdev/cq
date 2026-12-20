@@ -221,7 +221,7 @@ func refreshOpenCodeOAuth(ctx context.Context, client httputil.Doer) error {
 	if err != nil {
 		return err
 	}
-	fsys := fsutil.OSFileSystem{}
+	fsys := refreshFSFactory()
 	settings := loadSharedBudgetSettings(fsys, roots.Config, modelregistry.ProviderOpenCodeGo)
 	if settings.Auth == "api_key" {
 		return nil

@@ -94,9 +94,11 @@ func TestRunRefreshReconcilesPendingRuntimeAfterCredentialFailure(t *testing.T) 
 }
 
 func TestRefreshAccountsRenewsOpenCodeWhenAnotherProviderFails(t *testing.T) {
+	originalFS := refreshFSFactory
 	originalDiscover, originalClient := discoverClaudeAccountsFn, newHTTPClientFn
 	originalCodex, originalGrok, originalRoots := refreshCodexAccountsFn, refreshGrokAccountsFn, resolveRefreshRootsFn
 	t.Cleanup(func() {
+		refreshFSFactory = originalFS
 		discoverClaudeAccountsFn, newHTTPClientFn = originalDiscover, originalClient
 		refreshCodexAccountsFn, refreshGrokAccountsFn, resolveRefreshRootsFn = originalCodex, originalGrok, originalRoots
 	})
@@ -120,13 +122,18 @@ func TestRefreshAccountsRenewsOpenCodeWhenAnotherProviderFails(t *testing.T) {
 		{name: "Grok", grokErr: errors.New("Grok authority unavailable")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			configDir := filepath.Join(t.TempDir(), "cq")
+			configDir := filepath.Join(string(filepath.Separator), "cq")
+			fs := fsutil.NewMemFS()
+			if err := fs.MkdirAll(configDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			refreshFSFactory = func() fsutil.DurableFileSystem { return fs }
 			resolveRefreshRootsFn = func() (userdirs.Roots, error) {
 				return userdirs.Roots{Config: configDir}, nil
 			}
 			refreshCodexAccountsFn = func(context.Context, httputil.Doer, int64) (bool, error) { return false, tc.codexErr }
 			refreshGrokAccountsFn = func(context.Context) (bool, error) { return false, tc.grokErr }
-			authority := opencodego.SessionAuthority{FS: fsutil.OSFileSystem{}, ConfigDir: configDir}
+			authority := opencodego.SessionAuthority{FS: fs, ConfigDir: configDir}
 			session := opencodego.OAuthSession{
 				AccessToken: "initial-access", RefreshToken: "initial-refresh", MemberID: "test-member",
 				WorkspaceID: "test-workspace", Email: "member@example.test", ExpiresAt: time.Now().Add(45 * time.Second),
@@ -551,6 +558,63 @@ func (a *testCodexRefreshAuthority) Refresh(_ context.Context, ref codexprov.Can
 	return codexprov.RefreshResult{}, nil
 }
 
+func TestRefreshManagedCodexAuthorityDefersExpiredDuplicate(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name         string
+		mutate       func(*codexprov.LogicalAccount)
+		deferRenewal bool
+	}{
+		{"fresh CodexBar login", nil, true},
+		{"managed login still valid", func(a *codexprov.LogicalAccount) { a.Candidates[0].AccessExpiresAt = now.Add(time.Minute) }, false},
+		{"blocked", func(a *codexprov.LogicalAccount) { a.Candidates[1].DispatchBlocked = true }, false},
+		{"unroutable", func(a *codexprov.LogicalAccount) { a.Candidates[1].Routable = false }, false},
+		{"missing", func(a *codexprov.LogicalAccount) { a.Candidates = a.Candidates[:1] }, false},
+		{"unknown expiry", func(a *codexprov.LogicalAccount) { a.Candidates[1].AccessExpiresAt = time.Time{} }, false},
+		{"due for renewal", func(a *codexprov.LogicalAccount) { a.Candidates[1].AccessExpiresAt = now.Add(30 * time.Minute) }, false},
+		{"other account", func(a *codexprov.LogicalAccount) { a.Candidates[1].Ref.AccountKey = "other" }, false},
+		{"unstable account", func(a *codexprov.LogicalAccount) { a.Unstable = true }, false},
+		{"missing revision", func(a *codexprov.LogicalAccount) { a.Candidates[1].Revision = "" }, false},
+		{"system login", func(a *codexprov.LogicalAccount) { a.Candidates[1].Source = codexprov.SourceSystem }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := codexprov.LogicalAccount{
+				Key: "account", Identity: codexprov.AccountIdentity{AccountID: "workspace", UserID: "user"}, Routable: true,
+				Candidates: []codexprov.CredentialCandidate{
+					{
+						Ref:      codexprov.CandidateRef{AccountKey: "account", CandidateID: "managed"},
+						Revision: "managed-rev", Source: codexprov.SourceManaged, Routable: true,
+						CQAuthored: true, RefreshEligible: true, AccessExpiresAt: now.Add(-time.Hour),
+					},
+					{
+						Ref:      codexprov.CandidateRef{AccountKey: "account", CandidateID: "external"},
+						Revision: "external-rev", Source: codexprov.SourceExternal, Routable: true,
+						AccessExpiresAt: now.Add(time.Hour),
+					},
+				},
+			}
+			if tc.mutate != nil {
+				tc.mutate(&account)
+			}
+			authority := &testCodexRefreshAuthority{
+				inventory: codexprov.Inventory{Accounts: []codexprov.LogicalAccount{account}},
+				refresh:   func(int) error { return codexprov.ErrRefreshUnavailable },
+			}
+			changed, err := refreshManagedCodexAuthority(t.Context(), authority, now)
+			if tc.deferRenewal {
+				if changed || err != nil || len(authority.calls) != 0 {
+					t.Fatalf("expected no renewal, got changed=%t, error=%v, calls=%v", changed, err, authority.calls)
+				}
+				return
+			}
+			want := testCodexRefreshCall{ref: account.Candidates[0].Ref, revision: "managed-rev"}
+			if changed || !errors.Is(err, codexprov.ErrRefreshUnavailable) || len(authority.calls) != 1 || authority.calls[0] != want {
+				t.Fatalf("expected a failed managed renewal, got changed=%t, error=%v, calls=%v", changed, err, authority.calls)
+			}
+		})
+	}
+}
+
 func TestRefreshManagedCodexAuthorityReportsFailures(t *testing.T) {
 	now := time.Now()
 	var inventory codexprov.Inventory
@@ -752,9 +816,9 @@ func TestRefreshCodexAccountsWithoutIDTokenKeepsDiscoveredExpiryFresh(t *testing
 	}
 
 	client := newHTTPClientFn(10*time.Second, version)
-	origFS := codexRefreshFSFactory
-	defer func() { codexRefreshFSFactory = origFS }()
-	codexRefreshFSFactory = func() fsutil.DurableFileSystem { return fs }
+	origFS := refreshFSFactory
+	defer func() { refreshFSFactory = origFS }()
+	refreshFSFactory = func() fsutil.DurableFileSystem { return fs }
 
 	changed, err := refreshCodexAccounts(context.Background(), client, now.UnixMilli())
 	if err != nil {
@@ -812,9 +876,9 @@ func TestRefreshCodexAccountsWithIDTokenMissingExpFallsBackToExpiresIn(t *testin
 	}
 
 	client := newHTTPClientFn(10*time.Second, version)
-	origFS := codexRefreshFSFactory
-	defer func() { codexRefreshFSFactory = origFS }()
-	codexRefreshFSFactory = func() fsutil.DurableFileSystem { return fs }
+	origFS := refreshFSFactory
+	defer func() { refreshFSFactory = origFS }()
+	refreshFSFactory = func() fsutil.DurableFileSystem { return fs }
 
 	changed, err := refreshCodexAccounts(context.Background(), client, now.UnixMilli())
 	if err != nil {

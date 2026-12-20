@@ -22,12 +22,15 @@ const (
 	maxSystemdUnitBytes   = 64 << 10
 )
 
+var systemdRefreshAccountExit = "SuccessExitStatus=" + strconv.Itoa(refreshAccountExit) + "\n"
+
 var systemdShowProperties = []string{
 	"LoadState",
 	"ActiveState",
 	"SubState",
 	"MainPID",
 	"ExecStart",
+	"ExecMainStatus",
 	"FragmentPath",
 	"UnitFileState",
 	"Result",
@@ -77,7 +80,7 @@ Description=Refresh CQ credentials
 [Service]
 Type=oneshot
 ExecStart=` + encodedExecutable + ` refresh
-`),
+` + systemdRefreshAccountExit),
 		systemdRefreshTimer: []byte(`[Unit]
 Description=Refresh CQ credentials every 30 minutes
 
@@ -150,7 +153,9 @@ func (platform *systemdServicePlatform) Preflight(ctx context.Context, executabl
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("inspect %s: %w", name, err)
 		}
-		if localExists && !bytes.Equal(data, expected[name]) {
+		// Existing installations used the same oneshot without SuccessExitStatus.
+		legacyRefresh := name == systemdRefreshService && bytes.Equal(data, bytes.TrimSuffix(expected[name], []byte(systemdRefreshAccountExit)))
+		if localExists && !bytes.Equal(data, expected[name]) && !legacyRefresh {
 			return fmt.Errorf("%w: %s definition differs", installstate.ErrOwnershipConflict, name)
 		}
 		switch properties["LoadState"] {
@@ -447,6 +452,9 @@ func (platform *systemdServicePlatform) Inspect(ctx context.Context) (serviceSta
 	switch refreshProperties["Result"] {
 	case "success":
 		refreshStatus.LastResult = "success"
+		if refreshProperties["ExecMainStatus"] == strconv.Itoa(refreshAccountExit) {
+			refreshStatus.LastResult = refreshAccountResult
+		}
 	case "", "none":
 	default:
 		refreshStatus.LastResult = "failed"

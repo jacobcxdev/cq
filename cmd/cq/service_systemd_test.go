@@ -190,6 +190,32 @@ func TestSystemdServicePreflightRejectsForeignLoadedFragment(t *testing.T) {
 	}
 }
 
+func TestSystemdRefreshUpgradeRecognisesOnlyExactLegacyUnit(t *testing.T) {
+	platform, _ := newSystemdServiceHarness(t)
+	definitions, err := renderSystemdServiceDefinitions(platform.executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newUnit := string(definitions[systemdRefreshService])
+	legacy := strings.TrimSuffix(newUnit, "SuccessExitStatus=42\n")
+	if legacy == newUnit {
+		t.Fatal("refresh unit does not accept account rejections")
+	}
+	path := platform.unitPath(systemdRefreshService)
+	if err := atomicWriteSystemdUnit(path, []byte(legacy)); err != nil {
+		t.Fatal(err)
+	}
+	if err := platform.Preflight(t.Context(), platform.executable); err != nil {
+		t.Fatalf("legacy unit rejected: %v", err)
+	}
+	if err := atomicWriteSystemdUnit(path, []byte(legacy+"SuccessExitStatus=1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := platform.Preflight(t.Context(), platform.executable); !errors.Is(err, installstate.ErrOwnershipConflict) {
+		t.Fatalf("modified legacy unit accepted: %v", err)
+	}
+}
+
 func TestSystemdServicePreflightRejectsModifiedRefreshTimer(t *testing.T) {
 	platform, _ := newSystemdServiceHarness(t)
 	if err := atomicWriteSystemdUnit(platform.unitPath(systemdRefreshTimer), []byte("[Timer]\nOnUnitActiveSec=1s\n")); err != nil {
@@ -264,6 +290,20 @@ func TestSystemdServiceInspectCombinesManagerAndRuntime(t *testing.T) {
 	}
 	if !status.Refresh.Registered || status.Refresh.Running || !status.Refresh.Healthy || status.Refresh.LastResult != "success" || status.Refresh.ConfiguredExecutable != platform.executable {
 		t.Fatalf("refresh status = %#v", status.Refresh)
+	}
+	for _, tc := range []struct {
+		result     string
+		healthy    bool
+		lastResult string
+	}{
+		{"success", true, "account_rejected"},
+		{"signal", false, "failed"},
+	} {
+		runner.show[systemdRefreshService] = []byte("LoadState=loaded\nActiveState=inactive\nSubState=dead\nExecMainStatus=42\nResult=" + tc.result + "\n")
+		status, err := platform.Inspect(t.Context())
+		if err != nil || status.Refresh.Healthy != tc.healthy || status.Refresh.LastResult != tc.lastResult {
+			t.Errorf("result %q, refresh status = %#v, err=%v", tc.result, status.Refresh, err)
+		}
 	}
 }
 

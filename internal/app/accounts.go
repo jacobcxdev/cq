@@ -101,13 +101,9 @@ func RunLogin(ctx context.Context, client httputil.Doer, activate bool) error {
 // RunCodexLogin performs the Codex OAuth PKCE login flow via Auth0.
 // After login, it stores the account to ~/.codex/accounts/ for codex-auth interop.
 func RunCodexLogin(ctx context.Context, client httputil.Doer, activate bool) error {
-	fs := fsutil.OSFileSystem{}
-	control, err := codexprov.OpenDefaultCredentialControl(ctx, fs)
-	if err != nil {
-		return err
-	}
-	defer control.Close()
-	return runCodexLoginWithAdmin(ctx, client, activate, auth.CodexLogin, time.Now, os.Stdout, control)
+	return runCodexLoginWithAdmin(ctx, client, activate, auth.CodexLogin, time.Now, os.Stdout, func() (codexprov.CredentialAdmin, error) {
+		return codexprov.OpenDefaultCredentialControl(ctx, fsutil.OSFileSystem{})
+	})
 }
 
 type codexLoginFunc func(context.Context, httputil.Doer) (*auth.CodexTokenResponse, *auth.CodexClaims, error)
@@ -125,16 +121,30 @@ func runCodexLogin(ctx context.Context, client httputil.Doer, activate bool, fs 
 	if err != nil {
 		return err
 	}
-	return runCodexLoginWithAdmin(ctx, client, activate, login, now, stdout, coordinator)
+	return runCodexLoginWithAdmin(ctx, client, activate, login, now, stdout, func() (codexprov.CredentialAdmin, error) {
+		return coordinator, nil
+	})
 }
 
-func runCodexLoginWithAdmin(ctx context.Context, client httputil.Doer, activate bool, login codexLoginFunc, now func() time.Time, stdout io.Writer, admin codexprov.CredentialAdmin) error {
+func runCodexLoginWithAdmin(ctx context.Context, client httputil.Doer, activate bool, login codexLoginFunc, now func() time.Time, stdout io.Writer, open func() (codexprov.CredentialAdmin, error)) error {
 	tokens, claims, err := login(ctx, client)
 	if err != nil {
 		return err
 	}
 	if claims.AccountID == "" || claims.UserID == "" {
 		return fmt.Errorf("login succeeded but JWT missing account or user ID")
+	}
+	// The credential owner may restart during browser sign-in. Connect only
+	// once OAuth is complete and never replay a write after a lost reply.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	admin, err := open()
+	if err != nil {
+		return err
+	}
+	if closer, ok := admin.(io.Closer); ok {
+		defer closer.Close()
 	}
 	ref, revision, err := admin.SaveLogin(ctx, codexprov.LoginCredential{
 		Tokens: *tokens, Claims: *claims, CreatedAt: now().UTC(),

@@ -4,3 +4,4 @@ Description=Refresh CQ credentials
 [Service]
 Type=oneshot
 ExecStart=/home/test/bin/cq refresh
+SuccessExitStatus=42

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -52,6 +53,45 @@ func codexLoginFixture(t *testing.T) (*fsutil.MemFS, string, string) {
 		t.Fatal(err)
 	}
 	return fs, home, filepath.Join(root, "cq", "state")
+}
+
+type disconnectedLoginAdmin struct {
+	codexprov.CredentialAdmin
+	saves int
+}
+
+func (a *disconnectedLoginAdmin) SaveLogin(context.Context, codexprov.LoginCredential) (codexprov.CandidateRef, codexprov.Revision, error) {
+	a.saves++
+	return codexprov.CandidateRef{}, "", codexprov.ErrCredentialAuthorityUnavailable
+}
+
+func TestRunCodexLoginDoesNotReplayUnconfirmedSave(t *testing.T) {
+	admin := &disconnectedLoginAdmin{}
+	login := fakeAppCodexLogin(auth.CodexTokenResponse{}, auth.CodexClaims{AccountID: "account", UserID: "user"})
+	var output bytes.Buffer
+	err := runCodexLoginWithAdmin(t.Context(), nil, true, login, time.Now, &output, func() (codexprov.CredentialAdmin, error) {
+		return admin, nil
+	})
+	if !errors.Is(err, codexprov.ErrCredentialAuthorityUnavailable) || admin.saves != 1 || output.Len() != 0 {
+		t.Fatalf("save attempts=%d, error=%v, output=%q", admin.saves, err, output.String())
+	}
+}
+
+func TestRunCodexLoginCancelledBeforeSave(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	login := func(context.Context, httputil.Doer) (*auth.CodexTokenResponse, *auth.CodexClaims, error) {
+		cancel()
+		return &auth.CodexTokenResponse{}, &auth.CodexClaims{AccountID: "account", UserID: "user"}, nil
+	}
+	var output bytes.Buffer
+	err := runCodexLoginWithAdmin(ctx, nil, false, login, time.Now, &output, func() (codexprov.CredentialAdmin, error) {
+		t.Fatal("opened credential control for cancelled sign-in")
+		return nil, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("login error=%v", err)
+	}
 }
 
 func TestRunCodexLoginWithoutActivatePreservesSystemAndActiveProjection(t *testing.T) {
