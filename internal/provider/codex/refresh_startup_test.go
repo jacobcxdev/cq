@@ -24,7 +24,7 @@ func TestManagedRefreshStartupRecovery(t *testing.T) {
 	} {
 		t.Run(tc.phase, func(t *testing.T) {
 			ctx := t.Context()
-			fs := fsutil.NewMemFS()
+			store, state := renewalTestStore(t)
 			m := newMemoryCredentialAuthorityBackend()
 			o := newMemoryCredentialAuthorityBackendSharing(m)
 			crashed := errors.New("simulated shutdown")
@@ -35,7 +35,11 @@ func TestManagedRefreshStartupRecovery(t *testing.T) {
 				}
 				return nil
 			}
-			c, ref, rev := newRestartableAuthorityCoordinator(t, fs, m, o, hook, hook)
+			c := openTestRefreshOwner(t, store, state, m, o, hook, hook)
+			ref, rev, err := c.SaveLogin(ctx, testLoginCredential())
+			if err != nil {
+				t.Fatal(err)
+			}
 			issued := time.Unix(1700000000, 0).UTC()
 			c.Now = func() time.Time { return issued }
 			c.RefreshExchange = successfulRefresh
@@ -97,14 +101,21 @@ func TestManagedRefreshStartupRecovery(t *testing.T) {
 }
 
 func TestNewLoginRestoresRenewalAfterUncertainRotation(t *testing.T) {
-	c, _, ref, rev := testRefreshRecord(t)
+	store, state := renewalTestStore(t)
+	m := newMemoryCredentialAuthorityBackend()
+	c := openTestRefreshOwner(t, store, state, m, newMemoryCredentialAuthorityBackendSharing(m), nil, nil)
+	defer closeAuthorityCoordinator(t, c)
+	login := testLoginCredential()
+	login.Tokens.IDToken = fakeCodexJWT("refresh@test.invalid", "acct-refresh", "user-refresh", "plus")
+	login.Claims = auth.DecodeCodexClaims(login.Tokens.IDToken)
+	ref, rev, err := c.SaveLogin(t.Context(), login)
+	if err != nil {
+		t.Fatal(err)
+	}
 	c.RefreshExchange = func(context.Context, string) (*auth.CodexTokenResponse, error) { return nil, errors.New("lost reply") }
 	if _, err := c.Refresh(t.Context(), ref, rev); err == nil {
 		t.Fatal("missing failure")
 	}
-	login := testLoginCredential()
-	login.Tokens.IDToken = fakeCodexJWT("refresh@test.invalid", "acct-refresh", "user-refresh", "plus")
-	login.Claims = auth.DecodeCodexClaims(login.Tokens.IDToken)
 	login.Tokens.ExpiresIn = 3600
 	login.Tokens.RefreshToken = "replacement"
 	next, _, err := c.SaveLogin(t.Context(), login)
@@ -128,12 +139,12 @@ func TestNewLoginRestoresRenewalAfterUncertainRotation(t *testing.T) {
 }
 
 func TestNewLoginSupersedesUncommittedRefreshResult(t *testing.T) {
-	fs := fsutil.NewMemFS()
+	store, state := renewalTestStore(t)
 	m := newMemoryCredentialAuthorityBackend()
 	o := newMemoryCredentialAuthorityBackendSharing(m)
 	fail := true
 	interrupted := errors.New("failed publication")
-	c := openRestartableAuthorityCoordinator(t, fs, m, o, nil, func(phase string) error {
+	c := openTestRefreshOwner(t, store, state, m, o, nil, func(phase string) error {
 		if fail && phase == "refresh_result_durable" {
 			return interrupted
 		}

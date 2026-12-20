@@ -239,3 +239,23 @@ func setWindowsManagedTestACL(t *testing.T, path string) {
 		t.Fatalf("isolated home unavailable: %v", err)
 	}
 }
+
+func renewalTestStore(t *testing.T) (*ManagedStore, string) {
+	t.Helper()
+	root := t.TempDir()
+	setWindowsManagedTestACL(t, root)
+	home := filepath.Join(root, "private")
+	disk, err := fsutil.NewPrivateDestinationFileSystem(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fsutil.EnsureSecureDirectory(disk, home); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewManagedStore(fixedHomeDurableFS{OSFileSystem: disk, home: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.EnsureEpoch = func() error { return nil }
+	return store, filepath.Join(home, "state")
+}

@@ -22,7 +22,12 @@ func openRestartableAuthorityCoordinator(t *testing.T, filesystem *fsutil.MemFS,
 	if err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := NewCredentialCoordinatorWithAuthority(store, testCQStateDir(), CredentialAuthorityCapabilities{
+	return openTestRefreshOwner(t, store, testCQStateDir(), mutationBackend, ownerBackend, mutationHook, ownerHook)
+}
+
+func openTestRefreshOwner(t *testing.T, store *ManagedStore, stateDir string, mutationBackend, ownerBackend CredentialAuthorityBackend, mutationHook, ownerHook func(string) error) *CredentialCoordinator {
+	t.Helper()
+	coordinator, err := NewCredentialCoordinatorWithAuthority(store, stateDir, CredentialAuthorityCapabilities{
 		Role: CredentialAuthorityPrimary, LifecycleBound: true, RootKey: bytes.Repeat([]byte{0x73}, 32),
 		RefreshMutationBackend: mutationBackend, CredentialOwnerBackend: ownerBackend,
 		RefreshMutationHook: mutationHook, CredentialOwnerHook: ownerHook,
@@ -804,7 +809,12 @@ func TestRefreshRecoveredLiveResultWithoutReplayingExchange(t *testing.T) {
 	for _, trigger := range []string{"inventory", "another account"} {
 		t.Run(trigger, func(t *testing.T) {
 			backend := newMemoryCredentialAuthorityBackend()
-			c, first, revision := newRestartableAuthorityCoordinator(t, fsutil.NewMemFS(), backend, newMemoryCredentialAuthorityBackendSharing(backend), nil, nil)
+			store, state := renewalTestStore(t)
+			c := openTestRefreshOwner(t, store, state, backend, newMemoryCredentialAuthorityBackendSharing(backend), nil, nil)
+			first, revision, err := c.SaveLogin(t.Context(), testLoginCredential())
+			if err != nil {
+				t.Fatal(err)
+			}
 			owner := c.CredentialOwner.(*CredentialOwnerStore)
 			defer func() {
 				c.CredentialOwner = owner
