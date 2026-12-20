@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,9 +44,12 @@ func TestGeminiHostToolsOfferedByCodex(t *testing.T) {
 			t.Fatalf("unexpected native call %q %q %s", namespace, name, args)
 		}
 		return "receipt", nil
-	})
+	}, nil)
 	if len(tools) != 2 || tools[0].Name != "find_codex_tools" || tools[1].Name != "call_codex_tool" {
 		t.Fatal("missing tools")
+	}
+	if !strings.Contains(tools[0].Description, "fixture.lookup") || strings.Contains(tools[0].Description, "get_api_key") {
+		t.Fatal("incorrect initial inventory")
 	}
 	found, err := tools[0].Call(t.Context(), json.RawMessage(`{"query":"search docs"}`))
 	var hits []geminiHostEntry
@@ -63,15 +68,15 @@ func TestGeminiHostToolsUnregistered(t *testing.T) {
 		return "", nil
 	}
 	for _, offer := range []string{`{}`, `{"type":"function","name":"send_message_to_thread"}`, strings.Replace(geminiFixtureHostOffer, "mcp__fixture", "collaboration", 1), strings.Trim(string(geminiMailboxSpec()), "[]")} {
-		if tools := geminiHostTools([]geminiOffer{geminiFixtureOffer(t, offer)}, call); len(tools) != 0 {
+		if tools := geminiHostTools([]geminiOffer{geminiFixtureOffer(t, offer)}, call, nil); len(tools) != 0 {
 			t.Fatalf("invented tools from %q", offer)
 		}
 	}
 	offer := geminiFixtureOffer(t, geminiFixtureHostOffer)
-	if tools := geminiHostTools([]geminiOffer{offer, offer}, call); len(tools) != 0 {
+	if tools := geminiHostTools([]geminiOffer{offer, offer}, call, nil); len(tools) != 0 {
 		t.Fatal("ambiguous offer")
 	}
-	tools := geminiHostTools([]geminiOffer{offer}, call)
+	tools := geminiHostTools([]geminiOffer{offer}, call, nil)
 	for _, raw := range []string{
 		strings.Replace(geminiFixtureHostCall, "fixture", "other", 1),
 		strings.Replace(geminiFixtureHostCall, "lookup", "absent", 1),
@@ -82,7 +87,7 @@ func TestGeminiHostToolsUnregistered(t *testing.T) {
 		strings.Replace(geminiFixtureHostCall, `"hello"`, `"hello","q":"wrong"`, 1),
 		strings.Replace(geminiFixtureHostCall, `"hello"`, `"access_token"`, 1),
 		`{"server":"fixture","tool":"lookup","arguments":null}`,
-		strings.Replace(geminiFixtureHostCall, "hello", strings.Repeat("x", 64<<10), 1),
+		strings.Replace(geminiFixtureHostCall, "hello", strings.Repeat("x", 1<<20), 1),
 	} {
 		if answer, err := tools[1].Call(t.Context(), json.RawMessage(raw)); err == nil || answer != "" {
 			t.Fatalf("invalid request returned %q %v", answer, err)
@@ -92,6 +97,62 @@ func TestGeminiHostToolsUnregistered(t *testing.T) {
 	cancel()
 	if _, err := tools[1].Call(ctx, json.RawMessage(geminiFixtureHostCall)); !errors.Is(err, context.Canceled) {
 		t.Fatal("ignored cancellation")
+	}
+}
+
+func TestGeminiDesktopToolDiscovery(t *testing.T) {
+	const offers = `{"tools":[
+		{"type":"namespace","name":"codex_app","tools":[
+			{"type":"function","name":"read_thread","description":"Read a conversation","parameters":{"type":"object","required":["threadId"],"properties":{"threadId":{"type":"string"},"hostId":{"type":"string"},"cursor":{"type":"string"}}}},
+			{"type":"function","name":"list_threads","parameters":{"type":"object"}},
+			{"type":"function","name":"read_credential","parameters":{"type":"object"}}]},
+		{"type":"namespace","name":"workspace","tools":[{"type":"function","name":"list_projects","parameters":{"type":"object"}}]},
+		{"type":"function","name":"get_current_time","parameters":{"type":"object"}},
+		{"type":"function","name":"exec_command","parameters":{"type":"object"}}]}`
+	native, err := new(geminiDisplayTask).nativeTools(strings.NewReader(offers))
+	if err != nil || len(native.tools) != 1 || native.tools[0].Name != "exec_command" {
+		t.Fatalf("lost direct adapter: %v", err)
+	}
+	calls := 0
+	tools := geminiHostTools(native.offers, func(ctx context.Context, namespace, name string, args json.RawMessage) (string, error) {
+		calls++
+		return namespace + "." + name + " " + string(args), nil
+	}, nil)
+	if len(tools) != 2 {
+		t.Fatal("expected only the search and call adapters")
+	}
+	for _, tc := range []struct{ server, namespace, tool, args string }{
+		{"codex_app", "codex_app", "list_threads", `{}`},
+		{"codex_app", "codex_app", "read_thread", `{"threadId":"local"}`},
+		{"codex_app", "codex_app", "read_thread", `{"threadId":"remote","hostId":"remote-control:pc","cursor":"older","itemCursor":"page2"}`},
+		{"workspace", "workspace", "list_projects", `{}`},
+		{"codex", "", "get_current_time", `{}`},
+	} {
+		found, err := tools[0].Call(t.Context(), cloudHarnessRaw(map[string]string{"query": tc.tool}))
+		var hits []geminiHostEntry
+		if err != nil || json.Unmarshal([]byte(found), &hits) != nil || len(hits) != 1 || hits[0].Server != tc.server || hits[0].Tool != tc.tool {
+			t.Fatalf("missing %s: %s %v", tc.tool, found, err)
+		}
+		args := cloudHarnessRaw(map[string]any{"server": tc.server, "tool": tc.tool, "arguments": json.RawMessage(tc.args)})
+		answer, err := tools[1].Call(t.Context(), args)
+		if err != nil || answer != tc.namespace+"."+tc.tool+" "+tc.args {
+			t.Fatalf("wrong destination or arguments: %q %v", answer, err)
+		}
+	}
+	for _, name := range []string{"exec_command", "read_credential", "send_message_to_thread", "delete_thread"} {
+		found, err := tools[0].Call(t.Context(), cloudHarnessRaw(map[string]string{"query": name}))
+		if err != nil || found != "[]" {
+			t.Fatalf("exposed %s: %q %v", name, found, err)
+		}
+	}
+	for _, raw := range []string{
+		`{"server":"codex_app","tool":"read_thread","arguments":{}}`,
+		`{"server":"codex_app","tool":"delete_thread","arguments":{}}`,
+		`{"server":"workspace","tool":"read_thread","arguments":{"threadId":"foreign"}}`,
+	} {
+		if _, err := tools[1].Call(t.Context(), json.RawMessage(raw)); err == nil || calls != 5 {
+			t.Fatalf("accepted invalid call %s", raw)
+		}
 	}
 }
 
@@ -110,7 +171,7 @@ func TestGeminiHostToolsDesktopMessage(t *testing.T) {
 			return "receipt", nil
 		}
 		return "access_token = private", nil
-	})
+	}, nil)
 	if len(tools) != 1 || tools[0].Name != "send_message_to_thread" {
 		t.Fatal("expected only the desktop mailbox")
 	}
@@ -208,6 +269,8 @@ func TestGeminiInstalledHostTools(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, profile, policy, decision string }{
 		{"grant", ":workspace", "on-request", "accept"},
+		{"switch", ":workspace", "on-request", "accept"},
+		{"first", ":workspace", "on-request", "accept"},
 		{"deny", ":workspace", "on-request", "decline"},
 		{"full", ":danger-full-access", "never", ""},
 	} {
@@ -237,22 +300,71 @@ func TestGeminiInstalledHostTools(t *testing.T) {
 					t.Errorf("missing receipt %v", err)
 					return "", errors.New("bad receipt")
 				}
+				hits, err = geminiFixtureCall(ctx, req, "find_codex_tools", map[string]string{"query": "read_thread"})
+				if err != nil || !strings.Contains(hits, "read_thread") || !strings.Contains(hits, "hostId") {
+					t.Errorf("read_thread not discovered: %q %v", hits, err)
+					return "", errors.New("missing Desktop read")
+				}
+				for _, cursor := range []string{"", "older"} {
+					args := map[string]string{"threadId": "target", "hostId": "remote-control:pc"}
+					if cursor != "" {
+						args["cursor"] = cursor
+					}
+					result, err := geminiFixtureCall(ctx, req, "call_codex_tool", map[string]any{"server": "codex_app", "tool": "read_thread", "arguments": args})
+					if err != nil || result != receipt+cursor {
+						t.Errorf("incorrect thread result: %v", err)
+						return "", errors.New("bad thread result")
+					}
+				}
 				return "fixture", emit("done")
 			}
-			rpc, finish := geminiInstalledBridgeWithAgent(t, ctx, home, exe, "http://127.0.0.1:1", g)
+			upstream := "http://127.0.0.1:1"
+			if tc.name == "switch" {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodPost {
+						w.WriteHeader(http.StatusUpgradeRequired)
+						return
+					}
+					switchReply(w, "initial reply")
+				}))
+				defer server.Close()
+				upstream = server.URL
+			}
+			rpc, finish := geminiInstalledBridgeWithAgent(t, ctx, home, exe, upstream, g)
 			defer finish()
 			model := geminiPrefix + "gemini-4-neon"
 			mailbox := geminiMailboxSpec()
 			if tc.decision == "decline" {
 				mailbox = json.RawMessage(strings.Replace(string(mailbox), `"type":"function"`, `"type":"function","deferLoading":true`, 1))
 			}
-			thread := cloudThreadID(rpc.call("thread/start", map[string]any{"model": model, "cwd": cwd, "permissions": tc.profile, "approvalPolicy": tc.policy, "approvalsReviewer": "user", "dynamicTools": mailbox}))
+			mailbox = json.RawMessage(strings.Replace(string(mailbox), `"tools":[`, `"tools":[{"type":"function","name":"read_thread","description":"Read a conversation","deferLoading":true,"inputSchema":{"type":"object","properties":{"threadId":{"type":"string"},"hostId":{"type":"string"},"cursor":{"type":"string"}},"required":["threadId"]}},`, 1))
+			startModel := model
+			if tc.name == "switch" || tc.name == "first" {
+				startModel = "gpt-6.3-astra"
+			}
+			thread := cloudThreadID(rpc.call("thread/start", map[string]any{"model": startModel, "cwd": cwd, "permissions": tc.profile, "approvalPolicy": tc.policy, "approvalsReviewer": "user", "dynamicTools": mailbox}))
 			if thread == "" {
 				t.Fatal("no fixture thread")
+			}
+			if tc.name == "switch" {
+				rpc.call("turn/start", map[string]any{"threadId": thread, "input": []map[string]string{{"type": "text", "text": "initial message"}}})
+				for {
+					event := rpc.next()
+					if event.Method == "turn/completed" && cloudThreadID(event.Params) == thread {
+						if cloudHarnessString(cloudHarnessObject(cloudHarnessObject(event.Params)["turn"]), "status") != "completed" {
+							t.Fatal("initial turn failed")
+						}
+						break
+					}
+				}
+			}
+			if startModel != model {
+				rpc.call("thread/settings/update", map[string]any{"threadId": thread, "model": model, "effort": "low"})
 			}
 			start := cloudHarnessObject(rpc.call("turn/start", map[string]any{"threadId": thread, "model": model, "effort": "low", "input": []map[string]string{{"type": "text", "text": "Run fixture"}}}))
 			turn := cloudHarnessString(cloudHarnessObject(start["turn"]), "id")
 			var approved, mailed, hostItem, mailItem bool
+			var pages int
 			for {
 				var msg cloudMessage
 				if err := rpc.decoder.Decode(&msg); err != nil {
@@ -274,6 +386,17 @@ func TestGeminiInstalledHostTools(t *testing.T) {
 					}
 				case "item/tool/call":
 					args := cloudHarnessObject(params["arguments"])
+					if cloudHarnessString(params, "tool") == "read_thread" {
+						cursor := cloudHarnessString(args, "cursor")
+						if !mailed || pages > 1 || cursor != []string{"", "older"}[pages] || cloudHarnessString(params, "namespace") != "codex_app" || cloudHarnessString(args, "threadId") != "target" || cloudHarnessString(args, "hostId") != "remote-control:pc" {
+							t.Fatal("wrong thread or cursor")
+						}
+						pages++
+						if err := rpc.encoder.Encode(map[string]any{"id": msg["id"], "result": map[string]any{"success": true, "contentItems": []any{map[string]string{"type": "inputText", "text": receipt + cursor}}}}); err != nil {
+							t.Fatal(err)
+						}
+						continue
+					}
 					if mailed || cloudHarnessString(params, "namespace") != "codex_app" || cloudHarnessString(params, "tool") != "send_message_to_thread" || cloudHarnessString(args, "threadId") != "receiver" || cloudHarnessString(args, "prompt") != "hello" {
 						t.Fatal("unexpected mailbox call")
 					}
@@ -294,7 +417,7 @@ func TestGeminiInstalledHostTools(t *testing.T) {
 						}
 					}
 				case "turn/completed":
-					if !mailed || approved != (tc.decision != "") || !hostItem || !mailItem || cloudHarnessString(cloudHarnessObject(params["turn"]), "status") != "completed" {
+					if !mailed || pages != 2 || approved != (tc.decision != "") || !hostItem || !mailItem || cloudHarnessString(cloudHarnessObject(params["turn"]), "status") != "completed" {
 						t.Fatalf("mail=%v prompt=%v host item=%v mailbox item=%v", mailed, approved, hostItem, mailItem)
 					}
 					return
@@ -308,26 +431,83 @@ func TestGeminiInstalledHostTools(t *testing.T) {
 	}
 }
 
-func TestGeminiMailboxPreservesOtherRegistrations(t *testing.T) {
-	dynamic := json.RawMessage(`[{"type":"namespace","name":"codex_app","tools":[
- {"type":"function","name":"other","deferLoading":true},
- {"type":"function","name":"send_message_to_thread","deferLoading":true,"inputSchema":{"type":"object"}}]},
- {"type":"namespace","name":"other","tools":[{"type":"function","name":"send_message_to_thread","deferLoading":true}]}]`)
-	var groups []struct {
-		Tools []struct {
-			DeferLoading bool
-			InputSchema  json.RawMessage
+func TestGeminiDeferredSearchScope(t *testing.T) {
+	const tool = `{"type":"tool_search_output","call_id":"match","execution":"client","tools":[{"name":"codex_app","type":"namespace"}]}`
+	action := geminiAction{id: "match", kind: "tool_search_call", recipient: "/root"}
+	for _, tc := range []struct {
+		input   string
+		allowed bool
+	}{
+		{tool, true},
+		{tool + `,{"type":"agent_message","author":"/root/child","recipient":"/root","content":[{"type":"input_text","text":"unrelated"}]}`, true},
+		{strings.Replace(tool, "match", "wrong", 1), false},
+		{tool + "," + tool, false},
+		{strings.Replace(tool, "client", "server", 1), false},
+		{strings.Replace(tool, "tool_search_output", "function_call_output", 1), false},
+	} {
+		if out, ok := action.output(strings.NewReader(`{"input":[` + tc.input + `]}`)); ok != tc.allowed || ok && (!strings.Contains(out.text, "codex_app") || !json.Valid([]byte(out.text))) {
+			t.Fatalf("wrong search result acceptance %v", ok)
 		}
 	}
-	got := geminiMailboxTools(dynamic)
-	if json.Unmarshal(got, &groups) != nil || len(groups) != 2 || len(groups[0].Tools) != 2 || len(groups[1].Tools) != 1 ||
-		!groups[0].Tools[0].DeferLoading || groups[0].Tools[1].DeferLoading || !groups[1].Tools[0].DeferLoading ||
-		string(groups[0].Tools[1].InputSchema) != `{"type":"object"}` {
-		t.Fatalf("unexpected registrations %s", got)
+	d := new(geminiDisplayTask)
+	n, err := d.nativeTools(strings.NewReader(`{"tools":[{"type":"tool_search","execution":"server"}]}`))
+	if err != nil || n.search != nil {
+		t.Fatal("registered server-only search")
 	}
-	for _, raw := range []json.RawMessage{nil, json.RawMessage(`[]`), json.RawMessage(`[oops`), geminiMailboxSpec(), got} {
-		if string(geminiMailboxTools(raw)) != string(raw) {
-			t.Fatal("modified unrelated registrations")
+	n.search = func(context.Context, string) ([]geminiOffer, error) {
+		return []geminiOffer{geminiFixtureOffer(t, geminiFixtureHostOffer)}, nil
+	}
+	n.offers = []geminiOffer{geminiFixtureOffer(t, geminiFixtureHostOffer)}
+	tools, err := n.hostTools(t.Context(), &cloudHarnessProfilePlan{mcpDefault: false})
+	if err != nil || len(tools) != 2 {
+		t.Fatalf("missing search tools: %v", err)
+	}
+	if got, err := tools[0].Call(t.Context(), json.RawMessage(`{"query":"lookup"}`)); err != nil || got != "[]" {
+		t.Fatalf("inactive MCP server exposed: %s %v", got, err)
+	}
+	if _, err := tools[1].Call(t.Context(), json.RawMessage(geminiFixtureHostCall)); !errors.Is(err, geminiHostUnavailable) {
+		t.Fatal("inactive MCP server callable")
+	}
+}
+
+func TestGeminiDeferredDesktopMirrors(t *testing.T) {
+	const native = `{"type":"namespace","name":"codex_app","tools":[
+		{"type":"function","name":"read_thread","parameters":{"type":"object","required":["threadId"]}},
+		{"type":"function","name":"send_message_to_thread","parameters":{"type":"object","required":["threadId"]}}]}`
+	mcp := strings.Replace(native, "codex_app", "mcp__codex_app", 1)
+	mcp = strings.ReplaceAll(mcp, `"type":"object","required":["threadId"]`, `"required":["threadId"],"type":"object"`)
+	for _, distinct := range []bool{false, true} {
+		other := mcp
+		if distinct {
+			other = strings.Replace(other, "threadId", "id", 1)
+		}
+		offers := []geminiOffer{geminiFixtureOffer(t, native)}
+		search := func(context.Context, string) ([]geminiOffer, error) {
+			return []geminiOffer{geminiFixtureOffer(t, other), geminiFixtureOffer(t, native)}, nil
+		}
+		tools := geminiHostTools(offers, func(ctx context.Context, namespace, name string, args json.RawMessage) (string, error) {
+			return namespace + "." + name, nil
+		}, search)
+		if len(tools) != 3 || tools[0].Name != "send_message_to_thread" {
+			t.Fatal("missing direct mailbox")
+		}
+		if got, err := tools[0].Call(t.Context(), json.RawMessage(`{"threadId":"target"}`)); got != "codex_app.send_message_to_thread" || err != nil {
+			t.Fatalf("mailbox routed to %q: %v", got, err)
+		}
+		var hits []geminiHostEntry
+		raw, err := tools[1].Call(t.Context(), json.RawMessage(`{"query":"read_thread"}`))
+		if err != nil || json.Unmarshal([]byte(raw), &hits) != nil || len(hits) == 0 || hits[0].Server != "codex_app" || len(hits) > 2 || (len(hits) == 2) != distinct {
+			t.Fatalf("wrong mirror selection %s %v", raw, err)
+		}
+		for _, hit := range hits {
+			args := map[string]string{"threadId": "target"}
+			if hit.Server == "mcp__codex_app" {
+				args = map[string]string{"id": "target"}
+			}
+			got, err := tools[2].Call(t.Context(), cloudHarnessRaw(map[string]any{"server": hit.Server, "tool": "read_thread", "arguments": args}))
+			if err != nil || got != hit.Server+".read_thread" {
+				t.Fatalf("wrong invocation: %q %v", got, err)
+			}
 		}
 	}
 }

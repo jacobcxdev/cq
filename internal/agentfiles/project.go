@@ -338,10 +338,10 @@ func (w *workspace) read(ctx context.Context, data json.RawMessage) (string, err
 		if line < args.Start {
 			continue
 		}
-		if line-args.Start >= args.Max {
+		if text == "" {
 			break
 		}
-		if out.Len()+len(text) > maxResult-64 {
+		if line-args.Start >= args.Max || out.Len()+len(text) > maxResult-64 {
 			if line == args.Start {
 				return "", antigravity.ToolError("Line too long to display.")
 			}

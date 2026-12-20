@@ -118,6 +118,13 @@ func fakeAgent() bool {
 				return false
 			}
 			switch msg.Params.Prompt[0].Text {
+			case "usage":
+				send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"foreign","update":{"sessionUpdate":"usage_update","used":4,"size":5}}}`)
+				for _, used := range []string{"null", "-1", "1001", "0", "900", "250"} {
+					send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"active","update":{"sessionUpdate":"usage_update","used":%s,"size":1000}}}`, used)
+				}
+				update("active", "agent_message_chunk", "OK")
+				reply(`{"stopReason":"end_turn","usage":{"inputTokens":980,"outputTokens":20,"cachedReadTokens":140,"thoughtTokens":13,"totalTokens":1000}}`)
 			case "steer-start":
 				active = msg.ID
 				update("active", "agent_message_chunk", "before")
@@ -460,5 +467,15 @@ func TestPermissionDecisions(t *testing.T) {
 				t.Errorf("callback %v, error %v, response %s", asked, err, buf.String())
 			}
 		})
+	}
+}
+
+func TestPromptUsageDistinguishesCompactionAndTotals(t *testing.T) {
+	var got []Usage
+	req := Request{Dir: t.TempDir(), Model: testModel, Prompt: "usage", OnUsage: func(u Usage) { got = append(got, u) }}
+	_, err := Run(t.Context(), os.Args[0], req, func(string) error { return nil })
+	want := []Usage{{0, 1000, nil}, {900, 1000, nil}, {250, 1000, nil}, {250, 1000, &TurnUsage{InputTokens: 980, OutputTokens: 20, CachedReadTokens: 140, ThoughtTokens: 13, TotalTokens: 1000}}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("usage=%+v err=%v", got, err)
 	}
 }

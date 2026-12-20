@@ -520,3 +520,56 @@ func TestDesktopModelSwitchRejectedFirstTurn(t *testing.T) {
 		t.Fatalf("retry without model lost selection or history: %v", err)
 	}
 }
+
+func TestDesktopModelSwitchRequiresEmptyRollout(t *testing.T) {
+	for _, failure := range []string{"active", "unknown", "started", "refused", "more", "changed", ""} {
+		t.Run(failure, func(t *testing.T) {
+			thread := &cloudHarnessThread{
+				id: "fresh", owned: true, awaitingRollout: true, active: failure == "active", subscriptions: map[string]bool{"stdio": true},
+				settings: cloudMessage{"modelProvider": cloudHarnessRaw("openai")},
+			}
+			h := &cloudHarness{b: &cloudBridge{ctx: t.Context()}, threads: map[string]*cloudHarnessThread{"fresh": thread}, calls: make(map[string]chan cloudMessage), prefix: "cq-harness/first/"}
+			h.b.local = &cloudLocal{input: cloudTestWriter{write: func(raw []byte) (int, error) {
+				msg := cloudHarnessObject(raw)
+				params := cloudHarnessObject(msg["params"])
+				if cloudHarnessString(params, "threadId") != "fresh" || thread.active {
+					t.Fatal("read a foreign or busy chat")
+				}
+				reply := cloudMessage{"id": msg["id"]}
+				switch msg.method() {
+				case "thread/read":
+					if !cloudHarnessBool(params, "includeTurns", false) {
+						t.Fatal("metadata-only read cannot create a rollout")
+					}
+					info := cloudHarnessObject([]byte(`{"thread":{"id":"fresh","modelProvider":"openai","status":{"type":"idle"},"turns":[]}}`))
+					if failure == "unknown" {
+						info["thread"] = bytes.Replace(info["thread"], []byte("fresh"), []byte("foreign"), 1)
+					}
+					if failure == "started" {
+						info["thread"] = bytes.Replace(info["thread"], []byte("[]"), []byte("[{}]"), 1)
+					}
+					reply["result"] = cloudHarnessRaw(info)
+				case "thread/turns/list":
+					reply["result"] = json.RawMessage(`{"data":[]}`)
+					switch failure {
+					case "refused":
+						delete(reply, "result")
+						reply["error"] = json.RawMessage(`{"code":-32600}`)
+					case "more":
+						reply["result"] = json.RawMessage(`{"data":[],"nextCursor":"next"}`)
+					case "changed":
+						thread.activityRevision++
+					}
+				default:
+					t.Fatalf("unexpected %s", msg.method())
+				}
+				h.observe(cloudHarnessRaw(reply))
+				return len(raw), nil
+			}}}
+			err := h.prepareFirstDesktopSwitch("fresh", "openai")
+			if (err != nil) != (failure != "") || thread.awaitingRollout != (failure != "") {
+				t.Fatalf("admission %v, waiting %t", err, thread.awaitingRollout)
+			}
+		})
+	}
+}

@@ -83,8 +83,8 @@ func (e *geminiEntry) native() map[string]any {
 		"default_reasoning_level": e.Default, "supported_reasoning_levels": levels,
 		"shell_type": "default", "apply_patch_tool_type": "freeform", "visibility": "list", "supported_in_api": true, "priority": 1,
 		"base_instructions": "Antigravity owns this turn.", "supports_reasoning_summaries": false,
-		"default_reasoning_summary": "none", "support_verbosity": false, "supports_parallel_tool_calls": false,
-		"truncation_policy": map[string]any{"mode": "bytes", "limit": 10000}, "experimental_supported_tools": []string{},
+		"default_reasoning_summary": "none", "support_verbosity": false, "supports_parallel_tool_calls": false, "supports_search_tool": true,
+		"truncation_policy": map[string]any{"mode": "tokens", "limit": 10000}, "experimental_supported_tools": []string{},
 		"input_modalities": []string{"text", "image"}}
 }
 
@@ -103,6 +103,7 @@ type geminiDesktop struct {
 }
 
 type geminiRPC struct {
+	usage                                 *geminiUsage
 	provider, lastTurn                    string
 	needsHistory                          bool
 	steer                                 *geminiSteer
@@ -112,6 +113,7 @@ type geminiRPC struct {
 	scope                                 geminiScope
 }
 type geminiThread struct {
+	usage                       *geminiUsage
 	provider, lastTurn          string
 	needsHistory                bool
 	parent, path, assignment    string
@@ -214,11 +216,12 @@ const geminiFirstUse = "@new"
 // Only threads that have used the agent need local state. Older selections
 // predate in-thread switching and always belong to the ACP provider.
 type desktopSelection struct {
-	Model        string `json:"model"`
-	Effort       string `json:"effort"`
-	Provider     string `json:"provider,omitempty"`
-	LastTurn     string `json:"last_turn,omitempty"`
-	NeedsHistory bool   `json:"needs_history,omitempty"`
+	Usage        *geminiUsage `json:"usage,omitempty"`
+	Model        string       `json:"model"`
+	Effort       string       `json:"effort"`
+	Provider     string       `json:"provider,omitempty"`
+	LastTurn     string       `json:"last_turn,omitempty"`
+	NeedsHistory bool         `json:"needs_history,omitempty"`
 }
 
 func (g *geminiDesktop) saveSelection(id, model, effort string) error {
@@ -226,7 +229,7 @@ func (g *geminiDesktop) saveSelection(id, model, effort string) error {
 }
 
 func (t geminiThread) selection() desktopSelection {
-	return desktopSelection{Model: t.model, Effort: t.effort, Provider: t.provider, LastTurn: t.lastTurn, NeedsHistory: t.needsHistory}
+	return desktopSelection{Usage: t.usage, Model: t.model, Effort: t.effort, Provider: t.provider, LastTurn: t.lastTurn, NeedsHistory: t.needsHistory}
 }
 
 func (g *geminiDesktop) saveDesktopSelection(id string, saved desktopSelection) error {

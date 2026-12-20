@@ -31,7 +31,7 @@ func (g *geminiDesktop) desktopThread(method, id string) (geminiThread, bool, er
 			if saved.Provider == "" {
 				saved.Provider = geminiProvider
 			}
-			thread = geminiThread{model: saved.Model, effort: saved.Effort, provider: saved.Provider, lastTurn: saved.LastTurn, needsHistory: saved.NeedsHistory}
+			thread = geminiThread{usage: saved.Usage, model: saved.Model, effort: saved.Effort, provider: saved.Provider, lastTurn: saved.LastTurn, needsHistory: saved.NeedsHistory}
 			known = true
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return geminiThread{}, false, antigravity.ErrSessionUnavailable
@@ -292,6 +292,10 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 	t.model, t.effort, t.provider = rpc.model, rpc.effort, rpc.provider
 	if rpc.method == "thread/resume" || rpc.method == "thread/start" {
 		t.lastTurn = rpc.lastTurn
+		t.usage = rpc.usage
+	}
+	if t.model != previous.Model && previous.Model != "" {
+		t.usage = nil
 	}
 	t.needsHistory = rpc.needsHistory
 	g.threads[id] = t
@@ -302,6 +306,10 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 			}
 			return cloudHarnessRaw(map[string]any{"id": msg["id"], "error": map[string]any{"code": -32000, "message": "Could not save model selection"}})
 		}
+	}
+	// Restore the last measured window even before the next ACP request.
+	if rpc.method == "thread/resume" && desktopUsesACP(t.model) && t.lastTurn != "" && t.usage != nil && t.usage.Window > 0 && t.usage.Last.Tokens >= 0 && t.usage.Last.Tokens <= t.usage.Window {
+		return bytes.Join([][]byte{bytes.TrimRight(raw, "\n"), cloudHarnessRaw(t.usage.notification(id, t.lastTurn))}, []byte("\n"))
 	}
 	return raw
 }

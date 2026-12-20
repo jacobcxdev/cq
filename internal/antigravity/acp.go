@@ -54,6 +54,7 @@ type Request struct {
 	// callback, cancellation or missing allow_once option denies the action.
 	Permission func(context.Context, Permission) bool
 	OnTool     func(ToolUpdate)
+	OnUsage    func(Usage)
 	// Steer accepts additional user input during this prompt only.
 	Steer <-chan Steer
 }
@@ -133,6 +134,7 @@ func Run(ctx context.Context, binary string, req Request, emit func(string) erro
 		}
 		return "", err
 	}
+	c.onUsage = req.OnUsage
 	c.emit, c.onTool, c.permission, c.steer = emit, req.OnTool, req.Permission, req.Steer
 	prompt := Steer{req.Prompt, req.Images}
 	if err := c.call("session/prompt", prompt.params(c.id), nil); err != nil {
@@ -185,6 +187,8 @@ type client struct {
 	emit       func(string) error
 	permission func(context.Context, Permission) bool
 	onTool     func(ToolUpdate)
+	onUsage    func(Usage)
+	usage      Usage
 	tools      map[string]toolCall
 	text       bool
 	prompting  atomic.Bool
@@ -396,6 +400,7 @@ type message struct {
 		Update    struct {
 			toolCall
 			SessionUpdate string
+			Used, Size    json.RawMessage
 			Content       json.RawMessage
 		}
 	}
@@ -470,10 +475,14 @@ func (c *client) call(method string, params fields, result any) error {
 				return errProtocol
 			}
 			if method == "session/prompt" {
-				var outcome struct{ StopReason string }
+				var outcome struct {
+					StopReason string
+					Usage      json.RawMessage
+				}
 				if json.Unmarshal(msg.Result, &outcome) != nil || outcome.StopReason != "end_turn" {
 					return errTurn
 				}
+				c.finishUsage(outcome.Usage)
 			}
 		}
 	}
@@ -506,6 +515,8 @@ func (c *client) receive(msg message) error {
 	if msg.Method == "session/update" && c.prompting.Load() && msg.Params.SessionID == c.id {
 		u := msg.Params.Update
 		switch u.SessionUpdate {
+		case "usage_update":
+			c.updateUsage(u.Used, u.Size)
 		case "tool_call", "tool_call_update":
 			if u.ToolCallID == "" || c.permission == nil && c.onTool == nil {
 				return nil

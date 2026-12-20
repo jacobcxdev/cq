@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jacobcxdev/cq/internal/antigravity"
+	"github.com/jacobcxdev/cq/internal/httputil"
 )
 
 // A native action is executed by Codex inside the current turn. CQ cannot
@@ -16,10 +17,18 @@ import (
 type geminiAction struct {
 	id, kind, namespace, name, args string
 	recipient                       string
-	result                          chan string
+	result                          chan geminiToolOutput
+}
+
+type geminiToolOutput struct {
+	text   string
+	images []antigravity.Image
 }
 
 func (a *geminiAction) item() map[string]any {
+	if a.kind == "tool_search_call" {
+		return map[string]any{"type": a.kind, "call_id": a.id, "execution": "client", "arguments": json.RawMessage(a.args), "status": "completed"}
+	}
 	item := map[string]any{"id": "fc_" + rand.Text(), "type": a.kind, "name": a.name, "call_id": a.id, "status": "completed"}
 	if a.namespace != "" {
 		item["namespace"] = a.namespace
@@ -34,22 +43,32 @@ func (a *geminiAction) item() map[string]any {
 
 // Only the output paired to our fresh call ID can be returned to the agent.
 // Ignore other calls, prior turns, instructions and all transcript content.
-func (a *geminiAction) output(r io.Reader) (string, bool) {
+func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 	var request struct {
 		Input []struct {
 			Type              string
 			ID                string `json:"call_id"`
-			Output            json.RawMessage
+			Output, Tools     json.RawMessage
+			Execution         string
 			Author, Recipient string
 			Content           json.RawMessage
 		}
 	}
 	if json.NewDecoder(r).Decode(&request) != nil {
-		return "", false
+		return geminiToolOutput{}, false
 	}
-	var text string
+	var result geminiToolOutput
 	found := false
 	for _, v := range request.Input {
+		if a.kind == "tool_search_call" {
+			if v.ID == a.id && v.Type == "tool_search_output" {
+				if found || v.Execution != "client" || len(v.Tools) == 0 || v.Tools[0] != '[' {
+					return geminiToolOutput{}, false
+				}
+				result.text, found = string(v.Tools), true
+			}
+			continue
+		}
 		// V2 appends fresh child replies after the matching tool result.
 		// Ignore all history, other recipients, and non-text content.
 		if found && v.Type == "agent_message" && a.recipient != "" && v.Recipient == a.recipient {
@@ -61,7 +80,7 @@ func (a *geminiAction) output(r io.Reader) (string, bool) {
 			if json.Unmarshal(v.Content, &parts) == nil {
 				for _, part := range parts {
 					if part.Type == "input_text" && part.Text != "" {
-						text += "\n" + part.Text
+						result.text += "\n" + part.Text
 					}
 				}
 			}
@@ -71,50 +90,60 @@ func (a *geminiAction) output(r io.Reader) (string, bool) {
 			continue
 		}
 		if found || len(v.Output) == 0 {
-			return "", false
+			return geminiToolOutput{}, false
 		}
 		if v.Output[0] == '"' {
-			if json.Unmarshal(v.Output, &text) != nil {
-				return "", false
+			if json.Unmarshal(v.Output, &result.text) != nil {
+				return geminiToolOutput{}, false
 			}
 		} else {
 			var parts []struct {
 				Type string
 				Text *string
+				URL  string `json:"image_url"`
 			}
 			if json.Unmarshal(v.Output, &parts) != nil || parts == nil {
-				return "", false
+				return geminiToolOutput{}, false
 			}
 			var lines []string
+			// Only inline images from this call. Never follow paths or URLs.
+			remaining := (httputil.MaxResponseBody - 2048) * 3 / 4
 			for _, part := range parts {
 				if part.Type == "input_image" {
-					lines = append(lines, "[Image omitted from text tool output]")
+					image, size, err := geminiImage("image", "", part.URL, remaining)
+					if err != nil || len(result.images) >= 8 {
+						lines = append(lines, "[Image omitted from text tool output]")
+					} else {
+						result.images = append(result.images, image)
+						remaining -= size
+					}
 					continue
 				}
 				if part.Type != "input_text" || part.Text == nil {
-					return "", false
+					return geminiToolOutput{}, false
 				}
 				lines = append(lines, *part.Text)
 			}
-			text = strings.Join(lines, "\n")
+			result.text = strings.Join(lines, "\n")
 		}
 		found = true
 	}
-	return text, found
+	return result, found
 }
 
 type geminiNative struct {
 	tools  []antigravity.Tool
 	offers []geminiOffer
+	search geminiHostSearch
 	resume *antigravity.Steer
 	steer  <-chan antigravity.Steer
 	task   *geminiDisplayTask
 }
 
 type geminiOffer struct {
-	Type, Name, Description string
-	Parameters              json.RawMessage
-	Tools                   []geminiOffer
+	Type, Name, Description, Execution string
+	Parameters                         json.RawMessage
+	Tools                              []geminiOffer
 }
 
 func (task *geminiDisplayTask) nativeTools(r io.Reader) (geminiNative, error) {
@@ -122,20 +151,35 @@ func (task *geminiDisplayTask) nativeTools(r io.Reader) (geminiNative, error) {
 	if err := json.NewDecoder(r).Decode(&request); err != nil {
 		return geminiNative{}, err
 	}
-	native := geminiNative{offers: request.Tools, task: task}
-	for _, spec := range native.offers {
-		if spec.Type == "namespace" {
-			switch spec.Name {
-			case "multi_agent_v1", "multi_agent_v2", "collaboration":
-				for _, child := range spec.Tools {
-					native.addTool(spec.Name, child)
-				}
-			}
+	native := geminiNative{task: task}
+	for _, spec := range request.Tools {
+		if spec.Type == "tool_search" && spec.Execution == "client" {
+			native.search = task.searchNative
 			continue
 		}
-		native.addTool("", spec)
+		native.register(spec)
 	}
 	return native, nil
+}
+
+func (n *geminiNative) register(spec geminiOffer) {
+	if spec.Type == "namespace" {
+		switch spec.Name {
+		case "multi_agent_v1", "multi_agent_v2", "collaboration":
+			for _, child := range spec.Tools {
+				n.addTool(spec.Name, child)
+			}
+			return
+		}
+	} else if spec.Type == "function" || spec.Type == "custom" {
+		// Dedicated adapters must have a single invocation path.
+		before := len(n.tools)
+		n.addTool("", spec)
+		if len(n.tools) != before || spec.Name == "apply_patch" {
+			return
+		}
+	}
+	n.offers = append(n.offers, spec)
 }
 
 // Keep the exact namespace and schema offered by this turn, including
@@ -145,7 +189,7 @@ func (n *geminiNative) addTool(namespace string, spec geminiOffer) {
 	tool := antigravity.Tool{Name: name, Description: spec.Description}
 	switch name {
 	case "spawn_agent", "send_input", "wait_agent", "close_agent", "resume_agent", "list_agents", "send_message", "followup_task", "interrupt_agent", "list_agent_models":
-	case "exec_command", "write_stdin", "shell", "shell_command", "apply_patch":
+	case "exec_command", "write_stdin", "shell", "shell_command", "apply_patch", "view_image":
 		if namespace != "" {
 			return
 		}
@@ -192,7 +236,7 @@ func (task *geminiDisplayTask) callNative(ctx context.Context, namespace, name s
 		}
 		raw = cloudHarnessRaw(args)
 	}
-	a := &geminiAction{id: "call_" + rand.Text(), kind: "function_call", namespace: namespace, name: name, args: string(raw), result: make(chan string, 1)}
+	a := &geminiAction{id: "call_" + rand.Text(), kind: "function_call", namespace: namespace, name: name, args: string(raw), result: make(chan geminiToolOutput, 1)}
 	if namespace == "" && name == "apply_patch" {
 		var args struct{ Patch string }
 		if json.Unmarshal(raw, &args) != nil || strings.TrimSpace(args.Patch) == "" {
@@ -200,6 +244,10 @@ func (task *geminiDisplayTask) callNative(ctx context.Context, namespace, name s
 		}
 		a.kind, a.args = "custom_tool_call", args.Patch
 	}
+	return task.sendAction(ctx, a)
+}
+
+func (task *geminiDisplayTask) sendAction(ctx context.Context, a *geminiAction) (string, error) {
 	select {
 	case task.actions <- a:
 	case <-ctx.Done():
@@ -207,7 +255,10 @@ func (task *geminiDisplayTask) callNative(ctx context.Context, namespace, name s
 	}
 	select {
 	case output := <-a.result:
-		return output, nil
+		if len(output.images) != 0 && !antigravity.AttachToolImages(ctx, output.images) {
+			output.text += "\n[Image omitted from text tool output]"
+		}
+		return output.text, nil
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}

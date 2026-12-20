@@ -93,6 +93,17 @@ Codex executes it in the current turn, applying the selected permissions
 and approvals. Only the result with the expected thread, ticket, call ID,
 and output type resumes that agent.
 A native terminal session can span multiple calls and continue past a yield.
+Native tool search uses that same call and result pairing for deferred tools.
+CQ checks the active profile on discovery and on subsequent searches.
+It accepts an incoming Desktop delegation as the current task only when the
+typed input list is empty and the output comes from a recognised delegation
+operation. It never treats tool output as an authorisation grant.
+
+During a live prompt, ACP session usage updates drive the Desktop context
+meter. The most recent window measurement is stored with the model selection
+for resume. Completed prompt totals are counted separately and do not drive
+Codex compaction. Neither replayed messages nor another session's measurements
+advance the meter. A model switch clears the old reading.
 
 The per-turn MCP endpoint exposes those actions to the signed-in ACP agent.
 Built-in profiles also have scoped directory and file reads with nested

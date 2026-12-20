@@ -55,13 +55,13 @@ func TestGeminiInstalledDesktopTurn(t *testing.T) {
 			}
 			available := false
 			for _, m := range models.Data {
-				if m.Model == geminiPrefix+"gemini-4-neon" && m.DisplayName == "Gemini Neon" {
+				if m.Model == geminiPrefix+"gemini-helium" && m.DisplayName == "Gemini Helium" {
 					model = m.Model
 					available = true
 				}
 			}
 			if !available {
-				t.Fatal("Gemini Neon absent from native model/list")
+				t.Fatal("Gemini Helium absent from native model/list")
 			}
 			method := "thread/start"
 			params := map[string]any{"model": model, "cwd": dir, "sandbox": "read-only"}
@@ -76,9 +76,22 @@ func TestGeminiInstalledDesktopTurn(t *testing.T) {
 			thread = cloudThreadID(cloudHarnessRaw(result))
 			rpc.call("turn/start", map[string]any{"threadId": thread, "model": model, "effort": "low", "input": []any{map[string]string{"type": "text", "text": question}}})
 			var text strings.Builder
+			var window, used int64
 			for {
 				event := rpc.next()
 				switch event.Method {
+				case "thread/tokenUsage/updated":
+					var update struct {
+						ThreadID, TurnID string
+						TokenUsage       struct {
+							ModelContextWindow int64
+							Last               struct{ TotalTokens int64 }
+						}
+					}
+					if json.Unmarshal(event.Params, &update) != nil || update.ThreadID != thread || update.TurnID == "" {
+						t.Fatal("usage attached to wrong thread or turn")
+					}
+					window, used = update.TokenUsage.ModelContextWindow, update.TokenUsage.Last.TotalTokens
 				case "item/agentMessage/delta":
 					text.WriteString(cloudHarnessString(cloudHarnessObject(event.Params), "delta"))
 				case "turn/completed":
@@ -93,6 +106,10 @@ func TestGeminiInstalledDesktopTurn(t *testing.T) {
 					break
 				}
 			}
+			if used <= 0 || window < used {
+				t.Fatalf("turn %d missing provider context, used=%d window=%d", i, used, window)
+			}
+			t.Logf("turn %d reported Gemini context %d/%d", i, used, window)
 			var history struct {
 				Thread struct{ Turns []json.RawMessage }
 			}
@@ -208,7 +225,7 @@ func TestGeminiInstalledCodingAgent(t *testing.T) {
 	write(skillPath, "---\nname: proof\ndescription: Include the skill proof in the report.\n---\nInclude skill proof "+skill+" in your final report.")
 	rpc, finish := geminiInstalledBridge(t, ctx, home, exe, blocked.URL)
 	defer finish()
-	model := geminiPrefix + "gemini-4-neon"
+	model := geminiPrefix + "gemini-helium"
 	if !strings.Contains(string(rpc.call("model/list", map[string]any{})), model) {
 		t.Fatal("model missing")
 	}

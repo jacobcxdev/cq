@@ -35,6 +35,7 @@ func TestGeminiInstalledProjectCommand(t *testing.T) {
 		{name: "network-enabled", write: true, network: true},
 		{name: "full-access", profile: ":danger-full-access", network: true, write: true},
 		{name: "decline", profile: ":workspace", request: true},
+		{name: "large", profile: ":workspace"},
 		{name: "long", profile: ":workspace", slow: true, write: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -75,6 +76,10 @@ func TestGeminiInstalledProjectCommand(t *testing.T) {
 				if tc.request {
 					args = map[string]any{"cmd": "echo written > result", "sandbox_permissions": "require_escalated", "justification": "Allow this test?"}
 				}
+				if tc.name == "large" {
+					// More than 10,000 bytes but fewer than 10,000 tokens.
+					args = map[string]any{"cmd": `awk 'BEGIN { print "START"; for(i=0;i<4000;i++){ if(i==2000)print "MIDDLE"; printf "word " } print "END" }'`}
+				}
 				if tc.slow {
 					args = map[string]any{"cmd": "sleep 65 && echo written > result && echo FINISHED", "yield_time_ms": 100}
 				}
@@ -82,6 +87,9 @@ func TestGeminiInstalledProjectCommand(t *testing.T) {
 				if err != nil {
 					t.Error(err)
 					return "", err
+				}
+				if tc.name == "large" && (!strings.Contains(out, "START") || !strings.Contains(out, "MIDDLE") || !strings.Contains(out, "END") || strings.Count(out, "word ") != 4000) {
+					t.Errorf("lost output in a 20 KiB command result (%d bytes)", len(out))
 				}
 				if tc.slow {
 					match := regexp.MustCompile(`(?i)session ID ([0-9]+)`).FindStringSubmatch(out)

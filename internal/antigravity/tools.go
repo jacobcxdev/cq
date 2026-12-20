@@ -25,6 +25,23 @@ type Tool struct {
 	Call        func(context.Context, json.RawMessage) (string, error) `json:"-"`
 }
 
+type toolImagesKey struct{}
+
+// AttachToolImages stages inline images for this MCP call only. The server
+// discards them if the tool or its host-side result checks fail.
+func AttachToolImages(ctx context.Context, images []Image) bool {
+	dst, ok := ctx.Value(toolImagesKey{}).(chan []Image)
+	if !ok || len(images) == 0 || !validImages(images) {
+		return false
+	}
+	select {
+	case dst <- images:
+		return true
+	default:
+		return false
+	}
+}
+
 // ToolError is a diagnostic explicitly safe to return to the agent.
 // All other errors are private to the host.
 type ToolError string
@@ -209,7 +226,8 @@ func (s *toolServer) call(ctx context.Context, id string, t Tool, args json.RawM
 	if ctx.Err() != nil {
 		return toolResult("Tool cancelled", true)
 	}
-	text, err := t.Call(ctx, args)
+	images := make(chan []Image, 1)
+	text, err := t.Call(context.WithValue(ctx, toolImagesKey{}, images), args)
 	if ctx.Err() != nil {
 		return toolResult("Tool cancelled", true)
 	}
@@ -219,5 +237,27 @@ func (s *toolServer) call(ctx context.Context, id string, t Tool, args json.RawM
 		}
 		return toolResult("Tool failed", true)
 	}
-	return toolResult(text, false)
+	select {
+	case attachments := <-images:
+		if len(text) > httputil.MaxResponseBody {
+			return toolResult("Tool response too large", true)
+		}
+		// Keep the original text when images would overflow the response.
+		encoded, _ := json.Marshal(text)
+		budget := httputil.MaxResponseBody - 2048 - len(encoded)
+		var content []fields
+		if text != "" {
+			content = append(content, fields{"type": "text", "text": text})
+		}
+		for _, image := range attachments {
+			budget -= len(image.Data)
+			if budget < 0 {
+				return toolResult(text+"\n[Images omitted to fit the tool response limit]", false)
+			}
+			content = append(content, fields{"type": "image", "data": image.Data, "mimeType": image.MIMEType})
+		}
+		return fields{"content": content, "isError": false}
+	default:
+		return toolResult(text, false)
+	}
 }

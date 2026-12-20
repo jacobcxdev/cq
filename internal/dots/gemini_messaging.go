@@ -1,30 +1,66 @@
 package dots
 
-import "encoding/json"
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"slices"
+	"strings"
 
-// Desktop can defer its mailbox to tool_search. A Gemini turn has no native
-// tool_search, so ask Codex to include that one registered tool up front.
-// Only Codex's resulting offer enables a call. Preserve other registrations.
-func geminiMailboxTools(raw json.RawMessage) json.RawMessage {
-	var groups []cloudMessage
-	if json.Unmarshal(raw, &groups) != nil {
-		return raw
+	"github.com/jacobcxdev/cq/internal/antigravity"
+)
+
+type geminiHostSearch func(context.Context, string) ([]geminiOffer, error)
+
+// Search through the current Codex turn. Only the result paired with this
+// fresh call ID can add tools. No thread registration or transcript changes.
+func (task *geminiDisplayTask) searchNative(ctx context.Context, query string) ([]geminiOffer, error) {
+	args := cloudHarnessRaw(map[string]any{"query": query, "limit": 20})
+	out, err := task.sendAction(ctx, &geminiAction{id: "call_" + rand.Text(), kind: "tool_search_call", args: string(args), result: make(chan geminiToolOutput, 1)})
+	if err != nil {
+		return nil, err
 	}
-	for _, group := range groups {
-		if cloudHarnessString(group, "type") != "namespace" || cloudHarnessString(group, "name") != "codex_app" {
-			continue
+	var offers []geminiOffer
+	if len(out) > 1<<20 || json.Unmarshal([]byte(out), &offers) != nil {
+		return nil, antigravity.ToolError("Codex tool search failed. Try a more specific query.")
+	}
+	return offers, nil
+}
+
+func (n *geminiNative) hostTools(ctx context.Context, profile *cloudHarnessProfilePlan) ([]antigravity.Tool, error) {
+	filter := func(offers []geminiOffer) []geminiOffer {
+		if profile == nil {
+			return offers
 		}
-		var tools []cloudMessage
-		if json.Unmarshal(group["tools"], &tools) != nil {
-			continue
+		return slices.DeleteFunc(slices.Clone(offers), func(offer geminiOffer) bool {
+			server, ok := strings.CutPrefix(offer.Name, "mcp__")
+			if !ok || server == cloudHarnessSearchApp {
+				return false
+			}
+			return !cloudHarnessBool(profile.config, cloudHarnessMCPKey(server, "enabled"), profile.mcpDefault)
+		})
+	}
+	var search geminiHostSearch
+	if n.search != nil {
+		search = func(ctx context.Context, query string) ([]geminiOffer, error) {
+			offers, err := n.search(ctx, query)
+			return filter(offers), err
 		}
-		for _, tool := range tools {
-			if cloudHarnessString(tool, "type") == "function" && cloudHarnessString(tool, "name") == "send_message_to_thread" && string(tool["deferLoading"]) == "true" {
-				delete(tool, "deferLoading")
-				group["tools"] = cloudHarnessRaw(tools)
-				return cloudHarnessRaw(groups)
+		// Delegation and the Desktop mailbox have direct adapters in ACP.
+		// Ask for their schemas before advertising the per-turn MCP server.
+		found, err := search(ctx, "spawn_agent send_input wait_agent resume_agent close_agent list_agents send_message followup_task interrupt_agent send_message_to_thread")
+		if err != nil {
+			return nil, err
+		}
+		for _, group := range found {
+			if group.Type != "namespace" {
+				continue
+			}
+			switch group.Name {
+			case "multi_agent_v1", "multi_agent_v2", "collaboration", "codex_app":
+				n.register(group)
 			}
 		}
 	}
-	return raw
+	return geminiHostTools(filter(n.offers), n.task.callNative, search), nil
 }

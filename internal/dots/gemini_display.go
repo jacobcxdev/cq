@@ -34,6 +34,7 @@ type geminiDisplayTask struct {
 	ctx          context.Context
 	cancel       context.CancelFunc
 	deltas       chan string
+	onTool       func(antigravity.ToolUpdate)
 	actions      chan *geminiAction
 	done         chan error
 	started      bool
@@ -225,12 +226,29 @@ func (d *geminiDisplay) start(task *geminiDisplayTask, tools geminiNative) {
 	if err = task.ctx.Err(); err != nil {
 		return
 	}
-	emit := func(s string) error {
+	send := func(s string) error {
 		select {
 		case <-task.ctx.Done():
 			return task.ctx.Err()
 		case task.deltas <- s:
 			return nil
+		}
+	}
+	// ACP delivers text and tool updates in order. Local tools do not end
+	// the Responses stream, so mark the preceding message as commentary
+	// before accepting any new text. Never forward a tool's private payload.
+	textOpen := false
+	emit := func(s string) error {
+		if s == "" {
+			return nil
+		}
+		textOpen = true
+		return send(s)
+	}
+	task.onTool = func(update antigravity.ToolUpdate) {
+		if textOpen && (update.Status == "" || update.Status == "pending" || update.Status == "in_progress") {
+			textOpen = false
+			_ = send("")
 		}
 	}
 	for {
@@ -283,25 +301,45 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 		data, err := json.Marshal(fields)
 		return err == nil && write("event: %s\ndata: %s\n\n", kind, data)
 	}
-	responseID, itemID := "resp_"+rand.Text(), "msg_"+rand.Text()
-	resp := map[string]any{"id": responseID, "status": "in_progress", "output": []any{}}
-	item := map[string]any{"id": itemID, "type": "message", "role": "assistant", "status": "in_progress", "content": []any{}}
-	if !event("response.created", map[string]any{"response": resp}) {
+	responseID := "resp_" + rand.Text()
+	resp := map[string]any{"id": responseID, "object": "response", "status": "in_progress", "output": []any{}}
+	if !event("response.created", map[string]any{"response": resp}) || !event("response.in_progress", map[string]any{"response": resp}) {
 		return
 	}
 	var answer strings.Builder
+	var itemID string
+	var item map[string]any
+	var textBytes int
 	output := []any{}
+	textEvent := func(kind, key string, value any) bool {
+		return event(kind, map[string]any{"item_id": itemID, "output_index": len(output), "content_index": 0, key: value})
+	}
+	part := func(text string) map[string]any {
+		return map[string]any{"type": "output_text", "text": text, "annotations": []any{}}
+	}
+	finishText := func(commentary bool) bool {
+		if answer.Len() == 0 {
+			return true
+		}
+		// ACP does not identify the phase until the next action or end of turn.
+		item["status"], item["phase"] = "completed", "final_answer"
+		if commentary {
+			item["phase"] = "commentary"
+		}
+		content := part(answer.String())
+		item["content"] = []any{content}
+		if !textEvent("response.output_text.done", "text", answer.String()) ||
+			!textEvent("response.content_part.done", "part", content) ||
+			!event("response.output_item.done", map[string]any{"item": item, "output_index": len(output)}) {
+			return false
+		}
+		output = append(output, item)
+		answer.Reset()
+		return true
+	}
 	finish := func(action *geminiAction, steer bool) bool {
-		if answer.Len() > 0 {
-			item["status"] = "completed"
-			if steer || action != nil {
-				item["phase"] = "commentary"
-			}
-			item["content"] = []any{map[string]any{"type": "output_text", "text": answer.String(), "annotations": []any{}}}
-			if !event("response.output_item.done", map[string]any{"item": item, "output_index": 0}) {
-				return false
-			}
-			output = append(output, item)
+		if !finishText(steer || action != nil) {
+			return false
 		}
 		if action != nil {
 			call := action.item()
@@ -324,7 +362,8 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			d.mu.Unlock()
 		}
-		return event("response.completed", map[string]any{"response": map[string]any{"id": responseID, "status": "completed", "output": output}})
+		resp["status"], resp["output"] = "completed", output
+		return event("response.completed", map[string]any{"response": resp})
 	}
 	heartbeat := time.NewTicker(10 * time.Second)
 	defer heartbeat.Stop()
@@ -340,17 +379,26 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		case delta := <-task.deltas:
 			if delta == "" {
+				if !finishText(true) {
+					return
+				}
 				continue
 			}
-			if answer.Len()+len(delta) > 8<<20 {
+			textBytes += len(delta)
+			if textBytes > 8<<20 {
 				geminiDisplayFailed(event, responseID, nil)
 				return
 			}
-			if answer.Len() == 0 && !event("response.output_item.added", map[string]any{"item": item, "output_index": 0}) {
-				return
+			if answer.Len() == 0 {
+				itemID = "msg_" + rand.Text()
+				item = map[string]any{"id": itemID, "type": "message", "role": "assistant", "status": "in_progress", "content": []any{}}
+				if !event("response.output_item.added", map[string]any{"item": item, "output_index": len(output)}) ||
+					!textEvent("response.content_part.added", "part", part("")) {
+					return
+				}
 			}
 			answer.WriteString(delta)
-			if !event("response.output_text.delta", map[string]any{"delta": delta, "item_id": itemID, "output_index": 0, "content_index": 0}) {
+			if !textEvent("response.output_text.delta", "delta", delta) {
 				return
 			}
 		case <-task.steering.wake:

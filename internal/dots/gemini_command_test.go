@@ -149,8 +149,8 @@ func TestGeminiNativeNamespaceAndResults(t *testing.T) {
 		{`null`, "", false},
 	} {
 		got, ok := a.output(strings.NewReader(`{"input":[{"type":"function_call_output","call_id":"unrelated","output":"private"},{"type":"function_call_output","call_id":"current","output":` + tc.parts + `}]}`))
-		if ok != tc.valid || got != tc.want {
-			t.Errorf("output = %q, %t", got, ok)
+		if ok != tc.valid || got.text != tc.want {
+			t.Errorf("output = %q, %t", got.text, ok)
 		}
 	}
 }
@@ -164,7 +164,7 @@ func TestGeminiOnlyReturnsCurrentChildMessages(t *testing.T) {
 		{"type":"agent_message","author":"/root/branch/leaf/subtask","recipient":"/root/branch","content":[{"type":"input_text","text":"wrong depth"}]},
 		{"type":"agent_message","author":"/root/branch/leaf","recipient":"/root/branch","content":[{"type":"encrypted_content","text":"private"},{"type":"input_text","text":"result"}]}
 	]}`
-	if got, ok := a.output(strings.NewReader(body)); !ok || got != "done\nresult" {
+	if got, ok := a.output(strings.NewReader(body)); !ok || got.text != "done\nresult" {
 		t.Fatal("child reply lost or unrelated input included")
 	}
 }

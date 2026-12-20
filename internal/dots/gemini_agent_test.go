@@ -121,3 +121,16 @@ func TestGeminiInputAttachments(t *testing.T) {
 		}
 	}
 }
+
+func TestGeminiPlanOffersInspectionAndQuestionsOnly(t *testing.T) {
+	offers := []geminiOffer{
+		{Type: "function", Name: "request_user_input"},
+		{Type: "function", Name: "exec_command"},
+		{Type: "namespace", Name: "codex_app", Tools: []geminiOffer{{Name: "create_thread"}, {Name: "read_thread"}}},
+		{Type: "namespace", Name: "mcp__unrelated", Tools: []geminiOffer{{Name: "read_thread"}}},
+	}
+	got := geminiPlanOffers(offers)
+	if len(got) != 2 || got[0].Name != "request_user_input" || got[1].Name != "codex_app" || len(got[1].Tools) != 1 || got[1].Tools[0].Name != "read_thread" || offers[2].Tools[0].Name != "create_thread" {
+		t.Fatalf("unexpected plan offers: %+v", got)
+	}
+}

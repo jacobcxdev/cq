@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/antigravity"
 )
 
 func testGeminiDisplay(t *testing.T) *geminiDisplay {
@@ -108,7 +110,7 @@ func TestGeminiDisplaySingleUse(t *testing.T) {
 			t.Fatal("lost final answer")
 		}
 	}
-	if strings.Join(types, ",") != "response.created,response.output_item.added,response.output_text.delta,response.output_text.delta,response.output_item.done,response.completed" || strings.Join(parts, "") != first+" 🦉" {
+	if strings.Join(types, ",") != "response.created,response.in_progress,response.output_item.added,response.content_part.added,response.output_text.delta,response.output_text.delta,response.output_text.done,response.content_part.done,response.output_item.done,response.completed" || strings.Join(parts, "") != first+" 🦉" {
 		t.Fatalf("wrong lifecycle %v", types)
 	}
 	geminiDisplayResponse(t, request(), http.StatusNotFound)
@@ -214,5 +216,69 @@ func TestGeminiDisplayPendingTicket(t *testing.T) {
 			}
 		}
 		geminiDisplayResponse(t, geminiDisplayRequest(t, d.baseURL(), "t", ticket), 404)
+	}
+}
+
+func TestGeminiDisplayToolBoundaries(t *testing.T) {
+	d := testGeminiDisplay(t)
+	ticket, err := d.register("thread", func(ctx context.Context, emit func(string) error, native geminiNative) error {
+		if err := emit("Reading."); err != nil {
+			return err
+		}
+		for _, status := range []string{"pending", "in_progress", "completed"} {
+			native.task.onTool(antigravity.ToolUpdate{ID: "local", Title: "private title", Status: status})
+		}
+		if err := emit("Checking."); err != nil {
+			return err
+		}
+		if _, err := native.task.callNative(ctx, "", "exec_command", json.RawMessage(`{"cmd":"echo test"}`)); err != nil {
+			return err
+		}
+		return emit("Passed.")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(input string) []cloudMessage {
+		r := geminiDisplayRequest(t, d.baseURL(), "thread", ticket)
+		r.Body = io.NopCloser(strings.NewReader(input))
+		r.ContentLength = int64(len(input))
+		body := geminiDisplayResponse(t, r, http.StatusOK)
+		if strings.Contains(body, "private") {
+			t.Fatal("local tool metadata exposed")
+		}
+		var completed []cloudMessage
+		var index int
+		for line := range strings.SplitSeq(body, "\n") {
+			data, ok := strings.CutPrefix(line, "data: ")
+			if !ok {
+				continue
+			}
+			event := cloudHarnessObject([]byte(data))
+			if raw := event["output_index"]; raw != nil {
+				var got int
+				if json.Unmarshal(raw, &got) != nil || got != index {
+					t.Fatalf("unexpected output index %s, want %d", raw, index)
+				}
+			}
+			switch cloudHarnessString(event, "type") {
+			case "response.output_item.done":
+				index++
+			case "response.completed":
+				if json.Unmarshal(cloudHarnessObject(event["response"])["output"], &completed) != nil || len(completed) != index {
+					t.Fatal("invalid response output")
+				}
+			}
+		}
+		return completed
+	}
+	items := post(`{"tools":[{"type":"function","name":"exec_command","parameters":{"type":"object"}}]}`)
+	if len(items) != 3 || cloudHarnessString(items[0], "phase") != "commentary" || cloudHarnessString(items[1], "phase") != "commentary" ||
+		cloudHarnessString(items[0], "id") == cloudHarnessString(items[1], "id") || cloudHarnessString(items[2], "type") != "function_call" {
+		t.Fatal("expected separate progress messages before the native tool")
+	}
+	result := post(`{"input":[{"type":"function_call_output","call_id":"` + cloudHarnessString(items[2], "call_id") + `","output":"test"}]}`)
+	if len(result) != 1 || cloudHarnessString(result[0], "phase") != "final_answer" || !strings.Contains(string(result[0]["content"]), "Passed.") {
+		t.Fatal("missing final answer after native tool")
 	}
 }
