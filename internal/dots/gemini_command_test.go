@@ -116,6 +116,63 @@ func TestGeminiNativeDelegationFollowsCatalogue(t *testing.T) {
 	}
 }
 
+func TestGeminiNativeDirectToolDuplicates(t *testing.T) {
+	const spawn = `{"type":"function","name":"spawn_agent","parameters":{"type":"object","required":["message"]}}`
+	const group = `{"type":"namespace","name":"collaboration","tools":[` + spawn + `]}`
+	for _, tc := range []struct{ name, extra, deferred string }{
+		{"initial", "," + group, group},
+		{"deferred", "", group},
+		{"conflict", "", strings.NewReplacer("collaboration", "multi_agent_v1", "message", "task").Replace(group)},
+		{"unqualified", "," + spawn, spawn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := new(geminiDisplayTask).nativeTools(strings.NewReader(`{"tools":[` + group + tc.extra + `]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			offer := geminiFixtureOffer(t, tc.deferred)
+			n.search = func(context.Context, string) ([]geminiOffer, error) {
+				return []geminiOffer{offer}, nil
+			}
+			host, err := n.hostTools(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			closeTools, err := geminiTools(t.Context(), &antigravity.Request{}, append(host, n.tools...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeTools()
+			if len(n.tools) != 1 || n.tools[0].Name != "spawn_agent" || string(cloudHarnessRaw(n.tools[0].InputSchema["required"])) != `["message"]` {
+				t.Fatal("expected one original spawn_agent schema")
+			}
+			if got, err := host[0].Call(t.Context(), json.RawMessage(`{"query":"spawn_agent"}`)); err != nil || got != "[]" {
+				t.Fatalf("duplicate exposed by generic discovery: %q %v", got, err)
+			}
+		})
+	}
+}
+
+func TestGeminiNativeDirectMailboxRepeatedBySearch(t *testing.T) {
+	const initial = `{"type":"namespace","name":"codex_app","tools":[{"type":"function","name":"send_message_to_thread","parameters":{"type":"object","required":["threadId"]}}]}`
+	n, err := new(geminiDisplayTask).nativeTools(strings.NewReader(`{"tools":[` + initial + `]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	group := geminiFixtureOffer(t, initial)
+	group.Tools = append(group.Tools, geminiFixtureOffer(t, `{"type":"function","name":"read_thread","parameters":{"type":"object"}}`))
+	n.search = func(context.Context, string) ([]geminiOffer, error) {
+		return []geminiOffer{group}, nil
+	}
+	host, err := n.hostTools(t.Context(), nil)
+	if err != nil || len(host) != 3 || host[0].Name != "send_message_to_thread" {
+		t.Fatalf("lost direct mailbox after deferred lookup: %v", err)
+	}
+	if got, err := host[1].Call(t.Context(), json.RawMessage(`{"query":"read_thread"}`)); err != nil || !strings.Contains(got, "read_thread") || strings.Contains(got, "send_message_to_thread") {
+		t.Fatalf("wrong search results: %q %v", got, err)
+	}
+}
+
 func TestGeminiSettingsCannotBeWidenedByLateReply(t *testing.T) {
 	g := testGemini(t)
 	b := &cloudBridge{ctx: t.Context()}

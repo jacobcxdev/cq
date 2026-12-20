@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/jacobcxdev/cq/internal/antigravity"
@@ -173,19 +174,27 @@ func (n *geminiNative) register(spec geminiOffer) {
 		}
 	} else if spec.Type == "function" || spec.Type == "custom" {
 		// Dedicated adapters must have a single invocation path.
-		before := len(n.tools)
 		n.addTool("", spec)
-		if len(n.tools) != before || spec.Name == "apply_patch" {
+		if n.hasTool(spec.Name) || spec.Name == "apply_patch" {
 			return
 		}
 	}
 	n.offers = append(n.offers, spec)
 }
 
+func (n *geminiNative) hasTool(name string) bool {
+	return slices.ContainsFunc(n.tools, func(tool antigravity.Tool) bool { return tool.Name == name })
+}
+
 // Keep the exact namespace and schema offered by this turn, including
 // native depth, disabled-tool and model restrictions.
 func (n *geminiNative) addTool(namespace string, spec geminiOffer) {
 	name := spec.Name
+	// ACP has a flat tool namespace. A deferred search can repeat a tool
+	// from the initial catalogue. Keep its original schema and call target.
+	if n.hasTool(name) {
+		return
+	}
 	tool := antigravity.Tool{Name: name, Description: spec.Description}
 	switch name {
 	case "spawn_agent", "send_input", "wait_agent", "close_agent", "resume_agent", "list_agents", "send_message", "followup_task", "interrupt_agent", "list_agent_models":

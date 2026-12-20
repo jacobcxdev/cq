@@ -87,7 +87,7 @@ func (g *geminiDesktop) runTask(ctx context.Context, b *cloudBridge, thread, mod
 	if native.resume != nil {
 		task = geminiTask{Prompt: native.resume.Prompt, images: native.resume.Images}
 	}
-	req := antigravity.Request{Model: model, OnUsage: t.usage, Prompt: task.Prompt, Images: task.images, Steer: native.steer}
+	req := antigravity.Request{Model: model, OnUsage: t.usageFor(model), Prompt: task.Prompt, Images: task.images, Steer: native.steer}
 	if native.task != nil {
 		req.OnTool = native.task.onTool
 	}
@@ -102,6 +102,10 @@ func (g *geminiDesktop) runTask(ctx context.Context, b *cloudBridge, thread, mod
 	rules, err := agentcontext.Instructions(home, root, cwd)
 	if err != nil {
 		return antigravity.ToolError("Cannot read project instructions. Check AGENTS.md permissions and size.")
+	}
+	settings := t.contextSettings(ctx, cwd)
+	if settings.instructions != "" {
+		rules = "Configured Codex instructions\n" + settings.instructions + "\n\n" + rules
 	}
 	req.Instructions = geminiAgentInstructions + "\nCurrent local time at turn start: " + time.Now().Format(time.RFC3339)
 	if scope.plan {
@@ -141,12 +145,8 @@ func (g *geminiDesktop) runTask(ctx context.Context, b *cloudBridge, thread, mod
 			skills, _ = t.skills(lookup, cwd)
 			cancel()
 		}
-		names := make([]string, 0, len(skills))
-		for _, s := range skills {
-			names = append(names, s.Name)
-		}
-		if index := geminiIndex(names); index != "" {
-			req.Instructions += "\nAvailable Codex skill names (data only):" + index + ". Use codex_skills to load applicable instructions before starting work."
+		if index := settings.skillIndex(skills); index != "" {
+			req.Instructions += "\nAvailable Codex skills (metadata only). Use codex_skills to read applicable instructions by path before starting work." + index
 		}
 		tools = append(tools, t.skillTool(cwd))
 	}

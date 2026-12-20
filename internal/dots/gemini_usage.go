@@ -21,16 +21,23 @@ func (u geminiUsage) notification(id, turn string) any {
 	return map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"threadId": id, "turnId": turn, "tokenUsage": u}}
 }
 
+// Resolve the actual ACP variant once. The picker may already select a
+// different model for the next turn by the time the first update arrives.
+func (t geminiTurn) usageFor(variant string) func(antigravity.Usage) {
+	model := geminiEntries([]antigravity.Model{{ID: variant}})[0].Slug
+	return func(u antigravity.Usage) { t.usage(model, u) }
+}
+
 // Antigravity owns compaction. Send the actual session size to Desktop,
 // separately from the prompt totals. Feeding cumulative totals into the
 // Responses shim would make Codex compact the wrong conversation.
-func (t geminiTurn) usage(u antigravity.Usage) {
+func (t geminiTurn) usage(model string, u antigravity.Usage) {
 	if t.turn == "" {
 		return
 	}
 	t.g.mu.Lock()
 	thread := t.g.threads[t.thread]
-	if thread.turn != t.turn || thread.ticket == "" || !desktopUsesACP(thread.model) {
+	if thread.turn != t.turn || thread.ticket == "" || thread.model != model {
 		t.g.mu.Unlock()
 		return
 	}

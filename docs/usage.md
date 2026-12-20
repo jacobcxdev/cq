@@ -389,7 +389,9 @@ Look for Gemini under **Google** in the grouped picker. You can [put Google firs
 
 The [Antigravity agent](https://antigravity.google/docs/ide/extensions/acp/) runs each task under your Google subscription. OpenAI model quota and API credits are unnecessary for Gemini inference. Desktop can still require a ChatGPT sign-in and access to its workspace settings. A Google error stops the turn without switching to another provider.
 
-Choosing Gemini shares your task, attached images, applicable global and project `AGENTS.md` instructions, selected skills, and requested tool results with Google's Antigravity agent. When you send a turn after switching to Gemini, CQ also shares recent visible user and assistant text from that chat. Switching back to Gemini resumes the saved Antigravity session and adds messages since its last successful turn.
+Choosing Gemini shares your task, attached images, applicable global and project `AGENTS.md` instructions, explicit user or project `developer_instructions`, enabled skill names and locations, selected skill contents, and requested tool results with Google's Antigravity agent. When you send a turn after switching to Gemini, CQ also shares recent visible user and assistant text from that chat. Switching back to Gemini resumes the saved Antigravity session and adds messages since its last successful turn.
+
+CQ configures each Antigravity session separately. Opening Antigravity on its own uses your usual settings. CQ honours Codex’s `features.omit_skill_descriptions` setting and keeps the remaining skills searchable when the initial list fills up.
 
 CQ prioritises the newest text, up to 512 KiB from at most 2,048 turns. It excludes previous attachments, private instructions, reasoning, raw tool traffic, and opaque provider state. It skips messages matching common credential patterns. Sensitive text can still be shared, so use a separate chat to keep earlier messages private.
 

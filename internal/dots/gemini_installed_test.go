@@ -74,7 +74,11 @@ func TestGeminiInstalledDesktopTurn(t *testing.T) {
 				t.Fatal("wrong provider")
 			}
 			thread = cloudThreadID(cloudHarnessRaw(result))
-			rpc.call("turn/start", map[string]any{"threadId": thread, "model": model, "effort": "low", "input": []any{map[string]string{"type": "text", "text": question}}})
+			started := rpc.call("turn/start", map[string]any{"threadId": thread, "model": model, "effort": "low", "input": []any{map[string]string{"type": "text", "text": question}}})
+			turnID := cloudHarnessString(cloudHarnessObject(cloudHarnessObject(started)["turn"]), "id")
+			if turnID == "" {
+				t.Fatal("missing started turn ID")
+			}
 			var text strings.Builder
 			var window, used int64
 			for {
@@ -88,7 +92,7 @@ func TestGeminiInstalledDesktopTurn(t *testing.T) {
 							Last               struct{ TotalTokens int64 }
 						}
 					}
-					if json.Unmarshal(event.Params, &update) != nil || update.ThreadID != thread || update.TurnID == "" {
+					if json.Unmarshal(event.Params, &update) != nil || update.ThreadID != thread || update.TurnID != turnID {
 						t.Fatal("usage attached to wrong thread or turn")
 					}
 					window, used = update.TokenUsage.ModelContextWindow, update.TokenUsage.Last.TotalTokens

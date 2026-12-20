@@ -29,12 +29,12 @@ func (task *geminiDisplayTask) searchNative(ctx context.Context, query string) (
 
 func (n *geminiNative) hostTools(ctx context.Context, profile *cloudHarnessProfilePlan) ([]antigravity.Tool, error) {
 	filter := func(offers []geminiOffer) []geminiOffer {
-		if profile == nil {
-			return offers
-		}
 		return slices.DeleteFunc(slices.Clone(offers), func(offer geminiOffer) bool {
+			if offer.Type == "function" && n.hasTool(offer.Name) {
+				return true
+			}
 			server, ok := strings.CutPrefix(offer.Name, "mcp__")
-			if !ok || server == cloudHarnessSearchApp {
+			if profile == nil || !ok || server == cloudHarnessSearchApp {
 				return false
 			}
 			return !cloudHarnessBool(profile.config, cloudHarnessMCPKey(server, "enabled"), profile.mcpDefault)
@@ -52,12 +52,29 @@ func (n *geminiNative) hostTools(ctx context.Context, profile *cloudHarnessProfi
 		if err != nil {
 			return nil, err
 		}
+		// A repeated Desktop function would invalidate its catalogue entry,
+		// including the direct mailbox. Only merge newly discovered names.
+		desktop := make(map[string]bool)
+		for _, group := range n.offers {
+			if group.Type == "namespace" && group.Name == "codex_app" {
+				for _, tool := range group.Tools {
+					desktop[tool.Name] = true
+				}
+			}
+		}
 		for _, group := range found {
 			if group.Type != "namespace" {
 				continue
 			}
 			switch group.Name {
-			case "multi_agent_v1", "multi_agent_v2", "collaboration", "codex_app":
+			case "multi_agent_v1", "multi_agent_v2", "collaboration":
+				n.register(group)
+			case "codex_app":
+				group.Tools = slices.DeleteFunc(slices.Clone(group.Tools), func(tool geminiOffer) bool {
+					seen := desktop[tool.Name]
+					desktop[tool.Name] = true
+					return seen
+				})
 				n.register(group)
 			}
 		}
