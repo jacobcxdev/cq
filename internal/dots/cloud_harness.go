@@ -500,7 +500,8 @@ func (h *cloudHarness) prepareFrom(source string, request cloudMessage, raw []by
 		request, raw = h.b.routeThreadAppsRequest(request, raw)
 	}
 	method := request.method()
-	if method != "thread/start" && method != "thread/resume" && method != "turn/start" && method != "thread/settings/update" && method != "thread/unsubscribe" && method != "thread/archive" && method != "thread/goal/set" && method != "thread/goal/clear" {
+	fork := method == "thread/fork" && source == "stdio" && desktopUsesACP(cloudHarnessModel(cloudHarnessObject(request["params"])))
+	if !fork && method != "thread/start" && method != "thread/resume" && method != "turn/start" && method != "thread/settings/update" && method != "thread/unsubscribe" && method != "thread/archive" && method != "thread/goal/set" && method != "thread/goal/clear" {
 		return raw, nil
 	}
 	if len(request["id"]) == 0 {
@@ -544,7 +545,7 @@ func (h *cloudHarness) prepareFrom(source string, request cloudMessage, raw []by
 		}
 	}
 	pending := cloudHarnessRequest{method: method, params: cloudHarnessClone(params)}
-	if method == "thread/start" {
+	if method == "thread/start" || fork {
 		model, cwd := cloudHarnessModel(params), cloudHarnessString(params, "cwd")
 		if cwd == "" {
 			if current, err := os.Getwd(); err == nil {
@@ -2022,8 +2023,16 @@ func (h *cloudHarness) observeFrom(source string, raw []byte) bool {
 	}
 	if found && !failed {
 		result := cloudHarnessObject(message["result"])
-		threadID := cloudThreadID(cloudHarnessRaw(result))
-		if threadID == "" {
+		threadID := cloudThreadID(message["result"])
+		if pending.method == "thread/fork" {
+			if h.threads[threadID] != nil || !validDesktopFork(result, cloudHarnessString(pending.params, "threadId"), threadID, cloudHarnessString(pending.params, "modelProvider"), cloudHarnessModel(pending.params)) {
+				h.mu.Unlock()
+				return false
+			}
+			for _, key := range []string{"threadId", "path", "beforeTurnId", "lastTurnId", "attachToSource", "excludeTurns", "deferGoalContinuation"} {
+				delete(pending.params, key)
+			}
+		} else if threadID == "" {
 			threadID = cloudThreadID(cloudHarnessRaw(pending.params))
 		}
 		thread := h.threads[threadID]
@@ -2031,7 +2040,7 @@ func (h *cloudHarness) observeFrom(source string, raw []byte) bool {
 			thread.activityRevision++
 		}
 		switch pending.method {
-		case "thread/start", "thread/resume":
+		case "thread/start", "thread/resume", "thread/fork":
 			if threadID != "" {
 				if thread != nil && thread.routeUnverified {
 					// A gateway subscription alone cannot verify the desktop endpoint.
@@ -2058,8 +2067,8 @@ func (h *cloudHarness) observeFrom(source string, raw []byte) bool {
 					thread.selectedModel = thread.boundModel
 				}
 				cloudHarnessSubscription(thread, source, true)
-				if pending.method == "thread/start" {
-					thread.awaitingRollout = true
+				if pending.method == "thread/start" || pending.method == "thread/fork" {
+					thread.awaitingRollout = pending.method == "thread/start"
 					_ = json.Unmarshal(pending.params["ephemeral"], &thread.ephemeral)
 					thread.minimal = pending.minimal
 					thread.selection = pending.selection

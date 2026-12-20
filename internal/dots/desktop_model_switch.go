@@ -66,6 +66,18 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 		}
 	}
 	acp := desktopUsesACP(rpc.model)
+	if method == "thread/fork" {
+		if !acp && !desktopUsesACP(bound) && provider != geminiProvider {
+			return raw, false, nil
+		}
+		// A rollout path overrides threadId. Only fork the selected, local
+		// subscription by ID, with Codex deciding the retained range.
+		if !acp || !known || thread.parent != "" || bound != thread.model || !desktopUsesACP(bound) ||
+			origin == "" || origin != thread.provider || provider != "" && provider != origin ||
+			len(params["path"]) != 0 && string(params["path"]) != "null" || string(params["ephemeral"]) == "true" {
+			return nil, true, errDesktopSwitch
+		}
+	}
 	if method == "thread/compact/start" {
 		if !acp && !desktopUsesACP(bound) {
 			return raw, false, nil
@@ -125,7 +137,15 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 	}
 	rpc.scope = thread.scope.updated(params)
 	switch method {
-	case "thread/start", "thread/resume":
+	case "thread/start", "thread/resume", "thread/fork":
+		if method == "thread/fork" {
+			// The parent ACP session may contain turns the fork discards.
+			// Import visible history only from the new native child.
+			rpc.lastTurn, rpc.usage, rpc.needsHistory = "", nil, true
+			if rpc.scope.cwd != "" {
+				params["cwd"] = cloudHarnessRaw(rpc.scope.cwd)
+			}
+		}
 		route, err := g.route(b, rpc.provider, acp)
 		if err != nil {
 			return nil, true, err
@@ -201,6 +221,14 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 	}
 	g.track(key, rpc)
 	return geminiMessage(msg, params), true, nil
+}
+
+func validDesktopFork(result cloudMessage, parent, child, provider, model string) bool {
+	info := cloudHarnessObject(result["thread"])
+	return parent != "" && child != "" && child != parent && cloudHarnessString(info, "id") == child &&
+		cloudHarnessString(info, "forkedFromId") == parent && string(info["ephemeral"]) == "false" &&
+		cloudHarnessString(info, "modelProvider") == provider && cloudHarnessString(result, "modelProvider") == provider &&
+		cloudHarnessString(result, "model") == model
 }
 
 // The native provider is fixed for the lifetime of a Codex thread. The

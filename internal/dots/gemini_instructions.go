@@ -12,6 +12,7 @@ import (
 
 type geminiContextSettings struct {
 	instructions string
+	project      bool
 	compactLimit int64
 	descriptions bool
 	skillChars   int
@@ -22,7 +23,11 @@ type geminiContextSettings struct {
 func (t geminiTurn) contextSettings(ctx context.Context, cwd string) geminiContextSettings {
 	lookup, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	result, err := t.call(lookup, "config/read", map[string]any{"cwd": cwd, "includeLayers": false})
+	params := map[string]any{"includeLayers": false}
+	if cwd != "" {
+		params["cwd"] = cwd
+	}
+	result, err := t.call(lookup, "config/read", params)
 	if err != nil {
 		return geminiSettings(nil)
 	}
@@ -34,11 +39,12 @@ func geminiSettings(result cloudMessage) geminiContextSettings {
 	settings := geminiContextSettings{skillChars: 8000}
 	_ = json.Unmarshal(cfg["model_auto_compact_token_limit"], &settings.compactLimit)
 	origin := cloudHarnessObject(cloudHarnessObject(result["origins"])["developer_instructions"])
-	switch cloudHarnessString(cloudHarnessObject(origin["name"]), "type") {
+	switch source := cloudHarnessString(cloudHarnessObject(origin["name"]), "type"); source {
 	case "user", "project":
 		value := strings.TrimSpace(cloudHarnessString(cfg, "developer_instructions"))
-		if cloudHarnessString(origin, "version") != "" && len(value) <= 32<<10 && !geminiHistorySensitive.MatchString(value) {
+		if cloudHarnessString(origin, "version") != "" && value != "" && len(value) <= 32<<10 && !geminiHistorySensitive.MatchString(value) {
 			settings.instructions = value
+			settings.project = source == "project"
 		}
 	}
 	// Codex omits descriptions by default. Use its unknown-window budget

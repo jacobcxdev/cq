@@ -2,6 +2,7 @@ package dots
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -84,12 +85,43 @@ func TestGeminiInstalledProjectCommand(t *testing.T) {
 					args = map[string]any{"cmd": "sleep 65 && echo written > result && echo FINISHED", "yield_time_ms": 100}
 				}
 				out, err := geminiFixtureCall(ctx, req, "exec_command", args)
-				if err != nil {
+				if tc.request {
+					if err == nil || !strings.Contains(err.Error(), string(geminiToolDeclined)) || out != "" {
+						t.Error("declined command did not return a tool error")
+					}
+					return "agent", emit("done")
+				}
+				if tc.name == "read-only" || tc.name == "workspace" {
+					// The final curl fails under the native network restriction.
+					if err == nil || !strings.Contains(err.Error(), "Codex command failed.") {
+						t.Error("non-zero command exit did not return a tool error")
+						return "", fmt.Errorf("missing command failure")
+					}
+					out = err.Error()
+				} else if err != nil {
 					t.Error(err)
 					return "", err
 				}
-				if tc.name == "large" && (!strings.Contains(out, "START") || !strings.Contains(out, "MIDDLE") || !strings.Contains(out, "END") || strings.Count(out, "word ") != 4000) {
-					t.Errorf("lost output in a 20 KiB command result (%d bytes)", len(out))
+				if tc.name == "large" {
+					// Simulate ACP following the continuation. Never rerun the command.
+					for pages := 0; ; pages++ {
+						prefix, hint, more := strings.Cut(out, "\n\n[More output: read_tool_result ")
+						if !more {
+							break
+						}
+						var next map[string]string
+						if pages >= 8 || json.Unmarshal([]byte(strings.TrimSuffix(hint, "]")), &next) != nil || next["tool"] != "exec_command" || next["cursor"] == "" {
+							return "", fmt.Errorf("invalid command continuation")
+						}
+						page, err := geminiFixtureCall(ctx, req, antigravity.ReadToolResult, next)
+						if err != nil {
+							return "", err
+						}
+						out = prefix + page
+					}
+					if !strings.Contains(out, "START") || !strings.Contains(out, "MIDDLE") || !strings.Contains(out, "END") || strings.Count(out, "word ") != 4000 {
+						t.Errorf("lost output in a 20 KiB command result (%d bytes)", len(out))
+					}
 				}
 				if tc.slow {
 					match := regexp.MustCompile(`(?i)session ID ([0-9]+)`).FindStringSubmatch(out)

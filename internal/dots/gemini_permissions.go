@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/antigravity"
@@ -96,6 +97,29 @@ func (t geminiTurn) observeTool(tool antigravity.Tool) antigravity.Tool {
 		notify("item/started", "inProgress", "startedAtMs")
 		status := "failed"
 		defer func() { notify("item/completed", status, "completedAtMs") }()
+		// Native calls already have their own progress stream. Keep CQ's
+		// local tools visible while waiting for a single long operation.
+		done, stopped := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer func() { _ = recover(); close(stopped) }()
+			start := time.Now()
+			tick := time.NewTicker(time.Minute)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-done:
+					return
+				case now := <-tick.C:
+					t.b.emit(map[string]any{"method": "item/mcpToolCall/progress", "params": map[string]any{
+						"threadId": t.thread, "turnId": t.turn, "itemId": id,
+						"message": fmt.Sprintf("Waiting for %s (%s elapsed).", tool.Name, now.Sub(start).Round(time.Second)),
+					}})
+				}
+			}
+		}()
+		defer func() { close(done); <-stopped }()
 		result, err = call(ctx, input)
 		if err == nil {
 			status = "completed"

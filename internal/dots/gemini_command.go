@@ -18,12 +18,31 @@ import (
 type geminiAction struct {
 	id, kind, namespace, name, args string
 	recipient                       string
+	failure                         antigravity.ToolError // protected by geminiDisplay.mu
 	result                          chan geminiToolOutput
 }
 
 type geminiToolOutput struct {
-	text   string
-	images []antigravity.Image
+	text    string
+	images  []antigravity.Image
+	failure antigravity.ToolError
+}
+
+const (
+	geminiToolFailed        = antigravity.ToolError("Codex tool failed.")
+	geminiToolDeclined      = antigravity.ToolError("Codex tool request declined.")
+	geminiUnsupportedOutput = antigravity.ToolError("Codex returned an unsupported tool result. Check the operation before retrying.")
+	geminiDuplicateOutput   = antigravity.ToolError("Codex returned duplicate tool results. Check the operation before retrying.")
+)
+
+func geminiToolFailure(status string, failed bool) antigravity.ToolError {
+	if status == "declined" {
+		return geminiToolDeclined
+	}
+	if status == "failed" || failed {
+		return geminiToolFailed
+	}
+	return ""
 }
 
 func (a *geminiAction) item() map[string]any {
@@ -50,7 +69,9 @@ func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 			Type              string
 			ID                string `json:"call_id"`
 			Output, Tools     json.RawMessage
-			Execution         string
+			Execution, Status string
+			IsError           bool
+			Success           *bool
 			Author, Recipient string
 			Content           json.RawMessage
 		}
@@ -90,12 +111,18 @@ func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 		if v.ID != a.id || v.Type != a.kind+"_output" {
 			continue
 		}
-		if found || len(v.Output) == 0 {
-			return geminiToolOutput{}, false
+		if found {
+			return geminiToolOutput{failure: geminiDuplicateOutput}, true
+		}
+		if failure := geminiToolFailure(v.Status, v.IsError || v.Success != nil && !*v.Success); failure != "" {
+			return geminiToolOutput{failure: failure}, true
+		}
+		if len(v.Output) == 0 {
+			return geminiToolOutput{failure: geminiUnsupportedOutput}, true
 		}
 		if v.Output[0] == '"' {
 			if json.Unmarshal(v.Output, &result.text) != nil {
-				return geminiToolOutput{}, false
+				return geminiToolOutput{failure: geminiUnsupportedOutput}, true
 			}
 		} else {
 			var parts []struct {
@@ -104,7 +131,7 @@ func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 				URL  string `json:"image_url"`
 			}
 			if json.Unmarshal(v.Output, &parts) != nil || parts == nil {
-				return geminiToolOutput{}, false
+				return geminiToolOutput{failure: geminiUnsupportedOutput}, true
 			}
 			var lines []string
 			// Only inline images from this call. Never follow paths or URLs.
@@ -121,7 +148,7 @@ func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 					continue
 				}
 				if part.Type != "input_text" || part.Text == nil {
-					return geminiToolOutput{}, false
+					return geminiToolOutput{failure: geminiUnsupportedOutput}, true
 				}
 				lines = append(lines, *part.Text)
 			}
@@ -264,6 +291,17 @@ func (task *geminiDisplayTask) sendAction(ctx context.Context, a *geminiAction) 
 	}
 	select {
 	case output := <-a.result:
+		if output.failure != "" {
+			// A non-zero exit still carries command diagnostics. Never turn
+			// private MCP or Desktop error payloads into public errors.
+			if output.failure == geminiToolFailed && a.namespace == "" && output.text != "" {
+				switch a.name {
+				case "exec_command", "write_stdin", "shell", "shell_command":
+					return "", antigravity.ToolError("Codex command failed.\n" + output.text)
+				}
+			}
+			return "", output.failure
+		}
 		if len(output.images) != 0 && !antigravity.AttachToolImages(ctx, output.images) {
 			output.text += "\n[Image omitted from text tool output]"
 		}

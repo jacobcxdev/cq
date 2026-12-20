@@ -206,7 +206,7 @@ func TestGeminiNativeNamespaceAndResults(t *testing.T) {
 		{`null`, "", false},
 	} {
 		got, ok := a.output(strings.NewReader(`{"input":[{"type":"function_call_output","call_id":"unrelated","output":"private"},{"type":"function_call_output","call_id":"current","output":` + tc.parts + `}]}`))
-		if ok != tc.valid || got.text != tc.want {
+		if !ok || (got.failure == "") != tc.valid || got.text != tc.want {
 			t.Errorf("output = %q, %t", got.text, ok)
 		}
 	}

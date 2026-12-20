@@ -100,6 +100,15 @@ func (g *geminiDesktop) preparePicker(b *cloudBridge, msg, params cloudMessage, 
 
 func (g *geminiDesktop) prepareAgentTurn(msg, params cloudMessage, thread geminiThread, rpc geminiRPC, variant string, task geminiTask, b *cloudBridge) ([]byte, bool, error) {
 	id := rpc.thread
+	// A full replay has no trusted ACP cursor. If a previous reset stopped
+	// after saving the selection, never append retained history to its old
+	// session. Missing or unreadable state still fails closed.
+	if thread.needsHistory && thread.lastTurn == "" {
+		session, err := g.session(id)
+		if err != nil || session != "" && SaveJSON(filepath.Join(g.threadDir(id), "session.json"), geminiFirstUse) != nil {
+			return nil, true, antigravity.ErrSessionUnavailable
+		}
+	}
 	// Wait for acknowledgement so a turn-specific profile cannot race
 	// with the first tool invocation or child launch.
 	accepted := make(chan struct{})
@@ -171,13 +180,27 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 	var msg cloudMessage
 	defer g.mu.Unlock()
 	if len(g.pending) == 0 && (len(g.threads) == 0 ||
-		!bytes.Contains(raw, []byte("thread/tokenUsage/updated")) && !bytes.Contains(raw, []byte("item/completed")) && !bytes.Contains(raw, []byte("sendInput")) && !bytes.Contains(raw, []byte("thread/settings/updated")) && !bytes.Contains(raw, []byte("turn/started")) && !bytes.Contains(raw, []byte("turn/completed")) && !bytes.Contains(raw, []byte("thread/closed"))) {
+		!bytes.Contains(raw, []byte("thread/reverted")) && !bytes.Contains(raw, []byte("thread/tokenUsage/updated")) && !bytes.Contains(raw, []byte("item/completed")) && !bytes.Contains(raw, []byte("sendInput")) && !bytes.Contains(raw, []byte("thread/settings/updated")) && !bytes.Contains(raw, []byte("turn/started")) && !bytes.Contains(raw, []byte("turn/completed")) && !bytes.Contains(raw, []byte("thread/closed"))) {
 		return raw
 	}
 	if msg == nil && json.Unmarshal(raw, &msg) != nil {
 		return raw
 	}
 	method := msg.method()
+	if method == "thread/reverted" {
+		id := cloudThreadID(msg["params"])
+		if t, ok := g.threads[id]; ok && t.parent == "" && t.ticket == "" {
+			// ACP cannot undo a prompt. Drop the old session and replay only
+			// the retained, visible native history on the next Gemini turn.
+			t.lastTurn, t.turn, t.usage, t.needsHistory = "", "", nil, true
+			g.threads[id] = t
+			// Write the replay requirement first. If either write fails the
+			// other still prevents reusing the discarded session on resume.
+			_ = g.saveDesktopSelection(id, t.selection())
+			_ = SaveJSON(filepath.Join(g.threadDir(id), "session.json"), geminiFirstUse)
+		}
+		return raw
+	}
 	if method == "thread/tokenUsage/updated" {
 		// Local envelope estimates have no provider window and include the
 		// display transcript. ACP readings go directly to the Desktop client.
@@ -236,7 +259,7 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 					}
 					if compact != nil && compact.model == current.model {
 						current.usage = compact.usage
-						if current.usage != nil {
+						if current.usage != nil && current.usage.Window > 0 {
 							raw = bytes.Join([][]byte{cloudHarnessRaw(current.usage.notification(id, completed)), raw}, []byte("\n"))
 						}
 					}
@@ -291,8 +314,16 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 	}
 	result := cloudHarnessObject(msg["result"])
 	id := rpc.thread
-	if rpc.method == "thread/start" || rpc.method == "thread/resume" {
+	opening := rpc.method == "thread/start" || rpc.method == "thread/resume" || rpc.method == "thread/fork"
+	if opening {
 		id = cloudThreadID(msg["result"])
+		if rpc.method == "thread/fork" {
+			_, known := g.threads[id]
+			if _, err := os.Lstat(g.threadDir(id)); known || !errors.Is(err, os.ErrNotExist) ||
+				!validDesktopFork(result, rpc.thread, id, rpc.provider, rpc.model) {
+				return cloudHarnessRaw(map[string]any{"id": msg["id"], "error": map[string]any{"code": -32000, "message": "Could not verify the new Gemini branch"}})
+			}
+		}
 		actual := cloudHarnessString(result, "model")
 		if id == "" || cloudHarnessString(result, "modelProvider") != rpc.provider ||
 			actual != "" && actual != rpc.model || rpc.method == "thread/resume" && id != rpc.thread {
@@ -307,7 +338,7 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 		// A native settings event takes precedence over a stale request.
 		t.scope = rpc.scope
 	}
-	if rpc.method == "thread/start" || rpc.method == "thread/resume" {
+	if opening {
 		t.scope = geminiNativeScope(result)
 		t.scope.plan = rpc.scope.plan || t.scope.plan
 	}
@@ -322,7 +353,7 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 	// A turn may have completed while this resume was in flight.
 	if rpc.method == "thread/resume" && previous.Model == rpc.model {
 		rpc.needsHistory = previous.NeedsHistory
-	} else if rpc.method == "thread/resume" || rpc.method == "thread/start" {
+	} else if opening {
 		t.lastTurn = rpc.lastTurn
 		t.usage = rpc.usage
 	}
@@ -379,7 +410,7 @@ func (g *geminiDesktop) pickerReply(raw []byte, provider string, available bool)
 		return raw
 	}
 	if available {
-		for _, e := range g.entries {
+		for _, e := range g.modelEntries() {
 			data = append(data, cloudHarnessRaw(e.picker()))
 		}
 	}

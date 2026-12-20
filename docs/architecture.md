@@ -86,6 +86,15 @@ Antigravity. When the user switches to Gemini, CQ reads visible messages
 from the same local thread via `thread/turns/list`. It quotes up to 512 KiB
 of recent user and assistant text since the last completed Gemini turn.
 The handoff stays out of the native user message and CQ's selection file.
+A confirmed rewind invalidates the previous ACP session and meter. A fork
+gets its own session after CQ verifies the new thread and parent identities.
+Both rebuild from the visible messages that Codex retained.
+
+Each ACP workspace has its own primary agent. CQ supplies user-configured
+developer guidance on the session and sends global and project rules as user
+context when they change, on restart, and after a checkpoint. Standalone
+Antigravity retains its normal profile. CQ never uses an unadvertised
+slash command as a substitute for a compaction operation.
 
 The loopback Responses adapter takes the available command, terminal, and
 patch tools from the native request. A tool call completes one response.

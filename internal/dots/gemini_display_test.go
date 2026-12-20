@@ -334,3 +334,65 @@ func TestGeminiSilentToolsAndExplicitProgress(t *testing.T) {
 		t.Fatalf("unexpected phases %q", phases)
 	}
 }
+
+func TestGeminiNativeResultIntegrity(t *testing.T) {
+	const good = `"output":"ok"`
+	for _, tc := range []struct {
+		name, item, payload, wantError, wantText string
+	}{
+		{"failed", `"type":"mcpToolCall","status":"failed"`, `"output":"private"`, "failed", ""},
+		{"MCP error", `"type":"mcpToolCall","status":"completed","result":{"isError":true}`, `"output":"private"`, "failed", ""},
+		{"dynamic error", `"type":"dynamicToolCall","success":false`, good, "failed", ""},
+		{"declined", `"type":"dynamicToolCall","status":"declined"`, good, "declined", ""},
+		{"response error", "", `"isError":true,"output":"private"`, "failed", ""},
+		{"unsupported", "", `"output":[{"type":"input_file","file_id":"private"}]`, "unsupported", ""},
+		{"missing", "", `"output":null`, "unsupported", ""},
+		{"duplicate", "", `"output":"private"},{"type":"function_call_output","call_id":"CALL","output":"other"`, "duplicate", ""},
+		{"empty", "", `"output":""`, "", ""},
+		{"text", "", `"output":"{\"isError\":true}"`, "", `{"isError":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testGeminiDisplay(t)
+			ticket, err := d.register("thread", func(ctx context.Context, emit func(string) error, native geminiNative) error {
+				got, err := native.task.callNative(ctx, "mcp__fixture", "read", json.RawMessage(`{}`))
+				if tc.wantError != "" {
+					var safe antigravity.ToolError
+					if !errors.As(err, &safe) || !strings.Contains(strings.ToLower(err.Error()), tc.wantError) || strings.Contains(err.Error(), "private") || got != "" {
+						t.Errorf("expected a safe %s error, got %q, %v", tc.wantError, got, err)
+					}
+				} else if err != nil || got != tc.wantText {
+					t.Errorf("unexpected result %q, %v", got, err)
+				}
+				return emit("continued")
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			post := func(input string, status int) string {
+				r := geminiDisplayRequest(t, d.baseURL(), "thread", ticket)
+				r.Body, r.ContentLength = io.NopCloser(strings.NewReader(input)), int64(len(input))
+				return geminiDisplayResponse(t, r, status)
+			}
+			post(`{}`, http.StatusOK)
+			d.mu.Lock()
+			id := d.tasks[ticket].waiting.id
+			d.mu.Unlock()
+			g := &geminiDesktop{display: d, threads: map[string]geminiThread{"thread": {turn: "turn", ticket: ticket}}}
+			observe := func(turn, call, fields string) {
+				g.observe([]byte(`{"method":"item/completed","params":{"threadId":"thread","turnId":"` + turn + `","item":{"id":"` + call + `",` + fields + `}}}`))
+			}
+			const failed = `"type":"mcpToolCall","status":"failed"`
+			observe("turn", "unrelated", failed)
+			observe("earlier", id, failed)
+			if tc.item != "" {
+				observe("turn", id, tc.item)
+			}
+			post(`{"input":[{"type":"function_call_output","call_id":"wrong","output":"private"}]}`, http.StatusNotFound)
+			input := strings.ReplaceAll(`{"input":[{"type":"function_call_output","call_id":"CALL",`+tc.payload+`}]}`, "CALL", id)
+			if !strings.Contains(post(input, http.StatusOK), "continued") {
+				t.Fatal("matching result did not resume the original turn")
+			}
+			post(input, http.StatusNotFound)
+		})
+	}
+}

@@ -2,6 +2,7 @@ package dots
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -291,7 +292,12 @@ func TestGeminiInstalledHostTools(t *testing.T) {
 					return "", errors.New("bad catalogue")
 				}
 				out, err := geminiFixtureCall(ctx, req, "call_codex_tool", map[string]any{"server": "cq_fixture", "tool": "read_test_marker", "arguments": map[string]any{}})
-				if err != nil || strings.Contains(out, marker) != (tc.decision != "decline") || tc.decision == "decline" && !strings.Contains(out, "rejected") {
+				if tc.decision == "decline" {
+					if err == nil || !strings.Contains(err.Error(), string(geminiToolFailed)) || strings.Contains(err.Error(), marker) || out != "" {
+						t.Error("declined MCP request did not return a safe tool error")
+						return "", errors.New("bad MCP error")
+					}
+				} else if err != nil || !strings.Contains(out, marker) {
 					t.Errorf("wrong MCP permission result %v", err)
 					return "", errors.New("bad MCP result")
 				}
@@ -508,6 +514,38 @@ func TestGeminiDeferredDesktopMirrors(t *testing.T) {
 			if err != nil || got != hit.Server+".read_thread" {
 				t.Fatalf("wrong invocation: %q %v", got, err)
 			}
+		}
+	}
+}
+
+func TestGeminiSearchPreservesAllResultsAndLargeSchemas(t *testing.T) {
+	var offers []geminiOffer
+	for i := range 14 {
+		offers = append(offers, geminiOffer{Type: "function", Name: fmt.Sprintf("probe_%02d", i), Parameters: json.RawMessage(`{"type":"object","description":"` + strings.Repeat("ab ", 3600) + `"}`)})
+	}
+	c := geminiHostCatalogue{entries: geminiHostEntries(offers)}
+	got, err := c.find(t.Context(), json.RawMessage(`{"query":"probe"}`))
+	var hits []geminiHostEntry
+	if err != nil || json.Unmarshal([]byte(got), &hits) != nil || len(hits) != len(offers) || hits[13].Tool != "probe_13" {
+		t.Fatalf("lost search results: got %d, %v", len(hits), err)
+	}
+}
+
+func TestGeminiHostStripsOnlyTransportSummary(t *testing.T) {
+	for _, declared := range []bool{true, false} {
+		schema := `{"type":"object","properties":{}}`
+		if declared {
+			schema = `{"type":"object","properties":{"toolSummary":{"type":"string"}}}`
+		}
+		e := geminiHostEntry{InputSchema: json.RawMessage(schema)}
+		_, err := e.invoke(t.Context(), json.RawMessage(`{"toolSummary":"hello","q":"query"}`), func(_ context.Context, _, _ string, raw json.RawMessage) (string, error) {
+			if bytes.Contains(raw, []byte("toolSummary")) != declared || !bytes.Contains(raw, []byte("query")) {
+				t.Errorf("unexpected arguments %s", raw)
+			}
+			return "ok", nil
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
 }

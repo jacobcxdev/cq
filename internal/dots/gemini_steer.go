@@ -207,7 +207,7 @@ func (d *geminiDisplay) nextSteer(ctx context.Context, task *geminiDisplayTask) 
 		q.finished = len(q.pending) == 0 && len(q.input) == 0
 		done := q.finished
 		d.mu.Unlock()
-		if done {
+		if done || ctx.Err() != nil {
 			return nil
 		}
 		select {

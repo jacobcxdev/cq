@@ -129,6 +129,27 @@ func (d *geminiDisplay) close() {
 	_ = d.server.Close()
 }
 
+// Codex reports failures in item/completed even when the subsequent
+// Responses input contains only text. Never infer a failure from that text.
+func (d *geminiDisplay) observeToolResult(ticket, thread string, item cloudMessage) {
+	switch cloudHarnessString(item, "type") {
+	case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall":
+	default:
+		return
+	}
+	failure := geminiToolFailure(cloudHarnessString(item, "status"),
+		string(item["success"]) == "false" || cloudHarnessBool(item, "isError", false) || cloudHarnessBool(cloudHarnessObject(item["result"]), "isError", false))
+	if failure == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	task := d.tasks[ticket]
+	if task != nil && task.thread == thread && task.waiting != nil && task.waiting.id == cloudHarnessString(item, "id") {
+		task.waiting.failure = failure
+	}
+}
+
 // Only one HTTP response may own the ACP stream. A native tool ends that
 // response, but keeps the agent alive until the matching continuation arrives.
 func (d *geminiDisplay) claim(r *http.Request) (string, *geminiDisplayTask) {
@@ -222,7 +243,7 @@ func (d *geminiDisplay) claim(r *http.Request) (string, *geminiDisplayTask) {
 		return meta.Ticket, task
 	}
 	d.mu.Unlock()
-	text, ok := pending.output(r.Body)
+	result, ok := pending.output(r.Body)
 	if !ok {
 		return "", nil
 	}
@@ -233,7 +254,10 @@ func (d *geminiDisplay) claim(r *http.Request) (string, *geminiDisplayTask) {
 	}
 	task.waiting = nil
 	task.steering.receive(meta.Turn, meta.Steer)
-	pending.result <- text
+	if pending.failure != "" {
+		result.failure = pending.failure
+	}
+	pending.result <- result
 	return meta.Ticket, task
 }
 
@@ -365,11 +389,6 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if action != nil {
 			call := action.item()
-			fields := map[string]any{"item": call, "output_index": len(output)}
-			if !event("response.output_item.added", fields) || !event("response.output_item.done", fields) {
-				return false
-			}
-			output = append(output, call)
 			d.mu.Lock()
 			task.waiting = action
 			action.recipient = task.path
@@ -383,6 +402,11 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 				task.assignments[action.id] = action
 			}
 			d.mu.Unlock()
+			fields := map[string]any{"item": call, "output_index": len(output)}
+			if !event("response.output_item.added", fields) || !event("response.output_item.done", fields) {
+				return false
+			}
+			output = append(output, call)
 		}
 		resp["status"], resp["output"] = "completed", output
 		return event("response.completed", map[string]any{"response": resp})
@@ -462,7 +486,10 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func geminiDisplayFailed(event func(string, map[string]any) bool, id string, err error) {
-	message := "Gemini task failed. Check your agy sign-in and try again."
+	message := "Gemini did not finish the task. Check the last action before retrying."
+	if err == nil {
+		message = "Gemini ended the turn without a final message."
+	}
 	if safe, ok := err.(antigravity.ToolError); ok {
 		message = string(safe)
 	}

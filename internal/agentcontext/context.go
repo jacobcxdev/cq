@@ -20,11 +20,8 @@ const (
 
 // Instructions reads the optional Codex home and then each project directory
 // from the authorised root through cwd, in increasing order of precedence.
+// With both project paths empty, only global rules apply.
 func Instructions(home, root, cwd string) (string, error) {
-	dir, err := relative(root, cwd)
-	if err != nil {
-		return "", err
-	}
 	var rules strings.Builder
 	if home != "" && home != root {
 		global, err := openDirectory(home)
@@ -37,6 +34,13 @@ func Instructions(home, root, cwd string) (string, error) {
 				return "", err
 			}
 		}
+	}
+	if root == "" && cwd == "" {
+		return rules.String(), nil
+	}
+	dir, err := relative(root, cwd)
+	if err != nil {
+		return "", err
 	}
 	project, err := openDirectory(root)
 	if err != nil {

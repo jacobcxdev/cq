@@ -58,7 +58,7 @@ func TestGeminiTaskIsolation(t *testing.T) {
 		if err := g.saveSelection(thread, geminiPrefix+"gemini-4-neon", "low"); err != nil {
 			t.Fatal(err)
 		}
-		if err := g.execute(t.Context(), thread, antigravity.Request{Model: "gemini-4-neon-low", Prompt: "hello"}, func(s string) error { return nil }); err != nil {
+		if err := g.execute(t.Context(), thread, antigravity.Request{Model: "gemini-4-neon-low", Prompt: "hello"}, "", func(s string) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -85,7 +85,7 @@ func TestGeminiFirstTurnRetryAndReselection(t *testing.T) {
 		return "saved", emit("OK")
 	}
 	run := func() error {
-		return g.execute(t.Context(), "chat", antigravity.Request{}, func(string) error { return nil })
+		return g.execute(t.Context(), "chat", antigravity.Request{}, "", func(string) error { return nil })
 	}
 	if !errors.Is(run(), failed) {
 		t.Fatal("lost initial error")
@@ -114,7 +114,7 @@ func TestGeminiLostSessionStopsResumedChat(t *testing.T) {
 		return "saved", emit("OK")
 	}
 	run := func() error {
-		return g.execute(t.Context(), "chat", antigravity.Request{Model: "gemini-4-neon-high"}, func(string) error { return nil })
+		return g.execute(t.Context(), "chat", antigravity.Request{Model: "gemini-4-neon-high"}, "", func(string) error { return nil })
 	}
 	if err := run(); err != nil {
 		t.Fatal(err)

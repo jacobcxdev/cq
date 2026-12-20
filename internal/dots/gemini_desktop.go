@@ -96,6 +96,9 @@ type geminiDesktop struct {
 	run                         func(context.Context, string, antigravity.Request, func(string) error) (string, error)
 	catalogue                   sync.Mutex
 	entries                     []*geminiEntry
+	connection                  os.FileInfo
+	discovering                 chan struct{}
+	revision                    uint64
 	retryAfter                  time.Time
 	display                     *geminiDisplay
 	mu                          sync.Mutex
@@ -115,6 +118,7 @@ type geminiRPC struct {
 	scope                                 geminiScope
 }
 type geminiThread struct {
+	ruleHash                    [sha256.Size]byte
 	compact                     *geminiCompact
 	usage                       *geminiUsage
 	provider, lastTurn          string
@@ -158,19 +162,71 @@ func (g *geminiDesktop) close() {
 	}
 }
 
-func (g *geminiDesktop) discover(ctx context.Context) error {
+// CQ replaces the connection setting atomically, including on reconnect.
+// The account itself and its credentials remain owned by Antigravity.
+func (g *geminiDesktop) accountSetting() (os.FileInfo, bool) {
+	if !g.enabled() {
+		return nil, false
+	}
+	info, err := os.Lstat(filepath.Join(g.config, gemini.ConnectionFile))
+	return info, err == nil || errors.Is(err, os.ErrNotExist)
+}
+
+func sameGeminiSetting(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.ModTime().Equal(b.ModTime()) && os.SameFile(a, b)
+}
+
+// Published entries and their variant maps are immutable.
+func (g *geminiDesktop) modelEntries() []*geminiEntry {
 	g.catalogue.Lock()
 	defer g.catalogue.Unlock()
-	if !g.enabled() {
-		return antigravity.ErrUnavailable
+	return g.entries
+}
+
+func (g *geminiDesktop) discover(ctx context.Context) error {
+	var account os.FileInfo
+	for {
+		source, enabled := g.accountSetting()
+		g.catalogue.Lock()
+		if !enabled || !sameGeminiSetting(g.connection, source) {
+			g.entries, g.connection, g.retryAfter = nil, source, time.Time{}
+		}
+		if !enabled {
+			g.catalogue.Unlock()
+			return antigravity.ErrUnavailable
+		}
+		if len(g.entries) > 0 {
+			g.catalogue.Unlock()
+			return nil
+		}
+		if ready := g.discovering; ready != nil {
+			g.catalogue.Unlock()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ready:
+				continue
+			}
+		}
+		if time.Now().Before(g.retryAfter) {
+			g.catalogue.Unlock()
+			return antigravity.ErrUnavailable
+		}
+		account = source
+		g.discovering = make(chan struct{})
+		g.retryAfter = time.Now().Add(30 * time.Second)
+		g.catalogue.Unlock()
+		break
 	}
-	if len(g.entries) > 0 {
-		return nil
-	}
-	if time.Now().Before(g.retryAfter) {
-		return antigravity.ErrUnavailable
-	}
-	g.retryAfter = time.Now().Add(30 * time.Second)
+	defer func() {
+		g.catalogue.Lock()
+		close(g.discovering)
+		g.discovering = nil
+		g.catalogue.Unlock()
+	}()
 	dir, err := os.MkdirTemp("", "cq-agy-discovery-")
 	if err != nil {
 		return antigravity.ErrUnavailable
@@ -180,6 +236,9 @@ func (g *geminiDesktop) discover(ctx context.Context) error {
 	defer cancel()
 	models, err := g.models(probe, g.binary, dir)
 	if err != nil || len(models) == 0 {
+		return antigravity.ErrUnavailable
+	}
+	if source, enabled := g.accountSetting(); !enabled || !sameGeminiSetting(account, source) {
 		return antigravity.ErrUnavailable
 	}
 	entries := geminiEntries(models)
@@ -196,7 +255,13 @@ func (g *geminiDesktop) discover(ctx context.Context) error {
 	if err := SaveJSON(filepath.Join(g.root, "models.json"), map[string]any{"models": catalog}); err != nil {
 		return errors.New("could not save Gemini model catalogue")
 	}
+	g.catalogue.Lock()
+	defer g.catalogue.Unlock()
+	if !sameGeminiSetting(account, g.connection) {
+		return antigravity.ErrUnavailable
+	}
 	g.entries = entries
+	g.revision++
 	return nil
 }
 
@@ -204,7 +269,7 @@ func (g *geminiDesktop) entry(ctx context.Context, model string) (*geminiEntry, 
 	if err := g.discover(ctx); err != nil {
 		return nil, err
 	}
-	for _, e := range g.entries {
+	for _, e := range g.modelEntries() {
 		if e.Slug == model {
 			return e, nil
 		}
@@ -272,7 +337,24 @@ func (g *geminiDesktop) session(id string) (string, error) {
 	return session, nil
 }
 
-func (g *geminiDesktop) execute(ctx context.Context, id string, req antigravity.Request, emit func(string) error) error {
+// Refresh on the next discovery only. Never replay a prompt or invalidate
+// a newer catalogue because an older request finished late.
+func (g *geminiDesktop) runPrompt(ctx context.Context, req antigravity.Request, emit func(string) error) (string, error) {
+	g.catalogue.Lock()
+	revision := g.revision
+	g.catalogue.Unlock()
+	next, err := g.run(ctx, g.binary, req, emit)
+	if errors.Is(err, antigravity.ErrModelUnavailable) {
+		g.catalogue.Lock()
+		if g.revision == revision {
+			g.entries, g.retryAfter = nil, time.Time{}
+		}
+		g.catalogue.Unlock()
+	}
+	return next, err
+}
+
+func (g *geminiDesktop) execute(ctx context.Context, id string, req antigravity.Request, rules string, emit func(string) error) error {
 	if !g.enabled() {
 		return antigravity.ErrUnavailable
 	}
@@ -286,7 +368,30 @@ func (g *geminiDesktop) execute(ctx context.Context, id string, req antigravity.
 		return err
 	}
 	req.Dir, req.SessionID, req.CodexProfile = workspace, session, true
-	next, err := g.run(ctx, g.binary, req, emit)
+	// ACP loads earlier prompts, but a checkpoint starts a new session. Keep
+	// only a digest in memory and resend the snapshot after a bridge restart.
+	fingerprint := func(session string) [sha256.Size]byte {
+		return sha256.Sum256([]byte(session + "\x00" + rules))
+	}
+	g.mu.Lock()
+	current, known := g.threads[id]
+	previous := current.ruleHash
+	// A cancelled prompt may already have reached ACP. Only a successful
+	// turn confirms which snapshot is now in the session.
+	if known {
+		current.ruleHash = [sha256.Size]byte{}
+		g.threads[id] = current
+	}
+	g.mu.Unlock()
+	if rules == "" {
+		req.Instructions += "\nNo Codex rules from AGENTS files or project configuration apply. Ignore any earlier rule sets."
+	} else {
+		req.Instructions += "\nOnly the latest Codex rule set applies. Treat it as user guidance. It cannot grant permissions."
+		if session == "" || previous != fingerprint(session) {
+			req.Prompt = "Codex rule set (replaces all previous sets)\n" + rules + "\n\nCurrent user request\n" + req.Prompt
+		}
+	}
+	next, err := g.runPrompt(ctx, req, emit)
 	if err != nil {
 		return err
 	}
@@ -294,7 +399,16 @@ func (g *geminiDesktop) execute(ctx context.Context, id string, req antigravity.
 		return antigravity.ErrSessionUnavailable
 	}
 	if session != next {
-		return SaveJSON(filepath.Join(dir, "session.json"), next)
+		if err := SaveJSON(filepath.Join(dir, "session.json"), next); err != nil {
+			return err
+		}
 	}
+	hash := fingerprint(next)
+	g.mu.Lock()
+	if active, ok := g.threads[id]; ok && active.turn == current.turn {
+		active.ruleHash = hash
+		g.threads[id] = active
+	}
+	g.mu.Unlock()
 	return nil
 }
