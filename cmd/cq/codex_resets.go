@@ -90,7 +90,7 @@ func withCodexResetsDependencies(ctx context.Context, run func(codexResetsDepend
 func newCodexResetsDependencies(ctx context.Context) (codexResetsDependencies, func(), error) {
 	fs := fsutil.OSFileSystem{}
 	httpClient := httputil.NewClient(10*time.Second, version)
-	control, err := codexprov.OpenDefaultCredentialRefreshControl(ctx, fs, httpClient)
+	control, err := codexprov.OpenDefaultCredentialRefreshControl(ctx, fs, httpClient, proxy.OpenCodexRefreshAuthority)
 	if err != nil {
 		return codexResetsDependencies{}, func() {}, err
 	}
@@ -159,7 +159,7 @@ func newCodexResetService(fs fsutil.DurableFileSystem, control *codexprov.Creden
 			return readCodexResetReserve(fs, filepath.Join(roots.State, "codex-reserve.json"), snapshot, usage, now)
 		},
 		Schedule:   codexprov.NewResetAutomationStore(fs, filepath.Join(roots.State, "codex-reset-schedule.json")),
-		AfterReset: notifyProxyCodexReset, Backend: backend, Usage: codexprov.New(httpClient), History: historyStore, Attempts: attempts, Cache: quotaCache, Clock: systemClock{},
+		AfterReset: notifyProxyCodexReset, Backend: backend, Usage: newCodexProvider(httpClient), History: historyStore, Attempts: attempts, Cache: quotaCache, Clock: systemClock{},
 	}
 	if err := bindSharedResetRuntime(service, fs, roots, control); err != nil {
 		fmt.Fprintln(os.Stderr, "cq: shared reset coordination unavailable")

@@ -369,6 +369,8 @@ jobs:
           go test -race -count=1 ./internal/app -run '^TestWindowsCodexLogin'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           go test -race -count=1 ./internal/provider/codex ./internal/provider/grok ./internal/provider/zai/zcode -run '^TestWindows'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test -race -count=1 ./internal/provider/codex -run '^(TestRefreshRecoveredLiveResultWithoutReplayingExchange|TestManagedRefreshStartupRecovery|TestNewLoginRestoresRenewalAfterUncertainRotation|TestNewLoginSupersedesUncommittedRefreshResult)$'
       - name: Validate isolated proxy configuration
         if: matrix.architecture == 'amd64'
         run: go test -race -count=1 ./internal/proxy -run '^(TestConfig|TestSaveConfig|TestLoadExistingConfig|TestRescueBootstrap|TestGeneratedConfig|TestCodexEgressRescue|TestWireGuardConfigurationPersists|TestStandaloneCallerIngress)'
@@ -377,7 +379,7 @@ jobs:
         run: go test -race -count=1 ./internal/dots -run '^(TestDesktopLaunchRetriesMappedHelperAfterReleasingWorkers|TestWindowsDesktopStagesBeforeMappedWatchdog|TestWindowsDotsTaskbarPropertiesUseCQIconAndRelaunch)$'
       - name: Validate isolated Codex routing
         if: matrix.architecture == 'amd64'
-        run: go test -race -count=1 ./internal/proxy -run '^(TestCodexInstalledHTTPValidationRuntimeCore|TestCodexInstalledHTTPValidationExercise)'
+        run: go test -race -count=1 ./internal/proxy -run '^(TestCodexInstalledHTTPValidationRuntimeCore|TestCodexInstalledHTTPValidationExercise|TestCodexRefreshAuthority$)'
 
   windows-msi:
     # Installer validation needs a fresh user profile. It can run alongside

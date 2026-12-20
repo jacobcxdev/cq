@@ -709,6 +709,80 @@ func TestFetchKnownExpiredManagedCredentialRefreshesBeforeDispatch(t *testing.T)
 	}
 }
 
+func TestFetchManagedRefreshUsesConcurrentRenewalOnce(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	identity := AccountIdentity{AccountID: "account-1", UserID: "user-1"}
+	ref := CandidateRef{AccountKey: "logical-1", CandidateID: "managed-1"}
+	expired := providerRefreshEligibleCandidate(ref, "old", now.Add(-time.Minute))
+	for _, tc := range []struct {
+		name         string
+		change       func(*LogicalAccount, *CredentialCandidate)
+		resolveErr   error
+		wrongUser    bool
+		wantResolve  bool
+		wantRequests int
+	}{
+		{name: "renewed", wantResolve: true, wantRequests: 1},
+		{name: "same revision", change: func(_ *LogicalAccount, c *CredentialCandidate) { c.Revision = "old" }},
+		{name: "expired", change: func(_ *LogicalAccount, c *CredentialCandidate) { c.AccessExpiresAt = now }},
+		{name: "unknown expiry", change: func(_ *LogicalAccount, c *CredentialCandidate) { c.AccessExpiresAt = time.Time{} }},
+		{name: "different owner", change: func(l *LogicalAccount, _ *CredentialCandidate) { l.Identity.UserID = "other" }},
+		{name: "different candidate", change: func(_ *LogicalAccount, c *CredentialCandidate) { c.Ref.CandidateID = "other" }},
+		{name: "borrowed", change: func(_ *LogicalAccount, c *CredentialCandidate) { c.CQAuthored = false }},
+		{name: "changed source", change: func(_ *LogicalAccount, c *CredentialCandidate) { c.Source = SourceExternal }},
+		{name: "blocked", change: func(_ *LogicalAccount, c *CredentialCandidate) { c.DispatchBlocked = true }},
+		{name: "another rotation", resolveErr: ErrStaleRevision, wantResolve: true},
+		{name: "wrong material", wrongUser: true, wantResolve: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			winner := providerInventory(identity, providerRefreshEligibleCandidate(ref, "new", now.Add(time.Hour)))
+			if tc.change != nil {
+				tc.change(&winner.Accounts[0], &winner.Accounts[0].Candidates[0])
+			}
+			authority := &providerCredentialAuthority{
+				inventories: []Inventory{providerInventory(identity, expired), winner},
+				resolveExact: func(_ int, planned PlannedCandidate) (CredentialMaterial, error) {
+					account := planned.Identity
+					if tc.wrongUser {
+						account.UserID = "other"
+					}
+					return testCredentialMaterial(account, "winner"), tc.resolveErr
+				},
+			}
+			broker := &providerRefreshBroker{refresh: func(CandidateRef, Revision) (RefreshResult, error) {
+				return RefreshResult{}, fmt.Errorf("background renewal: %w", ErrStaleRevision)
+			}}
+			requests := 0
+			p := &Provider{
+				client: providerDoerFunc(func(req *http.Request) (*http.Response, error) {
+					requests++
+					if req.Header.Get("Authorization") != "Bearer winner" {
+						t.Error("request did not use the renewed credential")
+					}
+					return providerUsageResponse(http.StatusOK), nil
+				}),
+				fs: newFakeFS(), inventory: authority, secrets: authority, refreshBroker: broker,
+			}
+			results, err := p.Fetch(context.Background(), now)
+			if err != nil || len(results) != 1 || results[0].IsUsable() != (tc.wantRequests > 0) || requests != tc.wantRequests {
+				t.Fatalf("fetch = %+v, %v, upstream calls = %d", results, err, requests)
+			}
+			lists, weak, plans := authority.snapshot()
+			calls, refs, revisions := broker.snapshot()
+			if lists != 2 || weak != 0 || calls != 1 || refs[0] != ref || revisions[0] != expired.Revision {
+				t.Fatalf("lists/weak/refresh = %d/%d/%d, refs=%v revisions=%v", lists, weak, calls, refs, revisions)
+			}
+			var want []PlannedCandidate
+			if tc.wantResolve {
+				want = []PlannedCandidate{{Ref: ref, Revision: "new", Source: SourceManaged, Identity: identity}}
+			}
+			if !reflect.DeepEqual(plans, want) {
+				t.Fatalf("exact plans = %+v, want %+v", plans, want)
+			}
+		})
+	}
+}
+
 func TestFetchReplansOneSameIdentityCredentialRevisionBeforeDispatch(t *testing.T) {
 	identity := AccountIdentity{AccountID: "account-1", UserID: "user-1", Email: "one@example.test"}
 	ref := CandidateRef{AccountKey: "logical-1", CandidateID: "external-1"}

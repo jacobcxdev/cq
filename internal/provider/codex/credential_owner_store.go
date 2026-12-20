@@ -17,6 +17,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"time"
 )
 
 type CredentialOwnerRecorder interface {
@@ -25,6 +26,7 @@ type CredentialOwnerRecorder interface {
 }
 
 type CredentialOwnerRefreshResult struct {
+	IssuedAt   time.Time          `json:"issued_at,omitzero"`
 	Material   CredentialMaterial `json:"material"`
 	ExpiresIn  int64              `json:"expires_in"`
 	Error      string             `json:"error,omitempty"`
@@ -612,8 +614,11 @@ func (s *CredentialOwnerStore) RecoverRefresh(recovery RefreshMutationRecovery) 
 			s.chain.abandonGate()
 		}
 	}()
+	// The mutation lane may have advanced before the owner committed.
+	// A terminal predecessor is not the new operation's continuation.
+	unselected := s.chain.anchor == nil || (s.chain.anchor.Phase == "terminal" && s.chain.anchor.OperationID != recovery.OperationID)
 	continuationBody, _, err := s.chain.backend.Read(s.chain.ctx, s.continuationName(recovery.OperationID), 64<<10)
-	if errors.Is(err, os.ErrNotExist) && s.chain.anchor == nil {
+	if errors.Is(err, os.ErrNotExist) && unselected {
 		return CredentialOwnerRefreshRecovery{}, nil
 	}
 	if err != nil {
@@ -623,7 +628,7 @@ func (s *CredentialOwnerStore) RecoverRefresh(recovery RefreshMutationRecovery) 
 	if err != nil || continuation.OperationID != recovery.OperationID || continuation.Ref != recovery.Ref || continuation.Revision != recovery.Revision || continuation.ReservationDigest != recovery.Selection.ReservationDigest || continuation.CapacityLeaseDigest != recovery.Selection.CapacityLeaseDigest {
 		return CredentialOwnerRefreshRecovery{}, errors.New("credential owner continuation mismatch")
 	}
-	if s.chain.anchor == nil {
+	if unselected {
 		if _, err := s.chain.selectOperation(recovery.OperationID, continuation.CommitValueDigest); err != nil {
 			return CredentialOwnerRefreshRecovery{}, err
 		}

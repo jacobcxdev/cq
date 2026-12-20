@@ -22,7 +22,12 @@ func openRestartableAuthorityCoordinator(t *testing.T, filesystem *fsutil.MemFS,
 	if err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := NewCredentialCoordinatorWithAuthority(store, testCQStateDir(), CredentialAuthorityCapabilities{
+	return openTestRefreshOwner(t, store, testCQStateDir(), mutationBackend, ownerBackend, mutationHook, ownerHook)
+}
+
+func openTestRefreshOwner(t *testing.T, store *ManagedStore, stateDir string, mutationBackend, ownerBackend CredentialAuthorityBackend, mutationHook, ownerHook func(string) error) *CredentialCoordinator {
+	t.Helper()
+	coordinator, err := NewCredentialCoordinatorWithAuthority(store, stateDir, CredentialAuthorityCapabilities{
 		Role: CredentialAuthorityPrimary, LifecycleBound: true, RootKey: bytes.Repeat([]byte{0x73}, 32),
 		RefreshMutationBackend: mutationBackend, CredentialOwnerBackend: ownerBackend,
 		RefreshMutationHook: mutationHook, CredentialOwnerHook: ownerHook,
@@ -790,4 +795,67 @@ func codexAuthWithRefresh(access, accountID, idToken, refresh string) []byte {
 	}
 	data, _ := json.Marshal(doc)
 	return data
+}
+
+type unavailableResultWriter struct {
+	*CredentialOwnerStore
+}
+
+func (unavailableResultWriter) PublishRefreshResult(string, string, CredentialOwnerRefreshResult) error {
+	return os.ErrPermission
+}
+
+func TestRefreshRecoveredLiveResultWithoutReplayingExchange(t *testing.T) {
+	for _, trigger := range []string{"inventory", "another account"} {
+		t.Run(trigger, func(t *testing.T) {
+			backend := newMemoryCredentialAuthorityBackend()
+			store, state := renewalTestStore(t)
+			c := openTestRefreshOwner(t, store, state, backend, newMemoryCredentialAuthorityBackendSharing(backend), nil, nil)
+			first, revision, err := c.SaveLogin(t.Context(), testLoginCredential())
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner := c.CredentialOwner.(*CredentialOwnerStore)
+			defer func() {
+				c.CredentialOwner = owner
+				closeAuthorityCoordinator(t, c)
+			}()
+			other := testLoginCredential()
+			other.Claims.AccountID = "acct-2"
+			other.Tokens.RefreshToken = "second"
+			second, err := c.Store.SaveNew(other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := make(map[string]int)
+			c.RefreshExchange = func(_ context.Context, token string) (*auth.CodexTokenResponse, error) {
+				calls[token]++
+				return &auth.CodexTokenResponse{AccessToken: "new-" + token, ExpiresIn: 3600}, nil
+			}
+			c.CredentialOwner = unavailableResultWriter{owner}
+			if _, err := c.Refresh(t.Context(), first, revision); !errors.Is(err, os.ErrPermission) {
+				t.Fatalf("expected interrupted result write, got %v", err)
+			}
+			c.CredentialOwner = owner
+			if trigger == "inventory" {
+				if _, err := c.List(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := c.Refresh(t.Context(), recordRef(second), second.Metadata.Revision); err != nil {
+					t.Fatal(err)
+				}
+				if calls["second"] != 1 {
+					t.Fatal("second account did not renew exactly once")
+				}
+			}
+			record, err := c.loadRef(first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !RefreshEligible(record) || record.Credential.AccessToken != "new-refresh" || calls["refresh"] != 1 || len(c.refreshRetained) != 0 {
+				t.Fatalf("retained renewal not recovered exactly once, state %q", record.Metadata.OperationState)
+			}
+		})
+	}
 }

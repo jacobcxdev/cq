@@ -658,7 +658,7 @@ func runCheck(cli *CLI) (returnErr error) {
 	if closeCodexClient != nil {
 		defer func() { returnErr = errors.Join(returnErr, closeCodexClient()) }()
 	}
-	codexProvider := codexprov.New(codexHTTPClient)
+	codexProvider := newCodexProvider(codexHTTPClient)
 	grokHome, err := os.UserHomeDir()
 	if err != nil {
 		return fmt.Errorf("resolve Grok credential sources: %w", err)
@@ -839,4 +839,10 @@ func cacheTTL() time.Duration {
 		}
 	}
 	return 30 * time.Second
+}
+
+func newCodexProvider(client httputil.Doer) *codexprov.Provider {
+	p := codexprov.New(client)
+	p.RefreshAuthority = proxy.OpenCodexRefreshAuthority
+	return p
 }

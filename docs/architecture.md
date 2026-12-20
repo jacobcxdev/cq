@@ -56,8 +56,16 @@ weights do not become guessed aggregate capacity. See [report ordering](usage.md
 
 Credential discovery, ownership and request routing are separate authorities.
 Automatic routing must not activate an account or rewrite `~/.codex/auth.json`.
-CQ-owned managed Codex lineages renew through the credential coordinator. An
-explicitly declared CodexBar managed source has a narrow coordinator renewal
+CQ-owned managed Codex lineages renew through the credential coordinator. Only
+the elected owner opens the private `codex-refresh` journal under the CQ state
+directory. It records an attempt before exchanging a credential and encrypts the
+reply before updating the managed account. Startup applies a saved reply only
+to the matching operation. An attempt without a saved reply leaves that
+account uncertain and releases the journal for other accounts. A fresh sign-in
+supersedes the old operation. Cleanup preserves the latest completed rotation
+and any work in progress.
+
+An explicitly declared CodexBar managed source has a narrow coordinator renewal
 capability with owner locking and exact identity/revision fences. System,
 borrowed, exported and uncertain credentials remain read-only outside that
 explicit owner capability. Ambiguous rotating exchanges are not replayed. See

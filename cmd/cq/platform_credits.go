@@ -23,7 +23,6 @@ import (
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/httputil"
 	"github.com/jacobcxdev/cq/internal/platformcredits"
-	codexprov "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 	gokeyring "github.com/zalando/go-keyring"
 )
@@ -149,7 +148,7 @@ func newPlatformCreditProfiles(fsys fsutil.FileSystem, state string) platformCre
 			if subject == "" {
 				return ""
 			}
-			accounts, err := codexprov.New(httputil.NewClient(5*time.Second, version)).RoutingAccounts(ctx)
+			accounts, err := newCodexProvider(httputil.NewClient(5*time.Second, version)).RoutingAccounts(ctx)
 			if err != nil {
 				return ""
 			}
