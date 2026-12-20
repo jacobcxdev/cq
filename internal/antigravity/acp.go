@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -58,6 +57,8 @@ type Request struct {
 	Permission func(context.Context, Permission) bool
 	OnTool     func(ToolUpdate)
 	OnUsage    func(Usage)
+	OnActivity func(Activity)
+	ToolActive func() bool
 	// Steer accepts additional user input during this prompt only.
 	Steer <-chan Steer
 }
@@ -106,7 +107,7 @@ func Models(ctx context.Context, binary, dir string) ([]Model, error) {
 		return nil, err
 	}
 	defer c.close()
-	return c.models, nil
+	return c.pickerModels(), nil
 }
 
 // Run forwards one user task and emits only new assistant text. SessionID is
@@ -123,21 +124,10 @@ func Run(ctx context.Context, binary string, req Request, emit func(string) erro
 		return "", err
 	}
 	defer c.close()
-	if !slices.ContainsFunc(c.models, func(m Model) bool { return m.ID == req.Model }) {
-		return "", ErrModelUnavailable
-	}
-	if c.mode != "default" {
-		if err := c.call("session/set_mode", fields{"sessionId": c.id, "modeId": "default"}, nil); err != nil {
-			return "", err
-		}
-	}
-	if err := c.call("session/set_model", fields{"sessionId": c.id, "modelId": req.Model}, nil); err != nil {
-		if errors.Is(err, errTurn) {
-			return "", ErrModelUnavailable
-		}
+	if err := c.selectModel(req.Model); err != nil {
 		return "", err
 	}
-	c.onUsage = req.OnUsage
+	c.onUsage, c.onActivity, c.toolActive = req.OnUsage, req.OnActivity, req.ToolActive
 	c.emit, c.onTool, c.permission, c.steer = emit, req.OnTool, req.Permission, req.Steer
 	prompt := Steer{req.Prompt, req.Images}
 	if err := c.call("session/prompt", prompt.params(c.id), nil); err != nil {
@@ -145,9 +135,31 @@ func Run(ctx context.Context, binary string, req Request, emit func(string) erro
 		return "", err
 	}
 	if !c.text {
-		return "", errTurn
+		return "", ToolError("Gemini ended the turn without a final message.")
 	}
+	c.drainActivity()
 	return c.id, nil
+}
+
+func (c *client) selectModel(model string) error {
+	if c.config != nil {
+		return c.selectConfigModel(model)
+	}
+	if !hasModel(c.models, model) {
+		return ErrModelUnavailable
+	}
+	if c.mode != "default" {
+		if err := c.call("session/set_mode", fields{"sessionId": c.id, "modeId": "default"}, nil); err != nil {
+			return err
+		}
+	}
+	if err := c.call("session/set_model", fields{"sessionId": c.id, "modelId": model}, nil); err != nil {
+		if errors.Is(err, errTurn) {
+			return ErrModelUnavailable
+		}
+		return err
+	}
+	return nil
 }
 
 func validImages(images []Image) bool {
@@ -175,27 +187,31 @@ func validImages(images []Image) bool {
 
 type fields map[string]any
 type client struct {
-	ctx        context.Context
-	cmd        *exec.Cmd
-	in         io.WriteCloser
-	out        io.ReadCloser
-	incoming   chan message
-	closed     chan struct{}
-	steer      <-chan Steer
-	images     bool
-	seq        int
-	id         string
-	mode       string
-	models     []Model
-	emit       func(string) error
-	permission func(context.Context, Permission) bool
-	onTool     func(ToolUpdate)
-	onUsage    func(Usage)
-	usage      Usage
-	tools      map[string]toolCall
-	text       bool
-	prompting  atomic.Bool
-	cancelOnce sync.Once
+	ctx         context.Context
+	cmd         *exec.Cmd
+	in          io.WriteCloser
+	out         io.ReadCloser
+	incoming    chan message
+	closed      chan struct{}
+	steer       <-chan Steer
+	images      bool
+	seq         int
+	id          string
+	mode        string
+	models      []Model
+	config      sessionConfig
+	emit        func(string) error
+	permission  func(context.Context, Permission) bool
+	onTool      func(ToolUpdate)
+	onUsage     func(Usage)
+	onActivity  func(Activity)
+	toolActive  func() bool
+	compactions map[string]string
+	usage       Usage
+	tools       map[string]toolCall
+	text        bool
+	prompting   atomic.Bool
+	cancelOnce  sync.Once
 }
 
 func open(ctx context.Context, binary string, req Request) (*client, error) {
@@ -228,7 +244,7 @@ func (c *client) initialise(req Request) error {
 			} `json:"_meta"`
 		}
 	}
-	err := c.call("initialize", fields{"protocolVersion": 1, "clientCapabilities": fields{}, "clientInfo": fields{"name": "cq", "version": "1"}}, &init)
+	err := c.call("initialize", fields{"protocolVersion": 1, "clientCapabilities": req.clientCapabilities(), "clientInfo": fields{"name": "cq", "version": "1"}}, &init)
 	if err != nil || init.ProtocolVersion != 1 {
 		return ErrUnavailable
 	}
@@ -265,9 +281,10 @@ func (c *client) initialise(req Request) error {
 		method = "session/load"
 	}
 	var session struct {
-		SessionID string
-		Models    struct{ AvailableModels []Model }
-		Modes     struct{ CurrentModeID string }
+		SessionID     string
+		Models        struct{ AvailableModels []Model }
+		Modes         struct{ CurrentModeID string }
+		ConfigOptions json.RawMessage
 	}
 	if err := c.call(method, params, &session); err != nil {
 		if errors.Is(err, errTurn) {
@@ -285,8 +302,17 @@ func (c *client) initialise(req Request) error {
 		return ErrSessionUnavailable
 	}
 	c.id, c.mode = id, session.Modes.CurrentModeID
+	models := session.Models.AvailableModels
+	// Prefer agy's established exact variants when both APIs are present.
+	if len(models) == 0 && len(session.ConfigOptions) > 0 {
+		c.config, err = parseConfig(session.ConfigOptions)
+		if err != nil {
+			return err
+		}
+		models = c.config["model"].values
+	}
 	seen := map[string]bool{}
-	for _, m := range session.Models.AvailableModels {
+	for _, m := range models {
 		if !modelID.MatchString(m.ID) || seen[m.ID] || !strings.HasPrefix(m.Name, "Gemini ") ||
 			len(m.Name) > 128 || strings.IndexFunc(m.Name, unicode.IsControl) >= 0 {
 			continue
@@ -409,9 +435,11 @@ type message struct {
 		Options   []struct{ OptionID, Kind string }
 		Update    struct {
 			toolCall
-			SessionUpdate string
-			Used, Size    json.RawMessage
-			Content       json.RawMessage
+			SessionUpdate          string
+			CompactionID, Severity string
+			Entries                json.RawMessage
+			Used, Size             json.RawMessage
+			Content                json.RawMessage
 		}
 	}
 }
@@ -435,10 +463,15 @@ func (c *client) call(method string, params fields, result any) error {
 	if err := send(params); err != nil {
 		return err
 	}
+	// A valid tool call can wait indefinitely for human approval. Neither
+	// passive telemetry nor traffic from a different session shows progress.
+	const quiet = 5 * time.Minute
+	timer := time.NewTimer(quiet)
+	defer timer.Stop()
 	var steer <-chan Steer
+	waiting := method == "session/prompt" && c.steer != nil
 	if method == "session/prompt" {
 		c.prompting.Store(true)
-		steer = c.steer
 	}
 	// agy steers on a concurrent session/prompt. It can acknowledge the
 	// superseded request before emitting any text for the latest prompt.
@@ -446,6 +479,12 @@ func (c *client) call(method string, params fields, result any) error {
 		select {
 		case <-c.ctx.Done():
 			return c.ctx.Err()
+		case <-timer.C:
+			if c.toolActive != nil && c.toolActive() {
+				timer.Reset(quiet)
+				continue
+			}
+			return ToolError("Antigravity stopped responding for five minutes. Check the last action before retrying.")
 		case input, ok := <-steer:
 			if !ok {
 				steer = nil
@@ -471,6 +510,16 @@ func (c *client) call(method string, params fields, result any) error {
 				if err := c.receive(msg); err != nil {
 					return err
 				}
+				// agy cannot accept a concurrent prompt while the first
+				// one is starting. Leave input in the caller's queue until
+				// the active session does work, or for the next turn if
+				// this prompt completes first.
+				if msg.Params.SessionID == c.id && promptActive(msg) {
+					timer.Reset(quiet)
+					if waiting {
+						steer, waiting = c.steer, false
+					}
+				}
 				continue
 			}
 			if !pending[string(msg.ID)] {
@@ -478,7 +527,7 @@ func (c *client) call(method string, params fields, result any) error {
 			}
 			delete(pending, string(msg.ID))
 			if len(msg.Error) > 0 {
-				return errTurn
+				return rpcFailure(msg.Error)
 			}
 			// Mode and model switches require a successful ACP result object.
 			if len(msg.Result) == 0 || msg.Result[0] != '{' || result != nil && json.Unmarshal(msg.Result, result) != nil {
@@ -497,6 +546,23 @@ func (c *client) call(method string, params fields, result any) error {
 		}
 	}
 	return nil
+}
+
+func promptActive(msg message) bool {
+	if msg.Method == "session/request_permission" {
+		return len(msg.ID) != 0
+	}
+	if msg.Method != "session/update" || len(msg.ID) != 0 {
+		return false
+	}
+	u := msg.Params.Update
+	switch u.SessionUpdate {
+	case "agent_message_chunk", "agent_thought_chunk":
+		return len(u.Content) != 0
+	case "tool_call", "tool_call_update":
+		return u.ToolCallID != ""
+	}
+	return false
 }
 
 func (c *client) receive(msg message) error {
@@ -525,8 +591,8 @@ func (c *client) receive(msg message) error {
 	if msg.Method == "session/update" && c.prompting.Load() && msg.Params.SessionID == c.id {
 		u := msg.Params.Update
 		switch u.SessionUpdate {
-		case "usage_update":
-			c.updateUsage(u.Used, u.Size)
+		case "usage_update", "compaction_update", "plan", "notice":
+			c.activity(msg)
 		case "tool_call", "tool_call_update":
 			if u.ToolCallID == "" || c.permission == nil && c.onTool == nil {
 				return nil

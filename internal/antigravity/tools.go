@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -55,8 +56,10 @@ type toolServer struct {
 	catalogue  json.RawMessage
 	tools      map[string]Tool
 
-	mu     sync.Mutex
-	active map[string]context.CancelFunc
+	mu           sync.Mutex
+	active       map[string]context.CancelFunc
+	pages        [16]resultPages
+	nextPageSlot int
 }
 
 // ServeTools gives one ACP turn its own loopback MCP endpoint. Pass the returned
@@ -66,6 +69,9 @@ func ServeTools(ctx context.Context, tools []Tool) (map[string]any, func(), erro
 		return nil, nil, err
 	}
 	s := &toolServer{tools: make(map[string]Tool), active: make(map[string]context.CancelFunc)}
+	if len(tools) > 0 {
+		tools = append(slices.Clip(tools), s.readResultTool())
+	}
 	for _, t := range tools {
 		if !toolName.MatchString(t.Name) || t.Call == nil || s.tools[t.Name].Call != nil || t.InputSchema["type"] != "object" {
 			return nil, nil, errors.New("invalid Antigravity tool")
@@ -187,7 +193,11 @@ func (s *toolServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out["error"] = fields{"code": -32601, "message": "Method not found"}
 	}
 	payload, err := json.Marshal(out)
-	if err != nil || len(payload) > httputil.MaxResponseBody {
+	if req.Method == "tools/call" && len(payload) > toolWireLimit && len(payload) <= httputil.MaxResponseBody {
+		s.pageResult(req.Params.Name, out)
+		payload, err = json.Marshal(out)
+	}
+	if err != nil || len(payload) > httputil.MaxResponseBody || req.Method == "tools/call" && len(payload) > toolWireLimit {
 		out["result"] = toolResult("Tool response too large", true)
 		payload, _ = json.Marshal(out)
 	}
@@ -252,7 +262,7 @@ func (s *toolServer) call(ctx context.Context, id string, t Tool, args json.RawM
 		for _, image := range attachments {
 			budget -= len(image.Data)
 			if budget < 0 {
-				return toolResult(text+"\n[Images omitted to fit the tool response limit]", false)
+				return toolResult(imagesOmitted+text, false)
 			}
 			content = append(content, fields{"type": "image", "data": image.Data, "mimeType": image.MIMEType})
 		}

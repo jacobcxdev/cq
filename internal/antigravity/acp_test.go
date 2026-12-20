@@ -137,6 +137,26 @@ func fakeAgent() bool {
 			case "steer-start":
 				active = msg.ID
 				update("active", "agent_message_chunk", "before")
+			case "queued-thought", "queued-tool", "queued-stop":
+				active = msg.ID
+				update("foreign", "agent_message_chunk", "foreign")
+				update("active", "user_message_chunk", "echo")
+				send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"active","update":{"sessionUpdate":"usage_update","used":0,"size":100}}}`)
+				if msg.Params.Prompt[0].Text == "queued-stop" {
+					continue
+				}
+				// A request/response barrier proves no second prompt was
+				// written while only passive notifications had arrived.
+				send(`{"jsonrpc":"2.0","method":"fixture/barrier","id":"gate","params":{}}`)
+				var barrier struct{ ID string }
+				if dec.Decode(&barrier) != nil || barrier.ID != "gate" {
+					return false
+				}
+				if msg.Params.Prompt[0].Text == "queued-tool" {
+					send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"active","update":{"sessionUpdate":"tool_call","toolCallId":"abc","status":"pending"}}}`)
+				} else {
+					update("active", "agent_thought_chunk", "private")
+				}
 			case "steer":
 				if active == 0 || msg.ID != active+1 || len(msg.Params.Prompt) != 2 || msg.Params.Prompt[1].Data != testPNG {
 					return false
