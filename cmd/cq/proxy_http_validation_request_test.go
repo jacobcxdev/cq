@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
+	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
 func TestDefaultInstalledHTTPValidationRequestStoreUsesRuntimeRoot(t *testing.T) {
@@ -27,12 +29,16 @@ func TestDefaultInstalledHTTPValidationRequestStoreUsesRuntimeRoot(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(configBase, "cq", "state", "installed-http-validation", "request.json")
+	roots, err := userdirs.Default()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(roots.Runtime, "installed-http-validation", "request.json")
 	if store.path != want {
 		t.Fatalf("request path = %q, want runtime path %q", store.path, want)
 	}
-	if strings.HasPrefix(store.path, cacheBase+string(filepath.Separator)) {
-		t.Fatalf("request path = %q, must not use cache root %q", store.path, cacheBase)
+	if strings.HasPrefix(store.path, roots.Cache+string(filepath.Separator)) {
+		t.Fatalf("request path = %q, must not use cache root %q", store.path, roots.Cache)
 	}
 }
 
@@ -40,14 +46,14 @@ func TestCreateInstalledHTTPValidationRequestWritesPrivateBoundRequest(t *testin
 	t.Parallel()
 
 	now := time.Date(2026, time.August, 10, 11, 12, 13, 0, time.UTC)
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	binding := installedHTTPValidationServiceBinding{
 		label:            "homebrew.mxcl.cq",
 		executableSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 		serviceSHA256:    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 	}
 	store := installedHTTPValidationRequestStore{
-		fs:     fsutil.OSFileSystem{},
+		fs:     testutil.PrivateFS(t, filepath.Dir(path)),
 		path:   path,
 		now:    func() time.Time { return now },
 		random: bytes.NewReader(bytes.Repeat([]byte{0x5a}, 32)),
@@ -63,14 +69,14 @@ func TestCreateInstalledHTTPValidationRequestWritesPrivateBoundRequest(t *testin
 		t.Fatalf("createInstalledHTTPValidationRequest: %v", err)
 	}
 
-	dirInfo, err := os.Stat(filepath.Dir(path))
+	dirInfo, err := store.fs.Lstat(filepath.Dir(path))
 	if err != nil {
 		t.Fatalf("stat request directory: %v", err)
 	}
 	if got := dirInfo.Mode().Perm(); got != 0o700 {
 		t.Fatalf("request directory mode = %04o, want 0700", got)
 	}
-	fileInfo, err := os.Stat(path)
+	fileInfo, err := store.fs.Lstat(path)
 	if err != nil {
 		t.Fatalf("stat request: %v", err)
 	}
@@ -110,7 +116,7 @@ func TestConsumeInstalledHTTPValidationRequestClaimsOnce(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, time.August, 10, 11, 12, 13, 0, time.UTC)
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	binding := validInstalledHTTPValidationServiceBinding()
 	store := installedHTTPValidationTestStore(t, path, now, binding)
 	if err := createInstalledHTTPValidationRequest(store, "cq-build-42"); err != nil {
@@ -134,7 +140,7 @@ func TestConsumeInstalledHTTPValidationRequestClaimsOnce(t *testing.T) {
 	if len(entries) != 2 || entries[0].Name() != installedHTTPValidationLockName || !strings.HasPrefix(entries[1].Name(), "used-") || !strings.HasSuffix(entries[1].Name(), ".json") {
 		t.Fatalf("request directory entries = %v, want operation lock and one used nonce tombstone", entryNames(entries))
 	}
-	if info, err := entries[1].Info(); err != nil {
+	if info, err := store.fs.Lstat(filepath.Join(filepath.Dir(path), entries[1].Name())); err != nil {
 		t.Fatalf("stat replay tombstone: %v", err)
 	} else if got := info.Mode().Perm(); got != 0o600 {
 		t.Fatalf("replay tombstone mode = %04o, want 0600", got)
@@ -144,11 +150,11 @@ func TestConsumeInstalledHTTPValidationRequestClaimsOnce(t *testing.T) {
 func TestConsumeInstalledHTTPValidationRequestAbsentDoesNotCreateState(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	path := filepath.Join(root, "private", "request.json")
 	resolveCalls := 0
 	store := installedHTTPValidationRequestStore{
-		fs:     fsutil.OSFileSystem{},
+		fs:     testutil.PrivateFS(t, filepath.Dir(path)),
 		path:   path,
 		now:    time.Now,
 		random: bytes.NewReader(bytes.Repeat([]byte{0x5a}, 32)),
@@ -176,10 +182,11 @@ func TestConsumeInstalledHTTPValidationRequestAbsentDoesNotCreateState(t *testin
 func TestConsumeInstalledHTTPValidationRequestAbsentIgnoresUnownedDirectory(t *testing.T) {
 	t.Parallel()
 
-	directory := filepath.Join(t.TempDir(), "ordinary-cache-directory")
+	directory := filepath.Join(testutil.PrivateRoot(t), "ordinary-cache-directory")
 	if err := os.Mkdir(directory, 0o755); err != nil {
 		t.Fatalf("create ordinary directory: %v", err)
 	}
+	testutil.SetMode(t, directory, 0o755)
 	path := filepath.Join(directory, "request.json")
 	store := installedHTTPValidationTestStore(t, path, time.Now(), validInstalledHTTPValidationServiceBinding())
 
@@ -190,7 +197,7 @@ func TestConsumeInstalledHTTPValidationRequestAbsentIgnoresUnownedDirectory(t *t
 	if present {
 		t.Fatal("consume absent request present = true, want false")
 	}
-	info, err := os.Stat(directory)
+	info, err := store.fs.Lstat(directory)
 	if err != nil {
 		t.Fatalf("stat ordinary directory: %v", err)
 	}
@@ -256,7 +263,7 @@ func TestConsumeInstalledHTTPValidationRequestRejectsAndCleansInvalidRequests(t 
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			path := filepath.Join(t.TempDir(), "private", "request.json")
+			path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 			createStore := installedHTTPValidationTestStore(t, path, issuedAt, validInstalledHTTPValidationServiceBinding())
 			if err := createInstalledHTTPValidationRequest(createStore, "cq-build-42"); err != nil {
 				t.Fatalf("create request: %v", err)
@@ -286,7 +293,7 @@ func TestConsumeInstalledHTTPValidationRequestRejectsReplay(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, time.August, 10, 11, 12, 13, 0, time.UTC)
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	store := installedHTTPValidationTestStore(t, path, now, validInstalledHTTPValidationServiceBinding())
 	if err := createInstalledHTTPValidationRequest(store, "cq-build-42"); err != nil {
 		t.Fatalf("create request: %v", err)
@@ -298,7 +305,7 @@ func TestConsumeInstalledHTTPValidationRequestRejectsReplay(t *testing.T) {
 	if present, err := consumeInstalledHTTPValidationRequest(store, "cq-build-42"); err != nil || !present {
 		t.Fatalf("first consume = (%t, %v), want (true, nil)", present, err)
 	}
-	if err := os.WriteFile(path, requestBytes, 0o600); err != nil {
+	if err := fsutil.SecureAtomicWrite(store.fs, path, requestBytes); err != nil {
 		t.Fatalf("restore replay: %v", err)
 	}
 
@@ -316,7 +323,7 @@ func TestConsumeInstalledHTTPValidationRequestConcurrentClaimHasOneWinner(t *tes
 	t.Parallel()
 
 	now := time.Date(2026, time.August, 10, 11, 12, 13, 0, time.UTC)
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	store := installedHTTPValidationTestStore(t, path, now, validInstalledHTTPValidationServiceBinding())
 	if err := createInstalledHTTPValidationRequest(store, "cq-build-42"); err != nil {
 		t.Fatalf("create request: %v", err)
@@ -351,7 +358,7 @@ func TestConsumeInstalledHTTPValidationRequestDoesNotEraseLiveClaim(t *testing.T
 	t.Parallel()
 
 	now := time.Date(2026, time.August, 10, 11, 12, 13, 0, time.UTC)
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	binding := validInstalledHTTPValidationServiceBinding()
 	createStore := installedHTTPValidationTestStore(t, path, now, binding)
 	if err := createInstalledHTTPValidationRequest(createStore, "cq-build-42"); err != nil {
@@ -374,17 +381,21 @@ func TestConsumeInstalledHTTPValidationRequestDoesNotEraseLiveClaim(t *testing.T
 		present, err := consumeInstalledHTTPValidationRequest(firstStore, "cq-build-42")
 		firstResult <- result{present: present, err: err}
 	}()
-	<-firstResolving
+	select {
+	case <-firstResolving:
+	case first := <-firstResult:
+		t.Fatalf("first consume returned before resolving service: %+v", first)
+	}
 
 	secondPresent, secondErr := consumeInstalledHTTPValidationRequest(
 		installedHTTPValidationTestStore(t, path, now, binding),
 		"cq-build-42",
 	)
+	close(allowFirst)
+	first := <-firstResult
 	if secondPresent || secondErr == nil {
 		t.Fatalf("second consume = (%t, %v), want busy failure", secondPresent, secondErr)
 	}
-	close(allowFirst)
-	first := <-firstResult
 	if first.err != nil || !first.present {
 		t.Fatalf("first consume = (%t, %v), want success", first.present, first.err)
 	}
@@ -397,7 +408,7 @@ func TestInstalledHTTPValidationRequestOperationsRejectDirectoryReplacement(t *t
 	binding := validInstalledHTTPValidationServiceBinding()
 	for _, operation := range []string{"create", "consume", "cancel"} {
 		t.Run(operation, func(t *testing.T) {
-			root := t.TempDir()
+			root := testutil.PrivateRoot(t)
 			directoryPath := filepath.Join(root, "private")
 			path := filepath.Join(directoryPath, "request.json")
 			store := installedHTTPValidationTestStore(t, path, now, binding)
@@ -415,7 +426,7 @@ func TestInstalledHTTPValidationRequestOperationsRejectDirectoryReplacement(t *t
 				}
 			}
 			replacing := &replaceInstalledHTTPValidationDirectoryFS{
-				OSFileSystem: fsutil.OSFileSystem{},
+				OSFileSystem: testutil.PrivateFS(t, filepath.Dir(path)),
 				path:         directoryPath,
 				request:      replacement,
 			}
@@ -446,7 +457,7 @@ func TestRunProxyValidateHTTPRequestsInstalledStartup(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, time.August, 10, 11, 12, 13, 0, time.UTC)
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	restartCalls := 0
 	deps := proxyValidateHTTPDependencies{
 		store: installedHTTPValidationTestStore(t, path, now, validInstalledHTTPValidationServiceBinding()),
@@ -471,7 +482,7 @@ func TestRunProxyValidateHTTPCancelsRequestWhenKickstartFails(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, time.August, 10, 11, 12, 13, 0, time.UTC)
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	invalidations := 0
 	deps := proxyValidateHTTPDependencies{
 		store: installedHTTPValidationTestStore(t, path, now, validInstalledHTTPValidationServiceBinding()),
@@ -498,7 +509,7 @@ func TestCancelInstalledHTTPValidationRequestDoesNotDeleteSuccessor(t *testing.T
 	t.Parallel()
 
 	now := time.Date(2026, time.August, 10, 11, 12, 13, 0, time.UTC)
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	firstStore := installedHTTPValidationTestStore(t, path, now, validInstalledHTTPValidationServiceBinding())
 	firstReceipt, err := createInstalledHTTPValidationRequestWithReceipt(firstStore, "cq-build-42")
 	if err != nil {
@@ -524,7 +535,7 @@ func TestConsumedInstalledHTTPValidationIntentRejectsCancellationBeforeCommit(t 
 	t.Parallel()
 
 	now := time.Date(2026, time.August, 10, 11, 12, 13, 0, time.UTC)
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	store := installedHTTPValidationTestStore(t, path, now, validInstalledHTTPValidationServiceBinding())
 	receipt, err := createInstalledHTTPValidationRequestWithReceipt(store, "cq-build-42")
 	if err != nil {
@@ -551,7 +562,7 @@ func TestRunProxyValidateHTTPInvalidatesMarkerWhenCommitWinsCancellationLock(t *
 	t.Parallel()
 
 	now := time.Date(2026, time.August, 10, 11, 12, 13, 0, time.UTC)
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	store := installedHTTPValidationTestStore(t, path, now, validInstalledHTTPValidationServiceBinding())
 	committed := make(chan struct{})
 	invalidations := 0
@@ -606,7 +617,7 @@ func TestRunProxyValidateHTTPWaitsForCommitFenceBeforeCancellation(t *testing.T)
 	t.Parallel()
 
 	now := time.Date(2026, time.August, 10, 11, 12, 13, 0, time.UTC)
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	store := installedHTTPValidationTestStore(t, path, now, validInstalledHTTPValidationServiceBinding())
 	guardHeld := make(chan struct{})
 	releaseGuard := make(chan struct{})
@@ -635,7 +646,11 @@ func TestRunProxyValidateHTTPWaitsForCommitFenceBeforeCancellation(t *testing.T)
 	go func() {
 		result <- runProxyValidateHTTP(nil, deps, "cq-build-42")
 	}()
-	<-guardHeld
+	select {
+	case <-guardHeld:
+	case err := <-result:
+		t.Fatalf("validation returned before acquiring commit fence: %v", err)
+	}
 	select {
 	case err := <-result:
 		close(releaseGuard)
@@ -665,7 +680,7 @@ func TestRunProxyValidateHTTPCancelsRequestWhenKickstartPanics(t *testing.T) {
 	t.Parallel()
 
 	now := time.Date(2026, time.August, 10, 11, 12, 13, 0, time.UTC)
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	deps := proxyValidateHTTPDependencies{
 		store: installedHTTPValidationTestStore(t, path, now, validInstalledHTTPValidationServiceBinding()),
 		restart: func() error {
@@ -683,7 +698,7 @@ func TestRunProxyValidateHTTPCancelsRequestWhenKickstartPanics(t *testing.T) {
 func TestRunProxyValidateHTTPRejectsArgumentsWithoutWriting(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	restartCalls := 0
 	deps := proxyValidateHTTPDependencies{
 		store: installedHTTPValidationTestStore(t, path, time.Now(), validInstalledHTTPValidationServiceBinding()),
@@ -724,7 +739,7 @@ func validInstalledHTTPValidationServiceBinding() installedHTTPValidationService
 func installedHTTPValidationTestStore(t *testing.T, path string, now time.Time, binding installedHTTPValidationServiceBinding) installedHTTPValidationRequestStore {
 	t.Helper()
 	return installedHTTPValidationRequestStore{
-		fs:     fsutil.OSFileSystem{},
+		fs:     testutil.PrivateFS(t, filepath.Dir(path)),
 		path:   path,
 		now:    func() time.Time { return now },
 		random: bytes.NewReader(bytes.Repeat([]byte{0x5a}, 32)),

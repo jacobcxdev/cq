@@ -388,7 +388,7 @@ func (s *Server) grokResponse(ctx context.Context, header http.Header, body []by
 	}); err != nil {
 		return empty, grokRouteError{400, "invalid Grok request"}
 	}
-	body, _, err := normaliseCQCompactionInput(body, s.cqCompactionToken())
+	body, _, err := normaliseCQCompactionInput(header, body, s.cqCompactionToken())
 	if err != nil {
 		return empty, grokRouteError{400, err.Error()}
 	}

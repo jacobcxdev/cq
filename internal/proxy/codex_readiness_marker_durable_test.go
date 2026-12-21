@@ -9,24 +9,42 @@ import (
 	"testing"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
+func testCodexReadinessMarkerOps(t testing.TB, dir string) codexReadinessMarkerDurableOps {
+	t.Helper()
+	ops := defaultCodexReadinessMarkerDurableOps()
+	ops.fileSystem = testutil.PrivateFS(t, dir)
+	return ops
+}
+
+func testSaveCodexReadinessMarker(t testing.TB, dir string, marker CodexReadinessMarker) error {
+	t.Helper()
+	return saveCodexReadinessMarkerDurablyWithOps(dir, marker, marker.Transport, testCodexReadinessMarkerOps(t, dir))
+}
+
+func testLoadCodexReadinessMarker(t testing.TB, dir string, transport CodexRoutingTransport) (CodexReadinessMarker, error) {
+	t.Helper()
+	return LoadCodexReadinessMarkerWithFS(testutil.PrivateFS(t, dir), dir, transport)
+}
+
 func TestSaveCodexHTTPReadinessMarkerDurablyPersistsPrivateMarker(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(testutil.PrivateRoot(t), "state")
 	marker := testCodexMarker(testCodexRequirements(CodexRoutingHTTP))
 
-	if err := saveCodexHTTPReadinessMarkerDurably(dir, marker); err != nil {
+	if err := testSaveCodexReadinessMarker(t, dir, marker); err != nil {
 		t.Fatalf("save durable readiness marker: %v", err)
 	}
 
-	got, err := LoadCodexReadinessMarker(dir, CodexRoutingHTTP)
+	got, err := testLoadCodexReadinessMarker(t, dir, CodexRoutingHTTP)
 	if err != nil {
 		t.Fatalf("load durable readiness marker: %v", err)
 	}
 	if !reflect.DeepEqual(got, marker) {
 		t.Fatalf("loaded marker = %#v, want %#v", got, marker)
 	}
-	info, err := os.Stat(codexReadinessPath(dir, CodexRoutingHTTP))
+	info, err := (fsutil.OSFileSystem{}).Lstat(codexReadinessPath(dir, CodexRoutingHTTP))
 	if err != nil {
 		t.Fatalf("stat durable readiness marker: %v", err)
 	}
@@ -46,13 +64,13 @@ func TestSaveCodexHTTPReadinessMarkerDurablyPersistsPrivateMarker(t *testing.T) 
 }
 
 func TestInvalidateCodexHTTPReadinessMarkerDurablyRemovesPriorMarker(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(testutil.PrivateRoot(t), "state")
 	marker := testCodexMarker(testCodexRequirements(CodexRoutingHTTP))
-	if err := saveCodexHTTPReadinessMarkerDurably(dir, marker); err != nil {
+	if err := testSaveCodexReadinessMarker(t, dir, marker); err != nil {
 		t.Fatalf("save prior marker: %v", err)
 	}
 
-	if err := invalidateCodexHTTPReadinessMarkerDurably(dir); err != nil {
+	if err := invalidateCodexHTTPReadinessMarkerDurablyWithOps(dir, testCodexReadinessMarkerOps(t, dir)); err != nil {
 		t.Fatalf("invalidate marker: %v", err)
 	}
 	if _, err := os.Lstat(codexReadinessPath(dir, CodexRoutingHTTP)); !errors.Is(err, os.ErrNotExist) {
@@ -61,10 +79,10 @@ func TestInvalidateCodexHTTPReadinessMarkerDurablyRemovesPriorMarker(t *testing.
 }
 
 func TestSaveCodexHTTPReadinessMarkerDurablyOrdersDurabilityBarriers(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(testutil.PrivateRoot(t), "state")
 	marker := testCodexMarker(testCodexRequirements(CodexRoutingHTTP))
 	var events []string
-	ops := defaultCodexReadinessMarkerDurableOps()
+	ops := testCodexReadinessMarkerOps(t, dir)
 	ops.wrapDirectory = func(directory fsutil.SecureDirectory) fsutil.SecureDirectory {
 		return &testCodexReadinessMarkerDirectory{
 			SecureDirectory: directory,
@@ -120,17 +138,18 @@ func TestSaveCodexHTTPReadinessMarkerDurablyOrdersDurabilityBarriers(t *testing.
 
 func TestSaveCodexHTTPReadinessMarkerDurablyRejectsSymlinkAuthority(t *testing.T) {
 	t.Run("state directory", func(t *testing.T) {
-		root := t.TempDir()
+		root := testutil.PrivateRoot(t)
 		realDirectory := filepath.Join(root, "real")
 		if err := os.Mkdir(realDirectory, 0o700); err != nil {
 			t.Fatalf("mkdir real directory: %v", err)
 		}
+		testutil.SetPrivateDir(t, realDirectory)
 		linkedDirectory := filepath.Join(root, "state")
 		if err := os.Symlink(realDirectory, linkedDirectory); err != nil {
 			t.Fatalf("symlink state directory: %v", err)
 		}
 
-		if err := saveCodexHTTPReadinessMarkerDurably(linkedDirectory, testCodexMarker(testCodexRequirements(CodexRoutingHTTP))); err == nil {
+		if err := testSaveCodexReadinessMarker(t, linkedDirectory, testCodexMarker(testCodexRequirements(CodexRoutingHTTP))); err == nil {
 			t.Fatal("save through symlink state directory succeeded")
 		}
 		if _, err := os.Lstat(codexReadinessPath(realDirectory, CodexRoutingHTTP)); !errors.Is(err, os.ErrNotExist) {
@@ -139,20 +158,22 @@ func TestSaveCodexHTTPReadinessMarkerDurablyRejectsSymlinkAuthority(t *testing.T
 	})
 
 	t.Run("marker destination", func(t *testing.T) {
-		dir := filepath.Join(t.TempDir(), "state")
+		dir := filepath.Join(testutil.PrivateRoot(t), "state")
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatalf("mkdir state directory: %v", err)
 		}
-		outside := filepath.Join(t.TempDir(), "outside")
+		testutil.SetPrivateDir(t, dir)
+		outside := filepath.Join(testutil.PrivateRoot(t), "outside")
 		if err := os.WriteFile(outside, []byte("outside\n"), 0o600); err != nil {
 			t.Fatalf("write outside file: %v", err)
 		}
+		testutil.SetMode(t, outside, 0o600)
 		target := codexReadinessPath(dir, CodexRoutingHTTP)
 		if err := os.Symlink(outside, target); err != nil {
 			t.Fatalf("symlink marker destination: %v", err)
 		}
 
-		if err := saveCodexHTTPReadinessMarkerDurably(dir, testCodexMarker(testCodexRequirements(CodexRoutingHTTP))); err == nil {
+		if err := testSaveCodexReadinessMarker(t, dir, testCodexMarker(testCodexRequirements(CodexRoutingHTTP))); err == nil {
 			t.Fatal("save over symlink marker destination succeeded")
 		}
 		got, err := os.ReadFile(outside)
@@ -166,10 +187,10 @@ func TestSaveCodexHTTPReadinessMarkerDurablyRejectsSymlinkAuthority(t *testing.T
 }
 
 func TestSaveCodexHTTPReadinessMarkerDurablyRejectsDirectoryReplacement(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	dir := filepath.Join(root, "state")
 	marker := testCodexMarker(testCodexRequirements(CodexRoutingHTTP))
-	ops := defaultCodexReadinessMarkerDurableOps()
+	ops := testCodexReadinessMarkerOps(t, dir)
 	ops.wrapDirectory = func(directory fsutil.SecureDirectory) fsutil.SecureDirectory {
 		return &testCodexReadinessMarkerDirectory{SecureDirectory: directory, wrapFile: func(file fsutil.DurableFile) fsutil.DurableFile {
 			return &testCodexReadinessMarkerFile{DurableFile: file, sync: func() error {
@@ -246,12 +267,12 @@ func TestSaveCodexHTTPReadinessMarkerDurablyInvalidatesPriorMarkerOnFailure(t *t
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "state")
+			dir := filepath.Join(testutil.PrivateRoot(t), "state")
 			oldMarker := testCodexMarker(testCodexRequirements(CodexRoutingHTTP))
-			if err := saveCodexHTTPReadinessMarkerDurably(dir, oldMarker); err != nil {
+			if err := testSaveCodexReadinessMarker(t, dir, oldMarker); err != nil {
 				t.Fatalf("save prior marker: %v", err)
 			}
-			ops := defaultCodexReadinessMarkerDurableOps()
+			ops := testCodexReadinessMarkerOps(t, dir)
 			test.mutate(&ops)
 			newMarker := oldMarker
 			newMarker.CQBuild = "replacement-build"
@@ -274,15 +295,15 @@ func TestSaveCodexHTTPReadinessMarkerDurablyInvalidatesPriorMarkerOnFailure(t *t
 }
 
 func TestSaveCodexHTTPReadinessMarkerDurablyPoisonsIndeterminateResidualMarker(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(testutil.PrivateRoot(t), "state")
 	marker := testCodexMarker(testCodexRequirements(CodexRoutingHTTP))
-	if err := saveCodexHTTPReadinessMarkerDurably(dir, marker); err != nil {
+	if err := testSaveCodexReadinessMarker(t, dir, marker); err != nil {
 		t.Fatalf("save prior marker: %v", err)
 	}
 	failure := errors.New("injected post-rename failure")
 	syncCalls := 0
 	markerRemoveCalls := 0
-	ops := defaultCodexReadinessMarkerDurableOps()
+	ops := testCodexReadinessMarkerOps(t, dir)
 	ops.wrapDirectory = func(directory fsutil.SecureDirectory) fsutil.SecureDirectory {
 		return &testCodexReadinessMarkerDirectory{
 			SecureDirectory: directory,
@@ -314,17 +335,17 @@ func TestSaveCodexHTTPReadinessMarkerDurablyPoisonsIndeterminateResidualMarker(t
 	if _, err := os.Lstat(filepath.Join(dir, codexReadinessPoisonName(CodexRoutingHTTP))); err != nil {
 		t.Fatalf("commit poison missing after indeterminate marker write: %v", err)
 	}
-	if _, err := LoadCodexReadinessMarker(dir, CodexRoutingHTTP); err == nil {
+	if _, err := testLoadCodexReadinessMarker(t, dir, CodexRoutingHTTP); err == nil {
 		t.Fatal("indeterminate residual marker remained acceptable")
 	}
 }
 
 func TestSaveCodexHTTPReadinessMarkerDurablyCommitsWhenFinalPoisonSyncIsIndeterminate(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(testutil.PrivateRoot(t), "state")
 	marker := testCodexMarker(testCodexRequirements(CodexRoutingHTTP))
 	failure := errors.New("injected poison removal sync failure")
 	syncCalls := 0
-	ops := defaultCodexReadinessMarkerDurableOps()
+	ops := testCodexReadinessMarkerOps(t, dir)
 	ops.wrapDirectory = func(directory fsutil.SecureDirectory) fsutil.SecureDirectory {
 		return &testCodexReadinessMarkerDirectory{SecureDirectory: directory, sync: func() error {
 			syncCalls++
@@ -338,7 +359,7 @@ func TestSaveCodexHTTPReadinessMarkerDurablyCommitsWhenFinalPoisonSyncIsIndeterm
 	if err := saveCodexHTTPReadinessMarkerDurablyWithOps(dir, marker, ops); err != nil {
 		t.Fatalf("committed marker returned final poison sync error: %v", err)
 	}
-	if _, err := LoadCodexReadinessMarker(dir, CodexRoutingHTTP); err != nil {
+	if _, err := testLoadCodexReadinessMarker(t, dir, CodexRoutingHTTP); err != nil {
 		t.Fatalf("load committed marker: %v", err)
 	}
 }

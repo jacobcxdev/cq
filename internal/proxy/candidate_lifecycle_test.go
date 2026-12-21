@@ -13,12 +13,13 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestCandidateLifecyclePrepareAndReopen(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "candidate")
+	root := filepath.Join(testutil.PrivateRoot(t), "candidate")
 	registry, registryDigest := candidateRegistryForTest()
-	store, state, err := PrepareCandidateLifecycle(context.Background(), fsutil.OSFileSystem{}, CandidatePrepareInputV1{
+	store, state, err := PrepareCandidateLifecycle(context.Background(), testutil.PrivateFS(t, root), CandidatePrepareInputV1{
 		Root: root, Port: 29280,
 		SourceConfigDigest: strings.Repeat("1", 64), TargetReleaseBundleDigest: strings.Repeat("2", 64),
 		TargetReleaseSetDigest: strings.Repeat("3", 64), ClientBuild: "codex-test",
@@ -38,12 +39,15 @@ func TestCandidateLifecyclePrepareAndReopen(t *testing.T) {
 		name string
 		mode os.FileMode
 	}{{".", 0o700}, {candidateLifecycleKeyName, 0o600}, {candidateLifecycleStateName, 0o600}} {
-		info, err := os.Stat(filepath.Join(root, entry.name))
-		if err != nil || info.Mode().Perm() != entry.mode {
+		info, err := testutil.PrivateFS(t, root).Lstat(filepath.Join(root, entry.name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != entry.mode {
 			t.Fatalf("%s mode = %v, err = %v", entry.name, info.Mode().Perm(), err)
 		}
 	}
-	reopened, got, err := OpenCandidateLifecycle(context.Background(), fsutil.OSFileSystem{}, root)
+	reopened, got, err := OpenCandidateLifecycle(context.Background(), testutil.PrivateFS(t, root), root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +55,7 @@ func TestCandidateLifecyclePrepareAndReopen(t *testing.T) {
 	if got != state {
 		t.Fatalf("reopened = %#v, want %#v", got, state)
 	}
-	if _, _, err := PrepareCandidateLifecycle(context.Background(), fsutil.OSFileSystem{}, CandidatePrepareInputV1{
+	if _, _, err := PrepareCandidateLifecycle(context.Background(), testutil.PrivateFS(t, root), CandidatePrepareInputV1{
 		Root: root, Port: 29281, SourceConfigDigest: strings.Repeat("1", 64),
 		TargetReleaseBundleDigest: strings.Repeat("2", 64), TargetReleaseSetDigest: strings.Repeat("3", 64),
 		ClientBuild: "codex-test", ClientExecutableDigest: strings.Repeat("4", 64),
@@ -62,9 +66,9 @@ func TestCandidateLifecyclePrepareAndReopen(t *testing.T) {
 }
 
 func TestCandidateLifecycleExternalEffectIsNeverReplayed(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "candidate")
+	root := filepath.Join(testutil.PrivateRoot(t), "candidate")
 	registry, registryDigest := candidateRegistryForTest()
-	store, _, err := PrepareCandidateLifecycle(context.Background(), fsutil.OSFileSystem{}, CandidatePrepareInputV1{
+	store, _, err := PrepareCandidateLifecycle(context.Background(), testutil.PrivateFS(t, root), CandidatePrepareInputV1{
 		Root: root, Port: 29280,
 		SourceConfigDigest: strings.Repeat("1", 64), TargetReleaseBundleDigest: strings.Repeat("2", 64),
 		TargetReleaseSetDigest: strings.Repeat("3", 64), ClientBuild: "codex-test",
@@ -94,7 +98,7 @@ func TestCandidateLifecycleExternalEffectIsNeverReplayed(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	reopened, state, err := OpenCandidateLifecycle(context.Background(), fsutil.OSFileSystem{}, root)
+	reopened, state, err := OpenCandidateLifecycle(context.Background(), testutil.PrivateFS(t, root), root)
 	if err != nil {
 		t.Fatal(err)
 	}

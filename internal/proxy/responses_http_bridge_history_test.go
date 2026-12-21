@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -79,6 +80,42 @@ func TestResponsesHTTPBridgePreservesOversizedCurrentInput(t *testing.T) {
 	bounded, changed := boundResponsesBridgeInput(input, len(input), 100)
 	if changed || len(bounded) != 1 || string(bounded[0]) != string(input[0]) {
 		t.Fatal("oversized current input changed")
+	}
+}
+
+func TestResponsesHTTPBridgeRetainsInterveningInstructions(t *testing.T) {
+	first := json.RawMessage(`{"role":"system","content":"start"}`)
+	rule := json.RawMessage(`{"type":"message","role":"developer","content":[{"type":"input_text","text":"<rule>A</rule>"}]}`)
+	update := json.RawMessage(`{"role":"developer","content":"B"}`)
+	current := json.RawMessage(`{"role":"user","content":"current"}`)
+	large := json.RawMessage(`{"role":"assistant","content":"` + strings.Repeat("x", 1<<20) + `"}`)
+	input := []json.RawMessage{first, rule, json.RawMessage(`{"role":"user","content":"old"}`), update,
+		json.RawMessage(`{"type":"function_call_output","role":"developer","output":"ordinary result"}`),
+		rule, large, current}
+	want := []json.RawMessage{first, rule, update, rule, responsesHistoryOmittedMessage, current}
+	for pass := range 2 {
+		got, changed := boundResponsesBridgeInput(input, 1, 1<<20)
+		if !changed || !reflect.DeepEqual(got, want) {
+			t.Fatalf("pass %d lost, reordered or duplicated instructions (items=%d)", pass, len(got))
+		}
+		input = append(got, large, current)
+	}
+}
+
+func TestResponsesHTTPBridgeReservesEncodedInstructionBytes(t *testing.T) {
+	old := json.RawMessage(`{"role":"user","content":"` + strings.Repeat("x", 1000) + `"}`)
+	rule := json.RawMessage(`{"role":"developer","content":"` + strings.Repeat("<", 40) + `"}`)
+	recent := json.RawMessage(`{"role":"user","content":"recent"}`)
+	current := json.RawMessage(`{"role":"user","content":"current"}`)
+	input := []json.RawMessage{old, rule, old, recent, current}
+	want := []json.RawMessage{rule, responsesHistoryOmittedMessage, current}
+	encoded, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, changed := boundResponsesBridgeInput(input, 1, len(encoded))
+	if !changed || !reflect.DeepEqual(got, want) {
+		t.Fatal("did not reserve the encoded size of intervening instructions")
 	}
 }
 

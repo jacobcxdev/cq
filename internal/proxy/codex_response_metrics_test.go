@@ -17,6 +17,17 @@ import (
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 )
 
+// Distinct transport reads can share a clock tick on Windows. A real
+// interval is required for these tests to observe a generation rate.
+type timedCompletionReader struct{ *strings.Reader }
+
+func (r timedCompletionReader) Read(p []byte) (int, error) {
+	if int64(r.Len()) == r.Size() {
+		time.Sleep(time.Millisecond)
+	}
+	return r.Reader.Read(p)
+}
+
 func TestCodexHTTPResponseMetricsInDiagnostics(t *testing.T) {
 	for _, route := range []string{codexResponsesPath, "/v1/messages"} {
 		for _, tc := range []struct {
@@ -47,7 +58,7 @@ func TestCodexHTTPResponseMetricsInDiagnostics(t *testing.T) {
 				}
 				delta := "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n"
 				completed := fmt.Sprintf("data: {\"type\":\"response.completed\",\"response\":{\"id\":%q,\"status\":\"completed\",\"service_tier\":\"priority\"%s}}\n\n", completionID, tc.usage)
-				var stream io.Reader = io.MultiReader(strings.NewReader(created), strings.NewReader(delta), strings.NewReader(completed))
+				var stream io.Reader = io.MultiReader(strings.NewReader(created), strings.NewReader(delta), timedCompletionReader{strings.NewReader(completed)})
 				if tc.coalesced {
 					stream = strings.NewReader(created + delta + completed)
 				}
@@ -142,6 +153,7 @@ func TestCodexWebSocketResponseMetricsOnOpenConnection(t *testing.T) {
 			if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.created","response":{"id":"private-response"}}`)); err != nil {
 				return
 			}
+			time.Sleep(10 * time.Millisecond)
 			completed := fmt.Sprintf(`{"type":"response.completed","response":{"id":"private-response","service_tier":%q,"usage":{"output_tokens":%d}}}`, []string{"priority", "default"}[index], outputTokens)
 			if err := conn.WriteMessage(websocket.TextMessage, []byte(completed)); err != nil {
 				return

@@ -17,12 +17,13 @@ import (
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/quota"
 	"github.com/jacobcxdev/cq/internal/resetcoord"
+	"github.com/jacobcxdev/cq/internal/testutil"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
 func sharedTestRoots(t *testing.T) userdirs.Roots {
 	t.Helper()
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	return userdirs.Roots{State: filepath.Join(root, "state"), Cache: filepath.Join(root, "cache")}
 }
 
@@ -64,7 +65,7 @@ func TestSharedResetCutoverRejectsEnabledScheduleAndOrphanAttempt(t *testing.T) 
 	if err := saveSharedResetConfig(roots, sharedTestConfig()); err != nil {
 		t.Fatal(err)
 	}
-	store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(roots.State, "codex-reset-schedule.json"))
+	store := codex.NewResetAutomationStore(testutil.PrivateFS(t, roots.State), filepath.Join(roots.State, "codex-reset-schedule.json"))
 	if _, err := store.Update(t.Context(), func(s *codex.ResetAutomationState) error { s.Enabled = true; return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +240,7 @@ func TestSharedResetLeaveRequiresRetiredInstanceAndPausedLocalSchedule(t *testin
 	if err := leaveSharedResetConfig(t.Context(), roots, cfg, foreign); err == nil {
 		t.Fatal("foreign retirement allowed local rollback")
 	}
-	store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(roots.State, "codex-reset-schedule.json"))
+	store := codex.NewResetAutomationStore(testutil.PrivateFS(t, roots.State), filepath.Join(roots.State, "codex-reset-schedule.json"))
 	if _, err := store.Update(t.Context(), func(s *codex.ResetAutomationState) error { s.Enabled = true; return nil }); err != nil {
 		t.Fatal(err)
 	}

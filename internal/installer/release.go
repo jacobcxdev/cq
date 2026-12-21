@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/httputil"
 )
 
@@ -35,6 +36,7 @@ type Release struct {
 	ChecksumsURL   string
 	ExecutableName string
 	client         httputil.Doer
+	fsys           fsutil.OSFileSystem
 }
 
 // NewRelease maps a tagged CQ version and platform to fixed GitHub assets.
@@ -124,7 +126,7 @@ func (release Release) Download(ctx context.Context, destination string) (Staged
 	if gotArchiveDigest != wantArchiveDigest {
 		return StagedBinary{}, fmt.Errorf("CQ release archive checksum mismatch")
 	}
-	staged, err := extractReleaseArchive(archive, release.ArchiveName, destination, release.ExecutableName)
+	staged, err := extractReleaseArchive(release.fsys, archive, release.ArchiveName, destination, release.ExecutableName)
 	if err != nil {
 		return StagedBinary{}, err
 	}

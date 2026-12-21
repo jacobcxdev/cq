@@ -1,5 +1,3 @@
-//go:build !windows
-
 package proxy
 
 import (
@@ -14,10 +12,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"reflect"
+	"path"
 	"regexp"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -26,7 +22,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
-	"golang.org/x/sys/unix"
 )
 
 const maxCUManifestBytes = 64 << 10
@@ -916,21 +911,20 @@ const (
 )
 
 type releaseCanonicalStoresV1 struct {
-	mutationMu  sync.Mutex
-	rootFD      *os.File
-	mutationFD  *os.File
-	root        fsutil.SecureDirectory
-	sets        fsutil.SecureDirectory
-	reports     fsutil.SecureDirectory
-	provenance  fsutil.SecureDirectory
-	authorities fsutil.SecureDirectory
-	bundles     fsutil.SecureDirectory
-	device      uint64
+	mutationMu     sync.Mutex
+	rootFD         io.Closer
+	lockMutationV1 func() (func() error, error)
+	mutationFD     *os.File
+	root           fsutil.SecureDirectory
+	sets           fsutil.SecureDirectory
+	reports        fsutil.SecureDirectory
+	provenance     fsutil.SecureDirectory
+	authorities    fsutil.SecureDirectory
+	bundles        fsutil.SecureDirectory
+	device         uint64
 }
 
-var openReleaseSecureDirectoryV1 = func(path string) (fsutil.SecureDirectory, error) {
-	return (fsutil.OSFileSystem{}).OpenSecureDirectory(path)
-}
+var openReleaseSecureDirectoryV1 = fsutil.OSFileSystem.OpenSecureDirectory
 
 type releaseCanonicalStoreClassV1 uint8
 
@@ -966,25 +960,15 @@ type releaseSecureDirectoryV1 interface {
 	fsutil.DurableDirectory
 }
 
-func openReleaseCanonicalStoresV1(root string) (*releaseCanonicalStoresV1, error) {
-	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
-		return nil, fmt.Errorf("release canonical store root must be exact absolute path")
-	}
-	rootFD, err := unix.Open(root, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, fmt.Errorf("open release canonical store root: %w", err)
-	}
-	if err := validateLocalReleaseFilesystem(rootFD); err != nil {
-		_ = unix.Close(rootFD)
-		return nil, err
-	}
-	rootFile := os.NewFile(uintptr(rootFD), root)
-	if rootFile == nil {
-		_ = unix.Close(rootFD)
-		return nil, fsutil.ErrSecureCapabilityUnavailable
-	}
-	opener := fsutil.OSFileSystem{}
-	rootDirectory, err := openReleaseSecureDirectoryV1(root)
+type releaseRootHandle interface {
+	Stat() (os.FileInfo, error)
+	Close() error
+}
+
+// Compare the retained directory with the independently opened root before
+// creating a lock or touching any entries. Windows uses the full file ID.
+func retainReleaseStoreV1(opener fsutil.OSFileSystem, root string, rootFile releaseRootHandle, prepare func(*releaseCanonicalStoresV1) error) (*releaseCanonicalStoresV1, error) {
+	rootDirectory, err := openReleaseSecureDirectoryV1(opener, root)
 	if err != nil {
 		_ = rootFile.Close()
 		return nil, fmt.Errorf("retain release canonical store root: %w", err)
@@ -1007,27 +991,12 @@ func openReleaseCanonicalStoresV1(root string) (*releaseCanonicalStoresV1, error
 		return fail(err)
 	}
 	rawIdentity, rawOK := opener.FileIdentity(rawInfo)
-	if !rawOK || rawIdentity.Device != rootIdentity.Device || rawIdentity.Inode != rootIdentity.Inode {
+	if !rawOK || rawIdentity.Device != rootIdentity.Device || rawIdentity.Inode != rootIdentity.Inode || rawIdentity.FileID != rootIdentity.FileID {
 		return fail(fmt.Errorf("release canonical store root changed during retained open"))
 	}
 	store.device = rootIdentity.Device
-	lockFD, err := unix.Openat(int(rootFile.Fd()), ".release-canonical-store.lock", unix.O_RDWR|unix.O_CREAT|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return fail(fmt.Errorf("open release canonical mutation lock: %w", err))
-	}
-	store.mutationFD = os.NewFile(uintptr(lockFD), ".release-canonical-store.lock")
-	if store.mutationFD == nil {
-		_ = unix.Close(lockFD)
-		return fail(fsutil.ErrSecureCapabilityUnavailable)
-	}
-	lockInfo, err := store.mutationFD.Stat()
-	if err != nil {
+	if err := prepare(store); err != nil {
 		return fail(err)
-	}
-	lockIdentity, lockIdentityOK := opener.FileIdentity(lockInfo)
-	lockOwner, lockOwnerOK := opener.FileOwnerUID(lockInfo)
-	if !lockInfo.Mode().IsRegular() || lockInfo.Mode().Perm() != 0o600 || !lockIdentityOK || lockIdentity.Device != store.device || lockIdentity.Links != 1 || !lockOwnerOK || lockOwner != uint64(os.Geteuid()) {
-		return fail(fmt.Errorf("release canonical mutation lock has unsafe metadata"))
 	}
 	rootRetained, ok := rootDirectory.(releaseSecureDirectoryV1)
 	if !ok {
@@ -1079,8 +1048,7 @@ func openReleaseCanonicalChildDirectoryV1(parent fsutil.DurableDirectory, name s
 		return nil, err
 	}
 	identity, ok := (fsutil.OSFileSystem{}).FileIdentity(info)
-	owner, ownerOK := (fsutil.OSFileSystem{}).FileOwnerUID(info)
-	if !info.IsDir() || info.Mode().Perm() != 0o700 || !ok || identity.Device != device || !ownerOK || owner != uint64(os.Geteuid()) {
+	if !info.IsDir() || info.Mode().Perm() != 0o700 || !ok || identity.Device != device || fsutil.ValidateSecureOwner(fsutil.OSFileSystem{}, info) != nil {
 		_ = secure.Close()
 		return nil, fmt.Errorf("release canonical directory %q has unsafe metadata", name)
 	}
@@ -1104,26 +1072,6 @@ func (store *releaseCanonicalStoresV1) close() error {
 		result = errors.Join(result, store.rootFD.Close())
 	}
 	return result
-}
-
-func (store *releaseCanonicalStoresV1) lockMutationV1() (func() error, error) {
-	store.mutationMu.Lock()
-	for {
-		err := unix.Flock(int(store.mutationFD.Fd()), unix.LOCK_EX)
-		if errors.Is(err, unix.EINTR) {
-			continue
-		}
-		if err != nil {
-			store.mutationMu.Unlock()
-			return nil, fmt.Errorf("lock release canonical mutation: %w", err)
-		}
-		break
-	}
-	return func() error {
-		err := unix.Flock(int(store.mutationFD.Fd()), unix.LOCK_UN)
-		store.mutationMu.Unlock()
-		return err
-	}, nil
 }
 
 func (store *releaseCanonicalStoresV1) validateReleaseProvenanceRootV1() error {
@@ -1492,7 +1440,7 @@ func (store *releaseCanonicalStoresV1) publishReleaseCanonicalBytesV1(policy rel
 			return finish("", errors.Join(fmt.Errorf("reopen existing release canonical object"), reopenErr))
 		}
 		return finish(digest, nil)
-	} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.ENOENT) {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return finish("", err)
 	}
 	if err := store.checkReleaseCanonicalCapacityV1(policy, uint64(len(canonical))); err != nil {
@@ -1524,7 +1472,7 @@ func (store *releaseCanonicalStoresV1) publishReleaseCanonicalBytesV1(policy rel
 		return finish("", errors.Join(fmt.Errorf("close release canonical temporary: %w", err), cleanup()))
 	}
 	if err := policy.directory.RenameNoReplace(tempName, finalName); err != nil {
-		if !errors.Is(err, os.ErrExist) && !errors.Is(err, unix.EEXIST) {
+		if !errors.Is(err, os.ErrExist) {
 			return finish("", errors.Join(fmt.Errorf("publish release canonical object: %w", err), cleanup()))
 		}
 		if syncErr := policy.directory.Sync(); syncErr != nil {
@@ -1568,8 +1516,7 @@ func (store *releaseCanonicalStoresV1) closeReleaseCanonicalDurabilityV1() error
 			return fmt.Errorf("stat retained release canonical directory %q: %w", leaf.name, err)
 		}
 		identity, identityOK := (fsutil.OSFileSystem{}).FileIdentity(info)
-		owner, ownerOK := (fsutil.OSFileSystem{}).FileOwnerUID(info)
-		if !info.IsDir() || info.Mode().Perm() != 0o700 || !identityOK || identity.Device != store.device || !ownerOK || owner != uint64(os.Geteuid()) {
+		if !info.IsDir() || info.Mode().Perm() != 0o700 || !identityOK || identity.Device != store.device || fsutil.ValidateSecureOwner(fsutil.OSFileSystem{}, info) != nil {
 			return fmt.Errorf("retained release canonical directory %q has unsafe metadata", leaf.name)
 		}
 	}
@@ -1601,8 +1548,7 @@ func readReleaseCanonicalEntryV1(directory fsutil.SecureDirectory, name string, 
 		return nil, err
 	}
 	identity, ok := (fsutil.OSFileSystem{}).FileIdentity(info)
-	owner, ownerOK := (fsutil.OSFileSystem{}).FileOwnerUID(info)
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || !ok || identity.Device != device || identity.Links != 1 || !ownerOK || owner != uint64(os.Geteuid()) {
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || !ok || identity.Device != device || identity.Links != 1 || fsutil.ValidateSecureOwner(fsutil.OSFileSystem{}, info) != nil {
 		return nil, fmt.Errorf("release canonical entry %q has unsafe descriptor metadata", name)
 	}
 	limited := &io.LimitedReader{R: file, N: limit + 1}
@@ -1703,7 +1649,7 @@ func (store *releaseCanonicalStoresV1) inspectReleaseCanonicalTempsV1(policy rel
 func (store *releaseCanonicalStoresV1) promoteReleaseCanonicalTempV1(temporary releaseCanonicalTempV1) error {
 	policy := temporary.policy
 	if err := policy.directory.RenameNoReplace(temporary.name, temporary.finalName); err != nil {
-		if !errors.Is(err, os.ErrExist) && !errors.Is(err, unix.EEXIST) {
+		if !errors.Is(err, os.ErrExist) {
 			return err
 		}
 		if syncErr := policy.directory.Sync(); syncErr != nil {
@@ -1832,7 +1778,7 @@ func (store *releaseCanonicalStoresV1) validateReleaseCanonicalRecoveryCapacityV
 				return fmt.Errorf("release canonical temporary collision for %s", strings.TrimSuffix(temporary.finalName, ".json"))
 			}
 			continue
-		} else if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.ENOENT) {
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		switch temporary.policy.class {
@@ -1910,8 +1856,7 @@ func (store *releaseCanonicalStoresV1) scanReleaseCanonicalStoresV1ExcludingIner
 				return counts, closeErr
 			}
 			identity, identityOK := (fsutil.OSFileSystem{}).FileIdentity(info)
-			owner, ownerOK := (fsutil.OSFileSystem{}).FileOwnerUID(info)
-			if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || !identityOK || identity.Device != store.device || identity.Links != 1 || !ownerOK || owner != uint64(os.Geteuid()) || info.Size() < 0 {
+			if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 || !identityOK || identity.Device != store.device || identity.Links != 1 || fsutil.ValidateSecureOwner(fsutil.OSFileSystem{}, info) != nil || info.Size() < 0 {
 				return counts, fmt.Errorf("release canonical entry %q has unsafe metadata", name)
 			}
 			size := uint64(info.Size())
@@ -2330,8 +2275,10 @@ func verifyReleaseBundleEntrySizesFromEvidenceV1(graph ReleaseGraphV1, evidence 
 	return nil
 }
 
+// Release evidence records slash-separated paths from the build host.
+// Check that representation without normalising the bytes used for signing.
 func validateReleaseBuildArgvV1(kind string, argv []string) error {
-	if len(argv) == 0 || !filepath.IsAbs(argv[0]) || filepath.Clean(argv[0]) != argv[0] || filepath.Base(argv[0]) != "go" {
+	if len(argv) == 0 || !path.IsAbs(argv[0]) || path.Clean(argv[0]) != argv[0] || path.Base(argv[0]) != "go" {
 		return fmt.Errorf("release build tool must be an exact absolute Go executable")
 	}
 	var want []string
@@ -2570,305 +2517,6 @@ func verifyReleaseGraphV1(graph ReleaseGraphV1) error {
 		return err
 	}
 	return nil
-}
-
-func VerifyReleaseBundleDirectoryAgainstApprovedAuthorityV1(root string, graph ReleaseGraphV1, expected ReleaseAuthorityPinV1, evidence ReleaseVerificationEvidenceV1) (resultErr error) {
-	if err := VerifyReleaseGraphAgainstApprovedAuthorityV1(graph, expected, evidence); err != nil {
-		return err
-	}
-	return verifyReleaseBundleDirectoryStructureV1(root, graph)
-}
-
-func verifyReleaseBundleDirectoryStructureV1(root string, graph ReleaseGraphV1) (resultErr error) {
-	expectedFiles := make(map[string]ReleaseBundleEntryV1, len(graph.Bundle.Entries)+1)
-	for _, entry := range graph.Bundle.Entries {
-		expectedFiles[entry.RelativePath] = entry
-	}
-	files, descendants, err := openReleaseBundleTree(root, expectedFiles)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		for _, file := range files {
-			if err := file.Close(); err != nil {
-				resultErr = errors.Join(resultErr, fmt.Errorf("close retained release file: %w", err))
-			}
-		}
-	}()
-	if descendants != len(graph.Bundle.Entries)+4 {
-		return fmt.Errorf("release bundle descendant cardinality mismatch")
-	}
-	objects := map[string]any{
-		"bundle.json":                     graph.Bundle,
-		"release-build-authority.json":    graph.Authority,
-		"release-artifact-set.json":       graph.ArtifactSet,
-		"reports/build.json":              graph.BuildReport,
-		"reports/vet.json":                graph.VetReport,
-		"reports/race.json":               graph.RaceReport,
-		"reports/construction-units.json": graph.CUReportSet,
-	}
-	if graph.Ancestry != nil {
-		objects["source-ancestry.json"] = *graph.Ancestry
-	}
-	for _, manifest := range graph.ArtifactManifests {
-		objects["manifests/"+manifest.Role+".json"] = manifest
-	}
-	for relative, object := range objects {
-		canonical, err := CanonicalJSONV1(object)
-		if err != nil {
-			return err
-		}
-		limit := int64(64 << 10)
-		if relative == "release-artifact-set.json" || relative == "source-ancestry.json" {
-			limit = 1 << 20
-		}
-		data, err := readRetainedReleaseFile(files[relative], limit)
-		if err != nil {
-			return fmt.Errorf("read release object %q: %w", relative, err)
-		}
-		if !bytes.Equal(data, canonical) {
-			return fmt.Errorf("release object %q is not the exact canonical graph object", relative)
-		}
-		if relative != "bundle.json" && uint64(len(data)) != expectedFiles[relative].Size {
-			return fmt.Errorf("release object %q size mismatch", relative)
-		}
-	}
-	for _, role := range graph.ArtifactSet.Roles {
-		relative := "payloads/" + role.Role
-		size, digest, err := hashRetainedReleaseFile(files[relative], 268435456)
-		if err != nil {
-			return fmt.Errorf("hash release payload %q: %w", relative, err)
-		}
-		entry := expectedFiles[relative]
-		if size != entry.Size || digest != entry.Digest || digest != role.ArtifactPayloadDigest {
-			return fmt.Errorf("release payload %q bytes do not match graph", relative)
-		}
-	}
-	return nil
-}
-
-func openReleaseBundleTree(root string, expectedFiles map[string]ReleaseBundleEntryV1) (map[string]*os.File, int, error) {
-	rootFD, err := unix.Open(root, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, 0, fmt.Errorf("open release bundle root without following links: %w", err)
-	}
-	rootFile := os.NewFile(uintptr(rootFD), "release-bundle-root")
-	defer rootFile.Close()
-	var rootStat unix.Stat_t
-	if err := unix.Fstat(rootFD, &rootStat); err != nil {
-		return nil, 0, err
-	}
-	if err := validateReleaseDescriptor(rootStat, int64(rootStat.Dev), true, "bundle root"); err != nil {
-		return nil, 0, err
-	}
-	if err := validateLocalReleaseFilesystem(rootFD); err != nil {
-		return nil, 0, err
-	}
-	expectedDirectories := map[string]bool{"manifests": true, "payloads": true, "reports": true}
-	files := make(map[string]*os.File, len(expectedFiles)+1)
-	closeFiles := func() {
-		for _, file := range files {
-			_ = file.Close()
-		}
-	}
-	descendants := 0
-	var aggregateBytes uint64
-	for {
-		rootEntries, readErr := rootFile.ReadDir(1)
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
-		if readErr != nil {
-			closeFiles()
-			return nil, 0, readErr
-		}
-		entry := rootEntries[0]
-		name := entry.Name()
-		fd, err := unix.Openat(rootFD, name, releaseDescendantOpenFlagsV1(), 0)
-		if err != nil {
-			closeFiles()
-			return nil, 0, fmt.Errorf("open release descendant %q: %w", name, err)
-		}
-		var stat unix.Stat_t
-		if err := unix.Fstat(fd, &stat); err != nil {
-			_ = unix.Close(fd)
-			closeFiles()
-			return nil, 0, err
-		}
-		isDirectory := stat.Mode&unix.S_IFMT == unix.S_IFDIR
-		if err := validateReleaseDescriptor(stat, int64(rootStat.Dev), isDirectory, name); err != nil {
-			_ = unix.Close(fd)
-			closeFiles()
-			return nil, 0, err
-		}
-		descendants++
-		if descendants > 17 {
-			_ = unix.Close(fd)
-			closeFiles()
-			return nil, 0, fmt.Errorf("release bundle exceeds 17 descendants")
-		}
-		if isDirectory {
-			if !expectedDirectories[name] {
-				_ = unix.Close(fd)
-				closeFiles()
-				return nil, 0, fmt.Errorf("release bundle contains unknown directory %q", name)
-			}
-			directory := os.NewFile(uintptr(fd), name)
-			for {
-				entries, childReadErr := directory.ReadDir(1)
-				if errors.Is(childReadErr, io.EOF) {
-					break
-				}
-				if childReadErr != nil {
-					_ = directory.Close()
-					closeFiles()
-					return nil, 0, childReadErr
-				}
-				child := entries[0]
-				if descendants == 17 {
-					_ = directory.Close()
-					closeFiles()
-					return nil, 0, fmt.Errorf("release bundle exceeds 17 descendants")
-				}
-				relative := name + "/" + child.Name()
-				childFD, openErr := unix.Openat(fd, child.Name(), releaseDescendantOpenFlagsV1(), 0)
-				if openErr != nil {
-					_ = directory.Close()
-					closeFiles()
-					return nil, 0, fmt.Errorf("open release descendant %q: %w", relative, openErr)
-				}
-				var childStat unix.Stat_t
-				if statErr := unix.Fstat(childFD, &childStat); statErr != nil {
-					_ = unix.Close(childFD)
-					_ = directory.Close()
-					closeFiles()
-					return nil, 0, statErr
-				}
-				if err := validateReleaseDescriptor(childStat, int64(rootStat.Dev), false, relative); err != nil {
-					_ = unix.Close(childFD)
-					_ = directory.Close()
-					closeFiles()
-					return nil, 0, err
-				}
-				if _, ok := expectedFiles[relative]; !ok {
-					_ = unix.Close(childFD)
-					_ = directory.Close()
-					closeFiles()
-					return nil, 0, fmt.Errorf("release bundle contains unknown file %q", relative)
-				}
-				descendants++
-				aggregateBytes += uint64(childStat.Size)
-				if aggregateBytes > 1<<30 {
-					_ = unix.Close(childFD)
-					_ = directory.Close()
-					closeFiles()
-					return nil, 0, fmt.Errorf("release bundle exceeds 1 GiB")
-				}
-				files[relative] = os.NewFile(uintptr(childFD), relative)
-			}
-			_ = directory.Close()
-			continue
-		}
-		if name != "bundle.json" {
-			if _, ok := expectedFiles[name]; !ok {
-				_ = unix.Close(fd)
-				closeFiles()
-				return nil, 0, fmt.Errorf("release bundle contains unknown file %q", name)
-			}
-		}
-		aggregateBytes += uint64(stat.Size)
-		files[name] = os.NewFile(uintptr(fd), name)
-	}
-	if descendants > 17 || aggregateBytes > 1<<30 {
-		closeFiles()
-		return nil, 0, fmt.Errorf("release bundle exceeds physical capacity")
-	}
-	return files, descendants, nil
-}
-
-func releaseDescendantOpenFlagsV1() int {
-	return unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
-}
-
-func validateReleaseDescriptor(stat unix.Stat_t, rootDevice int64, directory bool, name string) error {
-	wantType := uint32(unix.S_IFREG)
-	if directory {
-		wantType = unix.S_IFDIR
-	}
-	if uint32(stat.Mode)&unix.S_IFMT != wantType {
-		return fmt.Errorf("release bundle descendant %q has invalid type", name)
-	}
-	if int64(stat.Dev) != rootDevice {
-		return fmt.Errorf("release bundle descendant %q crosses a mount", name)
-	}
-	if stat.Uid != uint32(os.Geteuid()) || stat.Mode&0o077 != 0 {
-		return fmt.Errorf("release bundle descendant %q is not owner-only", name)
-	}
-	if !directory && stat.Nlink != 1 {
-		return fmt.Errorf("release bundle descendant %q has %d hard links, want one", name, stat.Nlink)
-	}
-	if stat.Size < 0 {
-		return fmt.Errorf("release bundle descendant %q has invalid size", name)
-	}
-	return nil
-}
-
-func validateLocalReleaseFilesystem(fd int) error {
-	if runtime.GOOS != "darwin" {
-		return fmt.Errorf("release bundle verification is unsupported outside Darwin APFS")
-	}
-	var stat unix.Statfs_t
-	if err := unix.Fstatfs(fd, &stat); err != nil {
-		return err
-	}
-	field := reflect.ValueOf(stat).FieldByName("Fstypename")
-	var filesystem strings.Builder
-	for index := 0; field.IsValid() && index < field.Len(); index++ {
-		member := field.Index(index)
-		var value byte
-		if member.Kind() >= reflect.Int && member.Kind() <= reflect.Int64 {
-			value = byte(member.Int())
-		} else {
-			value = byte(member.Uint())
-		}
-		if value == 0 {
-			break
-		}
-		filesystem.WriteByte(value)
-	}
-	if filesystem.String() != "apfs" {
-		return fmt.Errorf("release bundle must reside on local APFS")
-	}
-	return nil
-}
-
-func readRetainedReleaseFile(file *os.File, limit int64) ([]byte, error) {
-	if file == nil {
-		return nil, fmt.Errorf("release file is absent")
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil || int64(len(data)) > limit {
-		return nil, fmt.Errorf("read bounded retained file: %v", err)
-	}
-	return data, nil
-}
-
-func hashRetainedReleaseFile(file *os.File, limit uint64) (uint64, string, error) {
-	if file == nil {
-		return 0, "", fmt.Errorf("release payload is absent")
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return 0, "", err
-	}
-	hash := sha256.New()
-	count, err := io.Copy(hash, io.LimitReader(file, int64(limit)+1))
-	if err != nil || count > int64(limit) {
-		return 0, "", fmt.Errorf("read bounded retained payload: %v", err)
-	}
-	return uint64(count), hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func hashStaticNoFollow(path string, limit uint64) (uint64, string, error) {
@@ -3341,7 +2989,7 @@ func CommandDigestV1(purpose, workingDirectory string, argv []string) (string, e
 	if !releaseCommandPurposePattern.MatchString(purpose) {
 		return "", fmt.Errorf("invalid release command purpose %q", purpose)
 	}
-	if workingDirectory == "" || filepath.IsAbs(workingDirectory) || filepath.Clean(workingDirectory) != workingDirectory || workingDirectory == ".." || strings.HasPrefix(workingDirectory, "../") || strings.ContainsAny(workingDirectory, "\\\x00") {
+	if workingDirectory == "" || path.IsAbs(workingDirectory) || path.Clean(workingDirectory) != workingDirectory || workingDirectory == ".." || strings.HasPrefix(workingDirectory, "../") || strings.ContainsAny(workingDirectory, "\\\x00") {
 		return "", fmt.Errorf("release working directory must be canonical and repository-relative")
 	}
 	if len(argv) == 0 {
@@ -3567,4 +3215,103 @@ func readCUBytes(reader io.Reader, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("input exceeds %d bytes", limit)
 	}
 	return buffer.Bytes(), nil
+}
+
+func releaseBundleEntries(graph ReleaseGraphV1) map[string]ReleaseBundleEntryV1 {
+	expectedFiles := make(map[string]ReleaseBundleEntryV1, len(graph.Bundle.Entries)+1)
+	for _, entry := range graph.Bundle.Entries {
+		expectedFiles[entry.RelativePath] = entry
+	}
+	return expectedFiles
+}
+
+// verifyRetainedReleaseFilesV1 owns the handles supplied by the platform's
+// directory verifier and compares their bytes with the canonical graph.
+func verifyRetainedReleaseFilesV1(graph ReleaseGraphV1, expectedFiles map[string]ReleaseBundleEntryV1, files map[string]*os.File, descendants int) (resultErr error) {
+	defer func() {
+		for _, file := range files {
+			if err := file.Close(); err != nil {
+				resultErr = errors.Join(resultErr, fmt.Errorf("close retained release file: %w", err))
+			}
+		}
+	}()
+	if descendants != len(graph.Bundle.Entries)+4 {
+		return fmt.Errorf("release bundle descendant cardinality mismatch")
+	}
+	objects := map[string]any{
+		"bundle.json":                     graph.Bundle,
+		"release-build-authority.json":    graph.Authority,
+		"release-artifact-set.json":       graph.ArtifactSet,
+		"reports/build.json":              graph.BuildReport,
+		"reports/vet.json":                graph.VetReport,
+		"reports/race.json":               graph.RaceReport,
+		"reports/construction-units.json": graph.CUReportSet,
+	}
+	if graph.Ancestry != nil {
+		objects["source-ancestry.json"] = *graph.Ancestry
+	}
+	for _, manifest := range graph.ArtifactManifests {
+		objects["manifests/"+manifest.Role+".json"] = manifest
+	}
+	for relative, object := range objects {
+		canonical, err := CanonicalJSONV1(object)
+		if err != nil {
+			return err
+		}
+		limit := int64(64 << 10)
+		if relative == "release-artifact-set.json" || relative == "source-ancestry.json" {
+			limit = 1 << 20
+		}
+		data, err := readRetainedReleaseFile(files[relative], limit)
+		if err != nil {
+			return fmt.Errorf("read release object %q: %w", relative, err)
+		}
+		if !bytes.Equal(data, canonical) {
+			return fmt.Errorf("release object %q is not the exact canonical graph object", relative)
+		}
+		if relative != "bundle.json" && uint64(len(data)) != expectedFiles[relative].Size {
+			return fmt.Errorf("release object %q size mismatch", relative)
+		}
+	}
+	for _, role := range graph.ArtifactSet.Roles {
+		relative := "payloads/" + role.Role
+		size, digest, err := hashRetainedReleaseFile(files[relative], 268435456)
+		if err != nil {
+			return fmt.Errorf("hash release payload %q: %w", relative, err)
+		}
+		entry := expectedFiles[relative]
+		if size != entry.Size || digest != entry.Digest || digest != role.ArtifactPayloadDigest {
+			return fmt.Errorf("release payload %q bytes do not match graph", relative)
+		}
+	}
+	return nil
+}
+
+func readRetainedReleaseFile(file *os.File, limit int64) ([]byte, error) {
+	if file == nil {
+		return nil, fmt.Errorf("release file is absent")
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, fmt.Errorf("read bounded retained file: %v", err)
+	}
+	return data, nil
+}
+
+func hashRetainedReleaseFile(file *os.File, limit uint64) (uint64, string, error) {
+	if file == nil {
+		return 0, "", fmt.Errorf("release payload is absent")
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return 0, "", err
+	}
+	hash := sha256.New()
+	count, err := io.Copy(hash, io.LimitReader(file, int64(limit)+1))
+	if err != nil || count > int64(limit) {
+		return 0, "", fmt.Errorf("read bounded retained payload: %v", err)
+	}
+	return uint64(count), hex.EncodeToString(hash.Sum(nil)), nil
 }

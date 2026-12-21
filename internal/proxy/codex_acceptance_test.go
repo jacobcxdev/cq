@@ -12,6 +12,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type testCodexAcceptanceRunner func(context.Context, codexAcceptanceCommand) ([]byte, error)
@@ -37,6 +40,7 @@ func successfulSyntheticCodexClient() syntheticCodexClientOptions {
 }
 
 func TestRunCodexHTTPInstalledAcceptanceWithInjectedRunner(t *testing.T) {
+	t.Setenv("TMP", testutil.PrivateRoot(t))
 	t.Setenv("OPENAI_API_KEY", "user-api-key-must-not-be-inherited")
 	t.Setenv("CODEX_ACCESS_TOKEN", "user-access-token-must-not-be-inherited")
 	t.Setenv("CODEX_HOME", filepath.Join(t.TempDir(), "user-codex-home"))
@@ -90,6 +94,7 @@ func TestRunCodexHTTPInstalledAcceptanceWithInjectedRunner(t *testing.T) {
 }
 
 func TestCodexInstalledAcceptanceFailsClosed(t *testing.T) {
+	t.Setenv("TMP", testutil.PrivateRoot(t))
 	tests := []struct {
 		name    string
 		options syntheticCodexClientOptions
@@ -121,6 +126,7 @@ func TestCodexInstalledAcceptanceFailsClosed(t *testing.T) {
 }
 
 func TestCodexInstalledAcceptanceAllowsObservedModelRefreshRace(t *testing.T) {
+	t.Setenv("TMP", testutil.PrivateRoot(t))
 	options := successfulSyntheticCodexClient()
 	options.modelRequests = 2
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -155,6 +161,7 @@ func TestCodexInstalledAcceptanceRejectsWrongVersion(t *testing.T) {
 }
 
 func TestCodexInstalledAcceptanceDoesNotLeakRunnerErrors(t *testing.T) {
+	t.Setenv("TMP", testutil.PrivateRoot(t))
 	const private = "private-child-output-must-not-leak"
 	var isolatedCodexHome string
 	runner := testCodexAcceptanceRunner(func(_ context.Context, command codexAcceptanceCommand) ([]byte, error) {
@@ -388,7 +395,7 @@ func assertCodexAcceptanceCommandIsolation(t *testing.T, command codexAcceptance
 		}
 	}
 	authPath := filepath.Join(codexHome, "auth.json")
-	info, err := os.Stat(authPath)
+	info, err := (fsutil.OSFileSystem{}).Lstat(authPath)
 	if err != nil {
 		t.Fatal(err)
 	}

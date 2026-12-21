@@ -118,7 +118,7 @@ func TestServerNativeCodexDurablyAdmitsBeforeStreaming(t *testing.T) {
 			"X-Codex-Turn-State": {"private-turn-state"},
 			"X-Multi":            {"first", "second"},
 		},
-		Body: &codexNativeHTTPEventBody{Reader: io.MultiReader(strings.NewReader(created), strings.NewReader(completed)), events: &events},
+		Body: &codexNativeHTTPEventBody{Reader: io.MultiReader(strings.NewReader(created), timedCompletionReader{strings.NewReader(completed)}), events: &events},
 	}
 	dispatcher := &codexNativeHTTPDispatcher{
 		response: response,

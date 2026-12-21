@@ -1,5 +1,3 @@
-//go:build !windows
-
 package proxy
 
 import (
@@ -14,10 +12,10 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/jacobcxdev/cq/internal/app"
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/history"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/quota"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 // This provider owns both the balance read during preflight and the quota
@@ -98,12 +96,14 @@ func (p *agreementResetProvider) Consume(_ context.Context, account codex.ResetA
 
 func newAgreementResetService(t *testing.T, backend *agreementResetProvider) *app.CodexResetApp {
 	t.Helper()
-	dir := t.TempDir()
-	attempts, err := codex.NewResetAttemptStore(fsutil.OSFileSystem{}, dir)
+	dir := testutil.PrivateRoot(t)
+	state := filepath.Join(dir, "state")
+	fs := testutil.PrivateFS(t, state)
+	attempts, err := codex.NewResetAttemptStore(fs, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	schedule := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(dir, "state", "schedule.json"))
+	schedule := codex.NewResetAutomationStore(fs, filepath.Join(state, "schedule.json"))
 	return &app.CodexResetApp{Backend: backend, Usage: backend, Clock: backend, Schedule: schedule, Attempts: attempts}
 }
 
@@ -203,7 +203,7 @@ func TestNormalProxyTransportQuotaPlanningAgreement(t *testing.T) {
 				}
 				// Reload the durable result after the request. The two rejected
 				// attempts are the same logical demand as the successful replay.
-				saved, err := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, schedule.Path).Load()
+				saved, err := codex.NewResetAutomationStore(schedule.FS, schedule.Path).Load()
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func writeCodexBarFixture(t *testing.T, root string, authMode os.FileMode, mutateRecord func(map[string]any)) []byte {
@@ -27,6 +29,9 @@ func writeCodexBarFixture(t *testing.T, root string, authMode os.FileMode, mutat
 	)
 	if err := os.WriteFile(filepath.Join(managedHome, "auth.json"), authData, authMode); err != nil {
 		t.Fatal(err)
+	}
+	if authMode != 0o600 {
+		testutil.SetMode(t, filepath.Join(managedHome, "auth.json"), authMode)
 	}
 	fingerprint := sha256.Sum256(authData)
 	record := map[string]any{
@@ -111,7 +116,7 @@ func externalInventoryCandidate(t *testing.T, source ExternalCredentialSource) C
 
 func TestCodexBarSourceKeepsValidAccessAfterIDTokenExpiry(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o600, nil)
 	idToken := fakeCodexJWTWithExpiry("user@example.test", "acct-1", "user-1", "plus", now.Add(-time.Hour).Unix())
 	accessToken := fakeCodexJWTWithExpiry("", "", "", "", now.Add(24*time.Hour).Unix())
@@ -288,7 +293,7 @@ func (f *replacingCodexBarReadFileSystem) OpenNoFollow(root, path string) (codex
 }
 
 func TestCodexBarSourceListsMetadataAndResolvesExactRevision(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o600, nil)
 	source := NewCodexBarSource(root)
 
@@ -328,7 +333,7 @@ func TestCodexBarSourceListsMetadataAndResolvesExactRevision(t *testing.T) {
 }
 
 func TestCodexBarProtectionSnapshotReturnsOnlyDigestsAndCount(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o600, nil)
 	undeclared := filepath.Join(root, "undeclared", "auth.json")
 	if err := os.MkdirAll(filepath.Dir(undeclared), 0o755); err != nil {
@@ -366,7 +371,7 @@ func TestCodexBarProtectionSnapshotReturnsOnlyDigestsAndCount(t *testing.T) {
 }
 
 func TestCodexBarProtectionSnapshotPanicFailsClosedPrivately(t *testing.T) {
-	source := NewCodexBarSource(t.TempDir())
+	source := NewCodexBarSource(testutil.PrivateRoot(t))
 	source.fs = panickingCodexBarReadFileSystem{}
 
 	_, err := source.ProtectionSnapshot()
@@ -386,7 +391,7 @@ func TestCodexBarProtectionSnapshotNeverReadsUnsafeDeclaredAuth(t *testing.T) {
 		{
 			name: "escaped home",
 			setup: func(t *testing.T, root string) string {
-				outside := t.TempDir()
+				outside := testutil.PrivateRoot(t)
 				path := filepath.Join(outside, "auth.json")
 				if err := os.WriteFile(path, []byte("private-escaped-fixture"), 0o600); err != nil {
 					t.Fatal(err)
@@ -402,7 +407,7 @@ func TestCodexBarProtectionSnapshotNeverReadsUnsafeDeclaredAuth(t *testing.T) {
 			setup: func(t *testing.T, root string) string {
 				writeCodexBarFixture(t, root, 0o600, nil)
 				path := codexBarAuthPath(root)
-				target := filepath.Join(t.TempDir(), "private-target.json")
+				target := filepath.Join(testutil.PrivateRoot(t), "private-target.json")
 				if err := os.WriteFile(target, []byte("private-symlink-fixture"), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -417,7 +422,7 @@ func TestCodexBarProtectionSnapshotNeverReadsUnsafeDeclaredAuth(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
+			root := testutil.PrivateRoot(t)
 			unsafePath := test.setup(t, root)
 			source := NewCodexBarSource(root)
 			fileSystem := &recordingCodexBarReadFileSystem{}
@@ -437,7 +442,7 @@ func TestCodexBarProtectionSnapshotNeverReadsUnsafeDeclaredAuth(t *testing.T) {
 }
 
 func TestCodexBarProtectionSnapshotChangesForRotationAndTopology(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o600, nil)
 	source := NewCodexBarSource(root)
 
@@ -483,14 +488,14 @@ func TestCodexBarProtectionSnapshotChangesForRotationAndTopology(t *testing.T) {
 }
 
 func TestCodexBarProtectionSnapshotKeepsOptionalAbsenceTyped(t *testing.T) {
-	_, err := NewCodexBarSource(t.TempDir()).ProtectionSnapshot()
+	_, err := NewCodexBarSource(testutil.PrivateRoot(t)).ProtectionSnapshot()
 	if !errors.Is(err, ErrExternalUnavailable) || !errors.Is(err, errExternalNotConfigured) {
 		t.Fatalf("ProtectionSnapshot error = %v, want unavailable optional absence", err)
 	}
 }
 
 func TestExternalCandidateIDSurvivesCredentialRotation(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o600, nil)
 	source := NewCodexBarSource(root)
 	before := externalInventoryCandidate(t, source)
@@ -518,7 +523,7 @@ func TestExternalCandidateIDSurvivesCredentialRotation(t *testing.T) {
 }
 
 func TestCodexBarRevisionChangesWhenDeclaredPathMovesWithSameBytes(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	authData := writeCodexBarFixture(t, root, 0o600, nil)
 	source := NewCodexBarSource(root)
 	before := externalInventoryCandidate(t, source)
@@ -544,7 +549,7 @@ func TestCodexBarRevisionChangesWhenDeclaredPathMovesWithSameBytes(t *testing.T)
 }
 
 func TestCodexBarRevisionChangesWhenAuthFileIsReplacedWithSameBytes(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	authData := writeCodexBarFixture(t, root, 0o600, nil)
 	source := NewCodexBarSource(root)
 	before, err := source.List(context.Background())
@@ -571,7 +576,7 @@ func TestCodexBarRevisionChangesWhenAuthFileIsReplacedWithSameBytes(t *testing.T
 func TestCodexBarSourceRejectsValidationReadRaces(t *testing.T) {
 	for _, target := range []string{"manifest", "auth"} {
 		t.Run(target, func(t *testing.T) {
-			root := t.TempDir()
+			root := testutil.PrivateRoot(t)
 			authData := writeCodexBarFixture(t, root, 0o600, nil)
 			path := filepath.Join(root, "managed-codex-accounts.json")
 			replacement, err := os.ReadFile(path)
@@ -598,7 +603,7 @@ func TestCodexBarSourceRejectsOversizedDeclaredFiles(t *testing.T) {
 
 	for _, target := range []string{"manifest", "auth"} {
 		t.Run(target, func(t *testing.T) {
-			root := t.TempDir()
+			root := testutil.PrivateRoot(t)
 			writeCodexBarFixture(t, root, 0o600, nil)
 			padding := strings.Repeat("x", maximumDeclaredFileSize)
 			switch target {
@@ -667,7 +672,7 @@ func TestReadCodexBarFileBoundedAllowsExactLimit(t *testing.T) {
 }
 
 func TestCodexBarSourceClassifiesConcurrentGrowthAsGenerationRace(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o600, nil)
 	manifestPath := filepath.Join(root, "managed-codex-accounts.json")
 	fileSystem := &growingDuringReadCodexBarFileSystem{target: manifestPath}
@@ -687,7 +692,7 @@ func TestCodexBarSourceClassifiesConcurrentGrowthAsGenerationRace(t *testing.T) 
 }
 
 func TestCodexBarSourceRejectsManagedHomeSymlinkRace(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o600, nil)
 	authPath := codexBarAuthPath(root)
 	source := NewCodexBarSource(root)
@@ -702,7 +707,7 @@ func TestCodexBarSourceRejectsManagedHomeSymlinkRace(t *testing.T) {
 }
 
 func TestCodexBarSourceRejectsRootSymlinkRace(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "CodexBar")
+	root := filepath.Join(testutil.PrivateRoot(t), "CodexBar")
 	writeCodexBarFixture(t, root, 0o600, nil)
 	manifestPath := filepath.Join(root, "managed-codex-accounts.json")
 	source := NewCodexBarSource(root)
@@ -719,7 +724,7 @@ func TestCodexBarSourceRejectsRootSymlinkRace(t *testing.T) {
 func TestCodexBarSourceRejectsSymlinkABA(t *testing.T) {
 	for _, target := range []string{"manifest", "auth"} {
 		t.Run(target, func(t *testing.T) {
-			root := t.TempDir()
+			root := testutil.PrivateRoot(t)
 			writeCodexBarFixture(t, root, 0o600, nil)
 			path := filepath.Join(root, "managed-codex-accounts.json")
 			if target == "auth" {
@@ -737,8 +742,8 @@ func TestCodexBarSourceRejectsSymlinkABA(t *testing.T) {
 }
 
 func TestCodexBarSourceRejectsEscapedManagedHome(t *testing.T) {
-	root := t.TempDir()
-	outside := t.TempDir()
+	root := testutil.PrivateRoot(t)
+	outside := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o600, func(record map[string]any) {
 		record["managedHomePath"] = outside
 	})
@@ -750,7 +755,7 @@ func TestCodexBarSourceRejectsEscapedManagedHome(t *testing.T) {
 }
 
 func TestCodexBarSourceRejectsUnsafeAuthPermissions(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o644, nil)
 
 	_, err := NewCodexBarSource(root).List(context.Background())
@@ -760,7 +765,7 @@ func TestCodexBarSourceRejectsUnsafeAuthPermissions(t *testing.T) {
 }
 
 func TestCodexBarSourceRejectsFingerprintMismatch(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o600, func(record map[string]any) {
 		record["authFingerprint"] = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	})
@@ -772,7 +777,7 @@ func TestCodexBarSourceRejectsFingerprintMismatch(t *testing.T) {
 }
 
 func TestCodexBarSourceRejectsProviderIdentityMismatch(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o600, func(record map[string]any) {
 		record["providerAccountID"] = "different-account"
 	})
@@ -784,7 +789,7 @@ func TestCodexBarSourceRejectsProviderIdentityMismatch(t *testing.T) {
 }
 
 func TestCodexBarSourceAcceptsV3WorkspaceAccountIdentity(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o600, nil)
 
 	candidates, err := NewCodexBarSource(root).List(context.Background())
@@ -797,7 +802,7 @@ func TestCodexBarSourceAcceptsV3WorkspaceAccountIdentity(t *testing.T) {
 }
 
 func TestCodexBarSourceRejectsOuterAccountClaimMismatch(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o600, nil)
 	authData := inventoryAuth(
 		"synthetic-access",
@@ -817,7 +822,7 @@ func TestCodexBarSourceRejectsOuterAccountClaimMismatch(t *testing.T) {
 }
 
 func TestCodexBarSourceRejectsWorkspaceIdentityMismatch(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o600, func(record map[string]any) {
 		record["workspaceAccountID"] = "different-account"
 	})
@@ -851,7 +856,7 @@ func TestExternalSourceErrorCodesRemainDistinct(t *testing.T) {
 }
 
 func TestCodexBarMissingManifestIsOptionalAbsence(t *testing.T) {
-	_, err := NewCodexBarSource(t.TempDir()).List(context.Background())
+	_, err := NewCodexBarSource(testutil.PrivateRoot(t)).List(context.Background())
 	if !errors.Is(err, ErrExternalUnavailable) || !errors.Is(err, errExternalNotConfigured) {
 		t.Fatalf("List() error = %v, want unavailable optional absence", err)
 	}
@@ -916,7 +921,7 @@ func TestCodexBarSourceValidationMatrix(t *testing.T) {
 		{
 			name: "escaped managed home",
 			setup: func(t *testing.T, root string) *CodexBarSource {
-				outside := t.TempDir()
+				outside := testutil.PrivateRoot(t)
 				writeCodexBarFixture(t, root, 0o600, func(record map[string]any) { record["managedHomePath"] = outside })
 				return NewCodexBarSource(root)
 			},
@@ -974,9 +979,7 @@ func TestCodexBarSourceValidationMatrix(t *testing.T) {
 			name: "unsafe manifest permissions",
 			setup: func(t *testing.T, root string) *CodexBarSource {
 				writeCodexBarFixture(t, root, 0o600, nil)
-				if err := os.Chmod(filepath.Join(root, "managed-codex-accounts.json"), 0o644); err != nil {
-					t.Fatal(err)
-				}
+				testutil.SetMode(t, filepath.Join(root, "managed-codex-accounts.json"), 0o644)
 				return NewCodexBarSource(root)
 			},
 			want: ErrExternalUnsafePath,
@@ -1111,7 +1114,7 @@ func TestCodexBarSourceValidationMatrix(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			source := tt.setup(t, t.TempDir())
+			source := tt.setup(t, testutil.PrivateRoot(t))
 			candidates, err := source.List(context.Background())
 			if tt.want == nil {
 				if err != nil || len(candidates) != 1 {

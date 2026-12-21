@@ -13,6 +13,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/proxy"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestOpenProxyCodexCanaryDoesNotUseOrdinaryPresenceRead(t *testing.T) {
@@ -70,21 +71,16 @@ func (fsys *noOrdinaryCanaryReadFS) ReadFile(string) ([]byte, error) {
 }
 
 func TestOpenProxyCodexCanaryValidatesCurrentReadinessBeforeAttachment(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "synthetic-home")
+	root := testutil.PrivateRoot(t)
+	home := filepath.Join(root, "synthetic-home")
 	t.Setenv("HOME", home)
-	configDirectory := filepath.Join(t.TempDir(), "synthetic-config")
-	stateDirectory := filepath.Join(t.TempDir(), "synthetic-state")
-	if err := os.MkdirAll(configDirectory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(stateDirectory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(configDirectory, "proxy.json"), []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	writePrivateCanaryFixture(t, filepath.Join(home, ".codex", "auth.json"), `{"fixture":"system"}`)
-	writePrivateCanaryFixture(t, filepath.Join(home, ".codex", "accounts", "registry.json"), `{"fixture":"registry"}`)
+	t.Setenv("USERPROFILE", home)
+	configDirectory := filepath.Join(root, "synthetic-config")
+	stateDirectory := filepath.Join(root, "synthetic-state")
+	fsys := testutil.PrivateFS(t, stateDirectory)
+	writeSecureCanaryFixture(t, fsys, filepath.Join(configDirectory, "proxy.json"), "{}")
+	writeSecureCanaryFixture(t, fsys, filepath.Join(home, ".codex", "auth.json"), `{"fixture":"system"}`)
+	writeSecureCanaryFixture(t, fsys, filepath.Join(home, ".codex", "accounts", "registry.json"), `{"fixture":"registry"}`)
 	required, _ := proxy.DefaultCodexRoutingRequirements("synthetic-build", "synthetic-client")
 	marker := proxy.CodexReadinessMarker{
 		Version: proxy.CodexReadinessMarkerVersion, Transport: proxy.CodexRoutingHTTP,
@@ -101,9 +97,7 @@ func TestOpenProxyCodexCanaryValidatesCurrentReadinessBeforeAttachment(t *testin
 		t.Fatal(err)
 	}
 	markerBytes = append(markerBytes, '\n')
-	if err := os.WriteFile(filepath.Join(stateDirectory, "codex-readiness-http.json"), markerBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSecureCanaryFixture(t, fsys, filepath.Join(stateDirectory, "codex-readiness-http.json"), string(markerBytes))
 	tuple, err := proxy.BuildCodexCanaryTuple(required, marker)
 	if err != nil {
 		t.Fatal(err)
@@ -113,7 +107,7 @@ func TestOpenProxyCodexCanaryValidatesCurrentReadinessBeforeAttachment(t *testin
 		t.Fatal(err)
 	}
 	statePath := filepath.Join(stateDirectory, "codex-routing-canary.json")
-	started, err := proxy.StartCodexCanary(fsutil.OSFileSystem{}, statePath, protected, tuple, marker.ValidatedAt.Add(time.Hour))
+	started, err := proxy.StartCodexCanary(fsys, statePath, protected, tuple, marker.ValidatedAt.Add(time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +115,7 @@ func TestOpenProxyCodexCanaryValidatesCurrentReadinessBeforeAttachment(t *testin
 		t.Fatal(err)
 	}
 
-	recorder, err := openProxyCodexCanary(fsutil.OSFileSystem{}, statePath, configDirectory, stateDirectory, required)
+	recorder, err := openProxyCodexCanary(fsys, statePath, configDirectory, stateDirectory, required)
 	if err != nil || recorder == nil {
 		t.Fatalf("open active canary = %v, %v", recorder, err)
 	}
@@ -130,7 +124,7 @@ func TestOpenProxyCodexCanaryValidatesCurrentReadinessBeforeAttachment(t *testin
 	}
 	drifted := required
 	drifted.SemanticsRevision = "stale-semantics"
-	if _, err := openProxyCodexCanary(fsutil.OSFileSystem{}, statePath, configDirectory, stateDirectory, drifted); err == nil {
+	if _, err := openProxyCodexCanary(fsys, statePath, configDirectory, stateDirectory, drifted); err == nil {
 		t.Fatal("expected stale current requirements rejection")
 	}
 }

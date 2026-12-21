@@ -187,6 +187,11 @@ func RunAccounts(id provider.ID, jsonOutput bool) error {
 		defer control.Close()
 		inventory = control
 	}
+	return RunAccountsWithInventory(ctx, id, jsonOutput, inventory)
+}
+
+// RunAccountsWithInventory lists accounts using the caller's Codex inventory.
+func RunAccountsWithInventory(ctx context.Context, id provider.ID, jsonOutput bool, inventory codexprov.CredentialInventory) error {
 	mgr := accountListManager(id, nil, inventory)
 	if mgr == nil {
 		return fmt.Errorf("account management not supported for %s", id)

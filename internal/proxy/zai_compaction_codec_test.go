@@ -39,7 +39,7 @@ func TestZAICompactionCodecRoundTripAndIndependentAccounts(t *testing.T) {
 	for _, account := range []string{"first-account", "second-account"} {
 		body := []byte(`{"model":"glm-5.3","account":"` + account + `","precise":9007199254740993,"input":[` + string(item) + `]}`)
 		original := append([]byte(nil), body...)
-		updated, changed, err := normaliseCQCompactionInput(body, zaiCodecTestToken)
+		updated, changed, err := normaliseCQCompactionInput(nil, body, zaiCodecTestToken)
 		if err != nil || !changed {
 			t.Fatal("restore fixture summary")
 		}
@@ -77,7 +77,7 @@ func TestZAICompactionCodecUnchangedRequests(t *testing.T) {
 		`[1,2]`,
 		`null`,
 	} {
-		updated, changed, err := normaliseCQCompactionInput([]byte(body), "")
+		updated, changed, err := normaliseCQCompactionInput(nil, []byte(body), "")
 		if err != nil || changed || string(updated) != body {
 			t.Fatal("unowned request did not retain exact bytes")
 		}
@@ -131,7 +131,7 @@ func zaiCodecJSONString(t *testing.T, value string) []byte {
 
 func zaiCodecAssertRestoreError(t *testing.T, body []byte, token string) {
 	t.Helper()
-	updated, changed, err := normaliseCQCompactionInput(body, token)
+	updated, changed, err := normaliseCQCompactionInput(nil, body, token)
 	if err == nil || changed || updated != nil {
 		t.Fatal("invalid state was not rejected atomically")
 	}
@@ -170,7 +170,7 @@ func TestZAICompactionCodecMalformedAuthority(t *testing.T) {
 func TestZAICompactionCodecLargeOrdinaryRequestsRetainBytes(t *testing.T) {
 	for _, suffix := range []string{"", zaiCompactionPrefix + "literal text"} {
 		body := []byte(`{"model":"gpt-test","input":[{"role":"user","content":"` + strings.Repeat("x", maxRequestBody) + suffix + `"}]}`)
-		updated, changed, err := normaliseCQCompactionInput(body, "")
+		updated, changed, err := normaliseCQCompactionInput(nil, body, "")
 		if err != nil || changed || !bytes.Equal(updated, body) {
 			t.Fatal("ordinary request inherited CQ compaction size limit")
 		}
@@ -181,7 +181,7 @@ func TestZAICompactionCodecLargeOwnedRequestsUseProviderBudget(t *testing.T) {
 	item := zaiCodecItem(t, zaiCodecTestSummary)
 	attachment := []byte(`{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,` + strings.Repeat("A", maxRequestBody+1) + `"}],"precise":9007199254740993}`)
 	body := []byte(`{"model":"gpt-test","input":[` + string(item) + `,` + string(attachment) + `]}`)
-	updated, changed, err := normaliseCQCompactionInput(body, zaiCodecTestToken)
+	updated, changed, err := normaliseCQCompactionInput(nil, body, zaiCodecTestToken)
 	if err != nil || !changed {
 		t.Fatal("CQ restoration applied an unrelated provider request limit")
 	}
@@ -198,7 +198,7 @@ func TestZAICompactionCodecEscapedMarkerRestoresAndFailsClosed(t *testing.T) {
 	item := zaiCodecItem(t, zaiCodecTestSummary)
 	item = bytes.Replace(item, []byte(zaiCompactionPrefix), []byte(`\u0063q_compaction_v1\u003a`), 1)
 	body := zaiCodecInput(item)
-	if _, changed, err := normaliseCQCompactionInput(body, zaiCodecTestToken); err != nil || !changed {
+	if _, changed, err := normaliseCQCompactionInput(nil, body, zaiCodecTestToken); err != nil || !changed {
 		t.Fatal("escaped CQ carrier was not restored")
 	}
 	zaiCodecAssertRestoreError(t, body, "")
@@ -215,7 +215,7 @@ func TestZAICompactionCodecSummaryBounds(t *testing.T) {
 	}
 	boundary := strings.Repeat("x", zaiCompactionMaxSummaryBytes)
 	item := zaiCodecItem(t, boundary)
-	if _, changed, err := normaliseCQCompactionInput(zaiCodecInput(item), zaiCodecTestToken); err != nil || !changed {
+	if _, changed, err := normaliseCQCompactionInput(nil, zaiCodecInput(item), zaiCodecTestToken); err != nil || !changed {
 		t.Fatal("boundary summary failed round trip")
 	}
 }
@@ -245,7 +245,7 @@ func TestZAICompactionCodecMultipleItemsKeepOrderAndPrecision(t *testing.T) {
 	first := zaiCodecItem(t, "First summary")
 	second := zaiCodecItem(t, "Second summary")
 	body := []byte(`{"input":[` + string(first) + `,{"type":"function_call_output","call_id":"call-1","output":{"counter":9007199254740993}},` + string(second) + `,{"type":"compaction","encrypted_content":"foreign-state"}]}`)
-	updated, changed, err := normaliseCQCompactionInput(body, zaiCodecTestToken)
+	updated, changed, err := normaliseCQCompactionInput(nil, body, zaiCodecTestToken)
 	if err != nil || !changed {
 		t.Fatal("restore multiple fixture items")
 	}

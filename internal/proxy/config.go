@@ -322,11 +322,12 @@ func LoadConfig() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return loadOrGenerateConfig(paths.ConfigFile)
+	return LoadOrGenerateConfig(paths.ConfigFile)
 }
 
-func loadOrGenerateConfig(path string) (*Config, error) {
-	cfg, err := loadConfigFile(path)
+// LoadOrGenerateConfig loads or creates the config at the supplied path.
+func LoadOrGenerateConfig(path string) (*Config, error) {
+	cfg, err := LoadConfigFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return generateDefaultConfig(path)
 	}
@@ -339,7 +340,7 @@ func LoadExistingConfig() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return loadConfigFile(paths.ConfigFile)
+	return LoadConfigFile(paths.ConfigFile)
 }
 
 // LoadProxyRescueBootstrapConfig reads only authority needed to keep rescue
@@ -478,7 +479,8 @@ func validateProxyRescueBootstrap(bootstrap *ProxyRescueBootstrapConfig) (*Proxy
 	return bootstrap, nil
 }
 
-func loadConfigFile(path string) (*Config, error) {
+// LoadConfigFile reads an existing config without creating it.
+func LoadConfigFile(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read proxy config: %w", err)
@@ -531,10 +533,14 @@ func SaveConfig(cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	return saveConfigForPaths(cfg, paths, fsutil.OSFileSystem{})
+	return SaveConfigForPaths(cfg, paths, fsutil.OSFileSystem{})
 }
 
-func saveConfigForPaths(cfg *Config, paths DefaultPaths, fsys fsutil.FileSystem) error {
+// SaveConfigForPaths writes a config and its rescue bootstrap under the supplied roots.
+func SaveConfigForPaths(cfg *Config, paths DefaultPaths, fsys fsutil.FileSystem) error {
+	if cfg == nil {
+		return fmt.Errorf("proxy config is nil")
+	}
 	saved := *cfg
 	saved.setDefaults()
 	if err := saved.validate(); err != nil {

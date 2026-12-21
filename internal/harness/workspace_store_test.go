@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -145,10 +146,7 @@ func (directory workspaceFailureDirectory) RemoveChecked(name string, id fsutil.
 }
 
 func TestPortableRefusesLinksAndUnsafeDirectories(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("temporary secure roots are not enabled on Windows")
-	}
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := filepath.EvalSymlinks(testutil.PrivateRoot(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +157,9 @@ func TestPortableRefusesLinksAndUnsafeDirectories(t *testing.T) {
 	actualFile := filepath.Join(actual, "harness.json")
 	if err := os.WriteFile(actualFile, []byte(`{"version":2,"rules":{}}`), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		testutil.SetMode(t, actualFile, 0o600)
 	}
 	if _, err := UpdateWorkspace(fsutil.OSFileSystem{}, actualFile, func(policy *WorkspacePolicy) error { policy.Rules.All.Profiles = []string{"minimal"}; return nil }); err != nil {
 		t.Fatalf("native portable update: %v", err)
@@ -177,9 +178,7 @@ func TestPortableRefusesLinksAndUnsafeDirectories(t *testing.T) {
 	if _, err := LoadWorkspace(fsutil.OSFileSystem{}, fileLink); err == nil {
 		t.Fatal("followed policy file symlink")
 	}
-	if err := os.Chmod(actual, 0o777); err != nil {
-		t.Fatal(err)
-	}
+	testutil.SetMode(t, actual, 0o777)
 	if _, err := LoadWorkspace(fsutil.OSFileSystem{}, actualFile); !errors.Is(err, fsutil.ErrUnsafeSecurePath) {
 		t.Fatalf("unsafe directory = %v", err)
 	}

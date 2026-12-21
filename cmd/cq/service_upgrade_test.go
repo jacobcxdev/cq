@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/installer"
 	"github.com/jacobcxdev/cq/internal/installstate"
 	"github.com/jacobcxdev/cq/internal/proxy"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type serviceUpgradeArtifacts map[string]installer.RuntimeArtifact
@@ -138,7 +138,7 @@ func TestHomebrewInstallKeepsPendingPackageUntilAutomaticActivation(t *testing.T
 	lifecycle.RuntimeArtifacts.(serviceUpgradeArtifacts)[lifecycle.Executable] = candidate
 	lifecycle.DigestExecutable = func(string) (string, error) { return candidate.SHA256, nil }
 	receipt := proxy.RuntimeUpgradeReceiptV1{SchemaVersion: 1, TransactionID: "pending-answer", Generation: 1, Phase: "deferred", Previous: previous, Candidate: candidate, ListenerIdentity: "tcp|127.0.0.1:12345", SupervisorPID: 41, ErrorCode: "quiet_deadline"}
-	receipts := proxy.RuntimeUpgradeStore{FS: fsutil.OSFileSystem{}, Roots: store.Roots}
+	receipts := proxy.RuntimeUpgradeStore{FS: store.FS, Roots: store.Roots}
 	for _, phase := range []string{"prepared", "waiting", "deferred"} {
 		receipt.Phase = phase
 		if err := receipts.Save(receipt); err != nil {
@@ -184,7 +184,7 @@ func TestHomebrewInstallKeepsPendingPackageUntilAutomaticActivation(t *testing.T
 	// A new refresh process reconstructs the pending target from durable state;
 	// its first long-running invocation has no successful exit status yet.
 	restarted := *lifecycle
-	restarted.RuntimeReceipt = (proxy.RuntimeUpgradeStore{FS: fsutil.OSFileSystem{}, Roots: store.Roots}).Load
+	restarted.RuntimeReceipt = (proxy.RuntimeUpgradeStore{FS: store.FS, Roots: store.Roots}).Load
 	platform.refreshHealthy = false
 	restarted.Wait = func(ctx context.Context, _ time.Duration) error {
 		lock, err := lifecycle.MutationLocker.Acquire()
@@ -294,7 +294,7 @@ func TestPendingUpgradeResumesOnlyRecoverableSupervisorRestart(t *testing.T) {
 	for _, code := range []string{"supervisor_restarted_before_handoff", "candidate_release_unproven", "recovery_release_unproven", "worker_not_quiescent"} {
 		t.Run(code, func(t *testing.T) {
 			lifecycle, platform, store, previous, candidate := homebrewUpgradeServiceFixture(t)
-			receipts := proxy.RuntimeUpgradeStore{FS: fsutil.OSFileSystem{}, Roots: store.Roots}
+			receipts := proxy.RuntimeUpgradeStore{FS: store.FS, Roots: store.Roots}
 			receipt := proxy.RuntimeUpgradeReceiptV1{SchemaVersion: 1, TransactionID: "restart", Generation: 1, Previous: previous, Candidate: candidate, ListenerIdentity: "tcp|127.0.0.1:12345", SupervisorPID: 41}
 			for _, phase := range []string{"prepared", "waiting", "deferred"} {
 				receipt.Phase = phase
@@ -307,7 +307,7 @@ func TestPendingUpgradeResumesOnlyRecoverableSupervisorRestart(t *testing.T) {
 			}
 			// Reconstruct the entry after the normal-start recovery has durably
 			// marked its interrupted pre-handoff transaction as deferred.
-			lifecycle.RuntimeReceipt = (proxy.RuntimeUpgradeStore{FS: fsutil.OSFileSystem{}, Roots: store.Roots}).Load
+			lifecycle.RuntimeReceipt = (proxy.RuntimeUpgradeStore{FS: store.FS, Roots: store.Roots}).Load
 			lifecycle.DigestExecutable = func(string) (string, error) { return candidate.SHA256, nil }
 			apply := lifecycle.RuntimeApply
 			attempts := 0
@@ -679,7 +679,7 @@ func TestServiceUpgradeAcceptsBoundedWaitTimeout(t *testing.T) {
 		flags []string
 		want  time.Duration
 	}{{nil, 0}, {[]string{"--wait-timeout=15s"}, 15 * time.Second}, {[]string{"--wait-timeout", "30s"}, 30 * time.Second}, {[]string{"--wait-timeout=1s"}, time.Second}, {[]string{"--wait-timeout=15000ms"}, 15 * time.Second}, {[]string{"--wait-timeout=0"}, 0}} {
-		args := append([]string{"upgrade", "--owner=homebrew", "--candidate-executable=/tmp/cq"}, tc.flags...)
+		args := append([]string{"upgrade", "--owner=homebrew", "--candidate-executable=" + testutil.Abs("/tmp/cq")}, tc.flags...)
 		if command, err := parseServiceCommand(args); err != nil || command.WaitTimeout != tc.want {
 			t.Errorf("bounded wait %v: got %v, %v", tc.flags, command.WaitTimeout, err)
 		}
@@ -689,7 +689,7 @@ func TestServiceUpgradeAcceptsBoundedWaitTimeout(t *testing.T) {
 func TestServiceUpgradeRejectsInvalidWaitTimeoutBeforeMutation(t *testing.T) {
 	for _, flags := range [][]string{{"--wait-timeout"}, {"--wait-timeout="}, {"--wait-timeout=bad"}, {"--wait-timeout=-1s"}, {"--wait-timeout=31s"}, {"--wait-timeout=500ms"}, {"--wait-timeout=1.5s"}, {"--wait-timeout=0", "--wait-timeout=15s"}} {
 		lifecycle, platform, _ := newServiceHarness(t)
-		args := append([]string{"upgrade", "--owner=homebrew", "--candidate-executable=/tmp/cq"}, flags...)
+		args := append([]string{"upgrade", "--owner=homebrew", "--candidate-executable=" + testutil.Abs("/tmp/cq")}, flags...)
 		if err := runServiceWithLifecycle(args, lifecycle, io.Discard); err == nil || !strings.Contains(err.Error(), "--wait-timeout") {
 			t.Errorf("invalid wait accepted: %v: %v", flags, err)
 		}
@@ -985,7 +985,7 @@ func TestHomebrewSnapshotUsesRetainedOwnershipAndRestores(t *testing.T) {
 		}
 		return nil
 	}
-	path := filepath.Join(t.TempDir(), "private", "snapshot.json")
+	path := filepath.Join(store.Roots.State, "private", "snapshot.json")
 	if err := lifecycle.Snapshot(context.Background(), installstate.OwnerHomebrew, path); err != nil {
 		t.Fatal(err)
 	}
@@ -1002,8 +1002,8 @@ func TestHomebrewSnapshotUsesRetainedOwnershipAndRestores(t *testing.T) {
 }
 
 func TestHomebrewSnapshotRestorePreflightsBeforeChangingJobs(t *testing.T) {
-	lifecycle, platform, _, _, _ := homebrewUpgradeServiceFixture(t)
-	path := filepath.Join(t.TempDir(), "private", "snapshot.json")
+	lifecycle, platform, store, _, _ := homebrewUpgradeServiceFixture(t)
+	path := filepath.Join(store.Roots.State, "private", "snapshot.json")
 	if err := lifecycle.Snapshot(context.Background(), installstate.OwnerHomebrew, path); err != nil {
 		t.Fatal(err)
 	}
@@ -1058,11 +1058,12 @@ func TestLegacyHomebrewBootstrapReportsMaintenanceTransition(t *testing.T) {
 	}
 }
 func TestServiceUpgradeParserRequiresNativeHomebrewCandidate(t *testing.T) {
-	command, err := parseServiceCommand([]string{"upgrade", "--owner=homebrew", "--candidate-executable=/tmp/cq", "--service-executable=/opt/homebrew/bin/cq", "--json"})
-	if err != nil || command.CandidateExecutable != "/tmp/cq" {
+	candidate := testutil.Abs("/tmp/cq")
+	command, err := parseServiceCommand([]string{"upgrade", "--owner=homebrew", "--candidate-executable=" + candidate, "--service-executable=" + testutil.Abs("/opt/homebrew/bin/cq"), "--json"})
+	if err != nil || command.CandidateExecutable != candidate {
 		t.Fatalf("upgrade parser: %+v %v", command, err)
 	}
-	for _, args := range [][]string{{"upgrade", "--owner=go", "--candidate-executable=/tmp/cq"}, {"upgrade", "--owner=homebrew"}, {"upgrade", "--owner=homebrew", "--candidate-executable=relative"}, {"status", "--candidate-executable=/tmp/cq"}} {
+	for _, args := range [][]string{{"upgrade", "--owner=go", "--candidate-executable=" + candidate}, {"upgrade", "--owner=homebrew"}, {"upgrade", "--owner=homebrew", "--candidate-executable=relative"}, {"status", "--candidate-executable=" + candidate}} {
 		if _, err := parseServiceCommand(args); err == nil {
 			t.Fatalf("accepted invalid candidate args: %v", args)
 		}

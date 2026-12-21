@@ -242,7 +242,7 @@ func (handler *codexTerminatingWebSocketHandler) Serve(ctx context.Context, down
 	}
 	downstream.SetReadLimit(codexWebSocketUpstreamRequestMaxBytes)
 	bound := &providerBoundWebSocketConn{websocketRelayConn: codexWSRequestConn{Conn: downstream}, normalise: func(body []byte) ([]byte, error) {
-		restored, _, err := normaliseCQCompactionInput(body, token)
+		restored, _, err := normaliseCQCompactionInput(header, body, token)
 		return restored, err
 	}}
 	return handler.serve(ctx, bound, header)
@@ -258,7 +258,7 @@ func (handler *codexTerminatingWebSocketHandler) ServeInitial(ctx context.Contex
 		token, _ = ctx.Value(cqCompactionTokenContextKey{}).(string)
 	}
 	bound.normalise = func(body []byte) ([]byte, error) {
-		restored, _, err := normaliseCQCompactionInput(body, token)
+		restored, _, err := normaliseCQCompactionInput(header, body, token)
 		return restored, err
 	}
 	return handler.serve(ctx, &prefetchedWebSocketConn{websocketRelayConn: bound, kind: kind, payload: payload, pending: true}, header)

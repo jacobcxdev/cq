@@ -13,15 +13,21 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/app"
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/proxy"
 	"github.com/jacobcxdev/cq/internal/quota"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
+
+func newResetTestSchedule(t *testing.T, name string) *codex.ResetAutomationStore {
+	t.Helper()
+	dir := filepath.Join(testutil.PrivateRoot(t), "state")
+	return codex.NewResetAutomationStore(testutil.PrivateFS(t, dir), filepath.Join(dir, name))
+}
 
 func TestResetScheduleStatusShowsUpcomingBeforeHistory(t *testing.T) {
 	fixture := newCodexResetCLIFixture(nil)
-	store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	store := newResetTestSchedule(t, "schedule.json")
 	fixture.deps.App.Schedule = store
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	planned, expires, next := now.Add(time.Hour), now.Add(time.Hour+5*time.Minute), now.Add(5*time.Minute)
@@ -126,7 +132,7 @@ func TestAdaptiveScheduleStatusHidesStalePace(t *testing.T) {
 	fixture := newCodexResetCLIFixture(nil)
 	now := fixture.deps.App.Clock.Now()
 	last, next := now.Add(-5*time.Minute), now
-	store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	store := newResetTestSchedule(t, "schedule.json")
 	fixture.deps.App.Schedule = store
 	fixture.deps.ExecutorStatus = func(context.Context) proxy.CodexResetSchedulerStatus {
 		return proxy.CodexResetSchedulerStatus{Running: true, State: "running", CheckedAt: now.Add(-time.Second)}
@@ -165,7 +171,7 @@ func TestCLIParsesResetAutomationCommands(t *testing.T) {
 }
 func TestResetAutomationCLIPreviewDefaultNoAndPublicJSON(t *testing.T) {
 	fixture := newCodexResetCLIFixture(strings.NewReader("\n"))
-	fixture.deps.App.Schedule = codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	fixture.deps.App.Schedule = newResetTestSchedule(t, "schedule.json")
 	// Acceptance is opt-in; declining must not persist any schedule.
 	if err := runCodexResetsRecommendOptions(context.Background(), CodexResetsRecommendCmd{Schedule: true}, true, fixture.deps); err != nil {
 		t.Fatal(err)
@@ -198,7 +204,7 @@ func TestResetAutomationCLIPreviewDefaultNoAndPublicJSON(t *testing.T) {
 
 func TestResetAutomationCLIAdaptivePreviewExplainsFutureCredits(t *testing.T) {
 	fixture := newCodexResetCLIFixture(strings.NewReader("\n"))
-	fixture.deps.App.Schedule = codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	fixture.deps.App.Schedule = newResetTestSchedule(t, "schedule.json")
 	mode := "adaptive"
 	if err := runCodexResetsRecommendOptions(context.Background(), CodexResetsRecommendCmd{Schedule: true, Mode: &mode}, false, fixture.deps); err != nil {
 		t.Fatal(err)
@@ -223,7 +229,7 @@ func TestResetAutomationCLIRequiresYesForPipedConfirmation(t *testing.T) {
 	}
 	output.Close()
 	fixture := newCodexResetCLIFixture(input)
-	fixture.deps.App.Schedule = codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	fixture.deps.App.Schedule = newResetTestSchedule(t, "schedule.json")
 	if err := runCodexResetsRecommendOptions(context.Background(), CodexResetsRecommendCmd{Schedule: true}, true, fixture.deps); err == nil || !strings.Contains(err.Error(), "--yes") {
 		t.Fatalf("piped confirmation accepted: %v", err)
 	}
@@ -244,7 +250,7 @@ func TestAdaptiveScheduleStatusIncludesCurrentDecision(t *testing.T) {
 	f := newCodexResetCLIFixture(nil)
 	now := f.deps.App.Clock.Now()
 	next := now.Add(5 * time.Minute)
-	f.deps.App.Schedule = codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	f.deps.App.Schedule = newResetTestSchedule(t, "schedule.json")
 	f.deps.ExecutorStatus = func(context.Context) proxy.CodexResetSchedulerStatus {
 		return proxy.CodexResetSchedulerStatus{Running: true, State: "running", CheckedAt: now}
 	}
@@ -287,7 +293,7 @@ func TestSharedScheduleStatusDoesNotAdvertiseStaleExecutionDates(t *testing.T) {
 	f := newCodexResetCLIFixture(nil)
 	now := f.deps.App.Clock.Now()
 	start, next, due := now.Add(-time.Minute), now, now.Add(time.Hour)
-	f.deps.App.Schedule = codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	f.deps.App.Schedule = newResetTestSchedule(t, "schedule.json")
 	f.deps.ExecutorStatus = func(context.Context) proxy.CodexResetSchedulerStatus {
 		return proxy.CodexResetSchedulerStatus{Running: true, State: "running"}
 	}

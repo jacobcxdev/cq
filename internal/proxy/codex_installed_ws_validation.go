@@ -15,6 +15,8 @@ import (
 )
 
 type codexInstalledWebSocketValidationDependencies struct {
+	workspace         codexInstalledValidationWorkspace
+	markerOps         codexReadinessMarkerDurableOps
 	resolveExecutable func() (string, error)
 	captureExecutable func(string) (codexInstalledExecutableProof, error)
 	runVersion        func(context.Context, string, codexInstalledExecutableProof) ([]byte, error)
@@ -57,6 +59,9 @@ func runCodexInstalledWebSocketValidationWithDependencies(
 		return marker, errCodexInstalledListenerAcceptance
 	}
 	markerDir = filepath.Clean(markerDir)
+	if dependencies.markerOps.fileSystem == nil {
+		dependencies.markerOps = defaultCodexReadinessMarkerDurableOps()
+	}
 	if !filepath.IsAbs(markerDir) {
 		return marker, errCodexInstalledListenerAcceptance
 	}
@@ -65,10 +70,10 @@ func runCodexInstalledWebSocketValidationWithDependencies(
 			returnErr = errCodexInstalledListenerAcceptance
 		}
 		if returnErr != nil {
-			returnErr = errors.Join(returnErr, invalidateCodexWebSocketReadinessMarkerDurably(markerDir))
+			returnErr = errors.Join(returnErr, invalidateCodexReadinessMarkerDurablyWithOps(markerDir, CodexRoutingWebSocket, dependencies.markerOps))
 		}
 	}()
-	if err := invalidateCodexWebSocketReadinessMarkerDurably(markerDir); err != nil {
+	if err := invalidateCodexReadinessMarkerDurablyWithOps(markerDir, CodexRoutingWebSocket, dependencies.markerOps); err != nil {
 		return marker, err
 	}
 	if ctx == nil || ctx.Err() != nil || strings.TrimSpace(cqBuild) == "" ||
@@ -87,7 +92,7 @@ func runCodexInstalledWebSocketValidationWithDependencies(
 	if err != nil {
 		return marker, codexInstalledWebSocketValidationStageError("client build")
 	}
-	evidence, err := runCodexInstalledWebSocketAcceptance(ctx, cqBuild, clientBuild, probe.baseline, dependencies.runner)
+	evidence, err := runCodexInstalledWebSocketAcceptance(ctx, cqBuild, clientBuild, probe.baseline, dependencies.runner, dependencies.workspace)
 	if err != nil {
 		return marker, codexInstalledWebSocketValidationStageError("isolated client")
 	}
@@ -96,7 +101,7 @@ func runCodexInstalledWebSocketValidationWithDependencies(
 	if err != nil {
 		return CodexReadinessMarker{}, err
 	}
-	if err := saveCodexWebSocketReadinessMarkerDurably(markerDir, marker); err != nil {
+	if err := saveCodexReadinessMarkerDurablyWithOps(markerDir, marker, CodexRoutingWebSocket, dependencies.markerOps); err != nil {
 		return CodexReadinessMarker{}, err
 	}
 	return marker, nil
@@ -121,11 +126,12 @@ func runCodexInstalledWebSocketAcceptance(
 	clientBuild string,
 	executable codexInstalledExecutableProof,
 	runner codexAcceptanceRunner,
+	workspace codexInstalledValidationWorkspace,
 ) (evidence CodexWebSocketReadinessEvidence, returnErr error) {
 	if ctx == nil || ctx.Err() != nil || !executable.valid() || runner == nil {
 		return evidence, errCodexInstalledListenerAcceptance
 	}
-	core, err := newCodexInstalledHTTPValidationRuntimeCore(ctx)
+	core, err := workspace.open(ctx)
 	if err != nil {
 		return evidence, err
 	}

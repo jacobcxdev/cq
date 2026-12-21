@@ -4,12 +4,34 @@ package proxy
 
 import (
 	"crypto/sha256"
+	"errors"
+	"net"
 	"os"
 	"strconv"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"golang.org/x/sys/unix"
 )
+
+func NewRuntimePrivateTransport() (net.Conn, net.Conn, error) {
+	firstFile, secondFile, err := newRuntimePrivateSocketFiles()
+	if err != nil {
+		return nil, nil, err
+	}
+	first, firstErr := net.FileConn(firstFile)
+	second, secondErr := net.FileConn(secondFile)
+	closeErr := errors.Join(firstFile.Close(), secondFile.Close())
+	if firstErr != nil || secondErr != nil || closeErr != nil {
+		if first != nil {
+			_ = first.Close()
+		}
+		if second != nil {
+			_ = second.Close()
+		}
+		return nil, nil, errors.Join(firstErr, secondErr, closeErr)
+	}
+	return first, second, nil
+}
 
 func newRuntimePrivateSocketFiles() (*os.File, *os.File, error) {
 	descriptors, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)

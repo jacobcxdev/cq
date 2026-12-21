@@ -185,3 +185,54 @@ func TestListingIncludesScopedInstructions(t *testing.T) {
 		t.Fatalf("listing missed rules: %s, %v", text, err)
 	}
 }
+
+func TestProjectDocumentsBesideCredentials(t *testing.T) {
+	root := t.TempDir()
+	files := []string{".env.example", ".config/theme.txt", ".codex/rules.md", "slides.key", "sample~notes.txt"}
+	private := []string{
+		".env", ".env.local", ".ENV.EXAMPLE.LOCAL", ".codex/auth.json", ".codex/config.toml",
+		".codex/sessions/day.txt", ".config/cq/proxy.json", ".config/gh/hosts.yml", ".config/credentials.txt",
+		"server.key", "opaque.key",
+	}
+	for _, path := range append(files, private...) {
+		name := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		write(t, name, "ordinary project text")
+	}
+	write(t, filepath.Join(root, "server.key"), "-----BEGIN OPENSSH PRIVATE KEY-----\nexample")
+	write(t, filepath.Join(root, "opaque.key"), strings.Repeat("X", 48))
+	tools := toolset(t, Project{Root: root})
+	call := func(tool, path string) (string, error) {
+		t.Helper()
+		args, _ := json.Marshal(map[string]string{"path": path})
+		return tools[tool](t.Context(), args)
+	}
+	for _, path := range files {
+		if text, err := call("read_file", path); err != nil || text != "ordinary project text" {
+			t.Errorf("failed to read %s: %v", path, err)
+		}
+	}
+	for _, path := range private {
+		if text, err := call("read_file", path); err == nil || text != "" {
+			t.Errorf("exposed %s", path)
+		}
+	}
+	for dir, want := range map[string]string{".codex": "rules.md\n", ".config": "theme.txt\n"} {
+		if text, err := call("list_directory", dir); err != nil || text != want {
+			t.Errorf("unexpected %s listing: %q %v", dir, text, err)
+		}
+	}
+}
+
+func TestWindowsShortNameCandidates(t *testing.T) {
+	for _, name := range []string{"CREDEN~1.JSO", "CODEX~1", "ENV~1.LOC"} {
+		if !possibleShortName(name) {
+			t.Errorf("lost protection for %q", name)
+		}
+	}
+	if possibleShortName("sample~notes.txt") {
+		t.Fatal("long document mistaken for a short alias")
+	}
+}

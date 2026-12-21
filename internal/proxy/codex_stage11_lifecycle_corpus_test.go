@@ -632,8 +632,8 @@ func newCodexStage11LifecycleHarness(t *testing.T, observeHTTP bool) *codexStage
 
 	options := CodexContinuityOpenOptions{
 		FS:          fsys,
-		KeyPath:     "/state/leases.key",
-		JournalPath: "/state/leases.json",
+		KeyPath:     filepath.FromSlash("/state/leases.key"),
+		JournalPath: filepath.FromSlash("/state/leases.json"),
 		Policy: CodexLeasePolicy{
 			Retention: 24 * time.Hour,
 			Now:       func() time.Time { return fixedNow },

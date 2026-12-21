@@ -17,6 +17,7 @@ import (
 	"github.com/jacobcxdev/cq/internal/auth"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/quota"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 // fakeJWT builds a JWT with the given payload (no signature verification needed).
@@ -53,11 +54,6 @@ func newFakeFS() *fakeFS {
 	return &fakeFS{files: make(map[string][]byte)}
 }
 
-type failSecondHomeDirFS struct {
-	*fakeFS
-	homeDirCalls atomic.Int32
-}
-
 func (f *fakeFS) UserHomeDir() (string, error) {
 	if f.homeDirErr != nil {
 		return "", f.homeDirErr
@@ -65,14 +61,7 @@ func (f *fakeFS) UserHomeDir() (string, error) {
 	if f.homeDir != "" {
 		return f.homeDir, nil
 	}
-	return "/fake/home", nil
-}
-
-func (f *failSecondHomeDirFS) UserHomeDir() (string, error) {
-	if f.homeDirCalls.Add(1) > 1 {
-		return "", os.ErrPermission
-	}
-	return f.fakeFS.UserHomeDir()
+	return testutil.Abs("/fake/home"), nil
 }
 
 func (f *fakeFS) ReadFile(name string) ([]byte, error) {
@@ -303,7 +292,7 @@ func TestFetchParseError(t *testing.T) {
 	// DiscoverAccounts silently skips unparseable files, so invalid JSON
 	// in auth.json results in not_configured (no accounts found).
 	fs := newFakeFS()
-	fs.files["/fake/home/.codex/auth.json"] = []byte(`not valid json`)
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = []byte(`not valid json`)
 	p := &Provider{client: http.DefaultClient, fs: fs}
 
 	results, err := p.Fetch(context.Background(), time.Now())
@@ -494,10 +483,10 @@ func TestFetchMultiAccountActive(t *testing.T) {
 	})
 
 	fs := newFakeFS()
-	fs.files["/fake/home/.codex/auth.json"] = validAuthJSON("tok-active", "ref-active", idToken1, "acct-1")
-	fs.files["/fake/home/.codex/accounts/other.auth.json"] = validAuthJSON("tok-other", "ref-other", idToken2, "acct-2")
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = validAuthJSON("tok-active", "ref-active", idToken1, "acct-1")
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/other.auth.json")] = validAuthJSON("tok-other", "ref-other", idToken2, "acct-2")
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: "other.auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: "other.auth.json"}},
 	}
 
 	p := &Provider{
@@ -541,7 +530,7 @@ func TestFetch401ReportsProviderRejectionWithoutClaimingExpiry(t *testing.T) {
 
 	fs := newFakeFS()
 	// Empty refresh token — no refresh should be attempted.
-	fs.files["/fake/home/.codex/auth.json"] = validAuthJSON(
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = validAuthJSON(
 		"old-tok",
 		"",
 		fakeCodexJWT("user@example.test", "acct-1", "user-1", "plus"),
@@ -610,7 +599,7 @@ func TestFetch403RequiresExplicitAuthenticationError(t *testing.T) {
 			defer srv.Close()
 
 			fs := newFakeFS()
-			fs.files["/fake/home/.codex/auth.json"] = validAuthJSON(
+			fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = validAuthJSON(
 				"access-token",
 				"",
 				fakeCodexJWT("user@example.test", "acct-1", "user-1", "plus"),
@@ -658,10 +647,10 @@ func TestFetchTriesSecondCandidateWithinLogicalAccountAfter401(t *testing.T) {
 		},
 	})
 	fs := newFakeFS()
-	fs.files["/fake/home/.codex/auth.json"] = validAuthJSON("system-stale", "", idToken, "acct-1")
-	fs.files["/fake/home/.codex/accounts/user-1::acct-1.auth.json"] = validAuthJSON("managed-fresh", "", idToken, "acct-1")
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = validAuthJSON("system-stale", "", idToken, "acct-1")
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/user-1::acct-1.auth.json")] = validAuthJSON("managed-fresh", "", idToken, "acct-1")
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: "user-1::acct-1.auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: "user-1::acct-1.auth.json"}},
 	}
 	p := &Provider{client: &urlRewriter{client: srv.Client(), baseURL: srv.URL}, fs: fs}
 
@@ -703,7 +692,7 @@ func TestFetch401WithRefreshTokenNeverCallsOAuthOrWritesCredentials(t *testing.T
 		},
 	})
 	original := validAuthJSON("synthetic-access", "synthetic-refresh", idToken, "synthetic-account")
-	fs.files["/fake/home/.codex/auth.json"] = append([]byte(nil), original...)
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = append([]byte(nil), original...)
 
 	p := &Provider{client: &urlRewriter{client: srv.Client(), baseURL: srv.URL}, fs: fs}
 	results, err := p.Fetch(context.Background(), time.Now())
@@ -719,279 +708,97 @@ func TestFetch401WithRefreshTokenNeverCallsOAuthOrWritesCredentials(t *testing.T
 	if got := refreshCalls.Load(); got != 0 {
 		t.Fatalf("refresh calls = %d, want 0", got)
 	}
-	if got := fs.files["/fake/home/.codex/auth.json"]; !bytes.Equal(got, original) {
+	if got := fs.files[testutil.Abs("/fake/home/.codex/auth.json")]; !bytes.Equal(got, original) {
 		t.Fatal("system auth changed during quota fetch")
 	}
 }
 
 func TestFetch401RequestsManagedRefreshBrokerThenRetriesUsage(t *testing.T) {
-	coordinator, fs, _, _ := testRefreshRecord(t)
-	var exchanges atomic.Int32
-	coordinator.RefreshExchange = func(ctx context.Context, token string) (*auth.CodexTokenResponse, error) {
-		exchanges.Add(1)
-		if token != "managed-refresh" {
-			t.Fatalf("refresh token mismatch")
-		}
-		return successfulRefresh(ctx, token)
-	}
-	var usageCalls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		usageCalls.Add(1)
-		if r.Header.Get("Authorization") != "Bearer refreshed-access" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(happyUsageBody))
-	}))
-	defer srv.Close()
-	p := &Provider{
-		client:        &urlRewriter{client: srv.Client(), baseURL: srv.URL},
-		fs:            fs,
-		inventory:     coordinator,
-		secrets:       coordinator,
-		refreshBroker: coordinator,
-	}
-	results, err := p.Fetch(context.Background(), time.Unix(1_700_000_000, 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(results) != 1 || results[0].Status != quota.StatusOK {
-		t.Fatalf("results = %+v", results)
-	}
-	if usageCalls.Load() != 2 || exchanges.Load() != 1 {
-		t.Fatalf("usage calls = %d, exchanges = %d", usageCalls.Load(), exchanges.Load())
-	}
-}
-
-func TestFetch401RefreshesAndRetriesUsage(t *testing.T) {
-	t.Skip("legacy direct shared-credential refresh contract is permanently retired")
-	idToken := fakeJWT(map[string]any{
-		"email": "refresh@example.com",
-		"exp":   float64(time.Now().Add(time.Hour).Unix()),
-		"https://api.openai.com/auth": map[string]any{
-			"chatgpt_user_id":    "user-1",
-			"chatgpt_account_id": "acct-1",
-			"chatgpt_plan_type":  "plus",
+	withoutExpiry := fakeJWT(map[string]any{
+		"email": "refresh@test.invalid",
+		"https://api.openai.com/auth": map[string]string{
+			"chatgpt_account_id": "acct-refresh", "chatgpt_user_id": "user-refresh", "chatgpt_plan_type": "plus",
 		},
 	})
-
-	var usageCalls atomic.Int32
-	var refreshCalls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/backend-api/wham/usage":
-			usageCalls.Add(1)
-			if got := r.Header.Get("Authorization"); got == "Bearer new-tok" {
-				w.WriteHeader(http.StatusOK)
-				w.Write([]byte(happyUsageBody))
-				return
+	for _, tc := range []struct {
+		name            string
+		idToken         string
+		retryStatus     int
+		homeUnavailable bool
+	}{
+		{"without ID token", "", http.StatusOK, false},
+		{"ID token without expiry", withoutExpiry, http.StatusOK, false},
+		{"home lookup unavailable", "", http.StatusOK, true},
+		{"retry rate limited", "", http.StatusTooManyRequests, false},
+		{"with ID token", fakeCodexJWT("refresh@test.invalid", "acct-refresh", "user-refresh", "plus"), http.StatusOK, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			coordinator, fs, ref, previous := testRefreshRecord(t)
+			var exchanges, usageCalls atomic.Int32
+			coordinator.RefreshExchange = func(ctx context.Context, token string) (*auth.CodexTokenResponse, error) {
+				exchanges.Add(1)
+				if token != "managed-refresh" {
+					t.Error("unexpected refresh token")
+				}
+				tokens, err := successfulRefresh(ctx, token)
+				tokens.IDToken = tc.idToken
+				return tokens, err
 			}
-			w.WriteHeader(http.StatusUnauthorized)
-		case "/oauth/token":
-			refreshCalls.Add(1)
-			if err := r.ParseForm(); err != nil {
-				t.Fatalf("parse form: %v", err)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if usageCalls.Add(1) == 1 {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				if r.Header.Get("Authorization") != "Bearer refreshed-access" {
+					t.Error("retry did not use renewed access")
+				}
+				w.WriteHeader(tc.retryStatus)
+				if tc.retryStatus == http.StatusOK {
+					_, _ = w.Write([]byte(happyUsageBody))
+				}
+			}))
+			defer srv.Close()
+			p := &Provider{client: &urlRewriter{client: srv.Client(), baseURL: srv.URL}, fs: fs, inventory: coordinator, secrets: coordinator, refreshBroker: coordinator}
+			if tc.homeUnavailable {
+				p.fs = &fakeFS{homeDirErr: os.ErrPermission}
 			}
-			if got := r.FormValue("grant_type"); got != "refresh_token" {
-				t.Fatalf("grant_type = %q, want refresh_token", got)
+			results, err := p.Fetch(t.Context(), time.Unix(1_700_000_000, 0))
+			if err != nil || len(results) != 1 {
+				t.Fatalf("Fetch returned %d results, %v", len(results), err)
 			}
-			if got := r.FormValue("refresh_token"); got != "old-ref" {
-				t.Fatalf("refresh_token = %q, want old-ref", got)
+			result := results[0]
+			if result.Email != "refresh@test.invalid" || result.AccountID != "acct-refresh" {
+				t.Error("retry lost the managed account identity")
 			}
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]any{
-				"access_token":  "new-tok",
-				"refresh_token": "new-ref",
-				"id_token":      idToken,
-			})
-		default:
-			t.Fatalf("unexpected path: %s", r.URL.Path)
-		}
-	}))
-	defer srv.Close()
-
-	fs := newFakeFS()
-	fs.files["/fake/home/.codex/auth.json"] = validAuthJSON("old-tok", "old-ref", idToken, "acct-1")
-
-	p := &Provider{
-		client: &urlRewriter{client: srv.Client(), baseURL: srv.URL},
-		fs:     fs,
-	}
-
-	results, err := p.Fetch(context.Background(), time.Now())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(results) != 1 {
-		t.Fatalf("len(results) = %d, want 1", len(results))
-	}
-	if results[0].Status != quota.StatusOK {
-		t.Fatalf("status = %q, want %q", results[0].Status, quota.StatusOK)
-	}
-	if usageCalls.Load() != 2 {
-		t.Fatalf("usageCalls = %d, want 2", usageCalls.Load())
-	}
-	if refreshCalls.Load() != 1 {
-		t.Fatalf("refreshCalls = %d, want 1", refreshCalls.Load())
-	}
-	if got := string(fs.files["/fake/home/.codex/auth.json"]); !strings.Contains(got, "new-tok") || !strings.Contains(got, "new-ref") {
-		t.Fatalf("auth.json was not updated with refreshed tokens: %s", got)
-	}
-}
-
-func TestFetch401RefreshWithoutIDTokenPersistsRediscoverableExpiry(t *testing.T) {
-	t.Skip("legacy direct shared-credential refresh contract is permanently retired")
-	now := time.Now()
-	expiredIDToken := fakeJWT(map[string]any{
-		"email": "refresh@example.com",
-		"exp":   float64(now.Add(-time.Hour).Unix()),
-		"https://api.openai.com/auth": map[string]any{
-			"chatgpt_user_id":    "user-1",
-			"chatgpt_account_id": "acct-1",
-			"chatgpt_plan_type":  "plus",
-		},
-	})
-
-	var usageCalls atomic.Int32
-	var refreshCalls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/backend-api/wham/usage":
-			usageCalls.Add(1)
-			if got := r.Header.Get("Authorization"); got == "Bearer new-tok" {
-				w.WriteHeader(http.StatusOK)
-				w.Write([]byte(happyUsageBody))
-				return
+			if tc.retryStatus == http.StatusOK {
+				if result.Status != quota.StatusOK {
+					t.Errorf("retry status = %q, want OK", result.Status)
+				}
+			} else if result.Error == nil || result.Error.Code != "api_error" || result.Error.HTTPStatus != tc.retryStatus {
+				t.Errorf("retry error = %+v, want API error %d", result.Error, tc.retryStatus)
 			}
-			w.WriteHeader(http.StatusUnauthorized)
-		case "/oauth/token":
-			refreshCalls.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]any{
-				"access_token":  "new-tok",
-				"refresh_token": "new-ref",
-				"expires_in":    7200,
-			})
-		default:
-			t.Fatalf("unexpected path: %s", r.URL.Path)
-		}
-	}))
-	defer srv.Close()
-
-	fs := newFakeFS()
-	fs.files["/fake/home/.codex/auth.json"] = validAuthJSON("old-tok", "old-ref", expiredIDToken, "acct-1")
-
-	p := &Provider{
-		client: &urlRewriter{client: srv.Client(), baseURL: srv.URL},
-		fs:     fs,
-	}
-
-	results, err := p.Fetch(context.Background(), now)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(results) != 1 {
-		t.Fatalf("len(results) = %d, want 1", len(results))
-	}
-	if results[0].Status != quota.StatusOK {
-		t.Fatalf("status = %q, want %q", results[0].Status, quota.StatusOK)
-	}
-	if usageCalls.Load() != 2 {
-		t.Fatalf("usageCalls = %d, want 2", usageCalls.Load())
-	}
-	if refreshCalls.Load() != 1 {
-		t.Fatalf("refreshCalls = %d, want 1", refreshCalls.Load())
-	}
-
-	accts := DiscoverAccounts(fs)
-	if len(accts) != 1 {
-		t.Fatalf("len(accts) = %d, want 1", len(accts))
-	}
-	if got := accts[0].ExpiresAt; got <= now.UnixMilli() {
-		t.Fatalf("ExpiresAt = %d, want > %d after refresh without id_token", got, now.UnixMilli())
-	}
-}
-
-func TestFetch401RefreshWithIDTokenMissingExpFallsBackToExpiresIn(t *testing.T) {
-	t.Skip("legacy direct shared-credential refresh contract is permanently retired")
-	now := time.Now()
-	expiredIDToken := fakeJWT(map[string]any{
-		"email": "refresh@example.com",
-		"exp":   float64(now.Add(-time.Hour).Unix()),
-		"https://api.openai.com/auth": map[string]any{
-			"chatgpt_user_id":    "user-1",
-			"chatgpt_account_id": "acct-1",
-			"chatgpt_plan_type":  "plus",
-		},
-	})
-	refreshedIDToken := fakeJWT(map[string]any{
-		"email": "refresh@example.com",
-		"https://api.openai.com/auth": map[string]any{
-			"chatgpt_user_id":    "user-1",
-			"chatgpt_account_id": "acct-1",
-			"chatgpt_plan_type":  "plus",
-		},
-	})
-
-	var usageCalls atomic.Int32
-	var refreshCalls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/backend-api/wham/usage":
-			usageCalls.Add(1)
-			if got := r.Header.Get("Authorization"); got == "Bearer new-tok" {
-				w.WriteHeader(http.StatusOK)
-				w.Write([]byte(happyUsageBody))
-				return
+			if usageCalls.Load() != 2 || exchanges.Load() != 1 {
+				t.Fatalf("usage calls = %d, exchanges = %d", usageCalls.Load(), exchanges.Load())
 			}
-			w.WriteHeader(http.StatusUnauthorized)
-		case "/oauth/token":
-			refreshCalls.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]any{
-				"access_token":  "new-tok",
-				"refresh_token": "new-ref",
-				"id_token":      refreshedIDToken,
-				"expires_in":    7200,
-			})
-		default:
-			t.Fatalf("unexpected path: %s", r.URL.Path)
-		}
-	}))
-	defer srv.Close()
-
-	fs := newFakeFS()
-	fs.files["/fake/home/.codex/auth.json"] = validAuthJSON("old-tok", "old-ref", expiredIDToken, "acct-1")
-
-	p := &Provider{
-		client: &urlRewriter{client: srv.Client(), baseURL: srv.URL},
-		fs:     fs,
-	}
-
-	results, err := p.Fetch(context.Background(), now)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(results) != 1 {
-		t.Fatalf("len(results) = %d, want 1", len(results))
-	}
-	if results[0].Status != quota.StatusOK {
-		t.Fatalf("status = %q, want %q", results[0].Status, quota.StatusOK)
-	}
-	if usageCalls.Load() != 2 {
-		t.Fatalf("usageCalls = %d, want 2", usageCalls.Load())
-	}
-	if refreshCalls.Load() != 1 {
-		t.Fatalf("refreshCalls = %d, want 1", refreshCalls.Load())
-	}
-
-	accts := DiscoverAccounts(fs)
-	if len(accts) != 1 {
-		t.Fatalf("len(accts) = %d, want 1", len(accts))
-	}
-	if got := accts[0].ExpiresAt; got <= now.UnixMilli() {
-		t.Fatalf("ExpiresAt = %d, want > %d after refresh with id_token missing exp", got, now.UnixMilli())
+			record, err := coordinator.loadRef(ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if record.Metadata.Revision == previous || record.Credential.AccessToken != "refreshed-access" || record.Credential.RefreshToken != "refreshed-refresh" {
+				t.Error("renewed credential was not committed")
+			}
+			if tc.idToken != "" && record.Credential.IDToken != tc.idToken {
+				t.Error("new ID token was not retained")
+			}
+			inventory, err := coordinator.List(t.Context())
+			if err != nil || len(inventory.Accounts) != 1 || len(inventory.Accounts[0].Candidates) != 1 {
+				t.Fatalf("could not rediscover unique managed account: %v", err)
+			}
+			candidate := inventory.Accounts[0].Candidates[0]
+			if got, want := candidate.AccessExpiresAt, coordinator.Now().Add(time.Hour); !got.Equal(want) {
+				t.Errorf("rediscovered expiry = %v, want %v", got, want)
+			}
+		})
 	}
 }
 
@@ -1021,7 +828,7 @@ func TestFetch401ReturnsAuthExpiredWithIdentity(t *testing.T) {
 	defer srv.Close()
 
 	fs := newFakeFS()
-	fs.files["/fake/home/.codex/auth.json"] = validAuthJSON("old-tok", "old-ref", idToken, "acct-1")
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = validAuthJSON("old-tok", "old-ref", idToken, "acct-1")
 
 	p := &Provider{
 		client: &urlRewriter{client: srv.Client(), baseURL: srv.URL},
@@ -1049,208 +856,5 @@ func TestFetch401ReturnsAuthExpiredWithIdentity(t *testing.T) {
 	}
 	if refreshCalls.Load() != 0 {
 		t.Fatalf("refreshCalls = %d, want 0", refreshCalls.Load())
-	}
-}
-
-func TestFetch401RetryPreservesAPIError(t *testing.T) {
-	t.Skip("legacy direct shared-credential refresh contract is permanently retired")
-	idToken := fakeJWT(map[string]any{
-		"email": "retry@example.com",
-		"https://api.openai.com/auth": map[string]any{
-			"chatgpt_user_id":    "user-1",
-			"chatgpt_account_id": "acct-1",
-		},
-	})
-
-	var usageCalls atomic.Int32
-	var refreshCalls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/backend-api/wham/usage":
-			usageCalls.Add(1)
-			if got := r.Header.Get("Authorization"); got == "Bearer new-tok" {
-				w.WriteHeader(http.StatusTooManyRequests)
-				return
-			}
-			w.WriteHeader(http.StatusUnauthorized)
-		case "/oauth/token":
-			refreshCalls.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]any{
-				"access_token":  "new-tok",
-				"refresh_token": "new-ref",
-				"id_token":      idToken,
-			})
-		default:
-			t.Fatalf("unexpected path: %s", r.URL.Path)
-		}
-	}))
-	defer srv.Close()
-
-	fs := newFakeFS()
-	fs.files["/fake/home/.codex/auth.json"] = validAuthJSON("old-tok", "old-ref", idToken, "acct-1")
-
-	p := &Provider{
-		client: &urlRewriter{client: srv.Client(), baseURL: srv.URL},
-		fs:     fs,
-	}
-
-	results, err := p.Fetch(context.Background(), time.Now())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(results) != 1 {
-		t.Fatalf("len(results) = %d, want 1", len(results))
-	}
-	if results[0].Error == nil || results[0].Error.Code != "api_error" || results[0].Error.HTTPStatus != http.StatusTooManyRequests {
-		t.Fatalf("error = %+v, want api_error with 429", results[0].Error)
-	}
-	if results[0].Email != "retry@example.com" {
-		t.Fatalf("email = %q, want retry@example.com", results[0].Email)
-	}
-	if results[0].AccountID != "acct-1" {
-		t.Fatalf("accountID = %q, want acct-1", results[0].AccountID)
-	}
-	if usageCalls.Load() != 2 {
-		t.Fatalf("usageCalls = %d, want 2", usageCalls.Load())
-	}
-	if refreshCalls.Load() != 1 {
-		t.Fatalf("refreshCalls = %d, want 1", refreshCalls.Load())
-	}
-}
-
-func TestFetch401RefreshSucceedsWhenPersistFails(t *testing.T) {
-	t.Skip("legacy direct shared-credential refresh contract is permanently retired")
-	// When PersistCodexAccount cannot write (writeErr / renameErr on fakeFS),
-	// the refreshed access token must still be used for the retry and the
-	// result must be usable quota — persistence failure must not break the
-	// immediate fetch.
-	idToken := fakeJWT(map[string]any{
-		"email": "persist-fail@example.com",
-		"exp":   float64(time.Now().Add(time.Hour).Unix()),
-		"https://api.openai.com/auth": map[string]any{
-			"chatgpt_user_id":    "user-pf",
-			"chatgpt_account_id": "acct-pf",
-			"chatgpt_plan_type":  "plus",
-		},
-	})
-
-	var usageCalls atomic.Int32
-	var refreshCalls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/backend-api/wham/usage":
-			usageCalls.Add(1)
-			if got := r.Header.Get("Authorization"); got == "Bearer new-tok" {
-				w.WriteHeader(http.StatusOK)
-				w.Write([]byte(happyUsageBody))
-				return
-			}
-			w.WriteHeader(http.StatusUnauthorized)
-		case "/oauth/token":
-			refreshCalls.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]any{
-				"access_token":  "new-tok",
-				"refresh_token": "new-ref",
-				"id_token":      idToken,
-			})
-		default:
-			t.Fatalf("unexpected path: %s", r.URL.Path)
-		}
-	}))
-	defer srv.Close()
-
-	fs := newFakeFS()
-	fs.files["/fake/home/.codex/auth.json"] = validAuthJSON("old-tok", "old-ref", idToken, "acct-pf")
-	// Simulate a filesystem where writes always fail (e.g. disk full / read-only).
-	fs.writeErr = os.ErrPermission
-
-	p := &Provider{
-		client: &urlRewriter{client: srv.Client(), baseURL: srv.URL},
-		fs:     fs,
-	}
-
-	results, err := p.Fetch(context.Background(), time.Now())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(results) != 1 {
-		t.Fatalf("len(results) = %d, want 1", len(results))
-	}
-	// Persistence failure must not prevent usable quota from being returned.
-	if results[0].Status != quota.StatusOK {
-		t.Fatalf("status = %q, want %q — persistence failure should not break the immediate retry", results[0].Status, quota.StatusOK)
-	}
-	if usageCalls.Load() != 2 {
-		t.Fatalf("usageCalls = %d, want 2", usageCalls.Load())
-	}
-	if refreshCalls.Load() != 1 {
-		t.Fatalf("refreshCalls = %d, want 1", refreshCalls.Load())
-	}
-}
-
-func TestFetch401RefreshesAndRetriesWhenHomeDirLookupFails(t *testing.T) {
-	t.Skip("legacy direct shared-credential refresh contract is permanently retired")
-	idToken := fakeJWT(map[string]any{
-		"email": "refresh@example.com",
-		"exp":   float64(time.Now().Add(time.Hour).Unix()),
-		"https://api.openai.com/auth": map[string]any{
-			"chatgpt_user_id":    "user-1",
-			"chatgpt_account_id": "acct-1",
-			"chatgpt_plan_type":  "plus",
-		},
-	})
-
-	var usageCalls atomic.Int32
-	var refreshCalls atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/backend-api/wham/usage":
-			usageCalls.Add(1)
-			if got := r.Header.Get("Authorization"); got == "Bearer new-tok" {
-				w.WriteHeader(http.StatusOK)
-				w.Write([]byte(happyUsageBody))
-				return
-			}
-			w.WriteHeader(http.StatusUnauthorized)
-		case "/oauth/token":
-			refreshCalls.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]any{
-				"access_token":  "new-tok",
-				"refresh_token": "new-ref",
-				"id_token":      idToken,
-			})
-		default:
-			t.Fatalf("unexpected path: %s", r.URL.Path)
-		}
-	}))
-	defer srv.Close()
-
-	baseFS := newFakeFS()
-	baseFS.files["/fake/home/.codex/auth.json"] = validAuthJSON("old-tok", "old-ref", idToken, "acct-1")
-	fs := &failSecondHomeDirFS{fakeFS: baseFS}
-
-	p := &Provider{
-		client: &urlRewriter{client: srv.Client(), baseURL: srv.URL},
-		fs:     fs,
-	}
-
-	results, err := p.Fetch(context.Background(), time.Now())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(results) != 1 {
-		t.Fatalf("len(results) = %d, want 1", len(results))
-	}
-	if results[0].Status != quota.StatusOK {
-		t.Fatalf("status = %q, want %q", results[0].Status, quota.StatusOK)
-	}
-	if usageCalls.Load() != 2 {
-		t.Fatalf("usageCalls = %d, want 2", usageCalls.Load())
-	}
-	if refreshCalls.Load() != 1 {
-		t.Fatalf("refreshCalls = %d, want 1", refreshCalls.Load())
 	}
 }

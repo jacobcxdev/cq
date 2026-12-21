@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type nativeTestDialer func(context.Context, string, string) (net.Conn, error)
@@ -337,7 +338,7 @@ func (*runtimeNativeTestManager) AllowsTarget(target string) bool { return targe
 
 func TestNativeEgressCapabilitiesAndLegacyDescriptor(t *testing.T) {
 	dir := runtimeEgressTestDirectory(t)
-	fs := fsutil.OSFileSystem{}
+	fs := testutil.PrivateFS(t, dir)
 	manager := &runtimeNativeTestManager{}
 	deps := runtimeEgressDependencies{newManager: func(*Config, fsutil.FileSystem) (runtimeEgressManager, error) { return manager, nil }, load: func() (*Config, error) { return &Config{}, nil }, interval: time.Hour}
 	owner, err := startRuntimeEgress(context.Background(), &Config{Port: 4567}, fs, dir, deps)
@@ -370,7 +371,7 @@ func TestNativeEgressCapabilitiesAndLegacyDescriptor(t *testing.T) {
 		{native.NativeToken, "1", "1.1.1.1:443", 200},
 		{legacy.Token, "", "chatgpt.com:443", 200},
 	} {
-		c, err := net.Dial("unix", legacy.Socket)
+		c, err := dialRuntimeEgress(context.Background(), legacy.Socket)
 		if err != nil {
 			t.Fatal(err)
 		}

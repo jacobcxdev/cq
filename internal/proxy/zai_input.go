@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 var errEncryptedSubscriptionAgentMessage = errors.New("CQ rejected encrypted agent messages before sending the request upstream. Subscription routes require readable agent messages.")
@@ -31,15 +32,20 @@ func normaliseSubscriptionAgentMessages(body []byte, name string) ([]byte, error
 	if input != nil {
 		normalisedInput = make([]json.RawMessage, 0, len(input))
 	}
-	for i, raw := range input {
+	unreadableTask := false
+	for _, raw := range input {
 		var agent struct {
 			Type             string          `json:"type"`
+			Role             string          `json:"role"`
 			Author           string          `json:"author"`
 			Recipient        string          `json:"recipient"`
 			Content          json.RawMessage `json:"content"`
 			EncryptedContent json.RawMessage `json:"encrypted_content"`
 		}
 		if err := json.Unmarshal(raw, &agent); err != nil || agent.Type != "agent_message" {
+			if agent.Type == "message" && agent.Role == "assistant" {
+				unreadableTask = false
+			}
 			normalisedInput = append(normalisedInput, raw)
 			continue
 		}
@@ -54,11 +60,9 @@ func normaliseSubscriptionAgentMessages(body []byte, name string) ([]byte, error
 			content = recovered
 			agent.Content, _ = json.Marshal(content)
 		} else if isLegacyEncryptedAgentContent(content, agent.Author, agent.Recipient) {
-			// Old chats can retain unreadable worker tasks before later readable
-			// history. Never discard the newest task: it may still need delivery.
-			if i == len(input)-1 {
-				return nil, errEncryptedSubscriptionAgentMessage
-			}
+			// Only a subsequent answer or readable assignment supersedes this
+			// one. Permissions, tools and environment may follow a live task.
+			unreadableTask = true
 			changed = true
 			continue
 		}
@@ -89,8 +93,12 @@ func normaliseSubscriptionAgentMessages(body []byte, name string) ([]byte, error
 		if err != nil {
 			return nil, errors.New("invalid " + name + " agent message content")
 		}
+		unreadableTask = false
 		normalisedInput = append(normalisedInput, normalised)
 		changed = true
+	}
+	if unreadableTask {
+		return nil, errEncryptedSubscriptionAgentMessage
 	}
 	if tools, edited := plaintextCollaborationSchemas(request["tools"], ""); edited {
 		request["tools"] = tools
@@ -157,4 +165,35 @@ func legacyAgentContentPayload(content []json.RawMessage, author, recipient stri
 		return "", false
 	}
 	return *payload.EncryptedContent, true
+}
+
+// CodexChildAssignment returns only the plaintext task in a direct
+// collaboration message. Older clients used a legacy text envelope.
+func CodexChildAssignment(item json.RawMessage, parent, child string) string {
+	var msg struct {
+		Type, Author, Recipient string
+		Content                 []json.RawMessage
+		Opaque                  json.RawMessage `json:"encrypted_content"`
+	}
+	if parent == "" || child == "" || json.Unmarshal(item, &msg) != nil || msg.Type != "agent_message" || msg.Author != parent || msg.Recipient != child || len(msg.Opaque) != 0 {
+		return ""
+	}
+	parts := msg.Content
+	if recovered, ok := recoverLegacyPlaintextAgentContent(parts, parent, child); ok {
+		parts = recovered
+	}
+	var text strings.Builder
+	for _, raw := range parts {
+		var part struct{ Type, Text string }
+		if json.Unmarshal(raw, &part) != nil || part.Type != "input_text" {
+			return ""
+		}
+		text.WriteString(part.Text)
+	}
+	for _, kind := range []string{"NEW_TASK", "MESSAGE"} {
+		if value, ok := strings.CutPrefix(text.String(), fmt.Sprintf("Message Type: %s\nTask name: %s\nSender: %s\nPayload:\n", kind, child, parent)); ok && strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
 }

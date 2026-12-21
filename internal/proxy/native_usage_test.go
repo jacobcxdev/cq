@@ -24,9 +24,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	cqhttp "github.com/jacobcxdev/cq/internal/httputil"
 	"github.com/jacobcxdev/cq/internal/nativeusage"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 const nativeUsageTestBody = `{"credits":{"balance":"0","has_credits":false},"unknown":{"sequence":9007199254740993}}`
@@ -74,8 +74,8 @@ type nativeUsageTestFixture struct {
 
 func newNativeUsageTestFixture(t *testing.T, handler http.Handler) *nativeUsageTestFixture {
 	t.Helper()
-	f := &nativeUsageTestFixture{root: filepath.Join(t.TempDir(), "usage")}
-	fs := fsutil.OSFileSystem{}
+	f := &nativeUsageTestFixture{root: filepath.Join(testutil.PrivateRoot(t), "usage")}
+	fs := testutil.PrivateFS(t, f.root)
 	info, err := nativeusage.Prepare(f.root, fs)
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +114,7 @@ func newNativeUsageTestFixture(t *testing.T, handler http.Handler) *nativeUsageT
 		if network != "tcp" {
 			return nil, fmt.Errorf("unexpected client network %s", network)
 		}
-		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		conn, err := dialRuntimeEgress(ctx, socket)
 		if err != nil {
 			return nil, err
 		}
@@ -267,8 +267,8 @@ func TestNativeUsageNamedDestinationPreservesOtherTLSService(t *testing.T) {
 	defer origin.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(origin.Certificate())
-	root := filepath.Join(t.TempDir(), "usage")
-	fs := fsutil.OSFileSystem{}
+	root := filepath.Join(testutil.PrivateRoot(t), "usage")
+	fs := testutil.PrivateFS(t, root)
 	if _, err := nativeusage.Prepare(root, fs); err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +332,7 @@ func TestNativeUsageHTTPSOverAuthenticatedConnect(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.disable {
-				if err := nativeusage.SetEnabled(f.root, fsutil.OSFileSystem{}, false); err != nil {
+				if err := nativeusage.SetEnabled(f.root, testutil.PrivateFS(t, f.root), false); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -613,7 +613,7 @@ func TestNativeUsageWebSocketPreservedTrafficAndDisable(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if test.disable {
-				if err := nativeusage.SetEnabled(f.root, fsutil.OSFileSystem{}, false); err != nil {
+				if err := nativeusage.SetEnabled(f.root, testutil.PrivateFS(t, f.root), false); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -729,8 +729,8 @@ func TestNativeUsageWebSocketPreservesClientClose(t *testing.T) {
 }
 
 func TestNativeUsageDialerOptInAndScope(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "usage")
-	fs := fsutil.OSFileSystem{}
+	root := filepath.Join(testutil.PrivateRoot(t), "usage")
+	fs := testutil.PrivateFS(t, root)
 	if _, err := nativeusage.Prepare(root, fs); err != nil {
 		t.Fatal(err)
 	}

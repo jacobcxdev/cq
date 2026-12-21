@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/quota"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestParseUsageObservationPreservesIncludedAndModelPermission(t *testing.T) {
@@ -62,8 +62,8 @@ func TestParseUsageObservationPreservesScopedPermission(t *testing.T) {
 }
 
 func TestExtraCreditsReportUsesCurrentPolicyWithoutChangingAvailability(t *testing.T) {
-	fs := fsutil.NewMemFS()
-	policy := &ExtraCreditsPolicy{FS: fs, Path: "/state/extra-credits.json"}
+	fs := newCodexMemFS(t)
+	policy := &ExtraCreditsPolicy{FS: fs, Path: testutil.Abs("/state/extra-credits.json")}
 	identity := AccountIdentity{AccountID: "workspace", UserID: "user", Email: "account@example.test"}
 	canonical := generationAccountKey(identity, SourceSystem, "")
 	p := &Provider{ExtraCreditsPolicy: policy, inventory: staticCredentialInventory{inventory: Inventory{Accounts: []LogicalAccount{{Key: "account", Identity: identity}}}}}
@@ -89,8 +89,8 @@ func TestExtraCreditsReportUsesCurrentPolicyWithoutChangingAvailability(t *testi
 }
 
 func TestExtraCreditsReportResolvesLegacyCachedIdentity(t *testing.T) {
-	fs := fsutil.NewMemFS()
-	policy := &ExtraCreditsPolicy{FS: fs, Path: "/state/extra-credits.json"}
+	fs := newCodexMemFS(t)
+	policy := &ExtraCreditsPolicy{FS: fs, Path: testutil.Abs("/state/extra-credits.json")}
 	selected := AccountIdentity{AccountID: "workspace", UserID: "selected-user", Email: "selected@example.test"}
 	if err := policy.Set(generationAccountKey(selected, SourceSystem, ""), false); err != nil {
 		t.Fatal(err)
@@ -116,9 +116,9 @@ func TestExtraCreditsReportResolvesLegacyCachedIdentity(t *testing.T) {
 }
 
 func TestExtraCreditsReportFailsClosedOnInvalidPolicy(t *testing.T) {
-	fs := fsutil.NewMemFS()
-	policy := &ExtraCreditsPolicy{FS: fs, Path: "/state/extra-credits.json"}
-	if err := fs.MkdirAll("/state", 0o700); err != nil {
+	fs := newCodexMemFS(t)
+	policy := &ExtraCreditsPolicy{FS: fs, Path: testutil.Abs("/state/extra-credits.json")}
+	if err := fs.MkdirAll(testutil.Abs("/state"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := fs.WriteFile(policy.Path, []byte(`{}`), 0o600); err != nil {
@@ -132,8 +132,8 @@ func TestExtraCreditsReportFailsClosedOnInvalidPolicy(t *testing.T) {
 }
 
 func TestExtraCreditsReportKeepsDisabledIdentityAcrossLogicalKeyChange(t *testing.T) {
-	fs := fsutil.NewMemFS()
-	policy := &ExtraCreditsPolicy{FS: fs, Path: "/state/extra-credits.json"}
+	fs := newCodexMemFS(t)
+	policy := &ExtraCreditsPolicy{FS: fs, Path: testutil.Abs("/state/extra-credits.json")}
 	identity := AccountIdentity{AccountID: "workspace", UserID: "user", Email: "account@example.test"}
 	canonical := generationAccountKey(identity, SourceExternal, "codexbar")
 	if err := policy.Set(canonical, false); err != nil {
@@ -155,7 +155,7 @@ func TestExtraCreditsReportRejectsMissingOrAmbiguousStrongIdentity(t *testing.T)
 		{{Key: "account", Identity: AccountIdentity{AccountID: "workspace"}}},
 		{{Key: "account", Identity: AccountIdentity{AccountID: "workspace", UserID: "user"}}, {Key: "account", Identity: AccountIdentity{AccountID: "workspace", UserID: "other-user"}}},
 	} {
-		p := &Provider{ExtraCreditsPolicy: &ExtraCreditsPolicy{FS: fsutil.NewMemFS(), Path: "/state/extra-credits.json"}, inventory: staticCredentialInventory{inventory: Inventory{Accounts: accounts}}}
+		p := &Provider{ExtraCreditsPolicy: &ExtraCreditsPolicy{FS: newCodexMemFS(t), Path: testutil.Abs("/state/extra-credits.json")}, inventory: staticCredentialInventory{inventory: Inventory{Accounts: accounts}}}
 		got := p.EnrichResults(context.Background(), []quota.Result{{AccountKey: "account", ExtraCredits: &quota.ExtraCredits{Enabled: true}}})
 		if got[0].ExtraCredits.Enabled {
 			t.Fatalf("unverified inventory granted permission: %+v", accounts)
@@ -167,7 +167,7 @@ func TestExtraCreditsReportSystemOnlyStrongIdentityKeepsPolicyAcrossAdoption(t *
 	fs := newFakeFS()
 	now := time.Now()
 	jwt := fakeJWT(map[string]any{"email": "system@example.test", "https://api.openai.com/auth": map[string]any{"chatgpt_account_id": "workspace", "chatgpt_user_id": "user", "chatgpt_plan_type": "pro"}})
-	fs.files["/fake/home/.codex/auth.json"] = inventoryAuth("system-token", "workspace", jwt, now.Add(time.Hour).UnixMilli())
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = inventoryAuth("system-token", "workspace", jwt, now.Add(time.Hour).UnixMilli())
 	inventory := DiscoverInventory(fs)
 	if len(inventory.Accounts) != 1 || !inventory.Accounts[0].Unstable {
 		t.Fatalf("expected actual unstable system-only inventory: %+v", inventory)
@@ -177,7 +177,7 @@ func TestExtraCreditsReportSystemOnlyStrongIdentityKeepsPolicyAcrossAdoption(t *
 	if err != nil {
 		t.Fatalf("system-only identity incomplete: %v", err)
 	}
-	policy := &ExtraCreditsPolicy{FS: fsutil.NewMemFS(), Path: "/state/extra-credits.json"}
+	policy := &ExtraCreditsPolicy{FS: newCodexMemFS(t), Path: testutil.Abs("/state/extra-credits.json")}
 	p := &Provider{ExtraCreditsPolicy: policy, inventory: staticCredentialInventory{inventory: inventory}}
 	rows := []quota.Result{{AccountKey: string(logical.Key), AccountID: logical.Identity.AccountID, Email: logical.Identity.Email, ExtraCredits: &quota.ExtraCredits{Enabled: true}}}
 	got := p.EnrichResults(context.Background(), rows)

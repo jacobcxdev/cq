@@ -86,7 +86,7 @@ func TestCodexEgressRescuePersistence(t *testing.T) {
 	if err := saveProxyTestConfig(t, paths, cfg); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := loadConfigFile(paths.ConfigFile)
+	loaded, err := LoadConfigFile(paths.ConfigFile)
 	if err != nil || loaded.CodexEgressProxy != cfg.CodexEgressProxy {
 		t.Fatalf("normal config: %v", err)
 	}

@@ -13,7 +13,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -120,7 +119,7 @@ func newPlatformCreditProfiles(fsys fsutil.FileSystem, state string) platformCre
 		root:           filepath.Join(state, "platform-credits"),
 		connectSession: enrolPlatformCreditSession,
 		connectBrowser: enrolExistingPlatformBrowser,
-		findBrowser:    platformCreditBrowser,
+		findBrowser:    platformcredits.DefaultBrowser,
 		readSession:    platformcredits.ReadDashboardSession,
 		rotateGrant:    platformcredits.RotatePlatformGrant,
 		openSession:    platformcredits.OpenBillingSession,
@@ -782,29 +781,6 @@ func loadPlatformCreditAccount(fsys fsutil.FileSystem, path string) (platformCre
 		return platformCreditAccount{}, errors.New("invalid Platform profile settings")
 	}
 	return account, nil
-}
-
-func platformCreditBrowser() (string, error) {
-	var candidates []string
-	switch runtime.GOOS {
-	case "darwin":
-		candidates = []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "/Applications/Dia.app/Contents/MacOS/Dia"}
-	case "windows":
-		for _, variable := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
-			if root := os.Getenv(variable); filepath.IsAbs(root) {
-				candidates = append(candidates, filepath.Join(root, "Google", "Chrome", "Application", "chrome.exe"),
-					filepath.Join(root, "Microsoft", "Edge", "Application", "msedge.exe"))
-			}
-		}
-	default:
-		candidates = []string{"google-chrome", "chromium", "chromium-browser", "microsoft-edge"}
-	}
-	for _, candidate := range candidates {
-		if path, err := exec.LookPath(candidate); err == nil {
-			return filepath.Abs(path)
-		}
-	}
-	return "", errors.New("Chrome or Edge was not found; specify its executable with --browser")
 }
 
 func runPlatformCredits(ctx context.Context, opts CodexAPICreditsCmd, connect, jsonOutput bool, out, diagnostic io.Writer) error {

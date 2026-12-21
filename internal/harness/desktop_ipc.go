@@ -39,7 +39,8 @@ type Snapshot struct {
 }
 
 // DesktopIPC connects to the stock Desktop router. The zero value uses the
-// normal CODEX_HOME IPC socket. DialContext is injectable for transport tests.
+// normal CODEX_HOME IPC socket. Tests can replace the entire socket transport
+// with an in-memory peer.
 type DesktopIPC struct {
 	SocketPath  string
 	DialContext func(context.Context, string, string) (net.Conn, error)
@@ -247,10 +248,27 @@ type desktopSession struct {
 	following                 bool
 }
 
-func (client DesktopIPC) connect(parent context.Context) (*desktopSession, error) {
+func dialDesktopSocket(ctx context.Context, network, path string) (net.Conn, error) {
 	if runtime.GOOS == "windows" {
 		return nil, fmt.Errorf("stock desktop Unix IPC is unavailable on Windows")
 	}
+	before, err := validateDesktopSocket(path)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, network, path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrDesktopUnavailable, err)
+	}
+	after, err := validateDesktopSocket(path)
+	if err != nil || !os.SameFile(before, after) {
+		_ = conn.Close()
+		return nil, fmt.Errorf("desktop IPC socket changed while connecting")
+	}
+	return conn, nil
+}
+
+func (client DesktopIPC) connect(parent context.Context) (*desktopSession, error) {
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	path := client.SocketPath
 	if path == "" {
@@ -265,25 +283,14 @@ func (client DesktopIPC) connect(parent context.Context) (*desktopSession, error
 		}
 		path = filepath.Join(home, "ipc", "ipc.sock")
 	}
-	before, err := validateDesktopSocket(path)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
 	dial := client.DialContext
 	if dial == nil {
-		dial = (&net.Dialer{}).DialContext
+		dial = dialDesktopSocket
 	}
 	conn, err := dial(ctx, "unix", path)
 	if err != nil {
 		cancel()
-		return nil, fmt.Errorf("%w: %w", ErrDesktopUnavailable, err)
-	}
-	after, err := validateDesktopSocket(path)
-	if err != nil || !os.SameFile(before, after) {
-		_ = conn.Close()
-		cancel()
-		return nil, fmt.Errorf("desktop IPC socket changed while connecting")
+		return nil, err
 	}
 	deadline, _ := ctx.Deadline()
 	if err := conn.SetDeadline(deadline); err != nil {

@@ -46,7 +46,7 @@ func (f *readableFailingManagedInventoryFS) ReadDir(name string) ([]os.DirEntry,
 	f.mu.Lock()
 	failing := f.failing
 	f.mu.Unlock()
-	if failing && filepath.Clean(name) == "/home/test/.codex/accounts" {
+	if failing && filepath.Clean(name) == filepath.Clean("/home/test/.codex/accounts") {
 		return nil, errors.New("private managed directory and token-secret")
 	}
 	return f.MemFS.ReadDir(name)
@@ -84,7 +84,7 @@ func newReadableManagedInventoryCoordinator(t testing.TB) (*codexprov.Credential
 	if err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := codexprov.NewCredentialCoordinator(store, testCQRoots().State)
+	coordinator, err := codexprov.NewCredentialCoordinator(store, codexMemStateDir(t, fsys))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -547,7 +547,7 @@ func TestCodexRegistryModelsExternalSourceDisappearsDuringExactResolution(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := codexprov.NewCredentialCoordinator(store, testCQRoots().State)
+	coordinator, err := codexprov.NewCredentialCoordinator(store, codexMemStateDir(t, fsys))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -585,7 +585,7 @@ func TestCodexRegistryModelsExternalSourceDisappearsDuringExactResolution(t *tes
 
 func writeRegistryCodexBarFixture(t *testing.T, identity codexprov.AccountIdentity, accessToken, idToken string) (root, authPath, manifestPath string) {
 	t.Helper()
-	root = filepath.Join(t.TempDir(), "CodexBar")
+	root = filepath.Join(codexPrivateFixtureRoot(t), "CodexBar")
 	managedHome := filepath.Join(root, "managed-codex-homes", "external-one")
 	if err := os.MkdirAll(managedHome, 0o700); err != nil {
 		t.Fatalf("MkdirAll(CodexBar managed home) error = %v", err)
@@ -732,7 +732,7 @@ func TestCodexRegistryModelsRetriesFreshExternalAfterStaleManaged401WithoutWrite
 	if err != nil {
 		t.Fatalf("NewManagedStore() error = %v", err)
 	}
-	coordinator, err := codexprov.NewCredentialCoordinator(store, testCQRoots().State)
+	coordinator, err := codexprov.NewCredentialCoordinator(store, codexMemStateDir(t, fsys))
 	if err != nil {
 		t.Fatalf("NewCredentialCoordinator() error = %v", err)
 	}

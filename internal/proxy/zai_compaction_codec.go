@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"strings"
 	"unicode/utf8"
 )
@@ -85,15 +86,15 @@ func openZAICompaction(localToken, encrypted string) (string, error) {
 	return string(plain), nil
 }
 
-// Restore sealed state before removing any historical local agent wrappers.
+// Restore sealed state before translating Desktop input and history.
 // This is the common decoded-input boundary for HTTP and WebSocket transport.
-func normaliseCQCompactionInput(body []byte, localToken string) ([]byte, bool, error) {
+func normaliseCQCompactionInput(header http.Header, body []byte, localToken string) ([]byte, bool, error) {
 	restored, changed, err := restoreSealedCQCompaction(body, localToken)
 	if err != nil {
 		return nil, false, err
 	}
-	clean, removed := stripGeminiHistoryWrappers(restored)
-	return clean, changed || removed, nil
+	clean, edited := normaliseDesktopHistory(header, restored)
+	return clean, changed || edited, nil
 }
 
 // CQ-owned compaction state is restored only in the top-level input sequence.

@@ -3,9 +3,12 @@ package keyring
 import (
 	"encoding/json"
 	"os"
-	"runtime"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func setKeyringTestHome(t *testing.T, dir string) {
@@ -659,7 +662,7 @@ func TestSaveManifest(t *testing.T) {
 
 func TestWriteCredentialsFile(t *testing.T) {
 	t.Run("writes valid JSON that round-trips", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testutil.PrivateRoot(t)
 		setKeyringTestHome(t, dir)
 
 		creds := &ClaudeCredentials{
@@ -694,7 +697,7 @@ func TestWriteCredentialsFile(t *testing.T) {
 	})
 
 	t.Run("creates .claude directory if missing", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testutil.PrivateRoot(t)
 		setKeyringTestHome(t, dir)
 
 		creds := &ClaudeCredentials{
@@ -709,15 +712,21 @@ func TestWriteCredentialsFile(t *testing.T) {
 	})
 
 	t.Run("enforces 0700 permissions on the directory", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("Windows directory authority uses ACL and owner checks")
-		}
-		dir := t.TempDir()
+		dir := testutil.PrivateRoot(t)
 		setKeyringTestHome(t, dir)
 
-		// Create dir with permissive mode first to verify chmod is enforced.
-		if err := os.MkdirAll(dir+"/.claude", 0o755); err != nil {
+		path := filepath.Join(dir, ".claude")
+		if err := os.Mkdir(path, 0o755); err != nil {
 			t.Fatalf("mkdir: %v", err)
+		}
+		testutil.SetMode(t, path, 0o755)
+		fsys := testutil.PrivateFS(t, path)
+		if err := fsutil.ValidateSecureDirectory(fsys, path); err == nil {
+			t.Fatal("fixture directory is already private")
+		}
+		file := filepath.Join(path, ".credentials.json")
+		if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
 		}
 		creds := &ClaudeCredentials{
 			ClaudeAiOauth: &ClaudeOAuth{AccessToken: "tok", RefreshToken: "rt"},
@@ -725,12 +734,11 @@ func TestWriteCredentialsFile(t *testing.T) {
 		if err := WriteCredentialsFile(creds); err != nil {
 			t.Fatalf("WriteCredentialsFile() error = %v", err)
 		}
-		info, err := os.Stat(dir + "/.claude")
-		if err != nil {
-			t.Fatalf("stat .claude: %v", err)
+		if err := fsutil.ValidateSecureDirectory(fsys, path); err != nil {
+			t.Errorf(".claude should be private (0700): %v", err)
 		}
-		if perm := info.Mode().Perm(); perm != 0o700 {
-			t.Errorf(".claude perm = %o, want 0700", perm)
+		if err := fsutil.ValidateSecureRegularFile(fsys, file); err != nil {
+			t.Errorf("credential file should be private (0600): %v", err)
 		}
 	})
 }
@@ -746,7 +754,7 @@ func TestPersistRefreshedToken(t *testing.T) {
 	}()
 
 	t.Run("stores cq account when credentials file missing", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testutil.PrivateRoot(t)
 		setKeyringTestHome(t, dir)
 
 		updateKeychainEntryForRefresh = func(service string, creds *ClaudeCredentials) error {
@@ -784,7 +792,7 @@ func TestPersistRefreshedToken(t *testing.T) {
 	})
 
 	t.Run("stores refreshed account UUID when active credentials matched by token", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testutil.PrivateRoot(t)
 		setKeyringTestHome(t, dir)
 		if err := os.MkdirAll(dir+"/.claude", 0o700); err != nil {
 			t.Fatalf("mkdir: %v", err)
@@ -836,7 +844,7 @@ func TestPersistRefreshedToken(t *testing.T) {
 	})
 
 	t.Run("does not update active credentials with conflicting stable identifiers", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testutil.PrivateRoot(t)
 		setKeyringTestHome(t, dir)
 		if err := os.MkdirAll(dir+"/.claude", 0o700); err != nil {
 			t.Fatalf("mkdir: %v", err)
@@ -896,7 +904,7 @@ func TestPersistRefreshedToken(t *testing.T) {
 	})
 
 	t.Run("stores refreshed active account after credentials update", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testutil.PrivateRoot(t)
 		setKeyringTestHome(t, dir)
 		if err := os.MkdirAll(dir+"/.claude", 0o700); err != nil {
 			t.Fatalf("mkdir: %v", err)
@@ -992,7 +1000,7 @@ func TestBackfillCredentialsFile(t *testing.T) {
 	}
 
 	t.Run("updates email and UUID when account matches by access token", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testutil.PrivateRoot(t)
 		setKeyringTestHome(t, dir)
 
 		stored := ClaudeOAuth{AccessToken: "tok-shared", RefreshToken: "rt", ExpiresAt: 100}
@@ -1005,6 +1013,10 @@ func TestBackfillCredentialsFile(t *testing.T) {
 		}
 		BackfillCredentialsFile(update)
 
+		path := filepath.Join(dir, ".claude", ".credentials.json")
+		if err := fsutil.ValidateSecureRegularFile(testutil.PrivateFS(t, filepath.Dir(path)), path); err != nil {
+			t.Fatalf("backfill permissions: %v", err)
+		}
 		got := readCreds(t, dir)
 		if got.Email != "new@example.com" {
 			t.Errorf("Email = %q, want new@example.com", got.Email)
@@ -1019,7 +1031,7 @@ func TestBackfillCredentialsFile(t *testing.T) {
 	})
 
 	t.Run("skips update when account does not match", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testutil.PrivateRoot(t)
 		setKeyringTestHome(t, dir)
 
 		stored := ClaudeOAuth{AccessToken: "tok-A", RefreshToken: "rt-A", ExpiresAt: 100}
@@ -1042,7 +1054,7 @@ func TestBackfillCredentialsFile(t *testing.T) {
 	})
 
 	t.Run("no change when already current", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := testutil.PrivateRoot(t)
 		setKeyringTestHome(t, dir)
 
 		stored := ClaudeOAuth{

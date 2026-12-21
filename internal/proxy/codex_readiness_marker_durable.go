@@ -32,19 +32,11 @@ func saveCodexHTTPReadinessMarkerDurably(dir string, marker CodexReadinessMarker
 	return saveCodexHTTPReadinessMarkerDurablyWithOps(dir, marker, defaultCodexReadinessMarkerDurableOps())
 }
 
-func saveCodexWebSocketReadinessMarkerDurably(dir string, marker CodexReadinessMarker) error {
-	return saveCodexReadinessMarkerDurablyWithOps(dir, marker, CodexRoutingWebSocket, defaultCodexReadinessMarkerDurableOps())
-}
-
 // invalidateCodexHTTPReadinessMarkerDurably removes any prior HTTP marker
 // before a one-shot installed validation attempt can fail. The marker remains
 // absent unless the held listener/process authority later commits a new one.
 func invalidateCodexHTTPReadinessMarkerDurably(dir string) error {
 	return invalidateCodexHTTPReadinessMarkerDurablyWithOps(dir, defaultCodexReadinessMarkerDurableOps())
-}
-
-func invalidateCodexWebSocketReadinessMarkerDurably(dir string) error {
-	return invalidateCodexReadinessMarkerDurablyWithOps(dir, CodexRoutingWebSocket, defaultCodexReadinessMarkerDurableOps())
 }
 
 func invalidateCodexHTTPReadinessMarkerDurablyWithOps(dir string, ops codexReadinessMarkerDurableOps) error {

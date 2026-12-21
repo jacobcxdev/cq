@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func profileWorkspace(t *testing.T) string {
@@ -82,5 +83,48 @@ func TestCodexProfileConcurrentCreation(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestCodexProfileRefusesUnsafePaths(t *testing.T) {
+	for _, sub := range []string{".", ".agents", ".agents/agents", ".agents/agents/cq-codex.md"} {
+		t.Run(sub, func(t *testing.T) {
+			dir := profileWorkspace(t)
+			path := filepath.Join(dir, sub)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for parent := filepath.Dir(path); parent != dir && parent != filepath.Dir(dir); parent = filepath.Dir(parent) {
+				testutil.SetPrivateDir(t, parent)
+			}
+			if sub == "." {
+				if err := os.Remove(dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			target := profileWorkspace(t)
+			if filepath.Ext(sub) == ".md" {
+				target = filepath.Join(target, "original.md")
+				if err := os.WriteFile(target, []byte(codexAgent), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+			if err := ensureCodexProfile(dir); err == nil {
+				t.Fatal("accepted a linked path")
+			}
+			if filepath.Ext(sub) != ".md" {
+				if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+					t.Fatal("wrote through a directory symlink")
+				}
+			}
+		})
+	}
+	dir := profileWorkspace(t)
+	testutil.SetMode(t, dir, 0o755)
+	if err := ensureCodexProfile(dir); err == nil {
+		t.Fatal("accepted a non-private workspace")
 	}
 }

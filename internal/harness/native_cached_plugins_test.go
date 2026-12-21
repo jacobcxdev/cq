@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -41,9 +40,6 @@ func cachedPluginDiscovery(t *testing.T, envelope map[string]json.RawMessage) *n
 	t.Helper()
 	recovery, err := discoverNativeCachedPlugins(envelope["plugins"], envelope["skills"], envelope["config"], testAbsPath("/work"))
 	if err != nil {
-		if runtime.GOOS == "windows" && strings.Contains(err.Error(), "prepare native cached plugin catalogue") {
-			t.Skip("Windows fixture requires local symbolic-link permission")
-		}
 		t.Fatal(err)
 	}
 	if recovery == nil {

@@ -11,12 +11,13 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestProxyResilienceStateOpenIsNonCreatingAndReopensPolicy(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "state")
+	root := filepath.Join(testutil.PrivateRoot(t), "state")
 	options := ProxyResilienceStateOptions{
-		FS:     fsutil.OSFileSystem{},
+		FS:     testutil.PrivateFS(t, root),
 		Root:   root,
 		Random: bytes.NewReader(bytes.Repeat([]byte{0x41}, 4096)),
 		Now:    func() time.Time { return time.Unix(100, 0) },
@@ -73,9 +74,9 @@ func TestProxyResilienceStateRejectsUnsafeRoot(t *testing.T) {
 }
 
 func TestProxyRescueStateOpensWhenNormalRoutingStateIsCorrupt(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "state")
+	root := filepath.Join(testutil.PrivateRoot(t), "state")
 	options := ProxyResilienceStateOptions{
-		FS:     fsutil.OSFileSystem{},
+		FS:     testutil.PrivateFS(t, root),
 		Root:   root,
 		Random: bytes.NewReader(bytes.Repeat([]byte{0x42}, 4096)),
 		Now:    time.Now,
@@ -101,9 +102,9 @@ func TestProxyRescueStateOpensWhenNormalRoutingStateIsCorrupt(t *testing.T) {
 }
 
 func TestProxyWorkerStateCoexistsWithRescueAuthority(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "state")
+	root := filepath.Join(testutil.PrivateRoot(t), "state")
 	options := ProxyResilienceStateOptions{
-		FS:     fsutil.OSFileSystem{},
+		FS:     testutil.PrivateFS(t, root),
 		Root:   root,
 		Random: bytes.NewReader(bytes.Repeat([]byte{0x43}, 8192)),
 		Now:    time.Now,

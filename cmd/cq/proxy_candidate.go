@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -332,22 +331,11 @@ func digestCandidateExecutable(path string, maxBytes int64) (string, error) {
 	if !cleanAbsolutePath(path) || maxBytes <= 0 {
 		return "", proxy.ErrCandidateLifecycleInvalid
 	}
-	pathInfo, err := os.Lstat(path)
-	if err != nil {
-		return "", err
-	}
-	if !pathInfo.Mode().IsRegular() || pathInfo.Mode()&os.ModeSymlink != 0 || pathInfo.Mode().Perm()&0o022 != 0 {
-		return "", fsutil.ErrUnsafeSecurePath
-	}
-	file, err := os.Open(path)
+	file, err := openCandidateExecutable(path)
 	if err != nil {
 		return "", err
 	}
 	defer file.Close()
-	openedInfo, err := file.Stat()
-	if err != nil || !os.SameFile(pathInfo, openedInfo) {
-		return "", fsutil.ErrUnsafeSecurePath
-	}
 	hash := sha256.New()
 	written, err := io.Copy(hash, io.LimitReader(file, maxBytes+1))
 	if err != nil {

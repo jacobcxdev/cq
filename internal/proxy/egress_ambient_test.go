@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -95,16 +94,12 @@ func TestEgressManagerAmbientProxyScheme(t *testing.T) {
 			defer cancel()
 			command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestEgressManagerAmbientProxyScheme$", "-test.count=1")
 			// Do not inherit credentials, profiles, ambient proxy settings, or CGI state.
-			command.Env = []string{marker + "=" + scheme, "HTTP_PROXY=", "http_proxy=", "HTTPS_PROXY=", "https_proxy=", "ALL_PROXY=", "all_proxy=", "NO_PROXY=", "no_proxy="}
+			command.Env = []string{marker + "=" + scheme}
 			variable := "HTTPS_PROXY"
 			if scheme == "http" {
 				variable = "HTTP_PROXY"
 			}
-			for i, entry := range command.Env {
-				if strings.HasPrefix(entry, variable+"=") {
-					command.Env[i] = variable + "=" + proxy.URL
-				}
-			}
+			command.Env = append(command.Env, variable+"="+proxy.URL)
 			output, err := command.CombinedOutput()
 			if err != nil {
 				t.Fatalf("ambient %s subprocess: %v\n%s", scheme, err, output)

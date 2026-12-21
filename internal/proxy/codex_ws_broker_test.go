@@ -331,6 +331,7 @@ func TestCodexTerminatingWSBrokerRotatesPortableFrameBeforeAdmission(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer diagnostics.Close()
 	now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
 	capacity := NewCodexCapacityLedger(func() time.Time { return now }, time.Hour)
 	receiptStore, err := NewCodexTurnReceiptStore(strings.NewReader(strings.Repeat("r", 32)), time.Now)
@@ -355,7 +356,7 @@ func TestCodexTerminatingWSBrokerRotatesPortableFrameBeforeAdmission(t *testing.
 	upstreamA := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{{messageType: websocket.TextMessage, payload: []byte(`{"type":"error","status":429,"error":{"type":"usage_limit_reached"}}`)}}}
 	upstreamB := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{
 		{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.created","response":{"id":"response-b"}}`)},
-		{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.completed","response":{"id":"response-b","end_turn":true,"service_tier":"priority","usage":{"output_tokens":64}}}`)},
+		{delay: time.Millisecond, messageType: websocket.TextMessage, payload: []byte(`{"type":"response.completed","response":{"id":"response-b","end_turn":true,"service_tier":"priority","usage":{"output_tokens":64}}}`)},
 	}}
 	dialer := &codexWSBrokerDialerStub{connections: map[codex.AccountKey][]websocketRelayConn{
 		"account-a": {upstreamA},
@@ -4238,6 +4239,7 @@ func (planner *codexWSBrokerPlannerStub) adoptWebSocketPrewarm(ctx context.Conte
 }
 
 type codexWSBrokerRead struct {
+	delay       time.Duration
 	messageType int
 	payload     []byte
 	err         error
@@ -4294,6 +4296,9 @@ func (conn *codexWSBrokerConnStub) ReadMessage() (int, []byte, error) {
 		return 0, nil, io.EOF
 	}
 	read := conn.reads[0]
+	if read.delay > 0 {
+		time.Sleep(read.delay)
+	}
 	conn.reads = conn.reads[1:]
 	conn.readCount++
 	if conn.downstream && read.err == nil {

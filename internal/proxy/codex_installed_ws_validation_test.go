@@ -13,18 +13,18 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestRunCodexInstalledWebSocketValidationUsesIsolatedCandidate(t *testing.T) {
+	t.Setenv("TMP", testutil.PrivateRoot(t))
 	executable := filepath.Join(t.TempDir(), "codex")
 	if err := os.WriteFile(executable, []byte("exact client"), 0o500); err != nil {
 		t.Fatal(err)
 	}
 	clientBuild := "0.146.0"
-	markerDir := t.TempDir()
-	if err := os.Chmod(markerDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	markerDir := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, markerDir)
 	var runnerErr error
 	runner := testCodexAcceptanceRunner(func(ctx context.Context, command codexAcceptanceCommand) ([]byte, error) {
 		authBytes, err := os.ReadFile(filepath.Join(commandEnv(command.env, "CODEX_HOME"), "auth.json"))
@@ -86,8 +86,10 @@ func TestRunCodexInstalledWebSocketValidationUsesIsolatedCandidate(t *testing.T)
 	marker, err := runCodexInstalledWebSocketValidationWithDependencies(
 		context.Background(), "cq-build", clientBuild, markerDir,
 		codexInstalledWebSocketValidationDependencies{
+			workspace:         testCodexInstalledWorkspace(t),
+			markerOps:         testCodexReadinessMarkerOps(t, markerDir),
 			resolveExecutable: func() (string, error) { return executable, nil },
-			captureExecutable: captureCodexInstalledExecutable,
+			captureExecutable: captureTestCodexInstalledClient,
 			runVersion: func(context.Context, string, codexInstalledExecutableProof) ([]byte, error) {
 				return []byte("codex-cli " + clientBuild + "\n"), nil
 			},
@@ -101,7 +103,7 @@ func TestRunCodexInstalledWebSocketValidationUsesIsolatedCandidate(t *testing.T)
 	if marker.Transport != CodexRoutingWebSocket || marker.InstalledResult != "passed" {
 		t.Fatalf("marker = %#v", marker)
 	}
-	loaded, err := LoadCodexReadinessMarker(markerDir, CodexRoutingWebSocket)
+	loaded, err := testLoadCodexReadinessMarker(t, markerDir, CodexRoutingWebSocket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,6 +113,7 @@ func TestRunCodexInstalledWebSocketValidationUsesIsolatedCandidate(t *testing.T)
 }
 
 func TestRunCodexInstalledWebSocketAcceptanceRejectsClientWithoutPrewarm(t *testing.T) {
+	t.Setenv("TMP", testutil.PrivateRoot(t))
 	executable := filepath.Join(t.TempDir(), "codex")
 	material := "exact client"
 	if err := os.WriteFile(executable, []byte(material), 0o500); err != nil {
@@ -158,7 +161,7 @@ func TestRunCodexInstalledWebSocketAcceptanceRejectsClientWithoutPrewarm(t *test
 		return nil, os.WriteFile(command.outputPath, []byte("PONG\n"), 0o600)
 	})
 	_, err := runCodexInstalledWebSocketAcceptance(
-		context.Background(), "cq-build", "0.146.0", testCodexInstalledExecutableProof(executable, material), runner,
+		context.Background(), "cq-build", "0.146.0", testCodexInstalledExecutableProof(executable, material), runner, testCodexInstalledWorkspace(t),
 	)
 	if !errors.Is(err, errCodexInstalledListenerAcceptance) {
 		t.Fatalf("acceptance error = %v, want listener acceptance failure", err)
@@ -188,22 +191,22 @@ func requestCodexInstalledFixtureModels(command codexAcceptanceCommand, nativeTo
 }
 
 func TestRunCodexInstalledWebSocketValidationLeavesMarkerAbsentOnFailure(t *testing.T) {
-	markerDir := t.TempDir()
-	if err := os.Chmod(markerDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	markerDir := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, markerDir)
 	_, required := DefaultCodexRoutingRequirements("cq-build", "0.146.0")
 	prior := testCodexMarker(required)
 	prior.CQExecutableSHA256 = ""
 	prior.ClientExecutableSHA256 = ""
 	prior.ServiceKind = ""
 	prior.ServiceIdentitySHA256 = ""
-	if err := saveCodexWebSocketReadinessMarkerDurably(markerDir, prior); err != nil {
+	if err := testSaveCodexReadinessMarker(t, markerDir, prior); err != nil {
 		t.Fatal(err)
 	}
 	_, err := runCodexInstalledWebSocketValidationWithDependencies(
 		context.Background(), "cq-build", required.ClientBuild, markerDir,
 		codexInstalledWebSocketValidationDependencies{
+			workspace:         testCodexInstalledWorkspace(t),
+			markerOps:         testCodexReadinessMarkerOps(t, markerDir),
 			resolveExecutable: func() (string, error) { return "", errors.New("unavailable") },
 		},
 	)

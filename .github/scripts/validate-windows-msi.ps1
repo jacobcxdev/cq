@@ -367,7 +367,7 @@ try {
         $env:CQ_TEST_DOTS_MSI_SOURCE = $installedCQ
         try {
             Write-Host "Staging installed MSI executable as a Dots helper."
-            & go test -race -count=1 -timeout 2m ./internal/dots -run '^TestWindowsDotsStagesInstalledMSIExecutable$'
+            & go test -race -count=1 -timeout 2m ./internal/codexdesktop -run '^TestWindowsDotsStagesInstalledMSIExecutable$'
             if ($LASTEXITCODE -ne 0) {
                 throw "failed to stage the installed MSI executable as a Dots helper"
             }

@@ -3,10 +3,12 @@ package proxy
 import (
 	"runtime"
 	"testing"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestCandidateConfinementRejectsCredentialAndProviderAuthority(t *testing.T) {
-	base := CandidateLaunchSpec{CandidateRoot: "/candidate", Inherited: []CandidateInheritedDescriptor{{FD: 3, Purpose: CandidateControllerIPC}}}
+	base := CandidateLaunchSpec{CandidateRoot: testutil.Abs("/candidate"), Inherited: []CandidateInheritedDescriptor{{FD: 3, Purpose: CandidateControllerIPC}}}
 	tests := map[string]func(*CandidateLaunchSpec){
 		"bearer": func(s *CandidateLaunchSpec) { s.ProviderBearer = []byte("secret") },
 		"provider socket": func(s *CandidateLaunchSpec) {

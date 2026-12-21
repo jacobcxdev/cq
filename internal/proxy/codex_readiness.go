@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -331,7 +332,7 @@ func openCodexRoutingRuntimeAtPaths(dir, legacyDir string, cfg *Config, httpReq,
 		return nil, err
 	}
 
-	journal, currentExists, err := loadCodexRoutingJournalIfPresent(dir)
+	journal, currentExists, err := loadActiveCodexRoutingJournal(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -460,7 +461,10 @@ func loadCodexRoutingJournal(dir string) (codexRoutingJournal, error) {
 
 func loadCodexRoutingJournalIfPresent(dir string) (codexRoutingJournal, bool, error) {
 	path := filepath.Join(dir, "codex-routing-mode.json")
-	data, err := os.ReadFile(path)
+	return parseCodexRoutingJournal(os.ReadFile(path))
+}
+
+func parseCodexRoutingJournal(data []byte, err error) (codexRoutingJournal, bool, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return codexRoutingJournal{Version: CodexRoutingJournalVersion}, false, nil
 	}
@@ -477,27 +481,20 @@ func loadCodexRoutingJournalIfPresent(dir string) (codexRoutingJournal, bool, er
 	return journal, true, nil
 }
 
-type codexReadinessMarkerLoadOps struct {
-	fileSystem fsutil.FileSystem
-}
-
-func defaultCodexReadinessMarkerLoadOps() codexReadinessMarkerLoadOps {
-	return codexReadinessMarkerLoadOps{fileSystem: fsutil.OSFileSystem{}}
-}
-
 // LoadCodexReadinessMarker reads explicit validation proof for one transport.
 func LoadCodexReadinessMarker(dir string, transport CodexRoutingTransport) (CodexReadinessMarker, error) {
-	return loadCodexReadinessMarkerWithOps(dir, transport, defaultCodexReadinessMarkerLoadOps())
+	return LoadCodexReadinessMarkerWithFS(fsutil.OSFileSystem{}, dir, transport)
 }
 
-func loadCodexReadinessMarkerWithOps(dir string, transport CodexRoutingTransport, ops codexReadinessMarkerLoadOps) (CodexReadinessMarker, error) {
+// LoadCodexReadinessMarkerWithFS loads a marker within a caller-provided state directory boundary.
+func LoadCodexReadinessMarkerWithFS(fsys fsutil.FileSystem, dir string, transport CodexRoutingTransport) (CodexReadinessMarker, error) {
 	if transport != CodexRoutingHTTP && transport != CodexRoutingWebSocket {
 		return CodexReadinessMarker{}, fmt.Errorf("invalid readiness marker transport %q", transport)
 	}
-	if ops.fileSystem == nil {
+	if fsys == nil {
 		return CodexReadinessMarker{}, fsutil.ErrSecureCapabilityUnavailable
 	}
-	data, err := readCodexReadinessMarkerWithoutCommitPoison(ops.fileSystem, dir, transport)
+	data, err := readCodexReadinessMarkerWithoutCommitPoison(fsys, dir, transport)
 	if err != nil {
 		return CodexReadinessMarker{}, err
 	}
@@ -931,6 +928,19 @@ func hashBytes(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// Windows ignores 0600 on os.WriteFile. Create the private file through
+// the retained directory so the DACL applies from its first write.
+func writeCodexPrivateFile(path string, data []byte) error {
+	fs := fsutil.OSFileSystem{}
+	parent := filepath.Dir(path)
+	dir, err := fsutil.OpenOwnerControlledDirectory(fs, parent)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return fsutil.SecureAtomicWriteInOwnerControlledDirectoryChecked(fs, dir, parent, filepath.Base(path), data, nil)
+}
+
 func saveJSONFile(path string, value any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -943,6 +953,9 @@ func saveJSONFile(path string, value any) error {
 		return err
 	}
 	data = append(data, '\n')
+	if runtime.GOOS == "windows" {
+		return writeCodexPrivateFile(path, data)
+	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err

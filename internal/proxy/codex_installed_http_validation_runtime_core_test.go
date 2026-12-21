@@ -14,7 +14,15 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
+
+func testCodexInstalledWorkspace(t testing.TB) codexInstalledValidationWorkspace {
+	t.Helper()
+	root := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, root)
+	return codexInstalledValidationWorkspace{parent: root, filesystem: testutil.PrivateFS(t, root)}
+}
 
 func TestCodexInstalledHTTPValidationRuntimeCoreIsolatesAuthorityAndCleansUp(t *testing.T) {
 	canonicalHome := t.TempDir()
@@ -30,7 +38,7 @@ func TestCodexInstalledHTTPValidationRuntimeCoreIsolatesAuthorityAndCleansUp(t *
 	}
 	before := snapshotCodexInstalledValidationTestTree(t, canonicalHome)
 
-	core, err := newCodexInstalledHTTPValidationRuntimeCore(context.Background())
+	core, err := testCodexInstalledWorkspace(t).open(context.Background())
 	if err != nil {
 		t.Fatalf("newCodexInstalledHTTPValidationRuntimeCore() error = %v", err)
 	}
@@ -71,7 +79,7 @@ func TestCodexInstalledHTTPValidationRuntimeCoreIsolatesAuthorityAndCleansUp(t *
 }
 
 func TestCodexInstalledHTTPValidationRuntimeCoreRetainsAuthorityUntilDripBodyDrains(t *testing.T) {
-	core, err := newCodexInstalledHTTPValidationRuntimeCore(context.Background())
+	core, err := testCodexInstalledWorkspace(t).open(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +123,7 @@ func TestCodexInstalledHTTPValidationRuntimeCoreRetainsAuthorityUntilDripBodyDra
 }
 
 func TestCodexInstalledHTTPValidationExerciseUsesProductionV2PathForSevenScenarios(t *testing.T) {
-	core, err := newCodexInstalledHTTPValidationRuntimeCore(context.Background())
+	core, err := testCodexInstalledWorkspace(t).open(context.Background())
 	if err != nil {
 		t.Fatalf("newCodexInstalledHTTPValidationRuntimeCore() error = %v", err)
 	}
@@ -231,7 +239,7 @@ func TestCodexInstalledHTTPValidationExerciseUsesProductionV2PathForSevenScenari
 }
 
 func TestCodexInstalledHTTPValidationExerciseHonoursCancellationWithoutTraffic(t *testing.T) {
-	core, err := newCodexInstalledHTTPValidationRuntimeCore(context.Background())
+	core, err := testCodexInstalledWorkspace(t).open(context.Background())
 	if err != nil {
 		t.Fatalf("newCodexInstalledHTTPValidationRuntimeCore() error = %v", err)
 	}

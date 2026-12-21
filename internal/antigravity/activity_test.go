@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -27,7 +28,8 @@ func TestSessionActivityBoundaries(t *testing.T) {
 	c.receive(start) // session/load replay
 	c.prompting.Store(true)
 	c.receive(msg("other", "compaction_update", `"compactionId":"abc","status":"completed"`))
-	c.receive(msg("s", "notice", `"severity":"warning","title":"Check capacity"`))
+	notice := strings.Repeat("界", 520)
+	c.receive(msg("s", "notice", `"severity":"warning","title":"`+notice+`"`))
 	c.receive(msg("s", "plan", `"entries":[{"content":"Read","status":"in_progress"}]`))
 	c.receive(msg("s", "usage_update", `"used":920,"size":1000`))
 	c.receive(start)
@@ -39,7 +41,7 @@ func TestSessionActivityBoundaries(t *testing.T) {
 	in <- start
 	close(in)
 	c.drainActivity()
-	if c.usage.Used != 200 || !reflect.DeepEqual(events, []string{"notice Check capacity", "plan ", "measurement", "compaction in_progress", "compaction completed", "measurement"}) {
+	if c.usage.Used != 200 || !reflect.DeepEqual(events, []string{"notice " + notice, "plan ", "measurement", "compaction in_progress", "compaction completed", "measurement"}) {
 		t.Fatalf("lifecycle %v, meter %d", events, c.usage.Used)
 	}
 }

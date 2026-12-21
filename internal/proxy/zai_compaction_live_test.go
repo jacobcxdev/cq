@@ -1,5 +1,3 @@
-//go:build !windows
-
 package proxy
 
 import (
@@ -49,7 +47,7 @@ func TestZAICompactionLiveSummaryAndReplay(t *testing.T) {
 	replay, _ := json.Marshal(map[string]any{"model": "glm-5.3-flash", "reasoning": map[string]string{"effort": "low"}, "stream": false, "max_output_tokens": 256, "input": []any{
 		compacted.Output[0], map[string]string{"role": "user", "content": "Reply with exactly the recorded marker, and no other text. Do not use tools."},
 	}})
-	replay, changed, err := normaliseCQCompactionInput(replay, s.Config.LocalToken)
+	replay, changed, err := normaliseCQCompactionInput(nil, replay, s.Config.LocalToken)
 	if err != nil || !changed || !strings.Contains(string(replay), marker) {
 		t.Fatal("live summary did not retain the tool-only marker")
 	}

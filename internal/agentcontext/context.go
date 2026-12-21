@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,10 +19,49 @@ const (
 	skillLimit       = 256 << 10
 )
 
+// Document pairs a selected absolute path with its original validated text.
+type Document struct {
+	Path, Text string
+}
+
+// RuleSet contains the rendered instructions and their sources in precedence order.
+type RuleSet struct {
+	Text      string
+	Documents []Document
+}
+
+// LoadInstructions returns the same rules as Instructions, recording each
+// source from the same read so the two views cannot diverge during an edit.
+func LoadInstructions(home, root, cwd string) (RuleSet, error) {
+	return LoadSelectedInstructions(home, root, cwd, nil, nil)
+}
+
+type instructionSources struct {
+	documents    []Document
+	include      func(string) bool
+	projectBytes *int
+}
+
+// LoadSelectedInstructions intersects native selection with ordinary safe
+// discovery. Never open a supplied path. A native reader takes a bounded
+// prefix, while standalone discovery rejects over-budget documents.
+func LoadSelectedInstructions(home, root, cwd string, include func(string) bool, projectBytes *int) (RuleSet, error) {
+	sources := instructionSources{include: include, projectBytes: projectBytes}
+	text, err := loadInstructions(home, root, cwd, &sources)
+	if err != nil {
+		return RuleSet{}, err
+	}
+	return RuleSet{Text: text, Documents: sources.documents}, nil
+}
+
 // Instructions reads the optional Codex home and then each project directory
 // from the authorised root through cwd, in increasing order of precedence.
 // With both project paths empty, only global rules apply.
 func Instructions(home, root, cwd string) (string, error) {
+	return loadInstructions(home, root, cwd, nil)
+}
+
+func loadInstructions(home, root, cwd string, sources *instructionSources) (string, error) {
 	var rules strings.Builder
 	if home != "" && home != root {
 		global, err := openDirectory(home)
@@ -30,7 +70,7 @@ func Instructions(home, root, cwd string) (string, error) {
 		}
 		if err == nil {
 			defer global.Close()
-			if _, err := appendRules(&rules, global, ".", "Global", instructionLimit); err != nil {
+			if _, err := appendRules(&rules, sources, global, ".", "Global", instructionLimit); err != nil {
 				return "", err
 			}
 		}
@@ -47,7 +87,7 @@ func Instructions(home, root, cwd string) (string, error) {
 		return "", err
 	}
 	defer project.Close()
-	if err := projectRules(&rules, project, dir, ""); err != nil {
+	if err := projectRules(&rules, sources, project, dir, ""); err != nil {
 		return "", err
 	}
 	return rules.String(), nil
@@ -91,7 +131,7 @@ func DescendantInstructions(root, cwd, target string) (string, error) {
 		return "", errors.New("expected a regular file or directory")
 	}
 	var rules strings.Builder
-	if err := projectRules(&rules, project, dir, from); err != nil {
+	if err := projectRules(&rules, nil, project, dir, from); err != nil {
 		return "", err
 	}
 	return rules.String(), nil
@@ -110,12 +150,15 @@ func relative(base, path string) (string, error) {
 
 // Validate the whole path even when the caller already has rules through cwd.
 // Only a descendant target can have directories that do not exist yet.
-func projectRules(rules *strings.Builder, root *os.Root, to, skipThrough string) error {
+func projectRules(rules *strings.Builder, sources *instructionSources, root *os.Root, to, skipThrough string) error {
 	components := []string{"."}
 	if to != "." {
 		components = append(components, strings.Split(to, string(filepath.Separator))...)
 	}
 	remaining := instructionLimit
+	if sources != nil && sources.projectBytes != nil {
+		remaining = max(*sources.projectBytes, 0)
+	}
 	descendant := skipThrough != ""
 	dir := "."
 	for _, component := range components {
@@ -136,7 +179,7 @@ func projectRules(rules *strings.Builder, root *os.Root, to, skipThrough string)
 			}
 			continue
 		}
-		n, err := appendRules(rules, root, dir, "Project", remaining)
+		n, err := appendRules(rules, sources, root, dir, "Project", remaining)
 		if err != nil {
 			return err
 		}
@@ -145,11 +188,18 @@ func projectRules(rules *strings.Builder, root *os.Root, to, skipThrough string)
 	return nil
 }
 
-func appendRules(rules *strings.Builder, root *os.Root, dir, scope string, limit int) (int, error) {
+func appendRules(rules *strings.Builder, sources *instructionSources, root *os.Root, dir, scope string, limit int) (int, error) {
 	for _, name := range []string{"AGENTS.override.md", "AGENTS.md"} {
 		path := filepath.Join(dir, name)
-		content, err := readDocument(root, path, limit)
+		selected := sources != nil && sources.include != nil
+		if selected && (limit == 0 || !sources.include(filepath.Join(root.Name(), path))) {
+			continue
+		}
+		content, used, err := readDocument(root, path, limit, selected)
 		if errors.Is(err, os.ErrNotExist) || (err == nil && strings.TrimSpace(content) == "") {
+			if used > len(content) {
+				return used, nil
+			}
 			continue
 		}
 		if err != nil {
@@ -160,7 +210,10 @@ func appendRules(rules *strings.Builder, root *os.Root, dir, scope string, limit
 		}
 		fmt.Fprintf(rules, "%s instructions from %q\n", scope, filepath.ToSlash(path))
 		rules.WriteString(content)
-		return len(content), nil
+		if sources != nil {
+			sources.documents = append(sources.documents, Document{Path: filepath.Join(root.Name(), path), Text: content})
+		}
+		return used, nil
 	}
 	return 0, nil
 }
@@ -183,7 +236,7 @@ func Skill(path string, enabledPaths []string) (string, error) {
 		return "", err
 	}
 	defer root.Close()
-	content, err := readDocument(root, "SKILL.md", skillLimit)
+	content, _, err := readDocument(root, "SKILL.md", skillLimit, false)
 	if err == nil && strings.TrimSpace(content) == "" {
 		return "", errors.New("empty SKILL.md")
 	}
@@ -212,31 +265,45 @@ func openDirectory(path string) (*os.Root, error) {
 	return root, nil
 }
 
-func readDocument(root *os.Root, path string, limit int) (string, error) {
+func readDocument(root *os.Root, path string, limit int, prefix bool) (string, int, error) {
 	info, err := root.Lstat(path)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("%q must be a regular file", path)
+		return "", 0, fmt.Errorf("%q must be a regular file", path)
 	}
 	file, err := root.Open(path)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer file.Close()
 	if opened, err := file.Stat(); err != nil || !os.SameFile(info, opened) {
-		return "", fmt.Errorf("%q changed while opening", path)
+		return "", 0, fmt.Errorf("%q changed while opening", path)
 	}
-	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	// Read one extra byte to detect truncation without overflowing a
+	// maximum-sized project_doc_max_bytes setting.
+	data, err := io.ReadAll(io.LimitReader(file, int64(min(limit, math.MaxInt-1))+1))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
+	used := min(len(data), limit)
 	if len(data) > limit {
-		return "", fmt.Errorf("%q exceeds remaining instruction budget of %d bytes", path, limit)
+		if !prefix {
+			return "", 0, fmt.Errorf("%q exceeds remaining instruction budget of %d bytes", path, limit)
+		}
+		data = data[:limit]
+		// A byte limit can fall inside the final rune. Discard only the
+		// incomplete tail, never malformed UTF-8 elsewhere in the file.
+		for i := max(0, len(data)-utf8.UTFMax+1); i < len(data); i++ {
+			if utf8.RuneStart(data[i]) && !utf8.FullRune(data[i:]) {
+				data = data[:i]
+				break
+			}
+		}
 	}
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-		return "", fmt.Errorf("%q must contain UTF-8 text", path)
+		return "", 0, fmt.Errorf("%q must contain UTF-8 text", path)
 	}
-	return string(data), nil
+	return string(data), used, nil
 }

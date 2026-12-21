@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestCaptureCodexInstalledExecutableRejectsSymlinkRetarget(t *testing.T) {
@@ -374,6 +376,9 @@ func (capture *testCodexInstalledExecutableCapture) set(proof codexInstalledExec
 }
 
 func testCodexInstalledExecutableProof(path, material string) codexInstalledExecutableProof {
+	if !filepath.IsAbs(path) {
+		path = testutil.Abs(path)
+	}
 	return codexInstalledExecutableProof{
 		path:   path,
 		device: 1,

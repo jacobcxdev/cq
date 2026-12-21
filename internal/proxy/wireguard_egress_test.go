@@ -211,7 +211,7 @@ func TestWireGuardConfigurationPersistsWithoutReadingProfile(t *testing.T) {
 	if err := saveProxyTestConfig(t, paths, cfg); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := loadConfigFile(paths.ConfigFile)
+	loaded, err := LoadConfigFile(paths.ConfigFile)
 	if err != nil || loaded.CodexWireGuardProfile != profilePath {
 		t.Fatalf("normal profile setting: %v", err)
 	}

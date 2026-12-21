@@ -5,13 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 
 	codexprov "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/testutil"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
@@ -33,14 +33,11 @@ func TestReadOnlyLegacyEndpointInspectCommandBypassesCompatibilityEpoch(t *testi
 
 func TestProxyEndpointInspectLegacyDoesNotChangeDirectoryInventory(t *testing.T) {
 	t.Parallel()
-	stateDir, path := createCLIRefusedLegacyEndpoint(t)
+	deps, path := createCLIRefusedLegacyEndpoint(t)
 	before := readDirectoryInventory(t, filepath.Dir(path))
 	var output bytes.Buffer
-	err := runProxyEndpointWithDependencies(context.Background(), []string{"inspect-legacy"}, proxyEndpointMaintenanceDependencies{
-		resolveRoots: func() (userdirs.Roots, error) { return userdirs.Roots{State: stateDir}, nil }, stdin: bytes.NewReader(nil), stdout: &output,
-		stderr:     bytes.NewBuffer(nil),
-		stdinIsTTY: func() bool { return false },
-	})
+	deps.stdout = &output
+	err := runProxyEndpointWithDependencies(context.Background(), []string{"inspect-legacy"}, deps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +56,8 @@ func TestProxyEndpointInspectLegacyDoesNotChangeDirectoryInventory(t *testing.T)
 
 func TestProxyEndpointTransitionRequiresConfirmationAndKeepsRollbackUntilFinalise(t *testing.T) {
 	t.Parallel()
-	stateDir, path := createCLIRefusedLegacyEndpoint(t)
-	snapshot, err := codexprov.InspectLegacyCredentialEndpoint(context.Background(), path)
+	deps, path := createCLIRefusedLegacyEndpoint(t)
+	snapshot, err := deps.inspect(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,17 +69,13 @@ func TestProxyEndpointTransitionRequiresConfirmationAndKeepsRollbackUntilFinalis
 	if err := os.WriteFile(snapshotFile, snapshotData, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	deps := proxyEndpointMaintenanceDependencies{
-		resolveRoots: func() (userdirs.Roots, error) { return userdirs.Roots{State: stateDir}, nil }, stdin: bytes.NewReader(nil), stdout: &bytes.Buffer{},
-		stderr:     bytes.NewBuffer(nil),
-		stdinIsTTY: func() bool { return false },
-	}
+	testutil.SetMode(t, snapshotFile, 0o600)
 	if err := runProxyEndpointWithDependencies(context.Background(), []string{
 		"transition-legacy", "prepare", "--snapshot-file", snapshotFile, "--non-interactive",
 	}, deps); err == nil {
 		t.Fatal("prepare without stopped-and-drained confirmation succeeded")
 	}
-	for _, absent := range []string{codexprov.DefaultCredentialControlPath(stateDir) + ".lock", codexprov.DefaultCredentialControlPath(stateDir) + ".maintenance.json"} {
+	for _, absent := range []string{path + ".lock", path + ".maintenance.json"} {
 		if _, err := os.Lstat(absent); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("unconfirmed prepare created %s: %v", absent, err)
 		}
@@ -111,6 +104,7 @@ func TestProxyEndpointTransitionRequiresConfirmationAndKeepsRollbackUntilFinalis
 	if err := os.WriteFile(ticketFile, ticketData, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, ticketFile, 0o600)
 	var activateOutput bytes.Buffer
 	deps.stdout = &activateOutput
 	if err := runProxyEndpointWithDependencies(context.Background(), []string{
@@ -202,34 +196,16 @@ func TestProxyEndpointFinaliseRequiresHealthAuthorityNotDrainAuthority(t *testin
 	}
 }
 
-func createCLIRefusedLegacyEndpoint(t *testing.T) (string, string) {
+func endpointCLIFixture(t *testing.T, state string) proxyEndpointMaintenanceDependencies {
 	t.Helper()
-	home, err := os.MkdirTemp("/tmp", "cq-endpoint-cli-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(home) })
-	state := filepath.Join(home, ".config", "cq", "state")
-	if err := os.MkdirAll(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	path := codexprov.DefaultCredentialControlPath(state)
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener.SetUnlinkOnClose(false)
-	if err := os.Chmod(path, 0o600); err != nil {
-		_ = listener.Close()
-		t.Fatal(err)
-	}
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return state, path
+	deps := defaultProxyEndpointMaintenanceDependencies()
+	deps.resolveRoots = func() (userdirs.Roots, error) { return userdirs.Roots{State: state}, nil }
+	deps.proofFS = testutil.PrivateFS(t, state)
+	deps.stdin = bytes.NewReader(nil)
+	deps.stdout = &bytes.Buffer{}
+	deps.stderr = &bytes.Buffer{}
+	deps.stdinIsTTY = func() bool { return false }
+	return deps
 }
 
 func readDirectoryInventory(t *testing.T, path string) []string {

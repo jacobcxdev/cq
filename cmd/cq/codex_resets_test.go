@@ -20,6 +20,7 @@ import (
 	"github.com/jacobcxdev/cq/internal/provider"
 	codexprov "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/quota"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type codexResetCLIClock struct{ now time.Time }
@@ -293,7 +294,7 @@ func TestRunCodexResetsRecommendIsPortfolioAdvisory(t *testing.T) {
 
 func TestRunCodexResetsRecommendInShadowUsesLocalAdvisory(t *testing.T) {
 	fixture := newCodexResetCLIFixture(strings.NewReader("panic if read"))
-	fixture.deps.ReportSchedule = codexprov.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "shadow.json"))
+	fixture.deps.ReportSchedule = newResetTestSchedule(t, "shadow.json")
 	if err := runCodexResetsRecommend(t.Context(), true, fixture.deps); err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +401,7 @@ func TestDispatchCodexResetsPreservesGlobalJSON(t *testing.T) {
 
 func TestCodexResetsRecommendIsAdvisoryAcrossLayers(t *testing.T) {
 	fixture := newCodexResetCLIFixture(panicReader{})
-	root := newCodexResetCLITempDir(t)
+	root := testutil.PrivateRoot(t)
 	attempts, err := codexprov.NewResetAttemptStore(fsutil.OSFileSystem{}, root)
 	if err != nil {
 		t.Fatal(err)
@@ -426,7 +427,7 @@ func TestCodexResetsRecommendIsAdvisoryAcrossLayers(t *testing.T) {
 
 func TestCodexResetsUseReplaysLostResponseWithSameRequestID(t *testing.T) {
 	fixture := newCodexResetCLIFixture(panicReader{})
-	root := newCodexResetCLITempDir(t)
+	root := testutil.PrivateRoot(t)
 	fs := fsutil.OSFileSystem{}
 	attempts, err := codexprov.NewResetAttemptStore(fs, filepath.Join(root, "attempts"))
 	if err != nil {
@@ -677,11 +678,6 @@ func equalCodexResetEpochs(left, right map[string]map[quota.WindowName]int64) bo
 		}
 	}
 	return true
-}
-
-func newCodexResetCLITempDir(t *testing.T) string {
-	t.Helper()
-	return t.TempDir()
 }
 
 func assertPublicCodexResetJSON(t *testing.T, body []byte) {

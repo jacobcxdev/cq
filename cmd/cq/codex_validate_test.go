@@ -10,12 +10,14 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/proxy"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 var testCodexHTTPMarkerTime = time.Date(2026, 8, 10, 4, 0, 0, 0, time.UTC)
 
 func TestRunCodexValidateCapture(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, dir)
 	input := filepath.Join(dir, "raw.json")
 	output := filepath.Join(dir, "sanitised.json")
 	body := []byte(`{"type":"response.create","client_metadata":{"x-codex-turn-metadata":{"session_id":"raw-session","thread_id":"raw-thread","turn_id":"raw-turn","request_kind":"turn"}}}`)
@@ -46,7 +48,7 @@ func TestRunCodexValidateHTTPReportsCurrentMarkerWithoutWriting(t *testing.T) {
 	clientBuild := "codex-cli 0.146.0"
 	required, _ := proxy.DefaultCodexRoutingRequirements(version, clientBuild)
 	marker := completeCodexHTTPReadinessMarker(required)
-	dir := t.TempDir()
+	dir := testutil.PrivateRoot(t)
 	writeTestCodexHTTPReadinessMarker(t, dir, marker)
 	before, err := os.ReadFile(filepath.Join(dir, "codex-readiness-http.json"))
 	if err != nil {
@@ -64,7 +66,8 @@ func TestRunCodexValidateHTTPReportsCurrentMarkerWithoutWriting(t *testing.T) {
 		t.Fatal("report command rewrote readiness marker")
 	}
 
-	failedDir := t.TempDir()
+	failedDir := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, failedDir)
 	if err := runCodexValidate([]string{"http", "--client-build", clientBuild, "--state-dir", failedDir}); err == nil {
 		t.Fatal("expected missing readiness rejection")
 	}
@@ -121,14 +124,13 @@ func TestRunCodexValidateHTTPRejectsStaleOrMalformedMarker(t *testing.T) {
 			marker := valid
 			marker.CompletedGates = append([]string(nil), valid.CompletedGates...)
 			test.mutate(&marker)
-			dir := t.TempDir()
+			dir := testutil.PrivateRoot(t)
+			testutil.SetPrivateDir(t, dir)
 			encoded, err := json.Marshal(marker)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dir, "codex-readiness-http.json"), encoded, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeSecureCanaryFixture(t, testutil.PrivateFS(t, dir), filepath.Join(dir, "codex-readiness-http.json"), string(encoded))
 			if err := runCodexValidate([]string{"http", "--client-build", clientBuild, "--state-dir", dir}); err == nil {
 				t.Fatal("expected stale readiness marker rejection")
 			}
@@ -159,15 +161,11 @@ func completeCodexHTTPReadinessMarker(required proxy.CodexTransportRequirements)
 
 func writeTestCodexHTTPReadinessMarker(t *testing.T, dir string, marker proxy.CodexReadinessMarker) {
 	t.Helper()
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	testutil.SetPrivateDir(t, dir)
 	encoded, err := json.MarshalIndent(marker, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}
 	encoded = append(encoded, '\n')
-	if err := os.WriteFile(filepath.Join(dir, "codex-readiness-http.json"), encoded, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeSecureCanaryFixture(t, testutil.PrivateFS(t, dir), filepath.Join(dir, "codex-readiness-http.json"), string(encoded))
 }

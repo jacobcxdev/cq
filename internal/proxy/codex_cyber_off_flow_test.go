@@ -21,7 +21,7 @@ import (
 func TestCodexCyberOffContinuationFlowRequiresKnownAlternativeCapacity(t *testing.T) {
 	for _, knownAlternative := range []bool{false, true} {
 		t.Run(fmt.Sprintf("positive_alternative=%t", knownAlternative), func(t *testing.T) {
-			core, err := newCodexInstalledHTTPValidationRuntimeCore(context.Background())
+			core, err := testCodexInstalledWorkspace(t).open(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}

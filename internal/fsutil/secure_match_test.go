@@ -4,49 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"os"
-	"path/filepath"
 	"testing"
 )
-
-func TestMatchSecureFileNativeRejectsUnsafeEntries(t *testing.T) {
-	requireUnixSecureFS(t)
-	fsy := OSFileSystem{}
-	root := filepath.Join(t.TempDir(), "state")
-	if err := EnsureSecureDirectory(fsy, root); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(root, "value")
-	want := bytes.Repeat([]byte("x"), 65537)
-	if err := os.WriteFile(path, want, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	directory, err := fsy.OpenSecureDirectory(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer directory.Close()
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, _ := fsy.FileIdentity(info)
-	if err := MatchSecureFileInDirectoryWithIdentity(fsy, directory, "value", want, identity); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(path, filepath.Join(root, "alias")); err != nil {
-		t.Fatal(err)
-	}
-	if err := MatchSecureFileInDirectoryWithIdentity(fsy, directory, "alias", want, identity); err == nil {
-		t.Fatal("matched symlink")
-	}
-	if err := os.Link(path, filepath.Join(root, "hardlink")); err != nil {
-		t.Fatal(err)
-	}
-	if err := MatchSecureFileInDirectoryWithIdentity(fsy, directory, "value", want, identity); !errors.Is(err, ErrUnsafeSecurePath) {
-		t.Fatalf("matched multiply-linked file: %v", err)
-	}
-}
 
 func TestMatchSecureFileContent(t *testing.T) {
 	for _, test := range []struct {

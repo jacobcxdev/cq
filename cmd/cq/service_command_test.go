@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/installer"
 	"github.com/jacobcxdev/cq/internal/installstate"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestServiceCommandRestrictsLegacyMSIExecutable(t *testing.T) {
@@ -72,7 +72,7 @@ func TestRunServiceInstallAcceptsHiddenPackageOwner(t *testing.T) {
 }
 
 func TestServiceCommandAcceptsHomebrewStableExecutableOnly(t *testing.T) {
-	stable := filepath.Join(string(filepath.Separator), "opt", "homebrew", "bin", "cq")
+	stable := testutil.Abs("/opt/homebrew/bin/cq")
 	command, err := parseServiceCommand([]string{"install", "--owner=homebrew", "--service-executable=" + stable})
 	if err != nil {
 		t.Fatal(err)
@@ -271,12 +271,7 @@ func TestPackageInstallerLockWaitIsBoundedAndSelective(t *testing.T) {
 
 func TestRunServiceAcceptsInheritedInstallerLock(t *testing.T) {
 	lifecycle, platform, store := newServiceHarness(t)
-	locker := installer.FileInstallLocker{
-		FS:        fsutil.OSFileSystem{},
-		StateRoot: testServiceInstallerLockStateRoot(t),
-	}
-	lifecycle.MutationLocker = locker
-	lock, err := locker.Acquire()
+	lock, err := lifecycle.MutationLocker.Acquire()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,11 +323,6 @@ func TestRunServiceAcceptsInheritedInstallerLock(t *testing.T) {
 	}
 }
 
-func testServiceInstallerLockStateRoot(t *testing.T) string {
-	t.Helper()
-	return testServiceStateRoot(t)
-}
-
 func TestServiceHelpIsPureAndHidesOwnerFlag(t *testing.T) {
 	for _, args := range [][]string{
 		{"service", "--help"},
@@ -382,12 +372,14 @@ func TestOrdinaryCheckDoesNotInstallRefreshAgent(t *testing.T) {
 }
 
 func TestHomebrewSnapshotRestoreAcceptsStableExecutable(t *testing.T) {
+	snapshot := testutil.Abs("/tmp/private/snapshot.json")
+	stable := testutil.Abs("/opt/homebrew/bin/cq")
 	for _, action := range []string{"snapshot", "restore"} {
-		command, err := parseServiceCommand([]string{action, "--owner=homebrew", "--installer-lock-held", "--snapshot-file=/tmp/private/snapshot.json", "--service-executable=/opt/homebrew/bin/cq"})
-		if err != nil || command.ServiceExecutable != "/opt/homebrew/bin/cq" {
+		command, err := parseServiceCommand([]string{action, "--owner=homebrew", "--installer-lock-held", "--snapshot-file=" + snapshot, "--service-executable=" + stable})
+		if err != nil || command.ServiceExecutable != stable {
 			t.Fatalf("%s lost stable Homebrew identity: %+v %v", action, command, err)
 		}
-		if _, err := parseServiceCommand([]string{action, "--owner=go", "--installer-lock-held", "--snapshot-file=/tmp/private/snapshot.json", "--service-executable=/opt/homebrew/bin/cq"}); err == nil {
+		if _, err := parseServiceCommand([]string{action, "--owner=go", "--installer-lock-held", "--snapshot-file=" + snapshot, "--service-executable=" + stable}); err == nil {
 			t.Fatalf("%s accepted foreign package owner", action)
 		}
 	}

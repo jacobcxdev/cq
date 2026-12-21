@@ -51,7 +51,7 @@ type RuntimeCheckV1 struct {
 }
 
 func (store RuntimeArtifactStore) artifactPath(digest string) string {
-	return filepath.Join(store.Roots.State, "runtime-artifacts", digest, "cq")
+	return filepath.Join(store.Roots.State, "runtime-artifacts", digest, goDestinationExecutableName(runtime.GOOS))
 }
 
 // Validate accepts known historical records for inspection and maintenance.
@@ -76,23 +76,11 @@ func (store RuntimeArtifactStore) Stage(ctx context.Context, source string) (Run
 		return RuntimeArtifact{}, err
 	}
 	defer lock.Close()
-	// Package directories are public. Bind the regular source inode before reading.
-	before, err := os.Lstat(source)
-	if err != nil {
-		return RuntimeArtifact{}, err
-	}
-	if !before.Mode().IsRegular() || before.Mode().Perm()&0o022 != 0 {
-		return RuntimeArtifact{}, ErrRuntimeArtifact
-	}
-	file, err := os.Open(source)
+	file, err := openRuntimeSource(source)
 	if err != nil {
 		return RuntimeArtifact{}, err
 	}
 	defer file.Close()
-	opened, err := file.Stat()
-	if err != nil || !os.SameFile(before, opened) {
-		return RuntimeArtifact{}, ErrRuntimeArtifact
-	}
 	data, err := io.ReadAll(io.LimitReader(file, maxRuntimeArtifactBytes+1))
 	if err != nil || len(data) > maxRuntimeArtifactBytes {
 		return RuntimeArtifact{}, errors.Join(ErrRuntimeArtifact, err)
@@ -115,7 +103,8 @@ func (store RuntimeArtifactStore) Stage(ctx context.Context, source string) (Run
 		return RuntimeArtifact{}, err
 	}
 	defer directory.Close()
-	if existing, err := directory.OpenNoFollow("cq"); err == nil {
+	executable := filepath.Base(artifact.Path)
+	if existing, err := directory.OpenNoFollow(executable); err == nil {
 		existing.Close()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return RuntimeArtifact{}, err
@@ -125,7 +114,7 @@ func (store RuntimeArtifactStore) Stage(ctx context.Context, source string) (Run
 			return RuntimeArtifact{}, err
 		}
 		name := ".stage-" + hex.EncodeToString(nonce[:])
-		writer, err := directory.CreateExclusive(name, 0o500)
+		writer, err := directory.CreateExclusive(name, runtimeArtifactMode)
 		if err != nil {
 			return RuntimeArtifact{}, err
 		}
@@ -136,7 +125,7 @@ func (store RuntimeArtifactStore) Stage(ctx context.Context, source string) (Run
 		if err := errors.Join(writeErr, syncErr, closeErr, ctx.Err()); err != nil {
 			return RuntimeArtifact{}, err
 		}
-		if err := directory.RenameNoReplace(name, "cq"); err != nil {
+		if err := directory.RenameNoReplace(name, executable); err != nil {
 			return RuntimeArtifact{}, err
 		}
 		if err := directory.Sync(); err != nil {
@@ -245,13 +234,13 @@ func (store RuntimeArtifactStore) verifyStored(ctx context.Context, artifact Run
 		return err
 	}
 	defer dir.Close()
-	file, err := dir.OpenNoFollow("cq")
+	file, err := dir.OpenNoFollow(filepath.Base(artifact.Path))
 	if err != nil {
 		return err
 	}
 	defer file.Close()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o500 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != runtimeArtifactMode {
 		return ErrRuntimeArtifact
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxRuntimeArtifactBytes+1))

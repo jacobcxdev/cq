@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -702,16 +703,20 @@ func startCodexAcceptanceHTTP(handler http.Handler) (net.Listener, *http.Server,
 }
 
 func codexAcceptanceBaseEnvironment(home, codexHome, tmp, cache, config string) []string {
-	environment := []string{
-		"PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin",
-		"LANG=C",
-		"LC_ALL=C",
-		"TERM=dumb",
-		"NO_COLOR=1",
-		"CI=1",
-		"SHELL=/bin/zsh",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_NOSYSTEM=1",
+	environment := []string{"LANG=C", "LC_ALL=C", "TERM=dumb", "NO_COLOR=1", "CI=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
+	if runtime.GOOS == "windows" {
+		root := os.Getenv("SystemRoot")
+		system := filepath.Join(root, "System32")
+		environment = append(environment, "SystemRoot="+root, "WINDIR="+root, "COMSPEC="+filepath.Join(system, "cmd.exe"),
+			"PATH="+system+";"+filepath.Join(system, "WindowsPowerShell", "v1.0"), "PATHEXT=.COM;.EXE;.BAT;.CMD")
+		if home != "" {
+			environment = append(environment, "USERPROFILE="+home, "APPDATA="+filepath.Join(home, "AppData", "Roaming"), "LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"))
+		}
+		if tmp != "" {
+			environment = append(environment, "TEMP="+tmp, "TMP="+tmp)
+		}
+	} else {
+		environment = append(environment, "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin", "SHELL=/bin/zsh")
 	}
 	for _, entry := range []struct{ key, value string }{
 		{"HOME", home},
@@ -793,6 +798,9 @@ func writeCodexAcceptanceAuthWithToken(path, accessToken string) error {
 	data, err := json.Marshal(auth)
 	if err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		return writeCodexPrivateFile(path, data)
 	}
 	return os.WriteFile(path, data, 0o600)
 }

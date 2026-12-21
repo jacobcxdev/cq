@@ -121,6 +121,18 @@ func fakeAgent() bool {
 				return false
 			}
 			switch msg.Params.Prompt[0].Text {
+			case "messages":
+				for _, part := range []struct{ session, kind, id, text string }{
+					{"active", "agent_message_chunk", "first", "The "},
+					{"active", "agent_thought_chunk", "thought", "private"},
+					{"foreign", "agent_message_chunk", "other", "foreign"},
+					{"active", "agent_message_chunk", "first", "result."},
+					{"active", "agent_message_chunk", "next", ""},
+					{"active", "agent_message_chunk", "second", "Answer."},
+				} {
+					send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":%q,"messageId":%q,"content":{"type":"text","text":%q}}}}`, part.session, part.kind, part.id, part.text)
+				}
+				reply(`{"stopReason":"end_turn"}`)
 			case "profile":
 				if !profile || !project {
 					return false
@@ -237,13 +249,27 @@ func fakeAgent() bool {
 	}
 }
 
+func TestPublicMessageBoundaries(t *testing.T) {
+	var events []string
+	req := Request{Dir: t.TempDir(), Model: testModel, Prompt: "messages",
+		OnMessageBoundary: func() { events = append(events, "boundary") },
+	}
+	_, err := Run(t.Context(), os.Args[0], req, func(text string) error {
+		events = append(events, text)
+		return nil
+	})
+	if err != nil || !reflect.DeepEqual(events, []string{"The ", "result.", "boundary", "Answer."}) {
+		t.Fatalf("unexpected public message events %q, %v", events, err)
+	}
+}
+
 func TestCatalogueAndContinuation(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "fixture")
 	t.Setenv("GEMINI_API_KEY", "fixture")
 	t.Setenv("CQ_FIXTURE", "fixture")
 	dir := t.TempDir()
 	got, err := Models(t.Context(), os.Args[0], dir)
-	want := []Model{{testModel, "Gemini Neon (Low)"}, {"gemini-4-carbon-low", "Gemini Carbon (Low)"}}
+	want := []Model{{ID: testModel, Name: "Gemini Neon (Low)"}, {ID: "claude", Name: "Claude"}, {ID: "gemini-pro-orchestrator", Name: "Orchestrator (Carbon)"}, {ID: "gemini-4-carbon-low", Name: "Gemini Carbon (Low)"}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("models %v, %v", got, err)
 	}
@@ -263,7 +289,7 @@ func TestFailure(t *testing.T) {
 	}{
 		{"ready", "gemini-missing", "", ErrModelUnavailable},
 		{"ready", "gemini-4-carbon-low", "", errProtocol},
-		{"ready", "claude", "", ErrModelUnavailable},
+		{"ready", "unknown-provider-model", "", ErrModelUnavailable},
 		{"ready", testModel, "absent", ErrSessionUnavailable},
 		{"error", testModel, "", nil},
 		{"mismatch", testModel, "", nil},
@@ -407,12 +433,14 @@ func TestInvalidImagesRejectedBeforeLaunch(t *testing.T) {
 	for range 9 {
 		many = append(many, Image{testPNG, "image/png"})
 	}
+	if !validImages(many) {
+		t.Fatal("small images within the total budget were rejected")
+	}
 	for name, imgs := range map[string][]Image{
 		"invalid base64": {{"@invalid", "image/png"}},
 		"non image":      {{testPNG, "text/plain"}},
 		"wrong mime":     {{testPNG, "image/jpeg"}},
 		"empty":          {{"", "image/png"}},
-		"count":          many,
 		"combined size":  append(batch, Image{testPNG, "image/png"}),
 	} {
 		r := Request{Model: testModel, Prompt: "ready", Images: imgs}

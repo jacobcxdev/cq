@@ -371,9 +371,6 @@ func TestNativeParentStagingDraftRequiresExactNativeSource(t *testing.T) {
 }
 
 func TestNativePreparationResolvesOnlyConfirmedAbsentParentStaging(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("macOS preparation requires Bash")
-	}
 	source, err := os.ReadFile("../../../.github/scripts/prepare-native-network.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -400,8 +397,15 @@ esac
 		t.Fatal(err)
 	}
 	shells := []string{"/bin/bash"}
+	if runtime.GOOS == "windows" {
+		shells = nil
+		gate = strings.ReplaceAll(gate, "\r\n", "\n")
+	}
 	if bash, err := exec.LookPath("bash"); err == nil && bash != "/bin/bash" {
 		shells = append(shells, bash)
+	}
+	if len(shells) == 0 {
+		t.Fatal("Bash unavailable")
 	}
 	for _, shell := range shells {
 		for _, tc := range []struct {
@@ -424,7 +428,7 @@ esac
 				}
 				calls := filepath.Join(root, "calls")
 				command := exec.Command(shell, "-c", "set -euo pipefail\n"+gate+"\nprintf '%s' \"$release_api\"", "test", "pin", "out", tc.flag)
-				command.Env = append(os.Environ(), "PATH="+directory+string(os.PathListSeparator)+os.Getenv("PATH"), "temporary="+root, "tag=v0.41.0", "schema_version="+tc.schema, "RESOLVE_MODE="+tc.mode, "RESOLVE_CODE="+tc.code, "RESOLVE_CALLS="+calls)
+				command.Env = append(os.Environ(), "PATH="+directory+string(os.PathListSeparator)+os.Getenv("PATH"), "temporary="+filepath.ToSlash(root), "tag=v0.41.0", "schema_version="+tc.schema, "RESOLVE_MODE="+tc.mode, "RESOLVE_CODE="+tc.code, "RESOLVE_CALLS="+filepath.ToSlash(calls))
 				output, err := command.CombinedOutput()
 				if (err == nil) != tc.want {
 					t.Fatalf("resolution error=%v: %s", err, output)

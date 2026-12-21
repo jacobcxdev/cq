@@ -33,8 +33,8 @@ func TestInitialiseCodexContinuityAuthorityCreatesFreshV3Pair(t *testing.T) {
 	fsys := fsutil.NewMemFS()
 	options := CodexContinuityOpenOptions{
 		FS:          fsys,
-		KeyPath:     "/state/leases.key",
-		JournalPath: "/state/leases.json",
+		KeyPath:     filepath.FromSlash("/state/leases.key"),
+		JournalPath: filepath.FromSlash("/state/leases.json"),
 		Policy: CodexLeasePolicy{
 			Retention: 24 * time.Hour,
 			Now:       func() time.Time { return time.Date(2026, 8, 9, 3, 0, 0, 0, time.UTC) },
@@ -186,8 +186,8 @@ func TestCodexLeaseV2MigratesV1ToArchiveAndGlobalQuarantine(t *testing.T) {
 
 	coordinator, err := OpenCodexContinuityCoordinator(CodexContinuityOpenOptions{
 		FS:          fsys,
-		KeyPath:     "/state/leases.key",
-		JournalPath: "/state/leases.json",
+		KeyPath:     filepath.FromSlash("/state/leases.key"),
+		JournalPath: filepath.FromSlash("/state/leases.json"),
 		Policy: CodexLeasePolicy{
 			Retention: retention,
 			Now:       func() time.Time { return now },
@@ -589,8 +589,8 @@ func TestCodexLeaseV2MigrationReopenIsIdempotentAndLegacyWritersCannotDowngrade(
 func testCodexContinuityOptions(fsys fsutil.DurableFileSystem) CodexContinuityOpenOptions {
 	return CodexContinuityOpenOptions{
 		FS:          fsys,
-		KeyPath:     "/state/leases.key",
-		JournalPath: "/state/leases.json",
+		KeyPath:     filepath.FromSlash("/state/leases.key"),
+		JournalPath: filepath.FromSlash("/state/leases.json"),
 		Policy: CodexLeasePolicy{
 			Retention: 24 * time.Hour,
 			Now:       func() time.Time { return time.Date(2026, 8, 9, 3, 0, 0, 0, time.UTC) },

@@ -9,15 +9,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestRealClientValidationConsumesOneDispatchBeforeObservation(t *testing.T) {
 	nowValue := time.Unix(1_700_000_000, 0).UTC()
 	now := func() time.Time { return nowValue }
-	path := filepath.Join(t.TempDir(), "rcv")
+	path := filepath.Join(testutil.PrivateRoot(t), "rcv")
 	key := []byte("01234567890123456789012345678901")
-	store, err := OpenRealClientValidationStore(fsutil.OSFileSystem{}, path, key, now, bytes.NewReader(bytes.Repeat([]byte{0x41}, 64)))
+	store, err := OpenRealClientValidationStore(testutil.PrivateFS(t, path), path, key, now, bytes.NewReader(bytes.Repeat([]byte{0x41}, 64)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestRealClientValidationConsumesOneDispatchBeforeObservation(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	reopened, err := OpenRealClientValidationStore(fsutil.OSFileSystem{}, path, key, now, bytes.NewReader(bytes.Repeat([]byte{0x42}, 64)))
+	reopened, err := OpenRealClientValidationStore(testutil.PrivateFS(t, path), path, key, now, bytes.NewReader(bytes.Repeat([]byte{0x42}, 64)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,8 @@ func TestRealClientValidationConsumesOneDispatchBeforeObservation(t *testing.T) 
 
 func TestRealClientValidationQuarantinesIndeterminateOutcome(t *testing.T) {
 	nowValue := time.Unix(1_700_000_000, 0).UTC()
-	store, err := OpenRealClientValidationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "rcv"), []byte("01234567890123456789012345678901"), func() time.Time { return nowValue }, bytes.NewReader(bytes.Repeat([]byte{0x43}, 64)))
+	path := filepath.Join(testutil.PrivateRoot(t), "rcv")
+	store, err := OpenRealClientValidationStore(testutil.PrivateFS(t, path), path, []byte("01234567890123456789012345678901"), func() time.Time { return nowValue }, bytes.NewReader(bytes.Repeat([]byte{0x43}, 64)))
 	if err != nil {
 		t.Fatal(err)
 	}

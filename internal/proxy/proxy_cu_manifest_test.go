@@ -1,5 +1,3 @@
-//go:build !windows
-
 package proxy
 
 import (
@@ -12,10 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -24,12 +20,12 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
-	"golang.org/x/sys/unix"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestReleaseCanonicalStoresPublishAndAdoptSixCurrentSchemas(t *testing.T) {
 	root := newReleaseCanonicalStoreRootForTest(t)
-	store, err := openReleaseCanonicalStoresV1(root)
+	store, err := openReleaseStoreFixture(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +144,7 @@ func TestReleaseCanonicalStoresSerialiseIndependentStoreInstances(t *testing.T) 
 	root := newReleaseCanonicalStoreRootForTest(t)
 	stores := make([]*releaseCanonicalStoresV1, 4)
 	for index := range stores {
-		store, err := openReleaseCanonicalStoresV1(root)
+		store, err := openReleaseStoreFixture(t, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -243,7 +239,7 @@ func TestReleaseCanonicalStoresCloseCrossTypeDurabilityBeforeUnrelatedRetry(t *t
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			root := newReleaseCanonicalStoreRootForTest(t)
-			store, err := openReleaseCanonicalStoresV1(root)
+			store, err := openReleaseStoreFixture(t, root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -251,9 +247,7 @@ func TestReleaseCanonicalStoresCloseCrossTypeDurabilityBeforeUnrelatedRetry(t *t
 			canonical := mustCanonicalForTest(t, fixture.value)
 			digest := releaseObjectDigestForTest(t, fixture.domain, fixture.value)
 			temp := ".cq-" + fixture.tag + "-" + digest + "-aaaaaaaaaaaaaaaa.tmp"
-			if err := os.WriteFile(filepath.Join(root, fixture.relative, temp), canonical, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeReleaseFixture(t, filepath.Join(root, fixture.relative, temp), canonical)
 			var retained fsutil.SecureDirectory
 			switch fixture.name {
 			case "sets":
@@ -402,7 +396,7 @@ func TestReleaseCanonicalRecoveryRejectsGlobalOverCardinalityBeforeMutation(t *t
 		t.Run(fixture.name, func(t *testing.T) {
 			root := newReleaseCanonicalStoreRootForTest(t)
 			fixture.seed(t, root)
-			store, err := openReleaseCanonicalStoresV1(root)
+			store, err := openReleaseStoreFixture(t, root)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -428,10 +422,8 @@ func TestReleaseCanonicalRecoveryLeavesMalformedTempsUntouchedWhenStoreIsOverCap
 		seedReleaseCanonicalFinalForTest(t, root, "release-sets", "cq/release-artifact-set/v1\x00", value)
 	}
 	name := ".cq-release-build-report-v1-" + strings.Repeat("a", 64) + "-aaaaaaaaaaaaaaaa.tmp"
-	if err := os.WriteFile(filepath.Join(root, "release-reports", name), []byte("malformed"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store, err := openReleaseCanonicalStoresV1(root)
+	writeReleaseFixture(t, filepath.Join(root, "release-reports", name), []byte("malformed"))
+	store, err := openReleaseStoreFixture(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,10 +442,8 @@ func TestReleaseCanonicalRecoveryExcludesStagedInertTempsFromProjection(t *testi
 	t.Run("oversized build report", func(t *testing.T) {
 		root := newReleaseCanonicalStoreRootForTest(t)
 		name := ".cq-release-build-report-v1-" + strings.Repeat("a", 64) + "-aaaaaaaaaaaaaaaa.tmp"
-		if err := os.WriteFile(filepath.Join(root, "release-reports", name), bytes.Repeat([]byte("x"), (64<<10)+1), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		store, err := openReleaseCanonicalStoresV1(root)
+		writeReleaseFixture(t, filepath.Join(root, "release-reports", name), bytes.Repeat([]byte("x"), (64<<10)+1))
+		store, err := openReleaseStoreFixture(t, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -472,11 +462,9 @@ func TestReleaseCanonicalRecoveryExcludesStagedInertTempsFromProjection(t *testi
 		for index := 0; index < 5; index++ {
 			name := fmt.Sprintf(".cq-release-artifact-set-v1-%064x-aaaaaaaaaaaaaaaa.tmp", index+1)
 			names = append(names, name)
-			if err := os.WriteFile(filepath.Join(root, "release-sets", name), []byte("malformed"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeReleaseFixture(t, filepath.Join(root, "release-sets", name), []byte("malformed"))
 		}
-		store, err := openReleaseCanonicalStoresV1(root)
+		store, err := openReleaseStoreFixture(t, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -492,10 +480,8 @@ func TestReleaseCanonicalRecoveryExcludesStagedInertTempsFromProjection(t *testi
 	t.Run("unknown oversized residue", func(t *testing.T) {
 		root := newReleaseCanonicalStoreRootForTest(t)
 		name := "unregistered-oversized.tmp"
-		if err := os.WriteFile(filepath.Join(root, "release-reports", name), bytes.Repeat([]byte("x"), (64<<10)+1), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		store, err := openReleaseCanonicalStoresV1(root)
+		writeReleaseFixture(t, filepath.Join(root, "release-reports", name), bytes.Repeat([]byte("x"), (64<<10)+1))
+		store, err := openReleaseStoreFixture(t, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -565,9 +551,7 @@ func seedReleaseCanonicalFinalForTest(t *testing.T, root, relative, domain strin
 	t.Helper()
 	canonical := mustCanonicalForTest(t, value)
 	digest := releaseObjectDigestForTest(t, domain, value)
-	if err := os.WriteFile(filepath.Join(root, relative, digest+".json"), canonical, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeReleaseFixture(t, filepath.Join(root, relative, digest+".json"), canonical)
 }
 
 func seedReleaseCanonicalTempForTest(t *testing.T, root, relative, tag, domain string, value any) {
@@ -575,9 +559,7 @@ func seedReleaseCanonicalTempForTest(t *testing.T, root, relative, tag, domain s
 	canonical := mustCanonicalForTest(t, value)
 	digest := releaseObjectDigestForTest(t, domain, value)
 	name := ".cq-" + tag + "-" + digest + "-aaaaaaaaaaaaaaaa.tmp"
-	if err := os.WriteFile(filepath.Join(root, relative, name), canonical, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeReleaseFixture(t, filepath.Join(root, relative, name), canonical)
 }
 
 func releaseCanonicalLeafSnapshotForTest(t *testing.T, root string) []string {
@@ -602,7 +584,7 @@ func releaseCanonicalLeafSnapshotForTest(t *testing.T, root string) []string {
 
 func TestReleaseCanonicalStoresReconcileEveryPolicyBeforeUnrelatedPublish(t *testing.T) {
 	root := newReleaseCanonicalStoreRootForTest(t)
-	store, err := openReleaseCanonicalStoresV1(root)
+	store, err := openReleaseStoreFixture(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -611,9 +593,7 @@ func TestReleaseCanonicalStoresReconcileEveryPolicyBeforeUnrelatedPublish(t *tes
 	canonical := mustCanonicalForTest(t, ancestry)
 	digest := releaseObjectDigestForTest(t, "cq/source-ancestry-receipt/v1\x00", ancestry)
 	temp := ".cq-source-ancestry-receipt-v1-" + digest + "-aaaaaaaaaaaaaaaa.tmp"
-	if err := os.WriteFile(filepath.Join(root, "release-reports", temp), canonical, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeReleaseFixture(t, filepath.Join(root, "release-reports", temp), canonical)
 	if _, err := store.publishReleaseBuildAuthority(signedFloorReleaseGraph(t).Authority); err != nil {
 		t.Fatal(err)
 	}
@@ -628,7 +608,7 @@ func TestReleaseCanonicalStoresReconcileEveryPolicyBeforeUnrelatedPublish(t *tes
 func TestReleaseCanonicalStoresRefuseValidOverCapacityTempsBeforePromotion(t *testing.T) {
 	t.Run("ninth set", func(t *testing.T) {
 		root := newReleaseCanonicalStoreRootForTest(t)
-		store, err := openReleaseCanonicalStoresV1(root)
+		store, err := openReleaseStoreFixture(t, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -647,9 +627,7 @@ func TestReleaseCanonicalStoresRefuseValidOverCapacityTempsBeforePromotion(t *te
 		canonical := mustCanonicalForTest(t, set)
 		digest := releaseObjectDigestForTest(t, "cq/release-artifact-set/v1\x00", set)
 		temp := ".cq-release-artifact-set-v1-" + digest + "-aaaaaaaaaaaaaaaa.tmp"
-		if err := os.WriteFile(filepath.Join(root, "release-sets", temp), canonical, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeReleaseFixture(t, filepath.Join(root, "release-sets", temp), canonical)
 		if _, err := store.publishReleaseBuildAuthority(signedFloorReleaseGraph(t).Authority); err == nil {
 			t.Fatal("unrelated publish promoted a valid ninth set temp")
 		}
@@ -663,7 +641,7 @@ func TestReleaseCanonicalStoresRefuseValidOverCapacityTempsBeforePromotion(t *te
 
 	t.Run("forty-first report", func(t *testing.T) {
 		root := newReleaseCanonicalStoreRootForTest(t)
-		store, err := openReleaseCanonicalStoresV1(root)
+		store, err := openReleaseStoreFixture(t, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -684,9 +662,7 @@ func TestReleaseCanonicalStoresRefuseValidOverCapacityTempsBeforePromotion(t *te
 		canonical := mustCanonicalForTest(t, report)
 		digest := releaseObjectDigestForTest(t, "cq/release-build-report/v1\x00", report)
 		temp := ".cq-release-build-report-v1-" + digest + "-bbbbbbbbbbbbbbbb.tmp"
-		if err := os.WriteFile(filepath.Join(root, "release-reports", temp), canonical, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeReleaseFixture(t, filepath.Join(root, "release-reports", temp), canonical)
 		if _, err := store.publishReleaseBuildAuthority(signedFloorReleaseGraph(t).Authority); err == nil {
 			t.Fatal("unrelated publish promoted a valid forty-first report temp")
 		}
@@ -853,10 +829,8 @@ func TestReleaseCanonicalStoresRejectMissingRequiredSignedMembers(t *testing.T) 
 
 func TestReleaseCanonicalStoresRejectProvenanceRootResidue(t *testing.T) {
 	root := newReleaseCanonicalStoreRootForTest(t)
-	if err := os.WriteFile(filepath.Join(root, "release-provenance", "residue"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if store, err := openReleaseCanonicalStoresV1(root); err == nil {
+	writeReleaseFixture(t, filepath.Join(root, "release-provenance", "residue"), nil)
+	if store, err := openReleaseStoreFixture(t, root); err == nil {
 		_ = store.close()
 		t.Fatal("accepted residue in retained provenance root")
 	}
@@ -866,7 +840,7 @@ func TestOpenReleaseCanonicalStoresRejectsRootReplacementDuringRetainedOpen(t *t
 	root := newReleaseCanonicalStoreRootForTest(t)
 	original := openReleaseSecureDirectoryV1
 	t.Cleanup(func() { openReleaseSecureDirectoryV1 = original })
-	openReleaseSecureDirectoryV1 = func(path string) (fsutil.SecureDirectory, error) {
+	openReleaseSecureDirectoryV1 = func(fsys fsutil.OSFileSystem, path string) (fsutil.SecureDirectory, error) {
 		held := path + ".held"
 		if err := os.Rename(path, held); err != nil {
 			return nil, err
@@ -874,17 +848,18 @@ func TestOpenReleaseCanonicalStoresRejectsRootReplacementDuringRetainedOpen(t *t
 		if err := os.Mkdir(path, 0o700); err != nil {
 			return nil, err
 		}
-		return (fsutil.OSFileSystem{}).OpenSecureDirectory(path)
+		testutil.SetPrivateDir(t, path)
+		return original(fsys, path)
 	}
-	if store, err := openReleaseCanonicalStoresV1(root); err == nil {
+	if store, err := openReleaseStoreFixture(t, root); err == nil || !strings.Contains(err.Error(), "root changed during retained open") {
 		_ = store.close()
-		t.Fatal("accepted root replacement between APFS validation and retained open")
+		t.Fatalf("expected retained root identity mismatch, got %v", err)
 	}
 }
 
 func TestReleaseCanonicalTempCleanupJoinsUnlinkAndDirectorySyncFailures(t *testing.T) {
 	root := newReleaseCanonicalStoreRootForTest(t)
-	store, err := openReleaseCanonicalStoresV1(root)
+	store, err := openReleaseStoreFixture(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -897,9 +872,7 @@ func TestReleaseCanonicalTempCleanupJoinsUnlinkAndDirectorySyncFailures(t *testi
 		syncErr:         syncErr,
 	}
 	name := ".cq-release-artifact-set-v1-" + strings.Repeat("a", 64) + "-aaaaaaaaaaaaaaaa.tmp"
-	if err := os.WriteFile(filepath.Join(root, "release-sets", name), []byte("malformed"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeReleaseFixture(t, filepath.Join(root, "release-sets", name), []byte("malformed"))
 	_, err = store.publishReleaseBuildAuthority(signedFloorReleaseGraph(t).Authority)
 	if !errors.Is(err, removeErr) || !errors.Is(err, syncErr) {
 		t.Fatalf("cleanup error = %v, want joined remove and sync failures", err)
@@ -966,15 +939,13 @@ func TestReleaseCanonicalStoresRejectMismatchedCollisionForEveryCurrentSchema(t 
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
 			root := newReleaseCanonicalStoreRootForTest(t)
-			store, err := openReleaseCanonicalStoresV1(root)
+			store, err := openReleaseStoreFixture(t, root)
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.close() })
 			digest := releaseObjectDigestForTest(t, fixture.domain, fixture.value)
-			if err := os.WriteFile(filepath.Join(root, fixture.directory, digest+".json"), []byte("{}"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeReleaseFixture(t, filepath.Join(root, fixture.directory, digest+".json"), []byte("{}"))
 			if err := fixture.publish(store); err == nil {
 				t.Fatalf("mismatched collision error = %v", err)
 			}
@@ -985,7 +956,7 @@ func TestReleaseCanonicalStoresRejectMismatchedCollisionForEveryCurrentSchema(t 
 func TestReleaseCanonicalStoresRejectDescriptorTypeCanonicalAndCapDrift(t *testing.T) {
 	t.Run("retained descriptor", func(t *testing.T) {
 		root := newReleaseCanonicalStoreRootForTest(t)
-		store, err := openReleaseCanonicalStoresV1(root)
+		store, err := openReleaseStoreFixture(t, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1011,10 +982,8 @@ func TestReleaseCanonicalStoresRejectDescriptorTypeCanonicalAndCapDrift(t *testi
 
 	t.Run("unsafe category", func(t *testing.T) {
 		root := newReleaseCanonicalStoreRootForTest(t)
-		if err := os.Chmod(filepath.Join(root, "release-reports"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if store, err := openReleaseCanonicalStoresV1(root); err == nil {
+		testutil.SetMode(t, filepath.Join(root, "release-reports"), 0o755)
+		if store, err := openReleaseStoreFixture(t, root); err == nil {
 			_ = store.close()
 			t.Fatal("accepted non-owner-only category")
 		}
@@ -1097,7 +1066,7 @@ func TestReleaseCanonicalStoresEnforceCardinalityTemporaryAndAggregateBounds(t *
 	})
 	t.Run("fifth temporary", func(t *testing.T) {
 		root := newReleaseCanonicalStoreRootForTest(t)
-		store, err := openReleaseCanonicalStoresV1(root)
+		store, err := openReleaseStoreFixture(t, root)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1110,9 +1079,7 @@ func TestReleaseCanonicalStoresEnforceCardinalityTemporaryAndAggregateBounds(t *
 			canonical := mustCanonicalForTest(t, report)
 			digest := releaseObjectDigestForTest(t, "cq/release-build-report/v1\x00", report)
 			name := fmt.Sprintf(".cq-release-build-report-v1-%s-%016x.tmp", digest, index+1)
-			if err := os.WriteFile(filepath.Join(root, "release-reports", name), canonical, 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeReleaseFixture(t, filepath.Join(root, "release-reports", name), canonical)
 		}
 		if _, err := store.publishReleaseArtifactSet(signedFloorReleaseGraph(t).ArtifactSet); err == nil {
 			t.Fatal("fifth set/report temporary accepted")
@@ -1170,7 +1137,7 @@ func TestReleaseCanonicalStoresEnforceCardinalityTemporaryAndAggregateBounds(t *
 
 func TestReleaseCanonicalStoresReconcileTypedTempsAndKeepFutureAndGCInactive(t *testing.T) {
 	root := newReleaseCanonicalStoreRootForTest(t)
-	store, err := openReleaseCanonicalStoresV1(root)
+	store, err := openReleaseStoreFixture(t, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1180,12 +1147,8 @@ func TestReleaseCanonicalStoresReconcileTypedTempsAndKeepFutureAndGCInactive(t *
 	digest := releaseObjectDigestForTest(t, "cq/release-artifact-set/v1\x00", set)
 	validTemp := ".cq-release-artifact-set-v1-" + digest + "-aaaaaaaaaaaaaaaa.tmp"
 	badTemp := ".cq-release-artifact-set-v1-" + strings.Repeat("b", 64) + "-bbbbbbbbbbbbbbbb.tmp"
-	if err := os.WriteFile(filepath.Join(root, "release-sets", validTemp), canonical, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "release-sets", badTemp), []byte("not canonical"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeReleaseFixture(t, filepath.Join(root, "release-sets", validTemp), canonical)
+	writeReleaseFixture(t, filepath.Join(root, "release-sets", badTemp), []byte("not canonical"))
 	if got, err := store.publishReleaseArtifactSet(set); err != nil || got != digest {
 		t.Fatalf("publish after temp reconciliation = %q, %v", got, err)
 	}
@@ -1212,31 +1175,31 @@ func TestReleaseCanonicalStoresReconcileTypedTempsAndKeepFutureAndGCInactive(t *
 	}
 }
 
-func newReleaseCanonicalStoreRootForTest(t *testing.T) string {
+func writeReleaseFixture(t *testing.T, name string, data []byte) {
 	t.Helper()
-	requireDarwinReleaseFilesystemForTest(t)
-	root := t.TempDir()
-	if err := os.Chmod(root, 0o700); err != nil {
+	if err := os.WriteFile(name, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, name, 0o600)
+}
+
+func newReleaseCanonicalStoreRootForTest(t *testing.T) string {
+	t.Helper()
+	root := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, root)
 	for _, relative := range []string{"release-sets", "release-reports", "release-provenance", "release-provenance/authorities", "release-provenance/bundles"} {
-		if err := os.Mkdir(filepath.Join(root, relative), 0o700); err != nil {
+		dir := filepath.Join(root, relative)
+		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
+		testutil.SetPrivateDir(t, dir)
 	}
 	return root
 }
 
-func requireDarwinReleaseFilesystemForTest(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS != "darwin" {
-		t.Skip("requires Darwin APFS release filesystem")
-	}
-}
-
 func openReleaseCanonicalStoresForTest(t *testing.T) *releaseCanonicalStoresV1 {
 	t.Helper()
-	store, err := openReleaseCanonicalStoresV1(newReleaseCanonicalStoreRootForTest(t))
+	store, err := openReleaseStoreFixture(t, newReleaseCanonicalStoreRootForTest(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1317,6 +1280,17 @@ func TestBuildEnvironmentDigestV1RejectsToolchainAndSecretDrift(t *testing.T) {
 				t.Fatal("accepted release environment drift")
 			}
 		})
+	}
+}
+
+func TestCommandDigestV1UsesRecordedPaths(t *testing.T) {
+	argv := []string{"/usr/local/go/bin/go", "test", "-race", "-count=1", "./..."}
+	if err := validateReleaseBuildArgvV1("race", argv); err != nil {
+		t.Fatal(err)
+	}
+	got, err := CommandDigestV1("release-target-race", "internal/proxy", argv)
+	if err != nil || got != "f6e8bf616887b42b3efb6de3b356c6e575ab7d3d143e0e393daeb019b2a76739" {
+		t.Fatalf("digest = %q, err = %v", got, err)
 	}
 }
 
@@ -1496,12 +1470,6 @@ func TestReleaseRoleEvidenceSizeCaps(t *testing.T) {
 				t.Fatalf("size validation error = %v, wantError %t", err, fixture.wantError)
 			}
 		})
-	}
-}
-
-func TestReleaseDescendantOpenFlagsAreNonblocking(t *testing.T) {
-	if releaseDescendantOpenFlagsV1()&unix.O_NONBLOCK == 0 {
-		t.Fatal("release descendant open can block on an untrusted FIFO or device")
 	}
 }
 
@@ -1733,97 +1701,6 @@ func resignTargetSetChain(t *testing.T, graph *ReleaseGraphV1) {
 	graph.Bundle.ReleaseArtifactSetDigest = setDigest
 	graph.Bundle.BundleSignature = ""
 	graph.Bundle.BundleSignature = signReleaseObjectForTest(t, graph.Bundle, privateKey)
-}
-
-func TestVerifyReleaseBundleDirectoryV1RecomputesPhysicalFiles(t *testing.T) {
-	requireDarwinReleaseFilesystemForTest(t)
-	graph := signedFloorReleaseGraph(t)
-	t.Run("exact floor", func(t *testing.T) {
-		if err := verifyReleaseBundleDirectoryStructureV1(materialiseFloorReleaseBundle(t, graph), graph); err != nil {
-			t.Fatal(err)
-		}
-	})
-	for name, mutate := range map[string]func(*testing.T, string){
-		"payload substitution": func(t *testing.T, root string) {
-			if err := os.WriteFile(filepath.Join(root, "payloads", "worker"), []byte("substituted"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"manifest substitution": func(t *testing.T, root string) {
-			path := filepath.Join(root, "manifests", "worker.json")
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"missing file": func(t *testing.T, root string) {
-			if err := os.Remove(filepath.Join(root, "reports", "vet.json")); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"unknown file": func(t *testing.T, root string) {
-			if err := os.WriteFile(filepath.Join(root, "unknown"), []byte("x"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"symlink": func(t *testing.T, root string) {
-			if err := os.Symlink("worker", filepath.Join(root, "payloads", "link")); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"nested directory": func(t *testing.T, root string) {
-			if err := os.Mkdir(filepath.Join(root, "payloads", "nested"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"group-readable file": func(t *testing.T, root string) {
-			if err := os.Chmod(filepath.Join(root, "payloads", "worker"), 0o640); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"group-searchable directory": func(t *testing.T, root string) {
-			if err := os.Chmod(filepath.Join(root, "payloads"), 0o750); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"hard-linked file": func(t *testing.T, root string) {
-			if err := os.Link(filepath.Join(root, "payloads", "worker"), filepath.Join(t.TempDir(), "held-worker")); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"FIFO": func(t *testing.T, root string) {
-			if err := unix.Mkfifo(filepath.Join(root, "payloads", "pipe"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"socket": func(t *testing.T, root string) {
-			shortRoot, err := os.MkdirTemp("/tmp", "cq-socket-")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = os.RemoveAll(shortRoot) })
-			alias := filepath.Join(shortRoot, "r")
-			if err := os.Symlink(root, alias); err != nil {
-				t.Fatal(err)
-			}
-			listener, err := net.Listen("unix", filepath.Join(alias, "payloads", "socket"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = listener.Close() })
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			root := materialiseFloorReleaseBundle(t, graph)
-			mutate(t, root)
-			if err := verifyReleaseBundleDirectoryStructureV1(root, graph); err == nil {
-				t.Fatal("accepted substituted physical bundle")
-			}
-		})
-	}
 }
 
 func signedFloorReleaseGraph(t *testing.T) ReleaseGraphV1 {
@@ -2291,46 +2168,6 @@ func framedDigestForTest(domain string, data []byte) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-func materialiseFloorReleaseBundle(t *testing.T, graph ReleaseGraphV1) string {
-	t.Helper()
-	root := t.TempDir()
-	if err := os.Chmod(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for _, directory := range []string{"manifests", "payloads", "reports"} {
-		if err := os.Mkdir(filepath.Join(root, directory), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	objects := map[string]any{
-		"bundle.json":                     graph.Bundle,
-		"release-build-authority.json":    graph.Authority,
-		"release-artifact-set.json":       graph.ArtifactSet,
-		"reports/build.json":              graph.BuildReport,
-		"reports/vet.json":                graph.VetReport,
-		"reports/race.json":               graph.RaceReport,
-		"reports/construction-units.json": graph.CUReportSet,
-	}
-	for _, manifest := range graph.ArtifactManifests {
-		objects["manifests/"+manifest.Role+".json"] = manifest
-	}
-	for path, object := range objects {
-		data, err := CanonicalJSONV1(object)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(path)), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for role, data := range map[string][]byte{"supervisor": []byte("supervisor"), "worker": []byte("worker")} {
-		if err := os.WriteFile(filepath.Join(root, "payloads", role), data, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return root
-}
-
 func canonicalSizeForTest(t *testing.T, value any) uint64 {
 	t.Helper()
 	data, err := CanonicalJSONV1(value)
@@ -2605,4 +2442,93 @@ func TestParseCUManifestRejectsEmptySelectionDuplicateTestAndWrongRaceCount(t *t
 			}
 		})
 	}
+}
+
+func TestVerifyReleaseBundleDirectoryV1RecomputesPhysicalFiles(t *testing.T) {
+	graph := signedFloorReleaseGraph(t)
+	t.Run("exact floor", func(t *testing.T) {
+		if err := verifyReleaseFixture(materialiseFloorReleaseBundle(t, graph), graph); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for name, mutate := range map[string]func(*testing.T, string){
+		"payload substitution": func(t *testing.T, root string) {
+			if err := os.WriteFile(filepath.Join(root, "payloads", "worker"), []byte("substituted"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"manifest substitution": func(t *testing.T, root string) {
+			path := filepath.Join(root, "manifests", "worker.json")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"missing file": func(t *testing.T, root string) {
+			if err := os.Remove(filepath.Join(root, "reports", "vet.json")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"unknown file": func(t *testing.T, root string) {
+			if err := os.WriteFile(filepath.Join(root, "unknown"), []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"nested directory": func(t *testing.T, root string) {
+			if err := os.Mkdir(filepath.Join(root, "payloads", "nested"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := materialiseFloorReleaseBundle(t, graph)
+			mutate(t, root)
+			if err := verifyReleaseFixture(root, graph); err == nil {
+				t.Fatal("accepted substituted physical bundle")
+			}
+		})
+	}
+}
+
+func materialiseFloorReleaseBundle(t *testing.T, graph ReleaseGraphV1) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, directory := range []string{"manifests", "payloads", "reports"} {
+		if err := os.Mkdir(filepath.Join(root, directory), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	objects := map[string]any{
+		"bundle.json":                     graph.Bundle,
+		"release-build-authority.json":    graph.Authority,
+		"release-artifact-set.json":       graph.ArtifactSet,
+		"reports/build.json":              graph.BuildReport,
+		"reports/vet.json":                graph.VetReport,
+		"reports/race.json":               graph.RaceReport,
+		"reports/construction-units.json": graph.CUReportSet,
+	}
+	for _, manifest := range graph.ArtifactManifests {
+		objects["manifests/"+manifest.Role+".json"] = manifest
+	}
+	for path, object := range objects {
+		data, err := CanonicalJSONV1(object)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(path)), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for role, data := range map[string][]byte{"supervisor": []byte("supervisor"), "worker": []byte("worker")} {
+		if err := os.WriteFile(filepath.Join(root, "payloads", role), data, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
 }

@@ -34,14 +34,15 @@ var (
 	ErrPermissionDenied   = errors.New("Antigravity requested a permission that CQ cannot grant")
 	errProtocol           = errors.New("invalid response from Antigravity")
 	errTurn               = errors.New("Antigravity did not complete the task")
-	modelID               = regexp.MustCompile(`^gemini-[a-z0-9][a-z0-9._-]{0,95}$`)
+	modelID               = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 	sessionID             = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 	loopbackAddress       = regexp.MustCompile(`^http://127\.0\.0\.1:[0-9]{1,5}/[a-zA-Z0-9_-]+$`)
 )
 
 type Model struct {
-	ID   string `json:"modelId"`
-	Name string `json:"name"`
+	ID     string `json:"modelId"`
+	Name   string `json:"name"`
+	Effort string `json:"-"` // Explicit ACP thought_level for a picker variant.
 }
 
 type Request struct {
@@ -52,6 +53,8 @@ type Request struct {
 	SessionID    string
 	Model        string
 	Prompt       string
+	// UserContext contains ordered user-level input blocks, never system instructions.
+	UserContext  []string
 	Instructions string
 	Images       []Image
 	MCPServers   []map[string]any
@@ -62,6 +65,8 @@ type Request struct {
 	OnUsage    func(Usage)
 	OnActivity func(Activity)
 	ToolActive func() bool
+	// Called before the first public chunk with a different message ID.
+	OnMessageBoundary func()
 	// Steer accepts additional user input during this prompt only.
 	Steer <-chan Steer
 }
@@ -71,8 +76,11 @@ type Steer struct {
 	Images []Image
 }
 
-func (s Steer) params(session string) fields {
+func (s Steer) params(session string, before ...string) fields {
 	var prompt []fields
+	for _, text := range before {
+		prompt = append(prompt, fields{"type": "text", "text": text})
+	}
 	if s.Prompt != "" {
 		prompt = append(prompt, fields{"type": "text", "text": s.Prompt})
 	}
@@ -85,7 +93,7 @@ func (s Steer) params(session string) fields {
 const maxImageBytes = 10 << 20
 
 // Image is a base64-encoded, inline ACP prompt attachment. A request accepts
-// up to eight images with a combined decoded size of 10 MiB.
+// images with a combined decoded size of up to 10 MiB.
 type Image struct {
 	Data, MIMEType string
 }
@@ -131,9 +139,10 @@ func Run(ctx context.Context, binary string, req Request, emit func(string) erro
 		return "", err
 	}
 	c.onUsage, c.onActivity, c.toolActive = req.OnUsage, req.OnActivity, req.ToolActive
+	c.onMessageBoundary = req.OnMessageBoundary
 	c.emit, c.onTool, c.permission, c.steer = emit, req.OnTool, req.Permission, req.Steer
 	prompt := Steer{req.Prompt, req.Images}
-	if err := c.call("session/prompt", prompt.params(c.id), nil); err != nil {
+	if err := c.call("session/prompt", prompt.params(c.id, req.UserContext...), nil); err != nil {
 		c.cancel()
 		return "", err
 	}
@@ -166,9 +175,6 @@ func (c *client) selectModel(model string) error {
 }
 
 func validImages(images []Image) bool {
-	if len(images) > 8 {
-		return false
-	}
 	remaining := maxImageBytes
 	for _, img := range images {
 		switch img.MIMEType {
@@ -215,6 +221,11 @@ type client struct {
 	text        bool
 	prompting   atomic.Bool
 	cancelOnce  sync.Once
+
+	onMessageBoundary func()
+	messageID         string
+	messageText       bool
+	pendingWarning    string
 }
 
 func open(ctx context.Context, binary string, req Request) (*client, error) {
@@ -319,7 +330,7 @@ func (c *client) initialise(req Request) error {
 	}
 	seen := map[string]bool{}
 	for _, m := range models {
-		if !modelID.MatchString(m.ID) || seen[m.ID] || !strings.HasPrefix(m.Name, "Gemini ") ||
+		if !modelID.MatchString(m.ID) || seen[m.ID] || strings.TrimSpace(m.Name) == "" ||
 			len(m.Name) > 128 || strings.IndexFunc(m.Name, unicode.IsControl) >= 0 {
 			continue
 		}
@@ -442,6 +453,7 @@ type message struct {
 		Update    struct {
 			toolCall
 			SessionUpdate          string
+			MessageID              string
 			CompactionID, Severity string
 			Entries                json.RawMessage
 			Used, Size             json.RawMessage
@@ -555,7 +567,25 @@ func (c *client) call(method string, params fields, result any) error {
 			}
 		}
 	}
-	return nil
+	if method == "session/prompt" && strings.TrimSpace(c.pendingWarning) == quotaWarning {
+		return errUsageLimit
+	}
+	return c.flushWarning()
+}
+
+// agy may send this warning as text followed by a successful end_turn.
+// Hold only a possible standalone warning. Never scan normal replies for
+// error keywords or buffer an unbounded amount of surrounding whitespace.
+const quotaWarning = "⚠ RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota)."
+
+func (c *client) flushWarning() error {
+	if c.pendingWarning == "" {
+		return nil
+	}
+	s := c.pendingWarning
+	c.pendingWarning = ""
+	c.text, c.messageText = true, true
+	return c.emit(s)
 }
 
 func promptActive(msg message) bool {
@@ -604,6 +634,12 @@ func (c *client) receive(msg message) error {
 		case "usage_update", "compaction_update", "plan", "notice":
 			c.activity(msg)
 		case "tool_call", "tool_call_update":
+			if err := c.flushWarning(); err != nil {
+				return err
+			}
+			if u.ToolCallID != "" && c.messageID == "" {
+				c.messageText = false
+			}
 			if u.ToolCallID == "" || c.permission == nil && c.onTool == nil {
 				return nil
 			}
@@ -642,7 +678,30 @@ func (c *client) receive(msg message) error {
 			default:
 				content.Text = "\n[CQ cannot display this Gemini reply format.]\n"
 			}
-			c.text = true
+			// Only public messages establish boundaries. Older agents omit IDs.
+			if u.MessageID != "" {
+				if c.messageID != "" && c.messageID != u.MessageID {
+					if err := c.flushWarning(); err != nil {
+						return err
+					}
+					c.messageText = false
+					if c.onMessageBoundary != nil {
+						c.onMessageBoundary()
+					}
+				}
+				c.messageID = u.MessageID
+			}
+			if !c.messageText && len(c.pendingWarning)+len(content.Text) <= 256 {
+				candidate := c.pendingWarning + content.Text
+				if strings.HasPrefix(quotaWarning, strings.TrimSpace(candidate)) {
+					c.pendingWarning = candidate
+					return nil
+				}
+			}
+			if err := c.flushWarning(); err != nil {
+				return err
+			}
+			c.text, c.messageText = true, true
 			return c.emit(content.Text)
 		}
 	}

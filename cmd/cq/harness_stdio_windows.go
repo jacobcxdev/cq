@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/jacobcxdev/cq/internal/dots"
+	"github.com/jacobcxdev/cq/internal/codexdesktop"
 )
 
 func runWindowsHarnessStdioEntry(args []string, stdin io.Reader, stdout, stderr io.Writer) (bool, error) {
@@ -40,5 +40,5 @@ func runWindowsHarnessStdioEntry(args []string, stdin io.Reader, stdout, stderr 
 	if err := os.Unsetenv(windowsHarnessStockCLIEnv); err != nil {
 		return true, err
 	}
-	return true, dots.RunWindowsHarnessStdio(context.Background(), stock, args, os.Environ(), stdin, stdout, stderr)
+	return true, codexdesktop.RunWindowsHarnessStdio(context.Background(), stock, args, os.Environ(), stdin, stdout, stderr)
 }

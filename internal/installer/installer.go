@@ -625,13 +625,14 @@ func digestBytes(body []byte) string {
 // OSTemporaryDirectories creates installer staging under one validated root.
 type OSTemporaryDirectories struct {
 	Root string
+	FS   fsutil.OSFileSystem
 }
 
 func (temporary OSTemporaryDirectories) Create() (directory string, resultErr error) {
 	if temporary.Root == "" || !filepath.IsAbs(temporary.Root) || filepath.Clean(temporary.Root) != temporary.Root {
 		return "", fmt.Errorf("invalid installer temporary root")
 	}
-	fsys := fsutil.OSFileSystem{}
+	fsys := temporary.FS
 	if err := fsutil.EnsureSecureDirectory(fsys, temporary.Root); err != nil {
 		return "", err
 	}

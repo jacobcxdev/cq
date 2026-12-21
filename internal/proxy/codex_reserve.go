@@ -6,7 +6,6 @@ import (
 	"errors"
 	"math"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -162,9 +161,6 @@ func validReservePercent(p float64) bool {
 func (r *CodexReserve) saveLocked(document codexReserveDocument) error {
 	data, err := json.Marshal(document)
 	if err != nil {
-		return err
-	}
-	if err = r.fs.MkdirAll(filepath.Dir(r.path), 0o700); err != nil {
 		return err
 	}
 	if err = fsutil.SecureAtomicWrite(r.fs, r.path, data); err != nil {

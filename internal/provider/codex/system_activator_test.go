@@ -10,14 +10,15 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/auth"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestFileSystemActivatorActivatesExactCandidateAndPreservesSystemUnknowns(t *testing.T) {
 	fs := newFakeFS()
 	oldJWT := fakeCodexJWT("old@test.com", "acct-old", "user-old", "plus")
 	newJWT := fakeCodexJWT("new@test.com", "acct-new", "user-new", "pro")
-	systemPath := "/fake/home/.codex/auth.json"
-	candidatePath := "/fake/home/.codex/accounts/user-new::acct-new.auth.json"
+	systemPath := testutil.Abs("/fake/home/.codex/auth.json")
+	candidatePath := testutil.Abs("/fake/home/.codex/accounts/user-new::acct-new.auth.json")
 	fs.files[systemPath] = []byte(`{"auth_mode":"chatgpt","unknown_system":{"keep":true},"_cq":{"remove":true},"tokens":{"access_token":"old","refresh_token":"old-ref","id_token":"` + oldJWT + `","account_id":"acct-old"}}`)
 	fs.files[candidatePath] = []byte(`{"auth_mode":"chatgpt","candidate_unknown":false,"_cq":{"private":true},"tokens":{"access_token":"new","refresh_token":"new-ref","id_token":"` + newJWT + `","account_id":"acct-new"}}`)
 
@@ -50,7 +51,7 @@ func TestFileSystemActivatorActivatesExactCandidateAndPreservesSystemUnknowns(t 
 	if tokens["access_token"] != "new" {
 		t.Fatalf("system access token = %#v, want new", tokens["access_token"])
 	}
-	if _, ok := fs.files["/fake/home/.codex/accounts/user-old::acct-old.auth.json"]; ok {
+	if _, ok := fs.files[testutil.Abs("/fake/home/.codex/accounts/user-old::acct-old.auth.json")]; ok {
 		t.Fatal("system activator created managed credential outside coordinator")
 	}
 }
@@ -68,7 +69,7 @@ func TestFileSystemActivatorReportsProjectionFailureAfterSystemCommit(t *testing
 	base := newFakeFS()
 	fs := registryWriteFailFS{fakeFS: base}
 	jwt := fakeCodexJWT("new@test.com", "acct-new", "user-new", "pro")
-	path := "/fake/home/.codex/accounts/user-new::acct-new.auth.json"
+	path := testutil.Abs("/fake/home/.codex/accounts/user-new::acct-new.auth.json")
 	base.files[path] = codexAuthJSON("new", "acct-new", jwt)
 	activator, err := NewFileSystemActivator(fs)
 	if err != nil {
@@ -82,7 +83,7 @@ func TestFileSystemActivatorReportsProjectionFailureAfterSystemCommit(t *testing
 	if !result.SystemCommitted || result.ProjectionError == nil {
 		t.Fatalf("result = %+v, want committed system plus projection error", result)
 	}
-	if _, ok := base.files["/fake/home/.codex/auth.json"]; !ok {
+	if _, ok := base.files[testutil.Abs("/fake/home/.codex/auth.json")]; !ok {
 		t.Fatal("system auth was not committed")
 	}
 }
@@ -90,14 +91,14 @@ func TestFileSystemActivatorReportsProjectionFailureAfterSystemCommit(t *testing
 func TestSaveLoginPreservesManagedAndRegistryUnknownFieldsWithoutActivation(t *testing.T) {
 	fs := newFakeFS()
 	jwt := fakeCodexJWT("user@test.com", "acct-1", "user-1", "plus")
-	managedPath := "/fake/home/.codex/accounts/user-1::acct-1.auth.json"
-	registryPath := "/fake/home/.codex/accounts/registry.json"
+	managedPath := testutil.Abs("/fake/home/.codex/accounts/user-1::acct-1.auth.json")
+	registryPath := testutil.Abs("/fake/home/.codex/accounts/registry.json")
 	fs.files[managedPath] = []byte(`{"auth_mode":"chatgpt","managed_unknown":{"keep":true},"tokens":{"access_token":"old","custom_token":"keep"}}`)
 	fs.files[registryPath] = []byte(`{"schema_version":3,"active_account_key":"other::active","accounts":[{"account_key":"user-1::acct-1","alias":"work","registry_unknown":true}]}`)
 	systemBefore := []byte(`{"system":"untouched"}`)
-	fs.files["/fake/home/.codex/auth.json"] = systemBefore
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = systemBefore
 
-	_, _, err := SaveLogin(fs, "/fake/home", LoginCredential{
+	_, _, err := SaveLogin(fs, testutil.Abs("/fake/home"), LoginCredential{
 		Tokens:    auth.CodexTokenResponse{IDToken: jwt, AccessToken: "new", RefreshToken: "new-ref"},
 		Claims:    auth.CodexClaims{Email: "user@test.com", AccountID: "acct-1", UserID: "user-1", PlanType: "plus"},
 		CreatedAt: time.Unix(100, 0),
@@ -105,7 +106,7 @@ func TestSaveLoginPreservesManagedAndRegistryUnknownFieldsWithoutActivation(t *t
 	if err != nil {
 		t.Fatalf("SaveLogin: %v", err)
 	}
-	if got := string(fs.files["/fake/home/.codex/auth.json"]); got != string(systemBefore) {
+	if got := string(fs.files[testutil.Abs("/fake/home/.codex/auth.json")]); got != string(systemBefore) {
 		t.Fatalf("system auth changed: %s", got)
 	}
 	var managed map[string]any
@@ -130,7 +131,7 @@ func TestSaveLoginPreservesManagedAndRegistryUnknownFieldsWithoutActivation(t *t
 func TestFileSystemActivatorRejectsStaleRevision(t *testing.T) {
 	fs := newFakeFS()
 	jwt := fakeCodexJWT("user@test.com", "acct-1", "user-1", "plus")
-	path := "/fake/home/.codex/accounts/user-1::acct-1.auth.json"
+	path := testutil.Abs("/fake/home/.codex/accounts/user-1::acct-1.auth.json")
 	fs.files[path] = codexAuthJSON("new", "acct-1", jwt)
 	activator, _ := NewFileSystemActivator(fs)
 	ref := CandidateRef{AccountKey: "user-1::acct-1", CandidateID: "managed:user-1::acct-1", path: path}
@@ -142,7 +143,7 @@ func TestFileSystemActivatorRejectsStaleRevision(t *testing.T) {
 func TestFileSystemActivatorDeactivateRequiresExactActiveRevision(t *testing.T) {
 	fs := newFakeFS()
 	jwt := fakeCodexJWT("user@test.com", "acct-1", "user-1", "plus")
-	fs.files["/fake/home/.codex/auth.json"] = codexAuthJSON("current", "acct-1", jwt)
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = codexAuthJSON("current", "acct-1", jwt)
 	activator, _ := NewFileSystemActivator(fs)
 	active, err := activator.Active(context.Background())
 	if err != nil {
@@ -155,7 +156,7 @@ func TestFileSystemActivatorDeactivateRequiresExactActiveRevision(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.SystemRemoved || !errors.Is(baseReadError(fs, "/fake/home/.codex/auth.json"), os.ErrNotExist) {
+	if !result.SystemRemoved || !errors.Is(baseReadError(fs, testutil.Abs("/fake/home/.codex/auth.json")), os.ErrNotExist) {
 		t.Fatalf("result = %+v, system auth still present", result)
 	}
 }

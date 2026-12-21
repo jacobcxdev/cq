@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,7 +86,11 @@ func (exercise *codexInstalledHTTPClientExercise) Run(ctx context.Context) (retu
 		}
 	}()
 
-	shortTempRoot, err := filepath.EvalSymlinks("/tmp")
+	temp := "/tmp"
+	if runtime.GOOS == "windows" {
+		temp = os.TempDir()
+	}
+	shortTempRoot, err := filepath.EvalSymlinks(temp)
 	if err != nil {
 		return errCodexInstalledListenerAcceptance
 	}

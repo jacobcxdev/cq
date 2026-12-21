@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestCodexInstalledHTTPValidationRuntimeRejectsNilServeBeforeReadiness(t *testing.T) {
@@ -50,24 +52,26 @@ func TestCodexInstalledHTTPValidationKeepsMarkerAbsentOnFailureAndPanic(t *testi
 		{name: "panic", run: func() error { panic("validation panic") }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			markerDir := filepath.Join(t.TempDir(), "state")
+			markerDir := filepath.Join(testutil.PrivateRoot(t), "state")
 			marker := testCodexMarker(testCodexRequirements(CodexRoutingHTTP))
-			if err := saveCodexHTTPReadinessMarkerDurably(markerDir, marker); err != nil {
+			if err := testSaveCodexReadinessMarker(t, markerDir, marker); err != nil {
 				t.Fatalf("save prior marker: %v", err)
 			}
 			runs := 0
 			err := runCodexInstalledHTTPValidationWithDependencies(
 				context.Background(), &Config{Port: 19280}, "cq-build-42", "0.147.0-alpha.6.5",
 				codexInstalledHTTPValidationDependencies{
-					markerDir:  markerDir,
-					invalidate: invalidateCodexHTTPReadinessMarkerDurably,
-					guard:      &testCodexInstalledHTTPValidationGuard{},
+					markerDir: markerDir,
+					invalidate: func(dir string) error {
+						return invalidateCodexHTTPReadinessMarkerDurablyWithOps(dir, testCodexReadinessMarkerOps(t, dir))
+					},
+					guard: &testCodexInstalledHTTPValidationGuard{},
 					run: func(context.Context, *Config, string, string, string, CodexInstalledHTTPValidationGuard) error {
 						runs++
 						if _, statErr := os.Lstat(codexReadinessPath(markerDir, CodexRoutingHTTP)); !errors.Is(statErr, os.ErrNotExist) {
 							t.Fatalf("prior marker survived before validation: %v", statErr)
 						}
-						if saveErr := saveCodexHTTPReadinessMarkerDurably(markerDir, marker); saveErr != nil {
+						if saveErr := testSaveCodexReadinessMarker(t, markerDir, marker); saveErr != nil {
 							t.Fatalf("save simulated committed marker: %v", saveErr)
 						}
 						return test.run()
@@ -102,16 +106,18 @@ func TestCodexInstalledHTTPValidationInvalidatesBeforeArgumentFailure(t *testing
 		{name: "invalid client build", ctx: context.Background, config: &Config{}, cqBuild: "cq-build-42", clientBuild: "invalid build"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			markerDir := filepath.Join(t.TempDir(), "state")
-			if err := saveCodexHTTPReadinessMarkerDurably(markerDir, testCodexMarker(testCodexRequirements(CodexRoutingHTTP))); err != nil {
+			markerDir := filepath.Join(testutil.PrivateRoot(t), "state")
+			if err := testSaveCodexReadinessMarker(t, markerDir, testCodexMarker(testCodexRequirements(CodexRoutingHTTP))); err != nil {
 				t.Fatalf("save prior marker: %v", err)
 			}
 			runs := 0
 			err := runCodexInstalledHTTPValidationWithDependencies(test.ctx(), test.config, test.cqBuild, test.clientBuild,
 				codexInstalledHTTPValidationDependencies{
-					markerDir:  markerDir,
-					invalidate: invalidateCodexHTTPReadinessMarkerDurably,
-					guard:      &testCodexInstalledHTTPValidationGuard{},
+					markerDir: markerDir,
+					invalidate: func(dir string) error {
+						return invalidateCodexHTTPReadinessMarkerDurablyWithOps(dir, testCodexReadinessMarkerOps(t, dir))
+					},
+					guard: &testCodexInstalledHTTPValidationGuard{},
 					run: func(context.Context, *Config, string, string, string, CodexInstalledHTTPValidationGuard) error {
 						runs++
 						return nil

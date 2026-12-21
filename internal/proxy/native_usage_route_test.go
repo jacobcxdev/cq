@@ -14,14 +14,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/nativeusage"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func nativeUsageRouteConfigs(t *testing.T) (*tls.Config, *tls.Config) {
 	t.Helper()
-	root := filepath.Join(t.TempDir(), "usage")
-	fs := fsutil.OSFileSystem{}
+	root := filepath.Join(testutil.PrivateRoot(t), "usage")
+	fs := testutil.PrivateFS(t, root)
 	info, err := nativeusage.Prepare(root, fs)
 	if err != nil {
 		t.Fatal(err)

@@ -140,10 +140,11 @@ func (store RuntimeArtifactStore) pruneRuntimeArtifact(ctx context.Context, chil
 	if len(entries) == 0 {
 		return true, nil // Finish a previous prune interrupted after unlink.
 	}
-	if len(entries) != 1 || entries[0].Name() != "cq" || !entries[0].Type().IsRegular() {
+	executable := filepath.Base(store.artifactPath(digest))
+	if len(entries) != 1 || entries[0].Name() != executable || !entries[0].Type().IsRegular() {
 		return false, nil
 	}
-	file, err := directory.OpenNoFollow("cq")
+	file, err := directory.OpenNoFollow(executable)
 	if err != nil {
 		return false, err
 	}
@@ -153,7 +154,7 @@ func (store RuntimeArtifactStore) pruneRuntimeArtifact(ctx context.Context, chil
 		return false, err
 	}
 	identity, ok := inspector.FileIdentity(info)
-	if !ok || identity.Links != 1 || !info.Mode().IsRegular() || info.Mode().Perm() != 0o500 || info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || fsutil.ValidateSecureOwner(inspector, info) != nil {
+	if !ok || identity.Links != 1 || !info.Mode().IsRegular() || info.Mode().Perm() != runtimeArtifactMode || info.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 || fsutil.ValidateSecureOwner(inspector, info) != nil {
 		return false, nil
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxRuntimeArtifactBytes+1))
@@ -174,7 +175,7 @@ func (store RuntimeArtifactStore) pruneRuntimeArtifact(ctx context.Context, chil
 	if !ok {
 		return false, fsutil.ErrSecureCapabilityUnavailable
 	}
-	if err := remover.RemoveChecked("cq", identity); err != nil {
+	if err := remover.RemoveChecked(executable, identity); err != nil {
 		return false, err
 	}
 	return true, directory.Sync()

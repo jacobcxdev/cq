@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type extraCreditPolicyFunc func(codex.AccountKey) (bool, error)
@@ -112,7 +112,7 @@ func TestExtraCreditsGuardUsesStrongSystemIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := &codex.ExtraCreditsPolicy{FS: fsutil.NewMemFS(), Path: "/state/credits.json"}
+	policy := &codex.ExtraCreditsPolicy{FS: testutil.MemFS(), Path: testutil.Abs("/state/credits.json")}
 	account := codex.LogicalAccount{Key: canonical, Identity: identity, Unstable: true}
 	inventory := &staticCredentialInventory{inventory: codex.Inventory{Accounts: []codex.LogicalAccount{account}}}
 	reads := 0

@@ -285,7 +285,7 @@ func (s *Server) sharedBudgetResponse(ctx context.Context, selected *sharedBudge
 	if len(body) > maxRequestBody {
 		return nil, nil, sharedBudgetRouteError{413, route.Name + " request body exceeds 10 MiB"}
 	}
-	body, _, err := normaliseCQCompactionInput(body, s.cqCompactionToken())
+	body, _, err := normaliseCQCompactionInput(header, body, s.cqCompactionToken())
 	if err != nil {
 		return nil, nil, sharedBudgetRouteError{400, "invalid CQ compaction input"}
 	}
@@ -451,6 +451,7 @@ func withoutEmptyCallIDOutputs(raw json.RawMessage) (json.RawMessage, bool) {
 	if json.Unmarshal(raw, &items) != nil || items == nil {
 		return raw, false
 	}
+	changed := false
 	kept := make([]json.RawMessage, 0, len(items))
 	for _, item := range items {
 		var call struct {
@@ -458,11 +459,12 @@ func withoutEmptyCallIDOutputs(raw json.RawMessage) (json.RawMessage, bool) {
 			CallID string `json:"call_id"`
 		}
 		if json.Unmarshal(item, &call) == nil && (call.Type == "function_call_output" || call.Type == "custom_tool_call_output") && call.CallID == "" {
+			changed = true
 			continue
 		}
 		kept = append(kept, item)
 	}
-	if len(kept) == len(items) {
+	if !changed {
 		return raw, false
 	}
 	filtered, _ := json.Marshal(kept)
@@ -623,9 +625,12 @@ func (s *Server) sharedBudgetBridge(selected sharedBudgetSelection, header http.
 	selected.credential = SharedBudgetCredential{}
 	maxInputBytes := 0
 	if selected.id == modelregistry.ProviderOpenCodeGo {
+		maxInputBytes = maxRequestBody
 		// Go translates GLM Responses requests and rejects oversized replay
 		// histories with an unqualified invalid_request response.
-		maxInputBytes = 1 << 20
+		if strings.HasPrefix(strings.ToLower(selected.model), "glm-") {
+			maxInputBytes = 1 << 20
+		}
 	}
 	return responsesHTTPBridge{
 		Name: selected.route.Name, PrewarmPrefix: "cq_" + strings.ReplaceAll(string(selected.id), "-", "_") + "_prewarm_", MaxInputBytes: maxInputBytes,
@@ -639,7 +644,7 @@ func (s *Server) sharedBudgetBridge(selected sharedBudgetSelection, header http.
 func (s *Server) streamSharedBudget(ctx context.Context, downstream *websocket.Conn, header http.Header, selected *sharedBudgetSelection, binding *sharedBudgetBoundState, session string, body []byte) (string, []json.RawMessage, error) {
 	// The bridge can replay a CQ summary from an earlier turn on this socket.
 	// Restore it before checking for provider- or account-bound state.
-	body, _, err := normaliseCQCompactionInput(body, s.cqCompactionToken())
+	body, _, err := normaliseCQCompactionInput(header, body, s.cqCompactionToken())
 	if err != nil {
 		return "", nil, err
 	}
@@ -933,7 +938,7 @@ func (s *Server) withSharedBudgetWebSocketFallback(primary func(context.Context,
 		}
 		id, output, err := primary(ctx, downstream, header, body)
 		if errors.Is(err, errSharedBudgetFallback) {
-			body, _, err = normaliseCQCompactionInput(body, s.cqCompactionToken())
+			body, _, err = normaliseCQCompactionInput(header, body, s.cqCompactionToken())
 			if err != nil {
 				return "", nil, err
 			}
@@ -962,18 +967,10 @@ func boundedSharedBudgetFallbackBody(body []byte, maxInputBytes int) []byte {
 	if err != nil {
 		return body
 	}
-	currentItems := len(input)
-	for index := len(input) - 1; index >= 0; index-- {
-		if responsesBridgeMessageRole(input[index]) == "user" {
-			currentItems = len(input) - index
-			break
-		}
-	}
-	bounded, changed := boundResponsesBridgeInput(input, currentItems, maxInputBytes)
-	if !changed {
+	_, changed, err := setResponsesBridgeInput(request, input, responsesBridgeCurrentItems(input), maxInputBytes)
+	if err != nil || !changed {
 		return body
 	}
-	request["input"], _ = json.Marshal(bounded)
 	encoded, err := json.Marshal(request)
 	if err != nil {
 		return body

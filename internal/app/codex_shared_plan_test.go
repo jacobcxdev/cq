@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/aggregate"
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/history"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/quota"
@@ -690,7 +689,8 @@ func TestSharedRefreshBlocksDifferentLocalRoster(t *testing.T) {
 		sent = append(sent, req)
 		return state
 	}}
-	store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "shared.json"))
+	dir, fsys := resetAutomationTestDir(t)
+	store := codex.NewResetAutomationStore(fsys, filepath.Join(dir, "state", "shared.json"))
 	planner := CodexSharedPlanning{View: store, client: client, lastObserve: now,
 		resolve: func(context.Context) (*resetcoord.IdentityMap, error) { return ids, nil }}
 	app := CodexResetApp{Schedule: store, Clock: resetTestClock{now: now}}
@@ -735,7 +735,8 @@ func TestSharedRefreshAttestsOnlyACompleteReducedRoster(t *testing.T) {
 				sent = append(sent, req)
 				return state
 			}}
-			store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "shared.json"))
+			dir, fsys := resetAutomationTestDir(t)
+			store := codex.NewResetAutomationStore(fsys, filepath.Join(dir, "state", "shared.json"))
 			planner := CodexSharedPlanning{View: store, client: client, resolve: func(context.Context) (*resetcoord.IdentityMap, error) {
 				return resetcoord.NewIdentityMap(secret, tc.accounts)
 			}}
@@ -782,7 +783,8 @@ func TestSharedOwnerImmediatelyPublishesMaterialFollowerObservation(t *testing.T
 			Term: 2, PolicyRevision: 4, ObservationGeneration: 8, ExpiresAt: now.Add(20 * time.Second).Unix(), Decision: last,
 		}},
 	}}
-	store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "shared.json"))
+	dir, fsys := resetAutomationTestDir(t)
+	store := codex.NewResetAutomationStore(fsys, filepath.Join(dir, "state", "shared.json"))
 	planner := CodexSharedPlanning{View: store, client: fake, lastObserve: now,
 		resolve: func(context.Context) (*resetcoord.IdentityMap, error) { return ids, nil }}
 	app := CodexResetApp{Schedule: store, Clock: resetTestClock{now: now}}

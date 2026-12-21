@@ -48,7 +48,7 @@ case "$auth_file" in
 *) fail "auth file must be absolute" ;;
 esac
 [ -f "$auth_file" ] || fail "auth file must be a regular file"
-[ -r "$auth_file" ] || fail "auth file must be readable"
+( : <"$auth_file" ) 2>/dev/null || fail "auth file must be readable"
 codexbar_root=${CQ_CODEXBAR_LIVE_ROOT:-$HOME/Library/Application Support/CodexBar}
 [ "${codexbar_root#/}" != "$codexbar_root" ] || fail "CodexBar root must be absolute"
 normal_client_auth_file=${CQ_CODEX_RELEASE_NORMAL_CLIENT_AUTH_FILE:-}
@@ -63,7 +63,7 @@ case "$normal_client_auth_file" in
 esac
 if [ "$normal_client_auth_explicit" = true ]; then
 	[ -f "$normal_client_auth_file" ] || fail "normal client auth file must be a regular file"
-	[ -r "$normal_client_auth_file" ] || fail "normal client auth file must be readable"
+	( : <"$normal_client_auth_file" ) 2>/dev/null || fail "normal client auth file must be readable"
 fi
 routing_account_id=$(jq -r '.tokens.account_id // .account_id // empty' "$auth_file") ||
 	fail "cannot decode routing account"

@@ -38,7 +38,8 @@ The [architecture guide](docs/architecture.md) covers runtime ownership, credent
 | `internal/provider/zai` | Multi-account Coding Plan, Start and ZCode quota/authentication | Root rules and [routing guide](docs/zcode-routing.md) |
 | `internal/proxy` | Supervisor/worker, routing, continuity, private control and transport | [Architecture](docs/architecture.md) |
 | `internal/modelregistry` | Native catalogues, overlays and client projections | [Architecture](docs/architecture.md) |
-| `internal/dots` | Optional multi-account native adapter and launcher | [Dots](docs/dots.md) |
+| `internal/codexdesktop` | Desktop runtime, launcher, app-server adapter, model picker, and provider integration | [Architecture](docs/architecture.md) |
+| `internal/dots` | Account-bound Dot identities, discovery, sidebar ordering, and event routing | [Dots](docs/dots.md) |
 | `internal/harness` | Scoped capability policy, inventory and application | [Architecture](docs/architecture.md) |
 | `internal/installer`, `internal/installstate`, `cmd/cq-install` | Complete per-user installation and ownership | [Releases](docs/releases.md) |
 | `internal/history`, `internal/userdirs` | Burn estimates and platform user roots | [Architecture](docs/architecture.md) |

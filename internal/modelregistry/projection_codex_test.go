@@ -327,3 +327,40 @@ func TestCodexModelsResponse_TruncationPolicyPresent(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexModelInstructionDefaults(t *testing.T) {
+	const native = `{"slug":"gpt-6.3-astra","visibility":"list","priority":1,"context_window":32000,"model_messages":{"instructions_template":"DEFAULT_TEST","permissions":"NOT_FOR_GLM"}}`
+	const older = `{"slug":"gpt-6.2","visibility":"list","priority":2,"base_instructions":"OLDER_TEST"}`
+	const hidden = `{"slug":"gpt-hidden","visibility":"hide","priority":0,"base_instructions":"HIDDEN_TEST"}`
+	snap := Snapshot{CodexRawByID: map[string]json.RawMessage{"gpt-6.3-astra": json.RawMessage(native)}}
+	snap.Entries = []Entry{
+		{ID: "gpt-6.3-astra", Provider: ProviderCodex, Source: SourceNative},
+		{ID: "glm-5.4", Provider: ProviderZAI, Source: SourceNative, Raw: json.RawMessage(`{"slug":"glm-5.4","context_window":1048576,"model_messages":{"instructions_template":"","flags":42}}`)},
+	}
+	catalogue := func() map[string]any {
+		body, err := AugmentCodexModels([]byte(`{"models":[`+older+","+hidden+","+native+`]}`), snap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response struct{ Models []map[string]any }
+		if err := json.Unmarshal(body, &response); err != nil {
+			t.Fatal(err)
+		}
+		return response.Models[3]
+	}
+	got := catalogue()
+	messages := got["model_messages"].(map[string]any)
+	if messages["instructions_template"] != "DEFAULT_TEST" || messages["flags"] != float64(42) || messages["permissions"] != nil || got["slug"] != "glm-5.4" || got["context_window"] != float64(1048576) {
+		t.Fatal("wrong template or unrelated model properties changed")
+	}
+	if !bytes.Contains(CodexModelsResponse(snap).Models[1], []byte("DEFAULT_TEST")) {
+		t.Error("missing projected template")
+	}
+	for _, raw := range []string{`{"slug":"glm-5.4","base_instructions":"CUSTOM"}`, `{"slug":"glm-5.4","model_messages":{"instructions_template":"CUSTOM"}}`} {
+		snap.Entries[1].Raw = json.RawMessage(raw)
+		data, _ := json.Marshal(catalogue())
+		if bytes.Contains(data, []byte("DEFAULT_TEST")) || !bytes.Contains(data, []byte("CUSTOM")) {
+			t.Error("overrode destination default")
+		}
+	}
+}

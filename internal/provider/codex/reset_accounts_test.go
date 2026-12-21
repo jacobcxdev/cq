@@ -10,6 +10,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/provider"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type staticResetInventory struct {
@@ -264,7 +265,7 @@ func TestResetBackendConsumeUsesExactCredential(t *testing.T) {
 
 func TestResetBackendCreditDisplayUsesExistingReadsAndInvalidatesOnConsume(t *testing.T) {
 	now := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
-	cache := ResetCreditDisplayCache{FS: fsutil.OSFileSystem{}, Dir: t.TempDir()}
+	cache := ResetCreditDisplayCache{FS: fsutil.OSFileSystem{}, Dir: testutil.PrivateRoot(t)}
 	var requests []string
 	backend := ResetBackend{
 		Inventory:     &staticResetInventory{inventory: resetAccountInventory()},

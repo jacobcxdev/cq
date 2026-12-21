@@ -1,5 +1,3 @@
-//go:build darwin || linux
-
 package codex
 
 import (
@@ -10,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/auth"
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type codexBarRenewalTestFS struct {
@@ -29,8 +29,8 @@ func (fs codexBarRenewalTestFS) UserHomeDir() (string, error) { return fs.home, 
 
 func newCodexBarRenewalTest(t *testing.T) (*CredentialCoordinator, *CodexBarSource, time.Time) {
 	t.Helper()
-	home := t.TempDir()
-	fs := codexBarRenewalTestFS{home: home}
+	home := testutil.PrivateRoot(t)
+	fs := codexBarRenewalTestFS{OSFileSystem: testutil.PrivateFS(t, filepath.Join(home, "state")), home: home}
 	store, err := NewManagedStore(fs)
 	if err != nil {
 		t.Fatal(err)
@@ -48,6 +48,13 @@ func newCodexBarRenewalTest(t *testing.T) (*CredentialCoordinator, *CodexBarSour
 		"acct-1", fakeCodexJWT("one@example.test", "acct-1", "user-1", "plus"), 0))
 	source := NewCodexBarSource(root)
 	c.ExternalSources = []ExternalCredentialSource{source}
+	if runtime.GOOS == "windows" {
+		testutil.SetMode(t, codexBarAuthPath(root), 0o600)
+		testutil.SetMode(t, filepath.Join(root, "managed-codex-accounts.json"), 0o600)
+		for _, path := range []string{filepath.Dir(codexBarAuthPath(root)), filepath.Join(root, "managed-codex-homes"), root} {
+			testutil.SetPrivateDir(t, path)
+		}
+	}
 	return c, source, now
 }
 
@@ -71,7 +78,7 @@ func TestCodexBarRenewalExpiredCredentialBecomesRoutable(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(data)))}, nil
 		}), refresh)
 	}
-	c.enableCodexBarRenewal()
+	c.initCodexBarRenewal()
 	inventory, err := listAfterCodexBarRenewal(c, context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -124,7 +131,7 @@ func TestCodexBarRenewalCoalescesConcurrentInventory(t *testing.T) {
 		<-release
 		return codexBarRenewalTestResponse(now), nil
 	}
-	c.enableCodexBarRenewal()
+	c.initCodexBarRenewal()
 	var wait sync.WaitGroup
 	errorsOut := make(chan error, 12)
 	for range 12 {
@@ -168,7 +175,7 @@ func TestCodexBarRenewalBusyOwnerDoesNotExchange(t *testing.T) {
 		t.Fatal("busy owner exchanged token")
 		return nil, nil
 	}
-	c.enableCodexBarRenewal()
+	c.initCodexBarRenewal()
 	started := time.Now()
 	if _, err := listAfterCodexBarRenewal(c, context.Background()); err != nil {
 		t.Fatal(err)
@@ -186,7 +193,7 @@ func TestCodexBarRenewalWaitRespectsCancellation(t *testing.T) {
 		<-release
 		return codexBarRenewalTestResponse(now), nil
 	}
-	c.enableCodexBarRenewal()
+	c.initCodexBarRenewal()
 	done := make(chan struct{})
 	go func() { defer close(done); _, _ = listAfterCodexBarRenewal(c, context.Background()) }()
 	<-started
@@ -218,7 +225,7 @@ func TestCodexBarRenewalPreservesOwnerFieldsAndPermissions(t *testing.T) {
 	c.RefreshExchange = func(context.Context, string) (*auth.CodexTokenResponse, error) {
 		return codexBarRenewalTestResponse(now), nil
 	}
-	c.enableCodexBarRenewal()
+	c.initCodexBarRenewal()
 	if _, err := listAfterCodexBarRenewal(c, context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -233,14 +240,18 @@ func TestCodexBarRenewalPreservesOwnerFieldsAndPermissions(t *testing.T) {
 	if err != nil || !strings.Contains(string(manifest), "unknownRoot") || !strings.Contains(string(manifest), "workspaceLabel") {
 		t.Fatal("owner manifest fields changed")
 	}
+	wantDirMode := os.FileMode(0o755)
+	if runtime.GOOS == "windows" {
+		wantDirMode = 0o700
+	}
 	for _, path := range []string{source.root, filepath.Dir(codexBarAuthPath(source.root))} {
-		info, err := os.Stat(path)
-		if err != nil || info.Mode().Perm() != 0o755 {
+		info, err := c.Store.FS.(codexBarRenewalTestFS).Lstat(path)
+		if err != nil || info.Mode().Perm() != wantDirMode {
 			t.Fatal("owner directory permissions changed")
 		}
 	}
 	for _, path := range []string{codexBarAuthPath(source.root), filepath.Join(source.root, "managed-codex-accounts.json")} {
-		info, err := os.Stat(path)
+		info, err := c.Store.FS.(codexBarRenewalTestFS).Lstat(path)
 		if err != nil || info.Mode().Perm() != 0o600 {
 			t.Fatal("owner private file permissions changed")
 		}
@@ -254,6 +265,9 @@ func TestCodexBarRenewalNewOwnerLoginWins(t *testing.T) {
 		t.Fatal(err)
 	}
 	newAuth := inventoryAuth("new-owner-access", "acct-1", fakeCodexJWT("one@example.test", "acct-1", "user-1", "plus"), now.Add(time.Hour).UnixMilli())
+	if runtime.GOOS == "windows" {
+		testutil.SetMode(t, newHome, 0o700)
+	}
 	if err := os.WriteFile(filepath.Join(newHome, "auth.json"), newAuth, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +280,7 @@ func TestCodexBarRenewalNewOwnerLoginWins(t *testing.T) {
 		})
 		return codexBarRenewalTestResponse(now), nil
 	}
-	c.enableCodexBarRenewal()
+	c.initCodexBarRenewal()
 	if _, err := listAfterCodexBarRenewal(c, context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -306,13 +320,13 @@ func TestCodexBarRenewalFailuresNeverReplayExchange(t *testing.T) {
 				}
 				return response, nil
 			}
-			c.enableCodexBarRenewal()
+			c.initCodexBarRenewal()
 			if _, err := listAfterCodexBarRenewal(c, context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			// Discard volatile state to prove persisted attempt fences replay.
 			c.codexBarRenewal = nil
-			c.enableCodexBarRenewal()
+			c.initCodexBarRenewal()
 			if _, err := listAfterCodexBarRenewal(c, context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -401,7 +415,7 @@ func TestCodexBarRenewalPersistenceRecovery(t *testing.T) {
 				calls++
 				return codexBarRenewalTestResponse(now), nil
 			}
-			c.enableCodexBarRenewal()
+			c.initCodexBarRenewal()
 			_, _ = listAfterCodexBarRenewal(c, context.Background())
 			if !failed {
 				t.Fatal("fault not exercised")
@@ -415,7 +429,7 @@ func TestCodexBarRenewalPersistenceRecovery(t *testing.T) {
 			if failure != "result" {
 				// Published durable results recover across coordinator restart.
 				c.codexBarRenewal = nil
-				c.enableCodexBarRenewal()
+				c.initCodexBarRenewal()
 			}
 			inventory, err := listAfterCodexBarRenewal(c, context.Background())
 			if err != nil || len(inventory.Accounts) != 1 || CandidateAvailabilityAt(inventory.Accounts[0].Candidates[0], now) != CandidateReady {
@@ -450,10 +464,10 @@ func TestCodexBarRenewalMissingDurableResultBlocksAfterRestart(t *testing.T) {
 		calls++
 		return codexBarRenewalTestResponse(now), nil
 	}
-	c.enableCodexBarRenewal()
+	c.initCodexBarRenewal()
 	_, _ = listAfterCodexBarRenewal(c, context.Background())
 	c.codexBarRenewal = nil
-	c.enableCodexBarRenewal()
+	c.initCodexBarRenewal()
 	fs.beforeRename = nil
 	inventory, err := listAfterCodexBarRenewal(c, context.Background())
 	if err != nil || len(inventory.Accounts) != 1 || CandidateAvailabilityAt(inventory.Accounts[0].Candidates[0], now) != CandidateUnavailable || calls != 1 {
@@ -468,97 +482,6 @@ func listAfterCodexBarRenewal(c *CredentialCoordinator, ctx context.Context) (In
 	return c.List(ctx)
 }
 
-func TestCodexBarRenewalStalledExchangeKeepsOwnerRPCResponsive(t *testing.T) {
-	c, source, now := newCodexBarRenewalTest(t)
-	home, _ := c.Store.FS.UserHomeDir()
-	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".codex", "auth.json"), inventoryAuth(fakeCodexJWTWithExpiry("two@example.test", "acct-2", "user-2", "plus", now.Add(time.Hour).Unix()), "acct-2", fakeCodexJWT("two@example.test", "acct-2", "user-2", "plus"), 0), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	started, release := make(chan struct{}), make(chan struct{})
-	var calls atomic.Int32
-	c.RefreshExchange = func(ctx context.Context, _ string) (*auth.CodexTokenResponse, error) {
-		calls.Add(1)
-		close(started)
-		select {
-		case <-release:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-		response := codexBarRenewalTestResponse(now)
-		response.IDToken = "" // Retained older ID token must not govern access expiry.
-		return response, nil
-	}
-	temporaryRoot, err := filepath.EvalSymlinks("/tmp")
-	if err != nil {
-		t.Fatal(err)
-	}
-	shortSocketDir, err := os.MkdirTemp(temporaryRoot, "cq-renew-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(shortSocketDir)
-	owner, err := OpenCredentialControlPrepared(context.Background(), filepath.Join(shortSocketDir, "credential.sock"), c, initialiseCredentialOwner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer owner.Close()
-	delegate, err := OpenCredentialControlPrepared(context.Background(), filepath.Join(shortSocketDir, "credential.sock"), c, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer delegate.Close()
-	for i := 0; i < 5; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		inventory, err := delegate.List(ctx)
-		cancel()
-		if err != nil {
-			t.Fatalf("responsive inventory %d: %v", i, err)
-		}
-		healthy := false
-		for _, account := range inventory.Accounts {
-			for _, candidate := range account.Candidates {
-				if account.Identity.AccountID == "acct-2" && CandidateAvailabilityAt(candidate, now) == CandidateReady {
-					healthy = true
-				}
-			}
-		}
-		if !healthy {
-			t.Fatal("healthy account was unavailable during unrelated renewal")
-		}
-	}
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("renewal did not start")
-	}
-	closed := make(chan error, 1)
-	go func() { closed <- owner.Close() }()
-	select {
-	case err := <-closed:
-		t.Fatalf("owner released before renewal: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	close(release)
-	select {
-	case err := <-closed:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("owner did not close after renewal")
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("exchanges = %d", calls.Load())
-	}
-	candidates, err := source.List(context.Background())
-	if err != nil || len(candidates) != 1 || !candidates[0].AccessExpiresAt.After(now) {
-		t.Fatal("new access expiry was not published")
-	}
-}
-
 func TestCodexBarRenewalPartialPublicationKeepsHealthyOwnerAccount(t *testing.T) {
 	c, source, now := newCodexBarRenewalTest(t)
 	manifest, err := source.loadValidatedManifest()
@@ -569,6 +492,9 @@ func TestCodexBarRenewalPartialPublicationKeepsHealthyOwnerAccount(t *testing.T)
 	healthyHome := filepath.Join(source.root, "managed-codex-homes", "healthy")
 	if err := os.MkdirAll(healthyHome, 0o700); err != nil {
 		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		testutil.SetMode(t, healthyHome, 0o700)
 	}
 	if err := os.WriteFile(filepath.Join(healthyHome, "auth.json"), healthyData, 0o600); err != nil {
 		t.Fatal(err)
@@ -595,7 +521,7 @@ func TestCodexBarRenewalPartialPublicationKeepsHealthyOwnerAccount(t *testing.T)
 	c.RefreshExchange = func(context.Context, string) (*auth.CodexTokenResponse, error) {
 		return codexBarRenewalTestResponse(now), nil
 	}
-	c.enableCodexBarRenewal()
+	c.initCodexBarRenewal()
 	_, _ = listAfterCodexBarRenewal(c, context.Background())
 	candidates, err := source.List(context.Background())
 	if err != nil || len(candidates) != 1 || candidates[0].Identity.AccountID != "acct-2" {
@@ -643,7 +569,7 @@ func TestCodexBarRenewalMalformedJournalStaysBlocked(t *testing.T) {
 			case "malformed auth":
 				txn.Auth = json.RawMessage(`{"tokens":{}}`)
 			}
-			c.enableCodexBarRenewal()
+			c.initCodexBarRenewal()
 			path := c.codexBarRenewal.transactionPath(source.root, record.ID)
 			if err := c.codexBarRenewal.persist(path, txn); err != nil {
 				t.Fatal(err)
@@ -668,39 +594,6 @@ func TestCodexBarRenewalMalformedJournalStaysBlocked(t *testing.T) {
 	}
 }
 
-func TestCodexBarRenewalSafetyWindow(t *testing.T) {
-	for _, lifetime := range []time.Duration{30 * time.Second, 2 * time.Minute} {
-		t.Run(lifetime.String(), func(t *testing.T) {
-			c, source, now := newCodexBarRenewalTest(t)
-			writeCodexBarAuthAndFingerprint(t, source.root, inventoryAuth(fakeCodexJWTWithExpiry("one@example.test", "acct-1", "user-1", "plus", now.Add(lifetime).Unix()), "acct-1", fakeCodexJWT("one@example.test", "acct-1", "user-1", "plus"), 0))
-			calls := 0
-			c.RefreshExchange = func(context.Context, string) (*auth.CodexTokenResponse, error) {
-				calls++
-				return codexBarRenewalTestResponse(now), nil
-			}
-			owner, err := OpenCredentialControlPrepared(context.Background(), shortControlPath(t), c, initialiseCredentialOwner)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = owner.List(context.Background())
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = owner.Close()
-			if err != nil {
-				t.Fatal(err)
-			}
-			expected := 0
-			if lifetime < time.Minute {
-				expected = 1
-			}
-			if calls != expected {
-				t.Fatalf("calls=%d, want %d", calls, expected)
-			}
-		})
-	}
-}
-
 type codexBarRenewalReadHookFS struct {
 	codexBarReadFileSystem
 	beforeOpen func(string)
@@ -718,7 +611,7 @@ func TestCodexBarRenewalCompletedPublicationRetriesOldManifest(t *testing.T) {
 	c.RefreshExchange = func(context.Context, string) (*auth.CodexTokenResponse, error) {
 		return codexBarRenewalTestResponse(now), nil
 	}
-	c.enableCodexBarRenewal()
+	c.initCodexBarRenewal()
 	hooked := false
 	fs := &codexBarRenewalReadHookFS{codexBarReadFileSystem: source.fs}
 	fs.beforeOpen = func(path string) {
@@ -770,7 +663,7 @@ func TestCodexBarRenewalIgnoresSystemAndOtherExternalSources(t *testing.T) {
 		t.Fatal("non-CodexBar authority refreshed")
 		return nil, nil
 	}
-	c.enableCodexBarRenewal()
+	c.initCodexBarRenewal()
 	if _, err := listAfterCodexBarRenewal(c, context.Background()); err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/desktopnotify"
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/quota"
 )
@@ -102,7 +101,8 @@ func TestSharedResetReplaysDurableCompletionWithoutProviderPOST(t *testing.T) {
 
 func newSharedResetTestStore(t *testing.T) *codex.ResetAttemptStore {
 	t.Helper()
-	store, err := codex.NewResetAttemptStore(fsutil.OSFileSystem{}, t.TempDir())
+	dir, fsys := resetAutomationTestDir(t)
+	store, err := codex.NewResetAttemptStore(fsys, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,8 @@ func TestSharedRequestContinuesAfterPeerRefillWithoutAnotherRedemption(t *testin
 	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	app, backend, usage, _ := completeResetApp(now)
 	app.Attempts = newSharedResetTestStore(t)
-	app.Schedule = codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	dir, fsys := resetAutomationTestDir(t)
+	app.Schedule = codex.NewResetAutomationStore(fsys, filepath.Join(dir, "state", "schedule.json"))
 	previous := now.Add(time.Hour)
 	refilled := now.Add(quota.PeriodFor(quota.Window7Day))
 	active := CodexSharedResetPeerClaim{AccountKey: "account-a", RequestID: "peer-request", Active: true, BeforeResetAt: previous}
@@ -372,7 +373,8 @@ func TestSharedRequestRejectsUncorroboratedPeerRefill(t *testing.T) {
 	now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
 	app, backend, _, _ := completeResetApp(now)
 	app.Attempts = newSharedResetTestStore(t)
-	app.Schedule = codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	dir, fsys := resetAutomationTestDir(t)
+	app.Schedule = codex.NewResetAutomationStore(fsys, filepath.Join(dir, "state", "schedule.json"))
 	unconfirmed := CodexSharedResetPeerClaim{
 		AccountKey: "account-a", RequestID: "peer-request", BeforeResetAt: now.Add(time.Hour),
 		WeeklyResetAt: now.Add(5 * time.Hour),

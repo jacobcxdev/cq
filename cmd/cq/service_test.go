@@ -4,17 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/installer"
 	"github.com/jacobcxdev/cq/internal/installstate"
+	"github.com/jacobcxdev/cq/internal/testutil"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
@@ -388,7 +386,11 @@ func TestServiceStatusJSONSchemaIsStable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"schema_version":1,"executable":"` + lifecycle.Executable + `","proxy":{"id":"test.proxy","manager":"test","registered":true,"running":true,"configured_executable":"` + lifecycle.Executable + `","live_executable":"` + lifecycle.Executable + `","pid":41,"listener":"127.0.0.1:19280","healthy":true},"refresh":{"id":"test.refresh","manager":"test","registered":true,"running":false,"configured_executable":"` + lifecycle.Executable + `","healthy":true,"last_result":"success"}}`
+	executable, err := json.Marshal(lifecycle.Executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"schema_version":1,"executable":` + string(executable) + `,"proxy":{"id":"test.proxy","manager":"test","registered":true,"running":true,"configured_executable":` + string(executable) + `,"live_executable":` + string(executable) + `,"pid":41,"listener":"127.0.0.1:19280","healthy":true},"refresh":{"id":"test.refresh","manager":"test","registered":true,"running":false,"configured_executable":` + string(executable) + `,"healthy":true,"last_result":"success"}}`
 	if string(data) != want {
 		t.Fatalf("status JSON = %s\nwant        = %s", data, want)
 	}
@@ -396,12 +398,14 @@ func TestServiceStatusJSONSchemaIsStable(t *testing.T) {
 
 func newServiceHarness(t *testing.T) (*serviceLifecycle, *fakeServicePlatform, installstate.Store) {
 	t.Helper()
-	stateRoot := testServiceStateRoot(t)
-	store := installstate.Store{FS: fsutil.OSFileSystem{}, Roots: userdirs.Roots{State: stateRoot}}
+	stateRoot := filepath.Join(testutil.PrivateRoot(t), "state")
+	fsys := testutil.PrivateFS(t, stateRoot)
+	store := installstate.Store{FS: fsys, Roots: userdirs.Roots{State: stateRoot}}
 	executable := filepath.Join(t.TempDir(), "bin", serviceExecutableName())
 	platform := &fakeServicePlatform{executable: executable, proxyHealthy: true, refreshHealthy: true}
 	lifecycle := &serviceLifecycle{
 		Platform:         platform,
+		SnapshotFS:       fsys,
 		Store:            store,
 		Executable:       executable,
 		Version:          "0.27.0",
@@ -409,64 +413,9 @@ func newServiceHarness(t *testing.T) (*serviceLifecycle, *fakeServicePlatform, i
 		StatusInterval:   time.Millisecond,
 		Wait:             func(context.Context, time.Duration) error { return nil },
 		DigestExecutable: func(string) (string, error) { return strings.Repeat("0", 64), nil },
-		MutationLocker:   installer.FileInstallLocker{FS: fsutil.OSFileSystem{}, StateRoot: stateRoot},
+		MutationLocker:   installer.FileInstallLocker{FS: fsys, StateRoot: stateRoot},
 	}
 	return lifecycle, platform, store
-}
-
-func testServiceStateRoot(t *testing.T) string {
-	t.Helper()
-	if runtime.GOOS != "windows" {
-		return filepath.Join(t.TempDir(), "state")
-	}
-	roots, err := userdirs.Default()
-	if err != nil {
-		t.Fatal(err)
-	}
-	localRoot := filepath.Dir(roots.State)
-	stateExisted := pathExistsForServiceTest(t, roots.State)
-	localRootExisted := pathExistsForServiceTest(t, localRoot)
-	if err := fsutil.EnsureSecureDirectory(fsutil.OSFileSystem{}, roots.State); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if !stateExisted {
-			if err := os.Remove(roots.State); err != nil && !os.IsNotExist(err) {
-				t.Errorf("remove Windows service test state directory: %v", err)
-			}
-		}
-		if !localRootExisted {
-			if err := os.Remove(localRoot); err != nil && !os.IsNotExist(err) {
-				t.Errorf("remove Windows service test root: %v", err)
-			}
-		}
-	})
-	root, err := os.MkdirTemp(roots.State, "service-state-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(root); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(root); err != nil {
-			t.Errorf("remove Windows service state test root: %v", err)
-		}
-	})
-	return root
-}
-
-func pathExistsForServiceTest(t *testing.T, path string) bool {
-	t.Helper()
-	_, err := os.Stat(path)
-	if err == nil {
-		return true
-	}
-	if os.IsNotExist(err) {
-		return false
-	}
-	t.Fatal(err)
-	return false
 }
 
 func serviceExecutableName() string {

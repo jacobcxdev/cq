@@ -15,6 +15,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/harness"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestCodexHarnessCommandParsing(t *testing.T) {
@@ -300,17 +301,24 @@ func TestCodexHarnessOnlyChangesPrivatePolicy(t *testing.T) {
 }
 
 func TestCodexHarnessMainStatusBypassesCompatibilityWrites(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("default CQ roots come from the Windows user registry, so this environment fixture cannot isolate them")
-	}
-	if os.Getenv("CQ_HARNESS_STATUS_HELPER") == "1" {
+	if root := os.Getenv("CQ_HARNESS_STATUS_HELPER"); root != "" {
+		// Only the child process installs these dependencies. A regression must
+		// fail here before compatibility can access the user's real profile.
+		ensureCompatibilityEpoch = func() error { return errors.New("harness status requested compatibility setup") }
+		commandHarnessRunner = func() codexHarnessRunner {
+			runner := defaultCodexHarnessRunner()
+			runner.fs = testutil.PrivateFS(t, root)
+			runner.path = func() (string, error) { return filepath.Join(root, "harness.json"), nil }
+			return runner
+		}
 		os.Args = []string{"cq", "--json", "codex", "harness", "status"}
 		main()
 		os.Exit(0)
 	}
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, root)
 	command := exec.Command(os.Args[0], "-test.run=^TestCodexHarnessMainStatusBypassesCompatibilityWrites$")
-	command.Env = append(os.Environ(), "CQ_HARNESS_STATUS_HELPER=1", "XDG_CONFIG_HOME="+root, "HOME="+root)
+	command.Env = append(os.Environ(), "CQ_HARNESS_STATUS_HELPER="+root, "HOME="+root, "USERPROFILE="+root)
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("status subprocess: %v: %s", err, output)

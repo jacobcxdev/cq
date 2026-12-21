@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/jacobcxdev/cq/internal/dots"
+	"github.com/jacobcxdev/cq/internal/codexdesktop"
 )
 
 func windowsDotsCloudRoot(self, root string, args []string) string {
@@ -23,14 +23,14 @@ func windowsDotsCloudRoot(self, root string, args []string) string {
 		root = filepath.Dir(filepath.Dir(self))
 	}
 	if !filepath.IsAbs(root) || filepath.Clean(root) != root ||
-		!strings.EqualFold(filepath.Clean(self), dots.WindowsCloudWrapperPath(root)) {
+		!strings.EqualFold(filepath.Clean(self), codexdesktop.WindowsCloudWrapperPath(root)) {
 		return ""
 	}
 	return root
 }
 
 func runWindowsDotsCloudEntry(args []string, stdin io.Reader, stdout, stderr io.Writer) (bool, error) {
-	root := os.Getenv(dots.WindowsCloudRootEnv)
+	root := os.Getenv(codexdesktop.WindowsCloudRootEnv)
 	self, err := os.Executable()
 	if err != nil {
 		if root == "" {
@@ -46,5 +46,5 @@ func runWindowsDotsCloudEntry(args []string, stdin io.Reader, stdout, stderr io.
 	if err != nil {
 		return true, err
 	}
-	return true, dots.RunWindowsDotsCloudStdio(context.Background(), root, stock, args, stdin, stdout, stderr)
+	return true, codexdesktop.RunWindowsDotsCloudStdio(context.Background(), root, stock, args, stdin, stdout, stderr)
 }

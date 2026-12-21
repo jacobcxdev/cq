@@ -7,11 +7,12 @@ import (
 	"testing"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestExtraCreditsPolicyPersistsOnlySelectedAccount(t *testing.T) {
-	fs := fsutil.NewMemFS()
-	policy := &ExtraCreditsPolicy{FS: fs, Path: "/state/codex-extra-credits.json"}
+	fs := newCodexMemFS(t)
+	policy := &ExtraCreditsPolicy{FS: fs, Path: testutil.Abs("/state/codex-extra-credits.json")}
 	if allowed, err := policy.Allowed("account-a"); err != nil || !allowed {
 		t.Fatalf("default = %v, %v", allowed, err)
 	}
@@ -38,9 +39,9 @@ func TestExtraCreditsPolicyPersistsOnlySelectedAccount(t *testing.T) {
 func TestExtraCreditsPolicyRejectsInvalidStateAndKeys(t *testing.T) {
 	for _, body := range []string{`null`, `{}`, `{"version":2,"disabled_accounts":[]}`, `{"version":1,"disabled_accounts":null}`, `{"version":1,"disabled_accounts":[""]}`, `{"version":1,"disabled_accounts":["a","a"]}`, `{"version":1,"disabled_accounts":[]} trailing`, `{"version":1,"disabled_accounts":["a"],"disabled_accounts":[]}`} {
 		t.Run(body, func(t *testing.T) {
-			fs := fsutil.NewMemFS()
-			policy := &ExtraCreditsPolicy{FS: fs, Path: "/state/policy.json"}
-			if err := fs.MkdirAll("/state", 0o700); err != nil {
+			fs := newCodexMemFS(t)
+			policy := &ExtraCreditsPolicy{FS: fs, Path: testutil.Abs("/state/policy.json")}
+			if err := fs.MkdirAll(testutil.Abs("/state"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			if err := fs.WriteFile(policy.Path, []byte(body), 0o600); err != nil {
@@ -54,7 +55,7 @@ func TestExtraCreditsPolicyRejectsInvalidStateAndKeys(t *testing.T) {
 			}
 		})
 	}
-	policy := &ExtraCreditsPolicy{FS: fsutil.NewMemFS(), Path: "/state/policy.json"}
+	policy := &ExtraCreditsPolicy{FS: newCodexMemFS(t), Path: testutil.Abs("/state/policy.json")}
 	for _, key := range []AccountKey{"", " a", "a\n", "a\x00b"} {
 		if _, err := policy.Allowed(key); err == nil {
 			t.Fatalf("allowed invalid key %q", key)
@@ -66,8 +67,8 @@ func TestExtraCreditsPolicyRejectsInvalidStateAndKeys(t *testing.T) {
 }
 
 func TestExtraCreditsPolicyMutationLockPreservesOtherAccounts(t *testing.T) {
-	fs := fsutil.NewMemFS()
-	policy := &ExtraCreditsPolicy{FS: fs, Path: "/state/policy.json"}
+	fs := newCodexMemFS(t)
+	policy := &ExtraCreditsPolicy{FS: fs, Path: testutil.Abs("/state/policy.json")}
 	if err := policy.Set("first", false); err != nil {
 		t.Fatal(err)
 	}
@@ -93,12 +94,13 @@ func TestExtraCreditsPolicyMutationLockPreservesOtherAccounts(t *testing.T) {
 }
 
 func TestExtraCreditsPolicyNativePermissionsAndSymlinkRefusal(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "private")
-	policy := &ExtraCreditsPolicy{FS: fsutil.OSFileSystem{}, Path: filepath.Join(dir, "policy.json")}
+	dir := filepath.Join(testutil.PrivateRoot(t), "private")
+	disk := testutil.PrivateFS(t, dir)
+	policy := &ExtraCreditsPolicy{FS: disk, Path: filepath.Join(dir, "policy.json")}
 	if err := policy.Set("account", false); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(policy.Path)
+	info, err := disk.Lstat(policy.Path)
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("file permissions: %v, %v", info, err)
 	}
@@ -122,7 +124,7 @@ func TestExtraCreditsIdentityKeySurvivesManagedAccountAdoption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := &ExtraCreditsPolicy{FS: fsutil.NewMemFS(), Path: "/state/policy.json"}
+	policy := &ExtraCreditsPolicy{FS: newCodexMemFS(t), Path: testutil.Abs("/state/policy.json")}
 	if err := policy.Set(key, false); err != nil {
 		t.Fatal(err)
 	}

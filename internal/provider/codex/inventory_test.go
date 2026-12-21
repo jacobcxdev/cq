@@ -8,31 +8,33 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
+
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
-func inventoryFixturePath(path string) string {
-	if runtime.GOOS != "windows" {
-		return path
+func newCodexMemFS(t *testing.T) *fsutil.MemFS {
+	t.Helper()
+	fs := fsutil.NewMemFSWithHome(testutil.Abs("/home/test"))
+	if err := fs.MkdirAll(testutil.Abs("/"), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	root := filepath.VolumeName(os.TempDir()) + string(filepath.Separator)
-	return filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(path, "/")))
+	return fs
 }
 
 func newInventoryFakeFS() *fakeFS {
 	fsys := newFakeFS()
-	fsys.homeDir = inventoryFixturePath("/fake/home")
+	fsys.homeDir = testutil.Abs("/fake/home")
 	return fsys
 }
 
 func TestAuthoritativeInventoryRejectsHighFileIDChange(t *testing.T) {
 	mem := fsutil.NewMemFS()
-	path := inventoryFixturePath("/codex/auth.json")
+	path := testutil.Abs("/codex/auth.json")
 	if err := mem.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +49,7 @@ func TestAuthoritativeInventoryRejectsHighFileIDChange(t *testing.T) {
 
 func TestAuthoritativeInventoryAcceptsPrincipalInspectionWithoutUID(t *testing.T) {
 	mem := fsutil.NewMemFS()
-	path := inventoryFixturePath("/codex/auth.json")
+	path := testutil.Abs("/codex/auth.json")
 	if err := mem.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -261,10 +263,10 @@ func TestInventoryRetainsLiveAndManagedCandidatesAndChoosesFreshest(t *testing.T
 	fs := newInventoryFakeFS()
 	jwt := fakeCodexJWT("user@test.com", "acct-1", "user-1", "plus")
 	now := time.Now()
-	fs.files[inventoryFixturePath("/fake/home/.codex/auth.json")] = inventoryAuth("system", "acct-1", jwt, now.Add(time.Hour).UnixMilli())
-	fs.files[inventoryFixturePath("/fake/home/.codex/accounts/user-1::acct-1.auth.json")] = inventoryAuth("managed", "acct-1", jwt, now.Add(2*time.Hour).UnixMilli())
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = inventoryAuth("system", "acct-1", jwt, now.Add(time.Hour).UnixMilli())
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/user-1::acct-1.auth.json")] = inventoryAuth("managed", "acct-1", jwt, now.Add(2*time.Hour).UnixMilli())
 	fs.dirEntries = map[string][]fakeDirEntry{
-		inventoryFixturePath("/fake/home/.codex/accounts"): {{name: "user-1::acct-1.auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: "user-1::acct-1.auth.json"}},
 	}
 
 	inventory := DiscoverInventory(fs)
@@ -289,10 +291,10 @@ func TestInventoryChoosesFreshLiveOverStaleManaged(t *testing.T) {
 	fs := newInventoryFakeFS()
 	jwt := fakeCodexJWT("user@test.com", "acct-1", "user-1", "plus")
 	now := time.Now()
-	fs.files[inventoryFixturePath("/fake/home/.codex/auth.json")] = inventoryAuth("system", "acct-1", jwt, now.Add(2*time.Hour).UnixMilli())
-	fs.files[inventoryFixturePath("/fake/home/.codex/accounts/user-1::acct-1.auth.json")] = inventoryAuth("managed", "acct-1", jwt, now.Add(time.Hour).UnixMilli())
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = inventoryAuth("system", "acct-1", jwt, now.Add(2*time.Hour).UnixMilli())
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/user-1::acct-1.auth.json")] = inventoryAuth("managed", "acct-1", jwt, now.Add(time.Hour).UnixMilli())
 	fs.dirEntries = map[string][]fakeDirEntry{
-		inventoryFixturePath("/fake/home/.codex/accounts"): {{name: "user-1::acct-1.auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: "user-1::acct-1.auth.json"}},
 	}
 
 	ordered := ResolveCandidate(DiscoverInventory(fs).Accounts[0], "", now)
@@ -305,9 +307,9 @@ func TestInventoryMergesPartialAccountIDIntoRicherIdentity(t *testing.T) {
 	fs := newInventoryFakeFS()
 	partialJWT := fakeCodexJWT("", "", "", "")
 	richJWT := fakeCodexJWT("user@test.com", "acct-1", "user-1", "pro")
-	fs.files[inventoryFixturePath("/fake/home/.codex/auth.json")] = inventoryAuth("partial", "acct-1", partialJWT, 0)
-	fs.files[inventoryFixturePath("/fake/home/.codex/accounts/rich.auth.json")] = inventoryAuth("rich", "acct-1", richJWT, 0)
-	fs.dirEntries = map[string][]fakeDirEntry{inventoryFixturePath("/fake/home/.codex/accounts"): {{name: "rich.auth.json"}}}
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = inventoryAuth("partial", "acct-1", partialJWT, 0)
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/rich.auth.json")] = inventoryAuth("rich", "acct-1", richJWT, 0)
+	fs.dirEntries = map[string][]fakeDirEntry{testutil.Abs("/fake/home/.codex/accounts"): {{name: "rich.auth.json"}}}
 
 	inventory := DiscoverInventory(fs)
 	if len(inventory.Accounts) != 1 {
@@ -331,9 +333,9 @@ func TestInventoryNeverMergesConflictingStrongClaims(t *testing.T) {
 	fs := newInventoryFakeFS()
 	jwt1 := fakeCodexJWT("one@test.com", "acct-1", "user-1", "plus")
 	jwt2 := fakeCodexJWT("two@test.com", "acct-1", "user-2", "plus")
-	fs.files[inventoryFixturePath("/fake/home/.codex/accounts/one.auth.json")] = inventoryAuth("one", "acct-1", jwt1, 0)
-	fs.files[inventoryFixturePath("/fake/home/.codex/accounts/two.auth.json")] = inventoryAuth("two", "acct-1", jwt2, 0)
-	fs.dirEntries = map[string][]fakeDirEntry{inventoryFixturePath("/fake/home/.codex/accounts"): {{name: "two.auth.json"}, {name: "one.auth.json"}}}
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/one.auth.json")] = inventoryAuth("one", "acct-1", jwt1, 0)
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/two.auth.json")] = inventoryAuth("two", "acct-1", jwt2, 0)
+	fs.dirEntries = map[string][]fakeDirEntry{testutil.Abs("/fake/home/.codex/accounts"): {{name: "two.auth.json"}, {name: "one.auth.json"}}}
 
 	inventory := DiscoverInventory(fs)
 	if len(inventory.Accounts) != 2 {
@@ -347,9 +349,9 @@ func TestInventoryNeverMergesConflictingStrongClaims(t *testing.T) {
 func TestInventoryKeepsWeakOnlyEmailCandidatesSeparateAndUnroutable(t *testing.T) {
 	fs := newInventoryFakeFS()
 	jwt := fakeCodexJWT("same@test.com", "", "", "")
-	fs.files[inventoryFixturePath("/fake/home/.codex/accounts/one.auth.json")] = inventoryAuth("one", "", jwt, 0)
-	fs.files[inventoryFixturePath("/fake/home/.codex/accounts/two.auth.json")] = inventoryAuth("two", "", jwt, 0)
-	fs.dirEntries = map[string][]fakeDirEntry{inventoryFixturePath("/fake/home/.codex/accounts"): {{name: "one.auth.json"}, {name: "two.auth.json"}}}
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/one.auth.json")] = inventoryAuth("one", "", jwt, 0)
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/two.auth.json")] = inventoryAuth("two", "", jwt, 0)
+	fs.dirEntries = map[string][]fakeDirEntry{testutil.Abs("/fake/home/.codex/accounts"): {{name: "one.auth.json"}, {name: "two.auth.json"}}}
 
 	inventory := DiscoverInventory(fs)
 	if len(inventory.Accounts) != 2 {
@@ -367,9 +369,9 @@ func TestInventoryOrderingIgnoresReadDirOrder(t *testing.T) {
 		fs := newInventoryFakeFS()
 		jwt1 := fakeCodexJWT("one@test.com", "acct-1", "user-1", "plus")
 		jwt2 := fakeCodexJWT("two@test.com", "acct-2", "user-2", "pro")
-		fs.files[inventoryFixturePath("/fake/home/.codex/accounts/z.auth.json")] = inventoryAuth("one", "acct-1", jwt1, 0)
-		fs.files[inventoryFixturePath("/fake/home/.codex/accounts/a.auth.json")] = inventoryAuth("two", "acct-2", jwt2, 0)
-		fs.dirEntries = map[string][]fakeDirEntry{inventoryFixturePath("/fake/home/.codex/accounts"): order}
+		fs.files[testutil.Abs("/fake/home/.codex/accounts/z.auth.json")] = inventoryAuth("one", "acct-1", jwt1, 0)
+		fs.files[testutil.Abs("/fake/home/.codex/accounts/a.auth.json")] = inventoryAuth("two", "acct-2", jwt2, 0)
+		fs.dirEntries = map[string][]fakeDirEntry{testutil.Abs("/fake/home/.codex/accounts"): order}
 		return DiscoverInventory(fs)
 	}
 	forward := makeInventory([]fakeDirEntry{{name: "z.auth.json"}, {name: "a.auth.json"}})
@@ -381,7 +383,7 @@ func TestInventoryOrderingIgnoresReadDirOrder(t *testing.T) {
 
 func TestInventoryRestoresPersistedOpaqueAccountAndCandidateKeys(t *testing.T) {
 	fs := newDurableFakeFS()
-	fs.homeDir = inventoryFixturePath("/fake/home")
+	fs.homeDir = testutil.Abs("/fake/home")
 	store := testManagedStore(t, fs)
 	credential := testLoginCredential()
 	credential.Tokens.IDToken = fakeCodexJWT("user@test.com", "acct-1", "user-1", "plus")
@@ -390,7 +392,7 @@ func TestInventoryRestoresPersistedOpaqueAccountAndCandidateKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		inventoryFixturePath("/fake/home/.codex/accounts"): {{name: string(record.Metadata.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(record.Metadata.CandidateID) + ".auth.json"}},
 	}
 	first := DiscoverInventory(fs)
 	second := DiscoverInventory(fs)
@@ -499,9 +501,9 @@ func TestInventoryFederatesFreshExternalCandidateIntoLogicalAccount(t *testing.T
 	fs := newInventoryFakeFS()
 	now := time.Now()
 	jwt := fakeCodexJWT("user@example.test", "acct-1", "user-1", "plus")
-	fs.files[inventoryFixturePath("/fake/home/.codex/accounts/stale.auth.json")] = inventoryAuth("stale-managed", "acct-1", jwt, now.Add(-time.Hour).UnixMilli())
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/stale.auth.json")] = inventoryAuth("stale-managed", "acct-1", jwt, now.Add(-time.Hour).UnixMilli())
 	fs.dirEntries = map[string][]fakeDirEntry{
-		inventoryFixturePath("/fake/home/.codex/accounts"): {{name: "stale.auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: "stale.auth.json"}},
 	}
 	source := &fakeExternalCredentialSource{candidates: []ExternalCandidate{{
 		Ref: ExternalCandidateRef{Source: "external-test", RecordID: "record-1", Revision: "fresh-revision"},

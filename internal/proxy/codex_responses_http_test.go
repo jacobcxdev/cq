@@ -15,6 +15,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type sequenceRouteChooser struct {
@@ -653,10 +654,10 @@ func TestCodexHTTPFenceOnlyRestoresRetainedAuthority(t *testing.T) {
 }
 
 func TestCodexHTTPRollbackKeepsExactAuthorityFence(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(testutil.PrivateRoot(t), "state")
 	httpRequirements := testCodexRequirements(CodexRoutingHTTP)
 	wsRequirements := testCodexRequirements(CodexRoutingWebSocket)
-	if err := saveCodexHTTPReadinessMarkerDurably(dir, testCodexMarker(httpRequirements)); err != nil {
+	if err := testSaveCodexReadinessMarker(t, dir, testCodexMarker(httpRequirements)); err != nil {
 		t.Fatal(err)
 	}
 	config := &Config{CodexTurnRouting: CodexRoutingEnforce, CodexWSTurnRouting: CodexRoutingOff}

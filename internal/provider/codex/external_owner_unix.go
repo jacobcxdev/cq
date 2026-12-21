@@ -3,6 +3,7 @@
 package codex
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,16 +14,21 @@ import (
 )
 
 func ownedByCurrentUser(info os.FileInfo) bool {
-	_, _, owner, ok := externalFileIdentity(info)
-	return ok && owner == uint64(os.Getuid())
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && uint64(stat.Uid) == uint64(os.Getuid())
 }
 
-func externalFileIdentity(info os.FileInfo) (device, inode, owner uint64, ok bool) {
+func externalFileIdentity(info os.FileInfo) (string, bool) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return 0, 0, 0, false
+		return "", false
 	}
-	return uint64(stat.Dev), uint64(stat.Ino), uint64(stat.Uid), true
+	// Preserve the original Unix revision encoding byte for byte.
+	var id [3 * 8]byte
+	binary.LittleEndian.PutUint64(id[0:8], uint64(stat.Dev))
+	binary.LittleEndian.PutUint64(id[8:16], uint64(stat.Ino))
+	binary.LittleEndian.PutUint64(id[16:24], uint64(stat.Uid))
+	return string(id[:]), true
 }
 
 func openExternalFileNoFollow(root, path string) (*os.File, error) {

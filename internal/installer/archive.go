@@ -26,7 +26,7 @@ type StagedBinary struct {
 	ArchiveDigest string
 }
 
-func extractReleaseArchive(archive []byte, archiveName, destination, executableName string) (StagedBinary, error) {
+func extractReleaseArchive(fsys fsutil.OSFileSystem, archive []byte, archiveName, destination, executableName string) (StagedBinary, error) {
 	if executableName != "cq" && executableName != "cq.exe" {
 		return StagedBinary{}, fmt.Errorf("invalid CQ archive executable name")
 	}
@@ -35,9 +35,9 @@ func extractReleaseArchive(archive []byte, archiveName, destination, executableN
 	}
 	switch {
 	case strings.HasSuffix(archiveName, ".zip"):
-		return extractReleaseZIP(archive, destination, executableName)
+		return extractReleaseZIP(fsys, archive, destination, executableName)
 	case strings.HasSuffix(archiveName, ".tar.gz"):
-		return extractReleaseTarGzip(archive, destination, executableName)
+		return extractReleaseTarGzip(fsys, archive, destination, executableName)
 	default:
 		return StagedBinary{}, fmt.Errorf("unsupported CQ release archive %q", archiveName)
 	}
@@ -57,7 +57,7 @@ func validateExtractionDestination(destination string) error {
 	return nil
 }
 
-func extractReleaseZIP(archive []byte, destination, executableName string) (StagedBinary, error) {
+func extractReleaseZIP(fsys fsutil.OSFileSystem, archive []byte, destination, executableName string) (StagedBinary, error) {
 	reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
 	if err != nil {
 		return StagedBinary{}, fmt.Errorf("open CQ release ZIP: %w", err)
@@ -86,10 +86,10 @@ func extractReleaseZIP(archive []byte, destination, executableName string) (Stag
 		return StagedBinary{}, fmt.Errorf("open CQ release executable: %w", err)
 	}
 	defer file.Close()
-	return writeStagedExecutable(destination, executableName, file, int64(executable.UncompressedSize64))
+	return writeStagedExecutable(fsys, destination, executableName, file, int64(executable.UncompressedSize64))
 }
 
-func extractReleaseTarGzip(archive []byte, destination, executableName string) (staged StagedBinary, resultErr error) {
+func extractReleaseTarGzip(fsys fsutil.OSFileSystem, archive []byte, destination, executableName string) (staged StagedBinary, resultErr error) {
 	compressed := bytes.NewReader(archive)
 	gzipReader, err := gzip.NewReader(compressed)
 	if err != nil {
@@ -123,7 +123,7 @@ func extractReleaseTarGzip(archive []byte, destination, executableName string) (
 		if header.Size < 0 || header.Size > maxExtractedExecutableBytes {
 			return StagedBinary{}, fmt.Errorf("CQ release executable exceeds size limit")
 		}
-		staged, err = writeStagedExecutable(destination, executableName, tarReader, header.Size)
+		staged, err = writeStagedExecutable(fsys, destination, executableName, tarReader, header.Size)
 		if err != nil {
 			return StagedBinary{}, err
 		}
@@ -151,9 +151,9 @@ func validateArchiveEntry(name, executableName string) error {
 	return nil
 }
 
-func writeStagedExecutable(destination, executableName string, source io.Reader, declaredSize int64) (staged StagedBinary, resultErr error) {
+func writeStagedExecutable(fsys fsutil.OSFileSystem, destination, executableName string, source io.Reader, declaredSize int64) (staged StagedBinary, resultErr error) {
 	staged.Path = filepath.Join(destination, executableName)
-	file, err := (fsutil.OSFileSystem{}).CreateExclusive(staged.Path, 0o700)
+	file, err := fsys.CreateExclusive(staged.Path, 0o700)
 	if err != nil {
 		return StagedBinary{}, fmt.Errorf("create staged CQ executable: %w", err)
 	}

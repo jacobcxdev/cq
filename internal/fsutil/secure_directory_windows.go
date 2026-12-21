@@ -483,14 +483,20 @@ func (directory *windowsSecureDirectory) OpenDirectory(name string) (DurableDire
 	if err != nil {
 		return nil, errors.Join(err, result.file.Close())
 	}
-	metadata := info.(windowsSecureFileInfo)
-	if directory.childrenPrivate && !metadata.security.PrivateDACL {
-		return nil, errors.Join(fmt.Errorf("%w: Windows private child directory", ErrUnsafeSecurePath), result.file.Close())
-	}
-	if !directory.childrenPrivate && !metadata.security.AncestorSafe {
-		return nil, errors.Join(fmt.Errorf("%w: Windows child directory authority", ErrUnsafeSecurePath), result.file.Close())
+	if err := directory.validateChildDirectory(info.(windowsSecureFileInfo)); err != nil {
+		return nil, errors.Join(err, result.file.Close())
 	}
 	return &windowsSecureDirectory{file: result.file, childrenPrivate: directory.childrenPrivate}, nil
+}
+
+func (directory *windowsSecureDirectory) validateChildDirectory(metadata windowsSecureFileInfo) error {
+	if directory.childrenPrivate && !metadata.security.PrivateDACL {
+		return fmt.Errorf("%w: Windows private child directory", ErrUnsafeSecurePath)
+	}
+	if !directory.childrenPrivate && !metadata.security.AncestorSafe {
+		return fmt.Errorf("%w: Windows child directory authority", ErrUnsafeSecurePath)
+	}
+	return nil
 }
 
 func (directory *windowsSecureDirectory) Mkdir(name string, _ os.FileMode) error {
@@ -555,6 +561,10 @@ func (directory *windowsSecureDirectory) OpenNoFollow(name string) (SecureReadFi
 }
 
 func (directory *windowsSecureDirectory) CreateExclusive(name string, _ os.FileMode) (DurableFile, error) {
+	return directory.createExclusive(name, windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE)
+}
+
+func (directory *windowsSecureDirectory) createExclusive(name string, access uint32) (DurableFile, error) {
 	descriptor, err := windowsPrivateSecurityDescriptor()
 	if err != nil {
 		return nil, err
@@ -562,7 +572,7 @@ func (directory *windowsSecureDirectory) CreateExclusive(name string, _ os.FileM
 	result, err := openWindowsRelative(
 		windows.Handle(directory.file.Fd()),
 		name,
-		windows.FILE_GENERIC_READ|windows.FILE_GENERIC_WRITE|windows.READ_CONTROL|windows.DELETE|windows.SYNCHRONIZE,
+		access|windows.READ_CONTROL|windows.DELETE|windows.SYNCHRONIZE,
 		windowsShareAll,
 		windows.FILE_CREATE,
 		windows.FILE_NON_DIRECTORY_FILE,
@@ -608,13 +618,18 @@ func (directory *windowsSecureDirectory) rename(oldName, newName string, expecte
 	if err := validateWindowsSecureEntryName(newName); err != nil {
 		return err
 	}
+	// Plain renames also move directories. Checked file commits stay file-only.
+	var options uint32
+	if checked {
+		options = windows.FILE_NON_DIRECTORY_FILE
+	}
 	result, err := openWindowsRelative(
 		windows.Handle(directory.file.Fd()),
 		oldName,
 		windows.DELETE|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.SYNCHRONIZE,
 		windowsShareAll,
 		windows.FILE_OPEN,
-		windows.FILE_NON_DIRECTORY_FILE,
+		options,
 		nil,
 	)
 	if err != nil {
@@ -624,7 +639,13 @@ func (directory *windowsSecureDirectory) rename(oldName, newName string, expecte
 	if err != nil {
 		return errors.Join(err, result.file.Close())
 	}
-	identity := info.(windowsSecureFileInfo).identity
+	metadata := info.(windowsSecureFileInfo)
+	if metadata.IsDir() {
+		if err := directory.validateChildDirectory(metadata); err != nil {
+			return errors.Join(err, result.file.Close())
+		}
+	}
+	identity := metadata.identity
 	if checked && !SameSecureObject(identity, expected) {
 		return errors.Join(fmt.Errorf("%w: checked Windows rename source identity", ErrUnsafeSecurePath), result.file.Close())
 	}
@@ -640,7 +661,15 @@ func (directory *windowsSecureDirectory) rename(oldName, newName string, expecte
 	if !SameSecureObject(identity, postIdentity) {
 		return fmt.Errorf("%w: renamed Windows source identity changed", ErrCommitIndeterminate)
 	}
-	destination, err := directory.OpenNoFollow(newName)
+	var destination interface {
+		DurableFileInspector
+		io.Closer
+	}
+	if metadata.IsDir() {
+		destination, err = directory.OpenDirectory(newName)
+	} else {
+		destination, err = directory.OpenNoFollow(newName)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: reopen renamed Windows destination: %v", ErrCommitIndeterminate, err)
 	}
@@ -856,6 +885,7 @@ func (file *windowsRetainedRegularFile) closeHandle(handle *os.File) error {
 	return handle.Close()
 }
 
+func (file *windowsSecureFile) Fd() uintptr                    { return file.file.Fd() }
 func (file *windowsSecureFile) Read(data []byte) (int, error)  { return file.file.Read(data) }
 func (file *windowsSecureFile) Write(data []byte) (int, error) { return file.file.Write(data) }
 func (file *windowsSecureFile) Sync() error {
@@ -1001,23 +1031,40 @@ func deleteWindowsHandle(handle windows.Handle) error {
 // OpenPrivateDiagnosticFile opens a private regular file for in-place log
 // retention. Resolve its name relative to a retained private directory.
 func (fsys OSFileSystem) OpenPrivateDiagnosticFile(root, name string) (*os.File, error) {
+	return fsys.openPrivateDiagnosticFile(root, name, windows.FILE_GENERIC_WRITE)
+}
+
+// OpenPrivateAppendLog keeps FILE_APPEND_DATA without FILE_WRITE_DATA so
+// independent processes append each record at the current end of the file.
+func (fsys OSFileSystem) OpenPrivateAppendLog(root, name string) (*os.File, error) {
+	return fsys.openPrivateDiagnosticFile(root, name, windows.FILE_GENERIC_WRITE&^windows.FILE_WRITE_DATA)
+}
+
+func (fsys OSFileSystem) openPrivateDiagnosticFile(root, name string, access uint32) (*os.File, error) {
 	opened, err := fsys.OpenSecureDirectory(root)
 	if err != nil {
 		return nil, err
 	}
 	defer opened.Close()
 	directory := opened.(*windowsSecureDirectory)
-	result, err := openWindowsRelative(
-		windows.Handle(directory.file.Fd()), name,
-		windows.FILE_GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.WRITE_DAC|windows.SYNCHRONIZE,
-		windowsShareAll, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil,
-	)
+	open := func() (windowsOpenResult, error) {
+		return openWindowsRelative(
+			windows.Handle(directory.file.Fd()), name,
+			access|windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.WRITE_DAC|windows.SYNCHRONIZE,
+			windowsShareAll, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil,
+		)
+	}
+	result, err := open()
 	if errors.Is(err, os.ErrNotExist) {
-		file, err := directory.CreateExclusive(name, 0o600)
-		if err != nil {
-			return nil, err
+		file, createErr := directory.createExclusive(name, access|windows.FILE_GENERIC_READ)
+		if createErr == nil {
+			return WindowsChildOutputFile(file)
 		}
-		return WindowsChildOutputFile(file)
+		if !errors.Is(createErr, os.ErrExist) {
+			return nil, createErr
+		}
+		// Another writer created the log. Validate the winning file as usual.
+		result, err = open()
 	}
 	if err != nil {
 		return nil, err

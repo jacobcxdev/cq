@@ -1924,20 +1924,20 @@ func startProxyConfigReload(ctx context.Context, selector *proxy.PinnedClaudeSel
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				reloadProxyConfig(selector)
+				reloadProxyConfig(selector, proxy.LoadConfig)
 			}
 		}
 	}()
 }
 
-func reloadProxyConfig(selector *proxy.PinnedClaudeSelector) {
+func reloadProxyConfig(selector *proxy.PinnedClaudeSelector, loadConfig func() (*proxy.Config, error)) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "cq: proxy config reload panic: %v\n", r)
 		}
 	}()
 
-	cfg, err := proxy.LoadConfig()
+	cfg, err := loadConfig()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cq: proxy config reload: %v\n", err)
 		return

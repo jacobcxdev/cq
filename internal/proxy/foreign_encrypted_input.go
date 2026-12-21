@@ -3,14 +3,15 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"strings"
 )
 
 const foreignCompactionNotice = "Earlier conversation history was compacted by another provider and is unreadable here. Continuing from the remaining readable messages."
 
-// stripForeignEncryptedHistory removes unreadable provider-encrypted compaction
-// and reasoning items from top-level input so a conversation can continue on
-// another provider using its remaining readable history.
+// stripForeignEncryptedHistory removes foreign provider state while retaining
+// readable messages, calls, results and summaries. An opaque annotation never
+// substitutes for a missing payload.
 //
 // Items recognised by isKnownOpaque (owned by the target provider) and CQ's own
 // cq_compaction_v1: compaction items are preserved unchanged. If stripping would
@@ -84,24 +85,27 @@ func stripForeignEncryptedHistory(body []byte, isKnownOpaque func(string) bool) 
 			}
 			continue
 
-		case "reasoning":
+		case "reasoning", "message", "agent_message", "function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output":
 			if encrypted == "" || (isKnownOpaque != nil && isKnownOpaque(encrypted)) {
 				out = append(out, raw)
-				if encrypted == "" && hasReadableReasoningContent(item) {
+				if kind != "reasoning" || encrypted == "" && hasReadableReasoningContent(item) {
 					readableItems++
 				}
 				continue
+			}
+			if kind != "reasoning" && !readableAnnotatedPayload(kind, item) {
+				return nil, false, errors.New("cannot transfer incomplete encrypted history")
 			}
 			changed = true
 			for key := range item {
 				if codexJSONNameEqual(key, "encrypted_content") ||
 					codexJSONNameEqual(key, "id") ||
-					codexJSONNameEqual(key, "status") ||
+					(kind == "reasoning" && codexJSONNameEqual(key, "status")) ||
 					codexJSONNameEqual(key, "internal_chat_message_metadata_passthrough") {
 					delete(item, key)
 				}
 			}
-			if !hasReadableReasoningContent(item) {
+			if kind == "reasoning" && !hasReadableReasoningContent(item) {
 				continue
 			}
 			encoded, err := json.Marshal(item)
@@ -132,6 +136,62 @@ func stripForeignEncryptedHistory(body []byte, isKnownOpaque func(string) bool) 
 	restored = append(restored, body[:start]...)
 	restored = append(restored, updated...)
 	return append(restored, body[inputField.end:]...), true, nil
+}
+
+// Check only the portable payload. Preserve the original structure, including
+// call_id and typed results, for the destination adapter's own validation.
+func readableAnnotatedPayload(kind string, item map[string]json.RawMessage) bool {
+	text := func(field string) bool {
+		var value string
+		return json.Unmarshal(item[field], &value) == nil && strings.TrimSpace(value) != ""
+	}
+	for _, key := range []string{"encrypted_arguments", "encrypted_function_args"} {
+		if value := item[key]; len(value) != 0 && string(value) != "null" && string(value) != "[]" {
+			return false
+		}
+	}
+	field := "content"
+	switch kind {
+	case "function_call":
+		return text("call_id") && text("name") && text("arguments")
+	case "custom_tool_call":
+		return text("call_id") && text("name") && text("input")
+	case "function_call_output", "custom_tool_call_output":
+		if !text("call_id") {
+			return false
+		}
+		field = "output"
+	case "message", "agent_message":
+	default:
+		return false
+	}
+	if text(field) {
+		return true
+	}
+	var parts []struct {
+		Type      string          `json:"type"`
+		Text      string          `json:"text"`
+		Image     string          `json:"image_url"`
+		Encrypted json.RawMessage `json:"encrypted_content"`
+	}
+	if json.Unmarshal(item[field], &parts) != nil || len(parts) == 0 {
+		return false
+	}
+	readable := false
+	for _, part := range parts {
+		if len(part.Encrypted) != 0 {
+			return false
+		}
+		switch part.Type {
+		case "input_text", "output_text":
+			readable = readable || strings.TrimSpace(part.Text) != ""
+		case "input_image":
+			readable = readable || part.Image != ""
+		default:
+			return false
+		}
+	}
+	return readable
 }
 
 func hasReadableReasoningContent(item map[string]json.RawMessage) bool {

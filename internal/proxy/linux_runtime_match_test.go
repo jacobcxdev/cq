@@ -1,11 +1,15 @@
 package proxy
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
+)
 
 func TestLinuxProxyRuntimeRequiresExactCommandAndCgroup(t *testing.T) {
 	uid := uint64(501)
 	validCgroup := "/user.slice/user-501.slice/user@501.service/app.slice/cq-proxy.service"
-	if !linuxProxyRuntimeArgumentsMatch([]string{"/home/test/bin/cq", "proxy", "start"}, "/home/test/bin/cq") {
+	if !linuxProxyRuntimeArgumentsMatch([]string{testutil.Abs("/home/test/bin/cq"), "proxy", "start"}, testutil.Abs("/home/test/bin/cq")) {
 		t.Fatal("exact proxy command rejected")
 	}
 	if !linuxProxyRuntimeCgroupMatches(validCgroup, uid) {
@@ -14,12 +18,12 @@ func TestLinuxProxyRuntimeRequiresExactCommandAndCgroup(t *testing.T) {
 
 	for name, arguments := range map[string][]string{
 		"shell":      {"/bin/sh", "-c", "/home/test/bin/cq proxy start"},
-		"extra":      {"/home/test/bin/cq", "proxy", "start", "--port", "19280"},
+		"extra":      {testutil.Abs("/home/test/bin/cq"), "proxy", "start", "--port", "19280"},
 		"near path":  {"/home/test/bin/cq-old", "proxy", "start"},
-		"wrong verb": {"/home/test/bin/cq", "proxy", "status"},
+		"wrong verb": {testutil.Abs("/home/test/bin/cq"), "proxy", "status"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if linuxProxyRuntimeArgumentsMatch(arguments, "/home/test/bin/cq") {
+			if linuxProxyRuntimeArgumentsMatch(arguments, testutil.Abs("/home/test/bin/cq")) {
 				t.Fatal("near-match command unexpectedly accepted")
 			}
 		})
@@ -54,7 +58,7 @@ func TestSystemdUserInstalledProofIsPersistent(t *testing.T) {
 
 func validCodexInstalledExecutableProofForLinuxTest() codexInstalledExecutableProof {
 	return codexInstalledExecutableProof{
-		path: "/home/test/bin/cq", device: 1, inode: 2, links: 1, owner: 501,
+		path: testutil.Abs("/home/test/bin/cq"), device: 1, inode: 2, links: 1, owner: 501,
 		size: 4, mode: 0o100755, sha256: [32]byte{1},
 	}
 }

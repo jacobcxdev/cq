@@ -25,7 +25,8 @@ Additional domains are described in [the architecture guide](../docs/architectur
 | --- | --- |
 | `proxy/` | Owned supervisor/worker, routing, continuity and private control |
 | `modelregistry/` | Account-scoped discovery/cache, overlays and projections |
-| `dots/` | Optional native multi-account adapter, relay and launcher |
+| `codexdesktop/` | Desktop runtime, launcher, app-server adapter, model picker, and provider integration |
+| `dots/` | Account-bound Dot identities, discovery, sidebar ordering, and event routing |
 | `harness/` | Layered capability policy, complete inventory and apply receipts |
 | `history/` | Burn estimates and reset corrections |
 | `installer/`, `installstate/` | Verified official installation and ownership |

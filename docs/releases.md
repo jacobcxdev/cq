@@ -57,7 +57,7 @@ Fetching is required again if `main` advances before the tag is created.
 ## Installed Codex qualification
 
 The required **Harness compatibility** workflow first runs every
-`internal/dots` `TestHarnessInstalled*` conformance family against the current
+`internal/codexdesktop` `TestHarnessInstalled*` conformance family against the current
 official Codex client and the pinned desktop-version baseline. It starts isolated native
 app-server processes with temporary homes, synthetic capabilities and a loopback
 provider; it does not read account credentials, call a real model or alter the
@@ -293,7 +293,7 @@ and contents remain available for installer compatibility. The `cq` and
 same bundle URL and SHA-256 for the host architecture. The companion dependency
 applies on macOS 13 and later, preserving core CQ's macOS 12 support.
 
-The PR and Linux CI race suites put the longest package first. Go
+The PR, Linux, and Windows AMD64 race suites put the longest package first. Go
 de-duplicates the overlapping package patterns and runs the full suite once.
 CI tests Windows standalone and legacy upgrades on separate fresh runners for
 each architecture, alongside the component tests. Both upgrade paths exercise

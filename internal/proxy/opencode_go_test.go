@@ -598,6 +598,13 @@ func TestOpenCodeGoOmitsToolOutputsWithoutCallIDs(t *testing.T) {
 	}
 }
 
+func TestOpenCodeGoRejectsUnrelatedStandaloneOutputs(t *testing.T) {
+	raw, _ := withoutEmptyCallIDOutputs(json.RawMessage(`[{"type":"function_call_output","namespace":"other","name":"send_message_to_thread","output":"wrong owner"},{"type":"function_call_output","namespace":"codex_app","name":"read_thread","output":"not a delivery"},{"type":"custom_tool_call_output","namespace":"codex_app","name":"create_thread","output":"wrong type"},{"type":"function_call_output","namespace":"codex_app","name":"create_thread","output":[]},{"type":"function_call_output","namespace":"codex_app","name":"create_thread","output":"unattributed text"}] `))
+	if string(raw) != "[]" {
+		t.Fatal("invented a delivery")
+	}
+}
+
 func TestOpenCodeGoStreamOptionsRewritePreservesAbsentInput(t *testing.T) {
 	var upstream map[string]json.RawMessage
 	s := &Server{
@@ -694,6 +701,24 @@ func TestOpenCodeGoWebSocketFallbackKeepsContinuationOnGo(t *testing.T) {
 	}
 	if primaryCalls.Load() != 1 || goCalls.Load() != 2 {
 		t.Fatalf("first-party calls %d, Go calls %d", primaryCalls.Load(), goCalls.Load())
+	}
+}
+
+func TestOpenCodeGoReplayBudget(t *testing.T) {
+	s := &Server{}
+	for _, tc := range []struct {
+		model string
+		limit int
+	}{
+		{"glm-5.3", 1 << 20},
+		{"GLM-5.4", 1 << 20},
+		{"kimi-k3", maxRequestBody},
+		{"deepseek-v4.1-flash", maxRequestBody},
+	} {
+		bridge := s.sharedBudgetBridge(sharedBudgetSelection{id: modelregistry.ProviderOpenCodeGo, model: tc.model}, nil)
+		if bridge.MaxInputBytes != tc.limit {
+			t.Errorf("%s replay budget %d, want %d", tc.model, bridge.MaxInputBytes, tc.limit)
+		}
 	}
 }
 

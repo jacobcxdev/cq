@@ -39,7 +39,7 @@ func openProxyCodexCanary(fsys fsutil.DurableFileSystem, path, configDirectory, 
 	if !recorder.State().Active {
 		return nil, nil
 	}
-	marker, err := proxy.LoadCodexReadinessMarker(markerDirectory, proxy.CodexRoutingHTTP)
+	marker, err := proxy.LoadCodexReadinessMarkerWithFS(fsys, markerDirectory, proxy.CodexRoutingHTTP)
 	if err != nil {
 		return nil, fmt.Errorf("load current HTTP readiness marker: %w", err)
 	}

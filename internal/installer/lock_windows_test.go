@@ -7,13 +7,12 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	"golang.org/x/sys/windows"
 )
 
 func TestInstallLockRejectsForgedSameFileWindowsHandle(t *testing.T) {
-	stateRoot := testInstallLockStateRoot(t)
-	locker := FileInstallLocker{FS: fsutil.OSFileSystem{}, StateRoot: stateRoot}
+	locker := testInstallLocker(t)
+	stateRoot := locker.StateRoot
 	lock, err := locker.Acquire()
 	if err != nil {
 		t.Fatal(err)

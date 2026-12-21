@@ -122,28 +122,49 @@ func safePath(path string) bool {
 		strings.ContainsAny(path, ":\\") || strings.IndexFunc(path, unicode.IsControl) >= 0 {
 		return false
 	}
-	// Windows short names can alias a protected path, e.g. CREDEN~1.JSON.
-	if runtime.GOOS == "windows" && strings.Contains(path, "~") {
-		return false
-	}
-	for part := range strings.SplitSeq(strings.ToLower(path), "/") {
-		if strings.TrimRight(part, ". ") != part || strings.HasPrefix(part, ".env") || strings.HasPrefix(part, ".cq-edit-") {
+	var config bool
+	for rest := strings.ToLower(path); rest != ""; {
+		part, tail, _ := strings.Cut(rest, "/")
+		rest = tail
+		if strings.TrimRight(part, ". ") != part || strings.HasPrefix(part, ".cq-edit-") ||
+			runtime.GOOS == "windows" && possibleShortName(part) {
+			return false
+		}
+		// Permit direct project documentation, not account stores, nested
+		// application state or arbitrary configuration in these directories.
+		if config {
+			ext := filepath.Ext(part)
+			if rest != "" || ext != ".md" && ext != ".txt" {
+				return false
+			}
+			part = strings.TrimSuffix(part, ext)
+		}
+		if strings.HasPrefix(part, ".env") && part != ".env.example" && part != ".env.sample" && part != ".env.template" {
 			return false
 		}
 		switch part {
-		case ".git", ".hg", ".svn", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config",
-			".codex", ".gemini", ".claude", ".cq", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
+		case ".config", ".codex":
+			config = true
+		case ".git", ".hg", ".svn", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker",
+			".gemini", ".claude", ".cq", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
 			".auth", ".auth.json", "auth.json", "credentials", ".credentials", "credentials.json",
 			"credentials.yml", "credentials.yaml", "secrets", ".secrets", "secrets.json", "secrets.yml",
 			"secrets.yaml", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519":
 			return false
 		}
 		switch filepath.Ext(part) {
-		case ".pem", ".key", ".p12", ".pfx", ".jks", ".kdbx":
+		case ".pem", ".p12", ".pfx", ".jks", ".kdbx":
 			return false
 		}
 	}
 	return true
+}
+
+// A tilde in a long filename is ordinary text. Only an 8.3 component can
+// resolve to a protected file through a generated Windows short name.
+func possibleShortName(part string) bool {
+	base, _, _ := strings.Cut(part, ".")
+	return strings.Contains(part, "~") && utf8.RuneCountInString(base) <= 8
 }
 
 // Pin each directory by handle and compare its identity before descending.
@@ -227,7 +248,7 @@ func (w *workspace) list(ctx context.Context, data json.RawMessage) (string, err
 	truncated := len(entries) > maxEntries
 	for _, entry := range entries[:min(len(entries), maxEntries)] {
 		name := entry.Name()
-		if !safePath(name) {
+		if !safePath(filepath.ToSlash(filepath.Join(args.Path, name))) {
 			continue
 		}
 		if entry.IsDir() {
@@ -255,6 +276,9 @@ func (w *workspace) list(ctx context.Context, data json.RawMessage) (string, err
 }
 
 func load(dir *os.Root, name string) (string, error) {
+	if strings.EqualFold(name, ".codex") || strings.EqualFold(name, ".config") {
+		return "", denied
+	}
 	info, err := dir.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", fs.ErrNotExist
@@ -278,7 +302,12 @@ func load(dir *os.Root, name string) (string, error) {
 		return "", unavailable
 	}
 	s := string(b)
+	// .key is also used by presentation documents. Keep opaque key
+	// values out alongside binary data and private key envelopes.
 	if !plainText(s) {
+		return "", notText
+	}
+	if text := strings.TrimSpace(s); strings.EqualFold(filepath.Ext(name), ".key") && len(text) >= 16 && strings.IndexFunc(text, unicode.IsSpace) < 0 {
 		return "", notText
 	}
 	return s, nil

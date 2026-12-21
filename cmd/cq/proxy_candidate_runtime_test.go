@@ -36,6 +36,14 @@ func TestCandidateRuntimeProcessHelper(t *testing.T) {
 	os.Exit(0)
 }
 
+func TestCandidateRuntimeRejectsUnexpectedTokenDescriptor(t *testing.T) {
+	args := candidateRuntimeArguments(proxy.CandidateLifecycleStateV1{ProxyInstanceID: strings.Repeat("1", 32), ValidationRunID: strings.Repeat("2", 64), Port: 29280, Generation: 1})
+	args[len(args)-1] = "1"
+	if _, _, err := parseCandidateRuntimeArguments(args[2:]); err == nil {
+		t.Fatal("accepted stdout as token descriptor")
+	}
+}
+
 func TestCandidateRuntimeStartsAuthenticatesAndStopsRealChild(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

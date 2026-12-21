@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -67,7 +66,7 @@ func TestBuildProxyReleaseShellEntryRejectsMissingManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command(filepath.Join(repositoryRoot, "scripts", "build-proxy-release"))
+	command := releaseScript(t, repositoryRoot, "build-proxy-release")
 	command.Dir = repositoryRoot
 	root := t.TempDir()
 	paths := []string{filepath.Join(root, "home"), filepath.Join(root, "gocache"), filepath.Join(root, "gomodcache"), filepath.Join(root, "gopath")}
@@ -76,7 +75,7 @@ func TestBuildProxyReleaseShellEntryRejectsMissingManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	marker := filepath.Join(root, "hostile-dirname-ran")
-	if err := os.WriteFile(filepath.Join(bin, "dirname"), []byte("#!/bin/sh\n/usr/bin/touch \""+marker+"\"\nexit 97\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "dirname"), []byte("#!/bin/sh\n/usr/bin/touch \""+shellPath(marker)+"\"\nexit 97\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	command.Env = append(os.Environ(), "HOME="+paths[0], "GOCACHE="+paths[1], "GOMODCACHE="+paths[2], "GOPATH="+paths[3], "GOFLAGS=-toolexec=/tmp/attacker", "GOWORK=/tmp/attacker.work")
@@ -108,7 +107,7 @@ func TestBuildProxyReleaseShellEntryParsesThenRequiresExactSource(t *testing.T) 
 	if err := os.WriteFile(path, manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command(filepath.Join(repositoryRoot, "scripts", "build-proxy-release"), path)
+	command := releaseScript(t, repositoryRoot, "build-proxy-release", shellPath(path))
 	command.Dir = repositoryRoot
 	hostileRoot := t.TempDir()
 	hostilePaths := []string{

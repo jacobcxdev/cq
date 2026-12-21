@@ -39,7 +39,7 @@ func candidateRuntimeArguments(state proxy.CandidateLifecycleStateV1) []string {
 		"--validation-run", state.ValidationRunID,
 		"--generation", strconv.FormatUint(state.Generation, 10),
 		"--port", strconv.Itoa(state.Port),
-		"--token-fd", "3",
+		"--token-fd", strconv.Itoa(candidateTokenFD),
 	}
 }
 
@@ -67,7 +67,7 @@ func startCandidateRuntime(ctx context.Context, _ string, state proxy.CandidateL
 	}
 	defer tokenReader.Close()
 	command := candidateRuntimeCommand(executable, candidateRuntimeArguments(state)...)
-	command.ExtraFiles = []*os.File{tokenReader}
+	attachCandidateTokenPipe(command, tokenReader)
 	if err := command.Start(); err != nil {
 		_ = tokenWriter.Close()
 		return nil, err
@@ -197,7 +197,7 @@ func runCandidateRuntimeChild(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	tokenFile := os.NewFile(uintptr(tokenFD), "candidate-runtime-token")
+	tokenFile := candidateTokenReader(tokenFD)
 	if tokenFile == nil {
 		return errors.New("candidate runtime token descriptor unavailable")
 	}
@@ -277,7 +277,7 @@ func parseCandidateRuntimeArguments(args []string) (candidateRuntimeHealthV1, in
 	generation, generationErr := strconv.ParseUint(args[6], 10, 64)
 	port, portErr := strconv.Atoi(args[8])
 	tokenFD, tokenErr := strconv.Atoi(args[10])
-	if !lowerHexArgument(args[2], 32) || !lowerHexArgument(args[4], 64) || generationErr != nil || generation == 0 || portErr != nil || port < 1 || port > 65535 || port == proxy.DefaultPort || tokenErr != nil || tokenFD != 3 {
+	if !lowerHexArgument(args[2], 32) || !lowerHexArgument(args[4], 64) || generationErr != nil || generation == 0 || portErr != nil || port < 1 || port > 65535 || port == proxy.DefaultPort || tokenErr != nil || tokenFD != candidateTokenFD {
 		return health, 0, errors.New("candidate runtime arguments invalid")
 	}
 	health = candidateRuntimeHealthV1{SchemaVersion: 1, Kind: "candidate_runtime_health_v1", ProxyInstanceID: args[2], ValidationRunID: args[4], Generation: generation}

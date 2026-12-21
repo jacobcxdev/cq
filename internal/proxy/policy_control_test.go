@@ -11,19 +11,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestPolicyControlMutatesStoreAlreadyOwnedByWorker(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "state")
+	root := filepath.Join(testutil.PrivateRoot(t), "state")
 	if err := InitialiseProxyResilienceState(context.Background(), ProxyResilienceStateOptions{
-		FS: fsutil.OSFileSystem{}, Root: root, Random: bytes.NewReader(bytes.Repeat([]byte{0x51}, 4096)), Now: time.Now,
+		FS: testutil.PrivateFS(t, root), Root: root, Random: bytes.NewReader(bytes.Repeat([]byte{0x51}, 4096)), Now: time.Now,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	state, err := OpenProxyResilienceState(context.Background(), ProxyResilienceStateOptions{
-		FS: fsutil.OSFileSystem{}, Root: root, Random: bytes.NewReader(bytes.Repeat([]byte{0x52}, 4096)), Now: time.Now,
+		FS: testutil.PrivateFS(t, root), Root: root, Random: bytes.NewReader(bytes.Repeat([]byte{0x52}, 4096)), Now: time.Now,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -101,14 +101,14 @@ func TestPolicyControlMutatesStoreAlreadyOwnedByWorker(t *testing.T) {
 }
 
 func TestPolicyPoolControlReturnsSafeFailureCodes(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "state")
+	root := filepath.Join(testutil.PrivateRoot(t), "state")
 	if err := InitialiseProxyResilienceState(context.Background(), ProxyResilienceStateOptions{
-		FS: fsutil.OSFileSystem{}, Root: root, Random: bytes.NewReader(bytes.Repeat([]byte{0x61}, 4096)), Now: time.Now,
+		FS: testutil.PrivateFS(t, root), Root: root, Random: bytes.NewReader(bytes.Repeat([]byte{0x61}, 4096)), Now: time.Now,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	state, err := OpenProxyResilienceState(context.Background(), ProxyResilienceStateOptions{
-		FS: fsutil.OSFileSystem{}, Root: root, Random: rand.Reader, Now: time.Now,
+		FS: testutil.PrivateFS(t, root), Root: root, Random: rand.Reader, Now: time.Now,
 	})
 	if err != nil {
 		t.Fatal(err)

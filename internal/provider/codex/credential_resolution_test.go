@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type countingCredentialInventory struct {
@@ -311,7 +313,7 @@ func TestCredentialCoordinatorResolveExactRejectsDuplicateExternalSourceNames(t 
 
 func TestCredentialCoordinatorResolveExactRejectsCandidateWithoutSourceStrongIdentity(t *testing.T) {
 	coordinator, fs := testCoordinator(t)
-	systemPath := "/fake/home/.codex/auth.json"
+	systemPath := testutil.Abs("/fake/home/.codex/auth.json")
 	fs.files[systemPath] = codexAuthJSON(
 		"system-secret",
 		"account-1",
@@ -358,7 +360,7 @@ func TestCredentialCoordinatorResolveExactRejectsCandidateWithoutSourceStrongIde
 
 func TestCredentialCoordinatorResolveExactRejectsSystemIdentitySwitch(t *testing.T) {
 	coordinator, fs := testCoordinator(t)
-	systemPath := "/fake/home/.codex/auth.json"
+	systemPath := testutil.Abs("/fake/home/.codex/auth.json")
 	firstJWT := fakeCodexJWT("first@example.test", "account-first", "user-first", "plus")
 	fs.files[systemPath] = codexAuthJSON("first-secret", "account-first", firstJWT)
 	fs.modes[systemPath] = 0o600
@@ -384,7 +386,7 @@ func TestCredentialCoordinatorResolveExactRejectsSystemIdentitySwitch(t *testing
 
 func TestCredentialCoordinatorResolveNeverRebindsStaleSystemReference(t *testing.T) {
 	coordinator, fs := testCoordinator(t)
-	systemPath := "/fake/home/.codex/auth.json"
+	systemPath := testutil.Abs("/fake/home/.codex/auth.json")
 	firstJWT := fakeCodexJWT("first@example.test", "account-first", "user-first", "plus")
 	fs.files[systemPath] = codexAuthJSON("first-secret", "account-first", firstJWT)
 	fs.modes[systemPath] = 0o600

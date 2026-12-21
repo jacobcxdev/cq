@@ -8,14 +8,14 @@ import (
 	"testing"
 
 	"github.com/jacobcxdev/cq/internal/installer"
+	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
 func TestRuntimeCheckDoesNotCreateConfigurationOrCoordinator(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("HOME", root)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	path := filepath.Join(root, "config", "cq", "proxy.json")
 	var output bytes.Buffer
-	if err := writeProxyRuntimeCheck(&output); err != nil {
+	if err := writeProxyRuntimeCheck(&output, func() (*proxy.Config, error) { return proxy.LoadConfigFile(path) }); err != nil {
 		t.Fatal(err)
 	}
 	var check installer.RuntimeCheckV1
@@ -35,17 +35,16 @@ func TestRuntimeCheckDoesNotCreateConfigurationOrCoordinator(t *testing.T) {
 }
 func TestRuntimeCheckRejectsInvalidConfiguration(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("HOME", root)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
-	dir := filepath.Join(root, "config", "cq")
+	path := filepath.Join(root, "config", "cq", "proxy.json")
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "proxy.json"), []byte("invalid"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte("invalid"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	if err := writeProxyRuntimeCheck(&output); err == nil {
+	if err := writeProxyRuntimeCheck(&output, func() (*proxy.Config, error) { return proxy.LoadConfigFile(path) }); err == nil {
 		t.Fatal("invalid configuration accepted")
 	}
 }

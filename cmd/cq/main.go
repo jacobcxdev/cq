@@ -445,7 +445,9 @@ func main() {
 	}
 }
 
-func ensureCompatibilityEpoch() error {
+var commandHarnessRunner = defaultCodexHarnessRunner
+
+var ensureCompatibilityEpoch = func() error {
 	fs := fsutil.OSFileSystem{}
 	return compat.EnsureDefaultEpoch(fs, os.Getenv, compat.CurrentEpoch)
 }
@@ -479,11 +481,15 @@ func runAgent(args []string) error {
 }
 
 func dispatch(ctx *kong.Context, cli *CLI) error {
+	return dispatchWithAccounts(ctx, cli, app.RunAccounts)
+}
+
+func dispatchWithAccounts(ctx *kong.Context, cli *CLI, accounts func(provider.ID, bool) error) error {
 	if command, ok := strings.CutPrefix(ctx.Command(), "codex resets shared "); ok {
 		return runSharedResetCommand(context.Background(), command, cli.Codex.Resets.Shared, cli.JSON)
 	}
 	if strings.HasPrefix(ctx.Command(), "codex harness ") {
-		return defaultCodexHarnessRunner().execute(strings.TrimPrefix(ctx.Command(), "codex harness "), cli.Codex.Harness, cli.JSON, os.Stdout)
+		return commandHarnessRunner().execute(strings.TrimPrefix(ctx.Command(), "codex harness "), cli.Codex.Harness, cli.JSON, os.Stdout)
 	}
 	if strings.HasPrefix(ctx.Command(), "codex desktop ") {
 		return defaultDotsRunner().execute(context.Background(), cli.Codex.Desktop.options(), strings.TrimPrefix(ctx.Command(), "codex desktop "), cli.JSON, os.Stdout, os.Stderr)
@@ -528,7 +534,7 @@ func dispatch(ctx *kong.Context, cli *CLI) error {
 		}
 		return err
 	case "claude accounts":
-		return app.RunAccounts(provider.Claude, cli.JSON)
+		return accounts(provider.Claude, cli.JSON)
 	case "claude switch <email>":
 		err := app.RunSwitch(provider.Claude, cli.Claude.Switch.Email, httputil.NewClient(10*time.Second, version))
 		if err == nil {
@@ -548,7 +554,7 @@ func dispatch(ctx *kong.Context, cli *CLI) error {
 		}
 		return err
 	case "codex accounts":
-		return app.RunAccounts(provider.Codex, cli.JSON)
+		return accounts(provider.Codex, cli.JSON)
 	case "codex credits enable <account-reference>":
 		return runDefaultCodexCredits("enable", cli.Codex.Credits.Enable.Reference, cli.JSON)
 	case "codex credits disable <account-reference>":
@@ -625,6 +631,10 @@ func invalidateProviderCache(id provider.ID) {
 		fmt.Fprintf(os.Stderr, "cq: cache invalidate %s: %v\n", id, err)
 		return
 	}
+	invalidateProviderCacheAt(dir, id)
+}
+
+func invalidateProviderCacheAt(dir string, id provider.ID) {
 	path := filepath.Join(dir, string(id)+".json")
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		fmt.Fprintf(os.Stderr, "cq: cache invalidate %s: %v\n", id, err)

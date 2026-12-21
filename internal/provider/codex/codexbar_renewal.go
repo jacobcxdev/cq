@@ -85,6 +85,10 @@ func (c *CredentialCoordinator) enableCodexBarRenewal() {
 	if c.codexBarRenewal != nil || runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return
 	}
+	c.initCodexBarRenewal()
+}
+
+func (c *CredentialCoordinator) initCodexBarRenewal() {
 	c.codexBarRenewal = &codexBarRenewal{
 		fs: c.Store.FS, stateDir: filepath.Join(c.StateDir, "codexbar-renewal"),
 		gate:     make(chan struct{}, 1),

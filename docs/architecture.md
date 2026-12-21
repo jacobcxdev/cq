@@ -19,7 +19,8 @@ Development checks are in [CONTRIBUTING](../CONTRIBUTING.md); delivery gates are
 | `internal/output` | TTY model/renderer and JSON output |
 | `internal/proxy` | Supervisor/worker runtime, routing/continuity, policy, private control, transport and validation evidence |
 | `internal/modelregistry` | Native catalogues, account-scoped discovery/cache, overlays and client projections |
-| `internal/dots` | Optional multi-account native Dots adapter, discovery, relay and launcher |
+| `internal/codexdesktop` | Desktop runtime, launcher, app-server adapter, model picker, and provider integration |
+| `internal/dots` | Account-bound Dot identities, discovery, sidebar ordering, and event routing |
 | `internal/harness` | Scoped capability policy, full inventory, native controller, application receipts and embedded curation skill |
 | `internal/fsutil`, `internal/userdirs`, `internal/httputil`, `internal/cache` | Secure/testable filesystem operations, platform roots, bounded HTTP and quota cache |
 | `internal/tools`, `.github/scripts`, `scripts` | Release, native package, installed-client and retained-authority verification |
@@ -83,8 +84,8 @@ A new Gemini thread selects a dedicated local provider. An expiring ticket
 binds each ACP task to its native thread and turn. CQ passes the user's
 task, local attachments, project instructions, and selected skills to
 Antigravity. When the user switches to Gemini, CQ reads visible messages
-from the same local thread via `thread/turns/list`. It quotes up to 512 KiB
-of recent user and assistant text, public summaries, plan steps, and eligible
+from the same local thread via `thread/turns/list`. It follows the pages in
+reverse chronological order, then quotes user and assistant text, public summaries, plan steps, and eligible
 tool results since the last completed Gemini turn. CQ excludes tool arguments,
 hidden reasoning, and opaque provider state. Quoted history grants no authority.
 Codex supplies fresh schemas and permissions for the destination turn.
@@ -93,10 +94,23 @@ A confirmed rewind invalidates the previous ACP session and meter. A fork
 gets its own session after CQ verifies the new thread and parent identities.
 Both rebuild from the visible messages that Codex retained.
 
-Each ACP workspace has its own primary agent. CQ supplies user-configured
-developer guidance on the session and sends global and project rules as user
-context when they change, on restart, and after a checkpoint. Standalone
-Antigravity retains its normal profile. CQ never uses an unadvertised
+For Gemini and Z.ai models with no instruction default, CQ uses the template
+from the highest-priority visible GPT model with instructions. The Z.ai
+projection uses the caller’s catalogue. The Desktop adapter uses the local
+Codex model cache for Gemini, so it needs no quota check or inference call.
+Only the instruction template carries over. Codex renders it and applies
+explicit overrides. An unavailable catalogue leaves the model default empty.
+
+Each ACP workspace has its own primary agent. For each accepted turn, CQ
+uses the base instructions and ordered developer text in the first Responses
+request to Gemini. Codex resolves overrides and determines which historical
+items remain after a switch or compaction. CQ preserves repeated parts and
+needs no previous record of the thread. ACP accepts a single instruction
+append on session creation and reload, so CQ adds the current tool and
+permission context after that text. It keeps global and project AGENTS.md
+rules at user level. It sends them when they change, on restart, and after
+a checkpoint. Standalone Antigravity retains its normal profile.
+CQ never uses an unadvertised
 slash command as a substitute for a compaction operation.
 
 The loopback Responses adapter takes the available command, terminal, and
@@ -107,9 +121,30 @@ and output type resumes that agent.
 A native terminal session can span multiple calls and continue past a yield.
 Native tool search uses that same call and result pairing for deferred tools.
 CQ checks the active profile on discovery and on subsequent searches.
-It accepts an incoming Desktop delegation as the current task only when the
-typed input list is empty and the output comes from a recognised delegation
-operation. It never treats tool output as an authorisation grant.
+
+Desktop delivers a delegated task in a standalone tool output. For a
+retained delivery with an empty input list, CQ recognises the sending
+operation and the complete `<codex_delegation>` envelope before model
+selection. It puts the exact envelope in a single text input on the same
+`turn/start`. The request retains its source and any client message ID.
+Desktop can match a recorded user message to that ID after a disconnect.
+If the request never arrived or the sender omitted the ID, CQ cannot
+confirm delivery. It never fabricates a receipt or resends the request.
+The conversion grants no additional permissions. Steers, queued user inputs, and paired results
+keep their native handling.
+
+Older saved chats may contain unpaired delegation outputs. CQ projects
+eligible items as user messages in place for HTTP, WebSocket, and
+compaction requests. Gemini receives them in quoted history under the
+same limits and privacy filters as other prior user messages. CQ never
+reissues an old task or edits the stored transcript.
+
+For local model routes without native tool search, CQ asks Codex to expose
+the registered Desktop conversation tools directly. The override applies
+to that request only. Gemini sessions without a project can discover the
+offered conversation list, read, wait, and send operations. Codex supplies
+the available tools and applies the current mode and approval policy.
+No project file or command access follows from those offers.
 
 During a live prompt, ACP session usage updates drive the Desktop context
 meter. The most recent window measurement is stored with the model selection
@@ -122,7 +157,10 @@ Before the next prompt, CQ can start a new ACP session from a verified
 checkpoint. It records the sealed handoff in the same native response.
 The regular provider adapters restore this item on a later switch, including
 after a fork or edit that retained the checkpoint. A failed confirmation
-keeps the previous session active.
+keeps the previous session active. If the user selects manual compaction
+immediately after switching to Gemini, CQ imports the visible history since
+the last completed ACP turn. First use and rewinds start from the retained
+native history. The replacement session receives only the checkpoint.
 
 The per-turn MCP endpoint exposes those actions to the signed-in ACP agent.
 Built-in profiles also have scoped directory and file reads with nested
@@ -131,9 +169,25 @@ tools and Desktop messages use the native tool namespace, schema, and
 approval policy for that turn. Codex handles delegation, depth limits,
 follow-up input, and child thread lifetime. CQ matches the child thread,
 parent, model, and turn to app-server events before accepting a child request.
-The ID-based interface supplies a child user message. The path-based collaboration interface instead emits `subAgentActivity`. CQ matches that event to the native call ID and uses the assignment from the parent. Only text messages from direct children following the matching tool result are returned to the parent. Both paths keep separate Antigravity sessions for Gemini children. Codex retains the
-parent provider on model overrides, so an explicit Astra child uses the
-configured loopback CQ Responses route. Its assignment excludes parent history.
+The ID-based interface supplies a child user message. The path-based
+collaboration interface emits `subAgentActivity`. For an ACP parent, CQ
+matches its call ID to the original assignment. For a Responses parent, CQ
+accepts only the latest readable assignment addressed to the confirmed child
+by its parent. Each Gemini child has a separate Antigravity session.
+For a direct model change on an idle child, CQ verifies the parent and
+agent path against Codex before rebinding. The path-based interface only
+accepts assignments through the parent. Native turns do not advance the
+child’s ACP cursor.
+
+Codex validates child overrides against the parent’s offline catalogue and
+retains the parent’s provider URL. CQ combines selectable native records from
+the client cache with the available ACP models. It preserves native effort
+choices and leaves overrides to Codex. On a native chat with this catalogue,
+the local bridge forwards native traffic to the configured CQ proxy and
+directs an ACP child to the local display over HTTP. The parent keeps its
+WebSocket. In the opposite direction, the display relays a confirmed native
+child to the configured proxy without the ACP parent’s credentials or chat
+history. A missing catalogue cannot authorise a model.
 
 A steer uses the recorded user input and a per-request marker. CQ waits for
 both the app-server acknowledgement and the matching continuation before
@@ -152,6 +206,20 @@ resume of the same ID. CQ restores the current permission profile, settings,
 and other subscribers. If recovery fails, CQ stops the turn. Responses
 models use the configured loopback proxy. Gemini uses the local ACP adapter.
 Compatible model changes keep the existing connection.
+
+The app-server can acknowledge a new model while ignoring endpoint changes
+on a loaded thread in `systemError`. For local chats that can use Gemini,
+CQ sets the idle unload delay to one second after unsubscribe. When a failed
+turn has ended and the next model needs a different transport, CQ waits
+for that thread's `thread/closed` notification before resuming. If the
+notification never arrives, CQ attempts to restore the old binding and
+rejects the switch before sending the user's request.
+
+The Gemini display sends sequenced `response.in_progress` events every ten
+seconds while waiting. SSE comments alone do not reset the native idle timer.
+Antigravity handles its own retry delays. CQ recognises structured rate
+limits and the standalone quota warning that some versions return as a
+successful reply.
 
 For chats using Gemini, CQ saves the model choice, original provider, last
 completed Gemini turn ID, and ACP session ID under the user's private

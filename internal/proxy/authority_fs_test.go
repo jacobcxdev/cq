@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestAuthorityFSCreateWriteSyncPublishOrdering(t *testing.T) {
@@ -222,11 +223,12 @@ func TestAuthorityFSSelectorCASRejectsHighDirectoryFileIDChange(t *testing.T) {
 }
 
 func TestAuthorityFSSelectorCASAcceptsOwnedLockEntryOnOSFileSystem(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, root)
 	if err := os.Chmod(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	filesystem := fsutil.OSFileSystem{}
+	filesystem := testutil.PrivateFS(t, root)
 	directory, err := filesystem.OpenSecureDirectory(root)
 	if err != nil {
 		t.Fatal(err)
@@ -309,7 +311,8 @@ func TestAuthorityFSRejectsTraversalModeAndHardLinks(t *testing.T) {
 		t.Fatal("foreign-owner authority directory accepted")
 	}
 
-	realRoot := t.TempDir()
+	realRoot := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, realRoot)
 	if err := os.Chmod(realRoot, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -317,21 +320,23 @@ func TestAuthorityFSRejectsTraversalModeAndHardLinks(t *testing.T) {
 	if err := os.WriteFile(source, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, source, 0o600)
 	if err := os.Link(source, filepath.Join(realRoot, "linked")); err != nil {
 		t.Fatal(err)
 	}
-	realDirectory, err := (fsutil.OSFileSystem{}).OpenSecureDirectory(realRoot)
+	realFS := testutil.PrivateFS(t, realRoot)
+	realDirectory, err := realFS.OpenSecureDirectory(realRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer realDirectory.Close()
-	realLock, err := AcquireSelectorCASLock(fsutil.OSFileSystem{}, realDirectory, "mutation.lock")
+	realLock, err := AcquireSelectorCASLock(realFS, realDirectory, "mutation.lock")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer realLock.Close()
-	realPublisher := NewAuthorityObjectPublisher(fsutil.OSFileSystem{}, bytes.NewReader(bytes.Repeat([]byte{0x44}, 32)), realLock)
-	prior := StableObjectIdentity{File: fileIdentity(t, fsutil.OSFileSystem{}, source), Size: 1, Digest: mustAuthorityDigest(t, []byte("x"))}
+	realPublisher := NewAuthorityObjectPublisher(realFS, bytes.NewReader(bytes.Repeat([]byte{0x44}, 32)), realLock)
+	prior := StableObjectIdentity{File: fileIdentity(t, realFS, source), Size: 1, Digest: mustAuthorityDigest(t, []byte("x"))}
 	if _, err := realPublisher.ReplaceSelectorExactPrior(context.Background(), realDirectory, "linked", &prior, []byte("y")); err == nil {
 		t.Fatal("hard-linked prior accepted")
 	}
@@ -469,7 +474,7 @@ func newAuthorityFSTestDirectory(t *testing.T) (*fsutil.MemFS, fsutil.SecureDire
 
 func fileIdentity(t *testing.T, inspector fsutil.SecurePathInspector, path string) fsutil.SecureFileIdentity {
 	t.Helper()
-	info, err := os.Lstat(path)
+	info, err := inspector.Lstat(path)
 	if err != nil {
 		t.Fatal(err)
 	}

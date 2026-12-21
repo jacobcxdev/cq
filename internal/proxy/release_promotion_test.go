@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestReleasePromotionRequiresDescendantAndEveryAdmissionProof(t *testing.T) {
@@ -56,9 +56,9 @@ func TestReleaseImportPublishesFloorBeforePromotionAndResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	path := filepath.Join(t.TempDir(), "canonical")
+	path := filepath.Join(testutil.PrivateRoot(t), "canonical")
 	hookErr := errors.New("crash after floor")
-	store, err := OpenReleaseImportStore(fsutil.OSFileSystem{}, path, key, func(phase string) error {
+	store, err := OpenReleaseImportStore(testutil.PrivateFS(t, path), path, key, func(phase string) error {
 		if phase == "floor_durable" {
 			return hookErr
 		}
@@ -74,7 +74,7 @@ func TestReleaseImportPublishesFloorBeforePromotionAndResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reopened, err := OpenReleaseImportStore(fsutil.OSFileSystem{}, path, key, nil)
+	reopened, err := OpenReleaseImportStore(testutil.PrivateFS(t, path), path, key, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

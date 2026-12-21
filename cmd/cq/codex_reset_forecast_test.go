@@ -41,7 +41,7 @@ func TestCodexResetForecastSelectsProspectiveRefills(t *testing.T) {
 		{ID: "indeterminate-later", CreditID: "indeterminate-later", AccountKey: "indeterminate-account", State: codex.ResetAutomationPending, At: &second},
 		{ID: "blocked", CreditID: "blocked", AccountKey: "blocked", State: codex.ResetAutomationBlocked, At: &first},
 	}
-	store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	store := newResetTestSchedule(t, "schedule.json")
 	if _, err := store.Update(context.Background(), func(state *codex.ResetAutomationState) error {
 		state.Enabled, state.Entries = true, entries
 		return nil
@@ -81,8 +81,8 @@ func TestCodexResetForecastRequiresEnabledScheduleAndHealthyExecutor(t *testing.
 		{name: "execution error", status: proxy.CodexResetSchedulerStatus{Running: true, State: "running", CheckedAt: now, LastError: "execution_failed"}, wantProbes: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			fs := fsutil.OSFileSystem{}
-			store := codex.NewResetAutomationStore(fs, filepath.Join(t.TempDir(), "state", "schedule.json"))
+			store := newResetTestSchedule(t, "schedule.json")
+			fs := store.FS
 			switch test.file {
 			case "missing":
 			case "corrupt":
@@ -133,7 +133,7 @@ func TestCodexResetForecastRequiresFreshAdaptivePlanExceptPins(t *testing.T) {
 		{name: "replan due", valid: true, last: now.Add(-time.Minute), next: now},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+			store := newResetTestSchedule(t, "schedule.json")
 			if _, err := store.Update(context.Background(), func(state *codex.ResetAutomationState) error {
 				state.Enabled, state.Mode, state.PlanValid = true, codex.ResetAutomationAdaptive, test.valid
 				if !test.last.IsZero() {
@@ -165,7 +165,7 @@ func TestCodexResetForecastRequiresFreshAdaptivePlanExceptPins(t *testing.T) {
 func TestCodexResetForecastKeepsLastConfirmedRedemptionWhenPaused(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	first, latest, future := now.Add(-2*time.Hour), now.Add(-time.Hour), now.Add(time.Hour)
-	store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	store := newResetTestSchedule(t, "schedule.json")
 	if _, err := store.Update(context.Background(), func(state *codex.ResetAutomationState) error {
 		state.Enabled = false
 		state.Entries = []codex.ResetAutomationEntry{
@@ -192,8 +192,7 @@ func TestCodexResetForecastKeepsLastConfirmedRedemptionWhenPaused(t *testing.T) 
 func TestCodexWeeklyDecisionPublishedToEveryAccountEvenWithoutDatedCredit(t *testing.T) {
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	next := now.Add(5 * time.Minute)
-	path := filepath.Join(t.TempDir(), "state", "schedule.json")
-	store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, path)
+	store := newResetTestSchedule(t, "schedule.json")
 	_, err := store.Update(context.Background(), func(s *codex.ResetAutomationState) error {
 		s.Enabled, s.PlanValid, s.Mode = true, true, codex.ResetAutomationAdaptive
 		s.LastReplanAt, s.NextReplanAt = &now, &next
@@ -203,7 +202,7 @@ func TestCodexWeeklyDecisionPublishedToEveryAccountEvenWithoutDatedCredit(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, path)
+	reader := codex.NewResetAutomationStore(store.FS, store.Path)
 	running := func(context.Context) proxy.CodexResetSchedulerStatus {
 		return proxy.CodexResetSchedulerStatus{Running: true, State: "running", CheckedAt: now}
 	}
@@ -222,7 +221,7 @@ func TestCodexWeeklyDecisionPublishedToEveryAccountEvenWithoutDatedCredit(t *tes
 func TestPausedSharedPreviewReportsDecisionWithoutQueuedCredit(t *testing.T) {
 	now := time.Unix(10_000, 0).UTC()
 	until := now.Add(time.Hour)
-	store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	store := newResetTestSchedule(t, "schedule.json")
 	_, err := store.Update(t.Context(), func(s *codex.ResetAutomationState) error {
 		s.Mode = codex.ResetAutomationAdaptive
 		s.SharedPlan = &quota.SharedResetPlanStatus{Preview: true, Revision: 82, Owner: "mac", AsOf: now, ExpiresAt: now.Add(time.Minute)}

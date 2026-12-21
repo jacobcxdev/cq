@@ -6,7 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 
-	"github.com/jacobcxdev/cq/internal/dots"
+	"github.com/jacobcxdev/cq/internal/codexdesktop"
 )
 
 func dotsDefaultRoot(home string) (string, error) {
@@ -15,11 +15,11 @@ func dotsDefaultRoot(home string) (string, error) {
 
 func refreshDotsShortcutAfterServiceInstall(string) error { return nil }
 
-func resolveDotsInstallApp() (dots.Settings, string, error) {
-	return dots.Settings{}, "", errors.New("Windows Dots package resolver unavailable")
+func resolveDotsInstallApp() (codexdesktop.Settings, string, error) {
+	return codexdesktop.Settings{}, "", errors.New("Windows Dots package resolver unavailable")
 }
 
-func dotsInstallApp(options *CodexDotsInstallCmd, _ func() (dots.Settings, string, error)) error {
+func dotsInstallApp(options *CodexDotsInstallCmd, _ func() (codexdesktop.Settings, string, error)) error {
 	if options.App == "" {
 		options.App = "/Applications/ChatGPT.app"
 	}

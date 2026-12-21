@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/auth"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type projectionCatalogueStub struct {
@@ -104,7 +105,7 @@ func TestSaveLoginProjectionFailureRecoversAfterRestart(t *testing.T) {
 		row["email"] != "recovery@test.com" || row["plan"] != "plus" {
 		t.Fatalf("repaired row = %#v", row)
 	}
-	if _, exists := fs.files["/fake/home/.codex/auth.json"]; exists {
+	if _, exists := fs.files[testutil.Abs("/fake/home/.codex/auth.json")]; exists {
 		t.Fatal("projection recovery changed system auth")
 	}
 }
@@ -216,7 +217,7 @@ func TestAdoptProjectionFailureRecoversAfterRestart(t *testing.T) {
 	catalogueFailure := errors.New("synthetic adoption catalogue failure")
 	coordinator.Registry = &projectionCatalogueStub{upsertErr: catalogueFailure}
 	idToken := fakeCodexJWT("adopt@test.com", "acct-adopt", "user-adopt", "plus")
-	systemPath := "/fake/home/.codex/auth.json"
+	systemPath := testutil.Abs("/fake/home/.codex/auth.json")
 	fs.files[systemPath] = codexAuthJSON("adopt-access", "acct-adopt", idToken)
 	fs.modes[systemPath] = 0o600
 	snapshot, err := coordinator.Activator.Active(context.Background())
@@ -256,7 +257,7 @@ func TestAdoptProjectionFailureRecoversAfterRestart(t *testing.T) {
 func TestExistingBorrowedAdoptRepairsMissingProjection(t *testing.T) {
 	coordinator, fs := testCoordinator(t)
 	idToken := fakeCodexJWT("borrowed@test.com", "acct-borrowed", "user-borrowed", "plus")
-	systemPath := "/fake/home/.codex/auth.json"
+	systemPath := testutil.Abs("/fake/home/.codex/auth.json")
 	fs.files[systemPath] = codexAuthJSON("borrowed-one", "acct-borrowed", idToken)
 	fs.modes[systemPath] = 0o600
 	snapshot, _ := coordinator.Activator.Active(context.Background())
@@ -312,7 +313,7 @@ func TestExistingCQOwnedAdoptRepairsProjectionWithoutOverwrite(t *testing.T) {
 	delete(fs.files, coordinator.Registry.(Registry).path())
 	delete(fs.modes, coordinator.Registry.(Registry).path())
 
-	systemPath := "/fake/home/.codex/auth.json"
+	systemPath := testutil.Abs("/fake/home/.codex/auth.json")
 	fs.files[systemPath] = codexAuthJSON("must-not-overwrite", "acct-owned", credential.Tokens.IDToken)
 	fs.modes[systemPath] = 0o600
 	snapshot, _ := coordinator.Activator.Active(context.Background())
@@ -342,12 +343,12 @@ func TestExistingCQOwnedAdoptRepairsProjectionWithoutOverwrite(t *testing.T) {
 func TestLegacyAdoptRepairsProjectionWithoutCredentialWrite(t *testing.T) {
 	coordinator, fs := testCoordinator(t)
 	idToken := fakeCodexJWT("legacy@test.com", "acct-legacy", "user-legacy", "plus")
-	legacyPath := "/fake/home/.codex/accounts/legacy.auth.json"
+	legacyPath := testutil.Abs("/fake/home/.codex/accounts/legacy.auth.json")
 	legacyBefore := codexAuthJSON("legacy-access", "acct-legacy", idToken)
 	fs.files[legacyPath] = append([]byte(nil), legacyBefore...)
 	fs.modes[legacyPath] = 0o600
 	installManagedDirectoryEntry(fs, legacyPath)
-	systemPath := "/fake/home/.codex/auth.json"
+	systemPath := testutil.Abs("/fake/home/.codex/auth.json")
 	fs.files[systemPath] = codexAuthJSON("system-copy", "acct-legacy", idToken)
 	fs.modes[systemPath] = 0o600
 	snapshot, _ := coordinator.Activator.Active(context.Background())
@@ -417,7 +418,7 @@ func TestProjectionRecoveryNeverProjectsExternalOrSystem(t *testing.T) {
 	coordinator.Registry = catalogue
 	coordinator.ExternalSources = []ExternalCredentialSource{projectionPanicExternalSource{}}
 	idToken := fakeCodexJWT("system@test.com", "acct-system", "user-system", "plus")
-	systemPath := "/fake/home/.codex/auth.json"
+	systemPath := testutil.Abs("/fake/home/.codex/auth.json")
 	systemBefore := codexAuthJSON("system-access", "acct-system", idToken)
 	fs.files[systemPath] = append([]byte(nil), systemBefore...)
 	fs.modes[systemPath] = 0o600
@@ -487,7 +488,7 @@ func TestProjectionRecoveryCrashMatrix(t *testing.T) {
 				managedBefore = append([]byte(nil), fs.files[paths[0]]...)
 				installManagedDirectoryEntry(fs, paths[0])
 			} else {
-				fs.dirEntries = map[string][]fakeDirEntry{"/fake/home/.codex/accounts": nil}
+				fs.dirEntries = map[string][]fakeDirEntry{testutil.Abs("/fake/home/.codex/accounts"): nil}
 			}
 
 			restarted, err := NewCredentialCoordinator(testManagedStore(t, fs), testCQStateDir())
@@ -504,7 +505,7 @@ func TestProjectionRecoveryCrashMatrix(t *testing.T) {
 				t.Fatal("restart recovery rewrote managed authority")
 			}
 			var accounts []any
-			if _, exists := fs.files["/fake/home/.codex/accounts/registry.json"]; exists {
+			if _, exists := fs.files[testutil.Abs("/fake/home/.codex/accounts/registry.json")]; exists {
 				doc := readRegistryDocument(t, fs)
 				accounts, _ = doc["accounts"].([]any)
 			}
@@ -609,7 +610,7 @@ func TestProjectionRecoveryUsesDeterministicManagedPathOrder(t *testing.T) {
 func managedCredentialPaths(fs *durableFakeFS) []string {
 	var paths []string
 	for path := range fs.files {
-		if filepath.Ext(path) == ".json" && filepath.Base(path) != "registry.json" && filepath.Dir(path) == "/fake/home/.codex/accounts" {
+		if filepath.Ext(path) == ".json" && filepath.Base(path) != "registry.json" && filepath.Dir(path) == testutil.Abs("/fake/home/.codex/accounts") {
 			paths = append(paths, path)
 		}
 	}
@@ -618,7 +619,7 @@ func managedCredentialPaths(fs *durableFakeFS) []string {
 
 func readRegistryDocument(t *testing.T, fs *durableFakeFS) map[string]any {
 	t.Helper()
-	data := fs.files["/fake/home/.codex/accounts/registry.json"]
+	data := fs.files[testutil.Abs("/fake/home/.codex/accounts/registry.json")]
 	var doc map[string]any
 	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatalf("decode registry: %v", err)

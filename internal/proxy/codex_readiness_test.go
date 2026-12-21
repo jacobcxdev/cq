@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 var testCodexInstalledArtifacts = codexInstalledArtifactRequirement{
@@ -108,21 +111,18 @@ func TestLoadCodexReadinessMarkerRejectsMalformedInstalledArtifactBinding(t *tes
 		{name: "invalid service kind", mutate: func(marker *CodexReadinessMarker) { marker.ServiceKind = "ephemeral" }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "state")
+			dir := filepath.Join(testutil.PrivateRoot(t), "state")
 			marker := testCodexMarker(required)
 			test.mutate(&marker)
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				t.Fatal(err)
-			}
 			data, err := json.MarshalIndent(marker, "", "  ")
 			if err != nil {
 				t.Fatal(err)
 			}
 			data = append(data, '\n')
-			if err := os.WriteFile(codexReadinessPath(dir, CodexRoutingHTTP), data, 0o600); err != nil {
+			if err := fsutil.SecureAtomicWrite(testutil.PrivateFS(t, dir), codexReadinessPath(dir, CodexRoutingHTTP), data); err != nil {
 				t.Fatal(err)
 			}
-			if loaded, err := LoadCodexReadinessMarker(dir, CodexRoutingHTTP); err == nil {
+			if loaded, err := testLoadCodexReadinessMarker(t, dir, CodexRoutingHTTP); err == nil {
 				t.Fatalf("malformed marker loaded: %#v", loaded)
 			}
 		})
@@ -137,7 +137,7 @@ func TestLoadCodexReadinessMarkerRejectsUnsafeFilesystemAuthority(t *testing.T) 
 	}{
 		{name: "marker symlink", mutate: func(t *testing.T, dir string) string {
 			markerPath := codexReadinessPath(dir, CodexRoutingHTTP)
-			target := filepath.Join(t.TempDir(), "target.json")
+			target := filepath.Join(testutil.PrivateRoot(t), "target.json")
 			if err := os.Rename(markerPath, target); err != nil {
 				t.Fatalf("move marker target: %v", err)
 			}
@@ -147,16 +147,14 @@ func TestLoadCodexReadinessMarkerRejectsUnsafeFilesystemAuthority(t *testing.T) 
 			return dir
 		}},
 		{name: "directory symlink", mutate: func(t *testing.T, dir string) string {
-			link := filepath.Join(t.TempDir(), "linked-state")
+			link := filepath.Join(testutil.PrivateRoot(t), "linked-state")
 			if err := os.Symlink(dir, link); err != nil {
 				t.Fatalf("symlink state directory: %v", err)
 			}
 			return link
 		}},
 		{name: "marker mode", mutate: func(t *testing.T, dir string) string {
-			if err := os.Chmod(codexReadinessPath(dir, CodexRoutingHTTP), 0o644); err != nil {
-				t.Fatalf("chmod marker: %v", err)
-			}
+			testutil.SetMode(t, codexReadinessPath(dir, CodexRoutingHTTP), 0o644)
 			return dir
 		}},
 		{name: "marker hardlink", mutate: func(t *testing.T, dir string) string {
@@ -167,19 +165,17 @@ func TestLoadCodexReadinessMarkerRejectsUnsafeFilesystemAuthority(t *testing.T) 
 			return dir
 		}},
 		{name: "directory mode", mutate: func(t *testing.T, dir string) string {
-			if err := os.Chmod(dir, 0o755); err != nil {
-				t.Fatalf("chmod directory: %v", err)
-			}
+			testutil.SetMode(t, dir, 0o755)
 			return dir
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "state")
-			if err := saveCodexHTTPReadinessMarkerDurably(dir, testCodexMarker(required)); err != nil {
+			dir := filepath.Join(testutil.PrivateRoot(t), "state")
+			if err := testSaveCodexReadinessMarker(t, dir, testCodexMarker(required)); err != nil {
 				t.Fatalf("save marker: %v", err)
 			}
 			dir = test.mutate(t, dir)
-			if marker, err := LoadCodexReadinessMarker(dir, CodexRoutingHTTP); err == nil {
+			if marker, err := testLoadCodexReadinessMarker(t, dir, CodexRoutingHTTP); err == nil {
 				t.Fatalf("unsafe marker loaded: %#v", marker)
 			}
 		})
@@ -209,14 +205,14 @@ func TestLoadCodexReadinessMarkerRejectsNonCanonicalJSON(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "state")
-			if err := saveCodexHTTPReadinessMarkerDurably(dir, marker); err != nil {
+			dir := filepath.Join(testutil.PrivateRoot(t), "state")
+			if err := testSaveCodexReadinessMarker(t, dir, marker); err != nil {
 				t.Fatalf("save marker: %v", err)
 			}
 			if err := os.WriteFile(codexReadinessPath(dir, CodexRoutingHTTP), test.data, 0o600); err != nil {
 				t.Fatalf("replace marker bytes: %v", err)
 			}
-			if loaded, err := LoadCodexReadinessMarker(dir, CodexRoutingHTTP); err == nil {
+			if loaded, err := testLoadCodexReadinessMarker(t, dir, CodexRoutingHTTP); err == nil {
 				t.Fatalf("noncanonical marker loaded: %#v", loaded)
 			}
 		})
@@ -400,14 +396,12 @@ func TestSaveCodexWebSocketReadinessMarkerDurablyRoundTrips(t *testing.T) {
 	marker.ClientExecutableSHA256 = ""
 	marker.ServiceKind = ""
 	marker.ServiceIdentitySHA256 = ""
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0o700); err != nil {
+	dir := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, dir)
+	if err := testSaveCodexReadinessMarker(t, dir, marker); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveCodexWebSocketReadinessMarkerDurably(dir, marker); err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := LoadCodexReadinessMarker(dir, CodexRoutingWebSocket)
+	loaded, err := testLoadCodexReadinessMarker(t, dir, CodexRoutingWebSocket)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +449,7 @@ func TestCodexRoutingFingerprintTracksRuntimeContractOnly(t *testing.T) {
 }
 
 func TestCodexEnforceDoesNotRequireReadinessMarker(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateRoot(t)
 	cfg := &Config{CodexTurnRouting: CodexRoutingEnforce, CodexWSTurnRouting: CodexRoutingOff}
 	httpReq, wsReq := DefaultCodexRoutingRequirements("build", "client")
 	runtime, err := openCodexRoutingRuntimeAt(dir, cfg, httpReq, wsReq)
@@ -468,10 +462,10 @@ func TestCodexEnforceDoesNotRequireReadinessMarker(t *testing.T) {
 }
 
 func TestCodexRoutingUpgradeIgnoresReadinessMarkerDrift(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(testutil.PrivateRoot(t), "state")
 	httpReq := testCodexRequirements(CodexRoutingHTTP)
 	wsReq := testCodexRequirements(CodexRoutingWebSocket)
-	if err := saveCodexHTTPReadinessMarkerDurably(dir, testCodexMarker(httpReq)); err != nil {
+	if err := testSaveCodexReadinessMarker(t, dir, testCodexMarker(httpReq)); err != nil {
 		t.Fatal(err)
 	}
 	cfg := &Config{CodexTurnRouting: CodexRoutingEnforce, CodexWSTurnRouting: CodexRoutingOff}
@@ -499,14 +493,14 @@ func TestCodexRoutingUpgradeIgnoresReadinessMarkerDrift(t *testing.T) {
 func TestCodexRoutingRejectsUnavailableConfiguredMode(t *testing.T) {
 	httpReq, wsReq := DefaultCodexRoutingRequirements("build", "client")
 	httpReq.EnforceImplemented = false
-	_, err := openCodexRoutingRuntimeAt(t.TempDir(), &Config{CodexTurnRouting: CodexRoutingEnforce}, httpReq, wsReq)
+	_, err := openCodexRoutingRuntimeAt(testutil.PrivateRoot(t), &Config{CodexTurnRouting: CodexRoutingEnforce}, httpReq, wsReq)
 	if err == nil || !strings.Contains(err.Error(), "HTTP enforcement implementation unavailable") {
 		t.Fatalf("error = %v", err)
 	}
 }
 
 func TestCodexRoutingEpochsNeverPromoteShadowState(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(testutil.PrivateRoot(t), "state")
 	httpReq := testCodexRequirements(CodexRoutingHTTP)
 	wsReq := testCodexRequirements(CodexRoutingWebSocket)
 
@@ -560,7 +554,7 @@ func TestCodexRoutingEpochsNeverPromoteShadowState(t *testing.T) {
 }
 
 func TestCodexRoutingRuntimeDoesNotCreateReadinessMarker(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateRoot(t)
 	cfg := &Config{CodexTurnRouting: CodexRoutingEnforce, CodexWSTurnRouting: CodexRoutingEnforce}
 	httpReq, wsReq := DefaultCodexRoutingRequirements("new-build", "new-client")
 	runtime, err := openCodexRoutingRuntimeAt(dir, cfg, httpReq, wsReq)
@@ -575,7 +569,7 @@ func TestCodexRoutingRuntimeDoesNotCreateReadinessMarker(t *testing.T) {
 			t.Fatalf("upgrade created %s marker: %v", transport, err)
 		}
 	}
-	if info, err := os.Stat(filepath.Join(dir, "codex-routing-mode.json")); err != nil {
+	if info, err := (fsutil.OSFileSystem{}).Lstat(filepath.Join(dir, "codex-routing-mode.json")); err != nil {
 		t.Fatal(err)
 	} else if info.Mode().Perm() != 0o600 {
 		t.Fatalf("journal permissions = %o, want 600", info.Mode().Perm())
@@ -583,7 +577,7 @@ func TestCodexRoutingRuntimeDoesNotCreateReadinessMarker(t *testing.T) {
 }
 
 func TestCodexRoutingRuntimeIsRestartScoped(t *testing.T) {
-	dir := t.TempDir()
+	dir := testutil.PrivateRoot(t)
 	cfg := &Config{CodexTurnRouting: CodexRoutingOff, CodexWSTurnRouting: CodexRoutingOff}
 	httpReq, wsReq := DefaultCodexRoutingRequirements("build", "client")
 	runtime, err := openCodexRoutingRuntimeAt(dir, cfg, httpReq, wsReq)

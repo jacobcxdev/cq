@@ -73,6 +73,7 @@ func TestPromptInactivityWaitsForTool(t *testing.T) {
 func TestSafeProviderFailure(t *testing.T) {
 	for raw, want := range map[string]string{
 		`{"code":-32000,"message":"PRIVATE"}`:                          "sign-in",
+		`{"code":-32000,"data":{"status":"RESOURCE_EXHAUSTED"}}`:       "rate limit",
 		`{"code":429,"message":"PRIVATE"}`:                             "rate limit",
 		`{"data":{"status":"RESOURCE_EXHAUSTED","details":"PRIVATE"}}`: "rate limit",
 		`{"code":-32603,"message":"429 PRIVATE"}`:                      "did not complete",
