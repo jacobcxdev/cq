@@ -52,9 +52,7 @@ func checkGeminiNativeInput(t *testing.T, exe, mode string) {
 		return geminiInstalledBridgeWithAgent(t, ctx, home, exe, "http://127.0.0.1:1", g)
 	}
 	const model = geminiPrefix + "gemini-helium"
-	if err := os.WriteFile(filepath.Join(home, "models_cache.json"), []byte(`{"models":[{"slug":"gpt-6.3-astra","priority":1,"visibility":"list","model_messages":{"instructions_template":"TEMPLATE_TEST"}}]}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeGeminiModelCache(t, filepath.Join(home, "models_cache.json"), []byte(`{"models":[{"slug":"gpt-6.3-astra","priority":1,"visibility":"list","model_messages":{"instructions_template":"TEMPLATE_TEST"}}]}`))
 	rpc, finish := open()
 	params := map[string]any{"cwd": project, "permissions": ":read-only", "approvalPolicy": "never", "model": model, "baseInstructions": "BASE_TEST"}
 	if mode == "default" {

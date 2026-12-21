@@ -118,9 +118,7 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 		}
 		records = append(records, record)
 	}
-	if err := os.WriteFile(filepath.Join(home, "models_cache.json"), cloudHarnessRaw(map[string]any{"models": records}), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeGeminiModelCache(t, filepath.Join(home, "models_cache.json"), cloudHarnessRaw(map[string]any{"models": records}))
 	proof, receipt, question := rand.Text(), rand.Text(), "Run delegated test "+rand.Text()
 	follow, confirmation := "Continue test "+rand.Text(), rand.Text()
 

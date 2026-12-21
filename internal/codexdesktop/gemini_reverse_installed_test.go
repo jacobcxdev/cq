@@ -50,9 +50,7 @@ func geminiNativeParent(t *testing.T, exe, mode, parent string) {
 	// model is the default and appears first in the published catalogue.
 	other := (&geminiEntry{Slug: "gpt-5.6-luna", Name: "Luna", Default: "low", Efforts: []string{"low", "medium"}}).native()
 	other["description"], other["priority"] = "Native default", 0
-	if err := os.WriteFile(filepath.Join(home, "models_cache.json"), cloudHarnessRaw(map[string]any{"models": []any{other, record}}), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeGeminiModelCache(t, filepath.Join(home, "models_cache.json"), cloudHarnessRaw(map[string]any{"models": []any{other, record}}))
 	// Each turn gets independent assignment and result markers. A retained
 	// spawn or a prior tool result cannot satisfy the resumed turn.
 	var work [2]struct{ prompt, first, next, proof, confirm string }

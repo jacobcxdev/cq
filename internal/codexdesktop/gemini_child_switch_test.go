@@ -175,9 +175,7 @@ func geminiInstalledChildModelSwitch(t *testing.T, exe string, v2, nativeFirst b
 	}
 	record := (&geminiEntry{Slug: native, Name: native, Default: "low", Efforts: []string{"low", "high"}}).native()
 	record["description"] = "Native fixture"
-	if err := os.WriteFile(filepath.Join(home, "models_cache.json"), cloudHarnessRaw(map[string]any{"models": []any{record}}), 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeGeminiModelCache(t, filepath.Join(home, "models_cache.json"), cloudHarnessRaw(map[string]any{"models": []any{record}}))
 	initial, wantCalls := neon, int32(1)
 	if nativeFirst {
 		initial, wantCalls = native, 2

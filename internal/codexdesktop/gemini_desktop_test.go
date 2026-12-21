@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jacobcxdev/cq/internal/antigravity"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func testGemini(t *testing.T) *geminiDesktop {
@@ -160,6 +161,15 @@ func TestGeminiDiscoveryError(t *testing.T) {
 	}
 }
 
+func writeGeminiModelCache(t *testing.T, path string, data []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Windows can assign a different owner even under a private test home.
+	testutil.SetMode(t, path, 0o600)
+}
+
 func TestGeminiCatalogueRefreshesInstructionDefault(t *testing.T) {
 	g := testGemini(t)
 	g.modelCache = filepath.Join(filepath.Dir(g.root), "models_cache.json")
@@ -198,9 +208,7 @@ func TestGeminiCatalogueRefreshesInstructionDefault(t *testing.T) {
 		if err := os.Remove(g.modelCache); err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(g.modelCache, []byte(tc.raw), 0600); err != nil {
-			t.Fatal(err)
-		}
+		writeGeminiModelCache(t, g.modelCache, []byte(tc.raw))
 		check(tc.want)
 	}
 }

@@ -77,7 +77,9 @@ function Invoke-MSI {
     Write-Host "Finished MSI $Action ($stage) with exit code $($process.ExitCode)."
     if ($ExpectedExitCodes.Count -gt 0 -and $process.ExitCode -notin $ExpectedExitCodes) {
         if (Test-Path -LiteralPath $Log -PathType Leaf) {
-            Get-Content -LiteralPath $Log -Tail 160 | Write-Error -ErrorAction Continue
+            # The tail usually describes rollback, long after the original error.
+            Select-String -LiteralPath $Log -Pattern 'CustomAction \S+ returned actual error code [1-9]|Action ended .*Return value 3|WixQuietExec:.*(cq:|failed)' |
+                Select-Object -First 20 | ForEach-Object { Write-Host $_.Line }
         }
         throw "msiexec $Action failed with exit code $($process.ExitCode)"
     }
@@ -498,6 +500,14 @@ try {
                 throw "legacy migration rollback did not restore the previous executable and its services"
             }
             Write-Host "Legacy migration rollback restored CQ $PreviousVersion and a healthy replacement listener."
+            $journal = Join-Path $localCQ "state\codex-routing-mode.json"
+            if (Test-Path -LiteralPath $journal -PathType Leaf) {
+                $acl = Get-Acl -LiteralPath $journal
+                $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+                $current = $owner.Equals([System.Security.Principal.WindowsIdentity]::GetCurrent().User)
+                $admins = $owner.IsWellKnown([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid)
+                Write-Host "Legacy routing journal owner matches user=$current administrators=$admins protected=$($acl.AreAccessRulesProtected)"
+            }
         }
     }
 
