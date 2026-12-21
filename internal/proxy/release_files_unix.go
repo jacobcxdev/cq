@@ -59,22 +59,18 @@ func openReleaseCanonicalStoresV1(root string) (*releaseCanonicalStoresV1, error
 }
 
 func (store *releaseCanonicalStoresV1) lockReleaseFileV1() (func() error, error) {
-	store.mutationMu.Lock()
 	for {
 		err := unix.Flock(int(store.mutationFD.Fd()), unix.LOCK_EX)
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
 		if err != nil {
-			store.mutationMu.Unlock()
 			return nil, fmt.Errorf("lock release canonical mutation: %w", err)
 		}
 		break
 	}
 	return func() error {
-		err := unix.Flock(int(store.mutationFD.Fd()), unix.LOCK_UN)
-		store.mutationMu.Unlock()
-		return err
+		return unix.Flock(int(store.mutationFD.Fd()), unix.LOCK_UN)
 	}, nil
 }
 

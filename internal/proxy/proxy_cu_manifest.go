@@ -1404,6 +1404,10 @@ func (store *releaseCanonicalStoresV1) publishReleaseCanonicalBytesV1(policy rel
 	if err != nil {
 		return "", err
 	}
+	// Serialise access to this store's retained directory cursors in Go.
+	// The file lock also excludes independent stores and other processes.
+	store.mutationMu.Lock()
+	defer store.mutationMu.Unlock()
 	unlock, err := store.lockMutationV1()
 	if err != nil {
 		return "", err
