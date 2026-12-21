@@ -126,7 +126,7 @@ func (g *geminiDesktop) runTask(ctx context.Context, b *cloudBridge, thread, mod
 	if native.task != nil {
 		settings.project = false
 	} else if !settings.project && settings.instructions != "" {
-		native.rendered = []string{settings.instructions}
+		native.rendered = []geminiInstruction{{text: settings.instructions}}
 	}
 	shell := t.nativeShell(ctx, scope)
 	blocks := native.blocks
@@ -167,7 +167,7 @@ func (g *geminiDesktop) runTask(ctx context.Context, b *cloudBridge, thread, mod
 			instructions.WriteString(native.base)
 			instructions.WriteByte('\n')
 		}
-		for _, text := range native.rendered {
+		for _, text := range g.instructionsFor(model, native.rendered) {
 			instructions.WriteString(text)
 			instructions.WriteByte('\n')
 		}

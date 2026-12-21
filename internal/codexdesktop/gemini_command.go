@@ -165,7 +165,7 @@ func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 type geminiNative struct {
 	assignment string
 	base       string
-	rendered   []string
+	rendered   []geminiInstruction
 	blocks     geminiUserBlocks
 	tools      []antigravity.Tool
 	offers     []geminiOffer

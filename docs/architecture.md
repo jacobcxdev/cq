@@ -94,12 +94,15 @@ A confirmed rewind invalidates the previous ACP session and meter. A fork
 gets its own session after CQ verifies the new thread and parent identities.
 Both rebuild from the visible messages that Codex retained.
 
-For Gemini and Z.ai models with no instruction default, CQ uses the template
-from the highest-priority visible GPT model with instructions. The Z.ai
-projection uses the caller’s catalogue. The Desktop adapter uses the local
-Codex model cache for Gemini, so it needs no quota check or inference call.
-Only the instruction template carries over. Codex renders it and applies
-explicit overrides. An unavailable catalogue leaves the model default empty.
+When a Z.ai model has no instructions, CQ uses the highest-priority visible
+GPT template in the caller’s catalogue. Gemini uses its scoped ACP profile.
+Codex can replay previous model defaults as developer messages after a switch.
+For Gemini, CQ omits a default only when Codex identifies the part as a model
+base or switch and the entire template matches a known GPT default. CQ checks
+the current model cache, the installed client's offline catalogue, and two
+verified fallback templates from Codex 0.179.0-alpha.5.1. Unknown or unmarked
+text stays in order. An explicit override identical to a stock template in
+the same slot is indistinguishable from that default.
 
 Each ACP workspace has its own primary agent. For each accepted turn, CQ
 uses the base instructions and ordered developer text in the first Responses

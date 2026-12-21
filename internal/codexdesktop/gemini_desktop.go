@@ -118,6 +118,8 @@ func (e *geminiEntry) native() map[string]any {
 
 type geminiDesktop struct {
 	modelCache                  string
+	cachedDefaults              codexDefaults
+	bundledDefaults             func() codexDefaults
 	publishedCache              os.FileInfo
 	publishedModels             [sha256.Size]byte
 	nativeChildren              map[string]bool
@@ -329,7 +331,7 @@ func (g *geminiDesktop) publishModels(entries []*geminiEntry, fresh bool) error 
 	var catalog []json.RawMessage
 	for _, e := range entries {
 		record := e.native()
-		if template != "" {
+		if template != "" && !strings.HasPrefix(e.Slug, geminiPrefix+"gemini-") {
 			record["model_messages"] = map[string]string{"instructions_template": template}
 		}
 		catalog = append(catalog, cloudHarnessRaw(record))
@@ -339,6 +341,7 @@ func (g *geminiDesktop) publishModels(entries []*geminiEntry, fresh bool) error 
 	if err := SaveJSON(filepath.Join(g.root, "models.json"), map[string]any{"models": catalog}); err != nil {
 		return errors.New("could not save Gemini model catalogue")
 	}
+	g.cachedDefaults = codexModelDefaults(models)
 	g.nativeChildren, g.publishedModels, g.publishedCache = children, digest, info
 	return nil
 }

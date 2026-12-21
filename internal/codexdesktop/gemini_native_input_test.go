@@ -86,7 +86,7 @@ func checkGeminiNativeInput(t *testing.T, exe, mode string) {
 		default:
 			t.Fatal("missing ACP request")
 		}
-		for marker, want := range map[string]bool{"HOME_TEST": mode == "home" || mode == "default", "TEMPLATE_TEST": mode == "default", "THREAD_TEST": mode == "override", "UNTRUSTED_TEST": false, "BASE_TEST": mode != "default", "PROJECT_TEST": false, "REPEATED_TEST": false} {
+		for marker, want := range map[string]bool{"HOME_TEST": mode == "home" || mode == "default", "TEMPLATE_TEST": false, "THREAD_TEST": mode == "override", "UNTRUSTED_TEST": false, "BASE_TEST": mode != "default", "PROJECT_TEST": false, "REPEATED_TEST": false} {
 			count := strings.Count(got.Instructions, marker)
 			if (count == 1) != want || count > 1 {
 				t.Errorf("%s turn %d incorrect developer marker %s count=%d", mode, i, marker, count)
@@ -128,7 +128,7 @@ func TestGeminiNativeDeveloperSequence(t *testing.T) {
 		{"type":"message","role":"user","content":[{"type":"input_text","text":"V"}]}
 	]}`
 	got, err := new(geminiDisplayTask).nativeTools(strings.NewReader(body))
-	if err != nil || got.base != "BASE" || !slices.Equal(got.rendered, []string{"A", "APP", "B", "A"}) || !slices.Equal(got.blocks.text, []string{"V"}) {
+	if err != nil || got.base != "BASE" || !slices.Equal(got.rendered, []geminiInstruction{{text: "A"}, {text: "APP"}, {text: "B"}, {text: "A"}}) || !slices.Equal(got.blocks.text, []string{"V"}) {
 		t.Fatal("lost ordered developer text or mixed other roles into the instructions")
 	}
 }

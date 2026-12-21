@@ -170,7 +170,7 @@ func writeGeminiModelCache(t *testing.T, path string, data []byte) {
 	testutil.SetMode(t, path, 0o600)
 }
 
-func TestGeminiCatalogueRefreshesInstructionDefault(t *testing.T) {
+func TestGeminiCatalogueRefreshesForeignDefaults(t *testing.T) {
 	g := testGemini(t)
 	g.modelCache = filepath.Join(filepath.Dir(g.root), "models_cache.json")
 	check := func(want string) {
@@ -193,9 +193,12 @@ func TestGeminiCatalogueRefreshesInstructionDefault(t *testing.T) {
 		if json.Unmarshal(data, &catalog) != nil || len(catalog.Models) != 2 || g.revision != 1 {
 			t.Fatal("re-probed the provider or lost models")
 		}
+		if (want != "" && !g.stockInstruction(geminiInstruction{text: want, kind: "model.base_instructions"}, g.cachedDefaults)) || (want == "" && len(g.cachedDefaults) != 0) {
+			t.Fatal("stale stock defaults")
+		}
 		for _, m := range catalog.Models {
-			if !desktopUsesACP(m.Slug) || m.Messages.Template != want {
-				t.Error("wrong Gemini default")
+			if !desktopUsesACP(m.Slug) || m.Messages.Template != "" {
+				t.Error("inherited a GPT default on Gemini")
 			}
 		}
 	}

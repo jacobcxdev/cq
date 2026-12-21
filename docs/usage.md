@@ -393,9 +393,9 @@ Antigravity can retry a rate-limited request for several minutes. CQ keeps the c
 
 Choosing Gemini shares your task, attached images, applicable global and project `AGENTS.md` instructions, explicit user or project `developer_instructions`, authorised thread and application guidance, the selected workspace and permission context, enabled skill names and locations, selected skill contents, and requested tool results with Google's Antigravity agent. When you send a turn after switching to Gemini, CQ also shares recent visible messages, public summaries, plans, and eligible text results from completed commands and tools in that chat. Switching back to Gemini resumes the saved Antigravity session and adds messages since its last successful turn.
 
-When Gemini or Z.ai has no default instructions, CQ uses the highest-priority visible GPT template available in your Codex catalogue. Your selected model keeps its own tools and limits. Codex applies your explicit overrides. A model switch can cause Codex to include the same template again, which counts towards context usage.
+Gemini uses a Codex-specific Antigravity profile. CQ leaves out recognised GPT defaults that Codex carries over from a previous model. This keeps the original chat intact when you switch back. Z.ai still inherits the highest-priority visible GPT template when it has no default of its own.
 
-CQ sends the base instructions and developer text that Codex supplies for the Gemini turn, including repeated instructions in their original order. Older chats work without a previous CQ record. Clearing a setting may leave earlier text in the conversation until Codex replaces that history. It cannot erase material already shared with Google.
+CQ sends custom base instructions and the developer text that Codex supplies for the Gemini turn, including repeated instructions in their original order. Older chats work without a previous CQ record. Clearing a setting may leave earlier text in the conversation until Codex replaces that history. It cannot erase material already shared with Google.
 
 Antigravity accepts one instruction block. CQ adds the current tools and workspace policy to it and keeps `AGENTS.md` at user level. Codex handles approvals. CQ does not use tool results, quoted user text, encrypted reasoning, or system-role messages as developer guidance.
 

@@ -143,7 +143,7 @@ func checkGeminiSwitchContext(t *testing.T, origin, scenario string) {
 	defer upstream.Close()
 	start := func() (*harnessInstalledRPC, func()) {
 		g := testGemini(t)
-		markers := observeDeveloperMarkers(t, ctx, g)
+		markers := observeDeveloperMarkers(t, ctx, g, cold)
 		g.models = func(context.Context, string, string) ([]antigravity.Model, error) {
 			return []antigravity.Model{{ID: "gemini-helium-low", Name: "Gemini Helium (Low)"}}, nil
 		}
@@ -439,7 +439,7 @@ type renderedInstructions struct {
 // Observe only the first native frame for each ticket. Fetching deferred tools
 // can yield another request before ACP starts. Compare all rendered text
 // in order without recording it in the test output.
-func observeDeveloperMarkers(t *testing.T, ctx context.Context, g *geminiDesktop) <-chan renderedInstructions {
+func observeDeveloperMarkers(t *testing.T, ctx context.Context, g *geminiDesktop, explicitBase bool) <-chan renderedInstructions {
 	t.Helper()
 	markers := make(chan renderedInstructions, 1)
 	d := &geminiDisplay{ctx: ctx, path: "/" + rand.Text(), tasks: make(map[string]*geminiDisplayTask)}
@@ -468,6 +468,9 @@ func observeDeveloperMarkers(t *testing.T, ctx context.Context, g *geminiDesktop
 			Input        []struct {
 				Type, Role string
 				Content    []struct{ Type, Text string }
+				Metadata   struct {
+					Kinds []string `json:"content_item_kinds"`
+				} `json:"internal_chat_message_metadata_passthrough"`
 			}
 		}
 		if err := json.Unmarshal(body, &frame); err != nil {
@@ -483,7 +486,16 @@ func observeDeveloperMarkers(t *testing.T, ctx context.Context, g *geminiDesktop
 			if item.Type != "message" || item.Role != "developer" {
 				continue
 			}
-			for _, part := range item.Content {
+			for i, part := range item.Content {
+				// Only the cold fixtures set a custom base. With an empty
+				// catalogue the other fixtures have only native defaults in
+				// these slots. Compare every other part in rendered order.
+				if !explicitBase && len(item.Metadata.Kinds) == len(item.Content) {
+					switch item.Metadata.Kinds[i] {
+					case "model.base_instructions", "model_switch.instructions":
+						continue
+					}
+				}
 				if part.Type == "input_text" && part.Text != "" {
 					ordered.WriteString(part.Text + "\n")
 				}

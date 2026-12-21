@@ -332,6 +332,9 @@ func runCloudStdio(ctx context.Context, cfg *Settings, accounts []Account, argum
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	if deps.gemini != nil {
+		deps.gemini.bundledDefaults = sync.OnceValue(func() codexDefaults { return bundledCodexDefaults(ctx, path) })
+	}
 	b := &cloudBridge{ctx: ctx, cancel: cancel, cfg: cfg, deps: deps, output: stdout,
 		outputErr: make(chan error, 1), owners: make(map[string]Account), roots: make(map[string]string),
 		sessions: make(map[string]*cloudSession), queues: make(map[string]chan cloudWork),

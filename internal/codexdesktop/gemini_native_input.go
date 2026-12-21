@@ -17,13 +17,14 @@ import (
 type geminiInputItem struct {
 	Type, Role string
 	Content    json.RawMessage
+	Metadata   json.RawMessage `json:"internal_chat_message_metadata_passthrough"`
 }
 
 // Codex has already resolved overrides, application context and model
 // changes. Use the current provider request, even for a pre-CQ chat. Only
 // explicit developer text has this role. Ignore annotations and opaque data.
-func geminiDeveloperItems(items []geminiInputItem) []string {
-	var text []string
+func geminiDeveloperItems(items []geminiInputItem) []geminiInstruction {
+	var text []geminiInstruction
 	for _, item := range items {
 		if item.Type != "message" || item.Role != "developer" {
 			continue
@@ -32,9 +33,17 @@ func geminiDeveloperItems(items []geminiInputItem) []string {
 		if json.Unmarshal(item.Content, &parts) != nil {
 			continue
 		}
-		for _, part := range parts {
+		var meta struct {
+			Kinds []string `json:"content_item_kinds"`
+		}
+		classified := len(item.Metadata) != 0 && json.Unmarshal(item.Metadata, &meta) == nil && len(meta.Kinds) == len(parts)
+		for i, part := range parts {
 			if part.Type == "input_text" && part.Text != "" {
-				text = append(text, part.Text)
+				entry := geminiInstruction{text: part.Text}
+				if classified {
+					entry.kind = meta.Kinds[i]
+				}
+				text = append(text, entry)
 			}
 		}
 	}
