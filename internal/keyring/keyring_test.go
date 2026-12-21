@@ -728,6 +728,7 @@ func TestWriteCredentialsFile(t *testing.T) {
 		if err := os.WriteFile(file, []byte("{}"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		testutil.SetMode(t, file, 0o644)
 		creds := &ClaudeCredentials{
 			ClaudeAiOauth: &ClaudeOAuth{AccessToken: "tok", RefreshToken: "rt"},
 		}
@@ -809,6 +810,8 @@ func TestPersistRefreshedToken(t *testing.T) {
 		if err := os.WriteFile(dir+"/.claude/.credentials.json", data, 0o600); err != nil {
 			t.Fatalf("write: %v", err)
 		}
+		testutil.SetPrivateDir(t, filepath.Join(dir, ".claude"))
+		testutil.SetMode(t, filepath.Join(dir, ".claude", ".credentials.json"), 0o600)
 
 		updateKeychainEntryForRefresh = func(service string, creds *ClaudeCredentials) error {
 			if creds.ClaudeAiOauth.AccountUUID != "uuid-active" {
@@ -863,6 +866,8 @@ func TestPersistRefreshedToken(t *testing.T) {
 		if err := os.WriteFile(dir+"/.claude/.credentials.json", data, 0o600); err != nil {
 			t.Fatalf("write: %v", err)
 		}
+		testutil.SetPrivateDir(t, filepath.Join(dir, ".claude"))
+		testutil.SetMode(t, filepath.Join(dir, ".claude", ".credentials.json"), 0o600)
 
 		updateKeychainEntryForRefresh = func(service string, creds *ClaudeCredentials) error {
 			t.Fatalf("UpdateKeychainEntry called for conflicting account")
@@ -924,6 +929,8 @@ func TestPersistRefreshedToken(t *testing.T) {
 		if err := os.WriteFile(dir+"/.claude/.credentials.json", data, 0o600); err != nil {
 			t.Fatalf("write: %v", err)
 		}
+		testutil.SetPrivateDir(t, filepath.Join(dir, ".claude"))
+		testutil.SetMode(t, filepath.Join(dir, ".claude", ".credentials.json"), 0o600)
 
 		keychainUpdated := false
 		updateKeychainEntryForRefresh = func(service string, creds *ClaudeCredentials) error {
@@ -984,6 +991,8 @@ func TestBackfillCredentialsFile(t *testing.T) {
 		if err := os.WriteFile(dir+"/.claude/.credentials.json", data, 0o600); err != nil {
 			t.Fatalf("write: %v", err)
 		}
+		testutil.SetPrivateDir(t, filepath.Join(dir, ".claude"))
+		testutil.SetMode(t, filepath.Join(dir, ".claude", ".credentials.json"), 0o600)
 	}
 
 	readCreds := func(t *testing.T, dir string) *ClaudeOAuth {

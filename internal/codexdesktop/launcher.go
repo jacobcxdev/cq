@@ -132,7 +132,7 @@ func launcherWrite(path string, data []byte, mode os.FileMode) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".cq-launcher-")
+	file, err := createLauncherTemp(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
@@ -257,7 +257,7 @@ func installLauncherAt(home, root, app, executable string) error {
 		values["CFBundleIconName"] = iconName
 	}
 	for _, path := range directories {
-		if err := os.Mkdir(path, 0o700); err != nil && !os.IsExist(err) {
+		if err := mkdirLauncher(path); err != nil && !os.IsExist(err) {
 			return err
 		}
 	}

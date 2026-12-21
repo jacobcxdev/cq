@@ -28,6 +28,12 @@ func routingMigrationFixture(t *testing.T) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, dir := range []string{roots.Config, roots.State} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testutil.SetMode(t, dir, 0o700)
+	}
 	return roots.Config, roots.State
 }
 
@@ -201,9 +207,11 @@ func TestOpenCodexRoutingRuntimeFailsClosedWhenResetRecoveryLegacyIsMalformed(t 
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(configDir, "codex-routing-mode.json"), []byte("{"), 0o600); err != nil {
+	legacyPath := filepath.Join(configDir, "codex-routing-mode.json")
+	if err := os.WriteFile(legacyPath, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, legacyPath, 0o600)
 
 	_, err := openRoutingMigrationFixture(configDir, stateDir, &Config{
 		CodexTurnRouting: CodexRoutingEnforce, CodexWSTurnRouting: CodexRoutingEnforce,

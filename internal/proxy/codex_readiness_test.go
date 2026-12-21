@@ -500,7 +500,7 @@ func TestCodexRoutingRejectsUnavailableConfiguredMode(t *testing.T) {
 }
 
 func TestCodexRoutingEpochsNeverPromoteShadowState(t *testing.T) {
-	dir := filepath.Join(testutil.PrivateRoot(t), "state")
+	dir := testutil.PrivateRoot(t)
 	httpReq := testCodexRequirements(CodexRoutingHTTP)
 	wsReq := testCodexRequirements(CodexRoutingWebSocket)
 

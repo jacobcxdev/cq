@@ -4,7 +4,6 @@ package codex
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"runtime"
 	"sync/atomic"
@@ -29,12 +28,8 @@ func initialiseRenewalTestOwner(ctx context.Context, c *CredentialCoordinator, o
 func TestCodexBarRenewalStalledExchangeKeepsOwnerRPCResponsive(t *testing.T) {
 	c, source, now := newCodexBarRenewalTest(t)
 	home, _ := c.Store.FS.UserHomeDir()
-	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".codex", "auth.json"), inventoryAuth(fakeCodexJWTWithExpiry("two@example.test", "acct-2", "user-2", "plus", now.Add(time.Hour).Unix()), "acct-2", fakeCodexJWT("two@example.test", "acct-2", "user-2", "plus"), 0), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	makeCodexBarFixtureDir(t, filepath.Join(home, ".codex"), 0o700)
+	writeCodexBarFixtureFile(t, filepath.Join(home, ".codex", "auth.json"), inventoryAuth(fakeCodexJWTWithExpiry("two@example.test", "acct-2", "user-2", "plus", now.Add(time.Hour).Unix()), "acct-2", fakeCodexJWT("two@example.test", "acct-2", "user-2", "plus"), 0), 0o600)
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	c.RefreshExchange = func(ctx context.Context, _ string) (*auth.CodexTokenResponse, error) {

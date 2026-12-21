@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -15,11 +16,33 @@ import (
 	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
+// Elevated Windows runners can assign new paths to Administrators even under
+// a private directory. Give each fixture the owner required by the reader.
+func makeCodexBarFixtureDir(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(path, mode); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		testutil.SetMode(t, path, 0o700)
+	}
+}
+
+func writeCodexBarFixtureFile(t *testing.T, path string, data []byte, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, data, mode); err != nil {
+		t.Fatal(err)
+	}
+	testutil.SetMode(t, path, mode)
+}
+
 func writeCodexBarFixture(t *testing.T, root string, authMode os.FileMode, mutateRecord func(map[string]any)) []byte {
 	t.Helper()
 	managedHome := filepath.Join(root, "managed-codex-homes", "synthetic-record")
-	if err := os.MkdirAll(managedHome, 0o755); err != nil {
-		t.Fatal(err)
+	makeCodexBarFixtureDir(t, managedHome, 0o755)
+	if runtime.GOOS == "windows" {
+		testutil.SetMode(t, root, 0o700)
+		testutil.SetMode(t, filepath.Dir(managedHome), 0o700)
 	}
 	authData := inventoryAuth(
 		"synthetic-access",
@@ -27,12 +50,7 @@ func writeCodexBarFixture(t *testing.T, root string, authMode os.FileMode, mutat
 		fakeCodexJWT("user@example.test", "acct-1", "user-1", "plus"),
 		time.Now().Add(time.Hour).UnixMilli(),
 	)
-	if err := os.WriteFile(filepath.Join(managedHome, "auth.json"), authData, authMode); err != nil {
-		t.Fatal(err)
-	}
-	if authMode != 0o600 {
-		testutil.SetMode(t, filepath.Join(managedHome, "auth.json"), authMode)
-	}
+	writeCodexBarFixtureFile(t, filepath.Join(managedHome, "auth.json"), authData, authMode)
 	fingerprint := sha256.Sum256(authData)
 	record := map[string]any{
 		"id":                 "synthetic-record",
@@ -48,9 +66,7 @@ func writeCodexBarFixture(t *testing.T, root string, authMode os.FileMode, mutat
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "managed-codex-accounts.json"), manifest, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeCodexBarFixtureFile(t, filepath.Join(root, "managed-codex-accounts.json"), manifest, 0o600)
 	return authData
 }
 
@@ -139,7 +155,7 @@ func TestCodexBarSourceKeepsValidAccessAfterIDTokenExpiry(t *testing.T) {
 type replacingCodexBarReadFileSystem struct {
 	osCodexBarReadFileSystem
 	target      string
-	replacement []byte
+	replacement string
 	replaced    bool
 }
 
@@ -275,14 +291,10 @@ func (f *replacingCodexBarReadFileSystem) replace(path string) error {
 		return nil
 	}
 	f.replaced = true
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
 	if err := os.Rename(path, path+".prior"); err != nil {
 		return err
 	}
-	return os.WriteFile(path, f.replacement, info.Mode().Perm())
+	return os.Rename(f.replacement, path)
 }
 
 func (f *replacingCodexBarReadFileSystem) OpenNoFollow(root, path string) (codexBarReadFile, error) {
@@ -466,12 +478,8 @@ func TestCodexBarProtectionSnapshotChangesForRotationAndTopology(t *testing.T) {
 	}
 
 	movedHome := filepath.Join(root, "managed-codex-homes", "moved-record")
-	if err := os.MkdirAll(movedHome, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(movedHome, "auth.json"), rotatedAuth, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	makeCodexBarFixtureDir(t, movedHome, 0o755)
+	writeCodexBarFixtureFile(t, filepath.Join(movedHome, "auth.json"), rotatedAuth, 0o600)
 	rewriteCodexBarRecord(t, root, func(record map[string]any) {
 		record["managedHomePath"] = movedHome
 	})
@@ -529,12 +537,8 @@ func TestCodexBarRevisionChangesWhenDeclaredPathMovesWithSameBytes(t *testing.T)
 	before := externalInventoryCandidate(t, source)
 
 	movedHome := filepath.Join(root, "managed-codex-homes", "moved-record")
-	if err := os.MkdirAll(movedHome, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(movedHome, "auth.json"), authData, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	makeCodexBarFixtureDir(t, movedHome, 0o755)
+	writeCodexBarFixtureFile(t, filepath.Join(movedHome, "auth.json"), authData, 0o600)
 	rewriteCodexBarRecord(t, root, func(record map[string]any) {
 		record["managedHomePath"] = movedHome
 	})
@@ -560,9 +564,7 @@ func TestCodexBarRevisionChangesWhenAuthFileIsReplacedWithSameBytes(t *testing.T
 	if err := os.Rename(authPath, authPath+".prior"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(authPath, authData, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeCodexBarFixtureFile(t, authPath, authData, 0o600)
 	after, err := source.List(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -588,7 +590,8 @@ func TestCodexBarSourceRejectsValidationReadRaces(t *testing.T) {
 				replacement = authData
 			}
 			source := NewCodexBarSource(root)
-			source.fs = &replacingCodexBarReadFileSystem{target: path, replacement: replacement}
+			writeCodexBarFixtureFile(t, path+".replacement", replacement, 0o600)
+			source.fs = &replacingCodexBarReadFileSystem{target: path, replacement: path + ".replacement"}
 
 			_, err = source.List(context.Background())
 			if !errors.Is(err, ErrExternalUnsafePath) {

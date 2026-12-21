@@ -45,6 +45,7 @@ func fixtureOptions(t *testing.T) InstallOptions {
 func bundleFixture(t *testing.T) (InstallOptions, Settings) {
 	t.Helper()
 	options := fixtureOptions(t)
+	testutil.SetMode(t, options.Executable, 0o700)
 	resources := filepath.Join(options.App, "Contents", "Resources")
 	if err := os.MkdirAll(resources, 0o700); err != nil {
 		t.Fatal(err)

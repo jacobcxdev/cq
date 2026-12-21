@@ -686,6 +686,7 @@ func newCodexReleaseExecutableIsolationWithEgress(t *testing.T, routingCredentia
 		if err := os.MkdirAll(directory, 0o700); err != nil {
 			t.Fatal(err)
 		}
+		testutil.SetMode(t, directory, 0o700)
 	}
 	testutil.SetPrivateDir(t, isolation.resilience)
 	if err := writeCodexReleaseExecutableClientAuthSnapshot(filepath.Join(isolation.codexHome, "auth.json"), clientCredential); err != nil {

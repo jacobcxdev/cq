@@ -296,6 +296,7 @@ func newCodexTaskAffinityAcceptanceIsolationDirectories(t *testing.T) codexTaskA
 		if err := os.Mkdir(directory, 0o700); err != nil {
 			t.Fatal(err)
 		}
+		testutil.SetMode(t, directory, 0o700)
 	}
 	return isolation
 }

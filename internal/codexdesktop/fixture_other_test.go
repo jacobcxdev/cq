@@ -11,6 +11,8 @@ import (
 	"testing"
 )
 
+func setAppcastFixtureOwner(*testing.T, string) {}
+
 func fixtureInstallLauncher(t *testing.T, options *InstallOptions) func(string) {
 	t.Helper()
 	if err := os.WriteFile(options.Executable, []byte("#!/bin/sh\nprintf '%s\\000' \"$@\"\n"), 0o700); err != nil {

@@ -93,7 +93,11 @@ func newWindowsOwnerControlledTestRoot(t *testing.T) string {
 
 func nativeSecureRoot(t *testing.T) (OSFileSystem, string) {
 	t.Helper()
-	root := newWindowsOwnerControlledTestRoot(t)
+	// Windows can expand a short TEMP path when resolving a symlink.
+	root, err := filepath.EvalSymlinks(newWindowsOwnerControlledTestRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
 	return newWindowsTestFileSystem(t, root), root
 }
 

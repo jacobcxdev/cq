@@ -389,6 +389,11 @@ func assertCodexAcceptanceCommandIsolation(t *testing.T, command codexAcceptance
 	if codexHome == "" || codexHome == os.Getenv("CODEX_HOME") {
 		t.Fatalf("CODEX_HOME is not isolated: %q", codexHome)
 	}
+	for _, path := range []string{filepath.Dir(codexHome), codexHome} {
+		if err := fsutil.ValidateSecureDirectory(fsutil.OSFileSystem{}, path); err != nil {
+			t.Fatalf("isolated directory %q is not private: %v", path, err)
+		}
+	}
 	for _, required := range []string{"HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"} {
 		if commandEnv(command.env, required) == "" {
 			t.Fatalf("isolated environment missing %s", required)

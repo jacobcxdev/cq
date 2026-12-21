@@ -61,6 +61,11 @@ func TestWindowsRoutingJournalUpgrade(t *testing.T) {
 			if err != nil || before.Mode().Perm() == 0o600 {
 				t.Fatal("expected legacy ACL", err)
 			}
+			// Elevated Windows writers can default to the Administrators group.
+			// Ordinary cache files must still require the individual user.
+			if fsutil.ValidateSecureOwner(fs, before) != nil && fsutil.ValidateExternalCacheFile(fs, before) == nil {
+				t.Fatal("accepted a group-owned file as a user-owned cache")
+			}
 			if !tc.damaged {
 				if _, err := loadCodexRoutingJournal(dir); err != nil {
 					t.Fatal(err)
@@ -87,6 +92,9 @@ func TestWindowsRoutingJournalUpgrade(t *testing.T) {
 			info, err := fs.Lstat(path)
 			if err != nil || info.Mode().Perm() != 0o600 {
 				t.Fatal("replacement is not private", err)
+			}
+			if err := fsutil.ValidateSecureOwner(fs, info); err != nil {
+				t.Fatal("routing journal owner was not restored", err)
 			}
 			again, err := open()
 			if err != nil {

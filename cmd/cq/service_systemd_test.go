@@ -415,12 +415,15 @@ func newSystemdServiceHarness(t *testing.T) (*systemdServicePlatform, *fakeSyste
 	t.Helper()
 	root := testutil.PrivateRoot(t)
 	executable := filepath.Join(root, "bin", "cq")
+	unitDirectory := filepath.Join(root, "config", "systemd", "user")
 	var files fsutil.FileSystem = fsutil.OSFileSystem{}
 	if runtime.GOOS == "windows" {
 		// systemd consumes Unix paths and executable bits even when the
 		// user manager is being simulated on Windows.
 		executable = "/home/test/bin/cq"
 		files = fsutil.NewMemFS()
+		// Elevated Windows processes can create directories owned by Administrators.
+		unitDirectory = root
 	}
 	if err := files.MkdirAll(filepath.Dir(executable), 0o700); err != nil {
 		t.Fatal(err)
@@ -431,7 +434,7 @@ func newSystemdServiceHarness(t *testing.T) (*systemdServicePlatform, *fakeSyste
 	runner := &fakeSystemctl{fail: map[string]error{}, show: map[string][]byte{}}
 	platform := &systemdServicePlatform{
 		statExecutable: files.Stat,
-		unitDirectory:  filepath.Join(root, "config", "systemd", "user"),
+		unitDirectory:  unitDirectory,
 		executable:     executable,
 		run:            runner.Run,
 		inspectProxy: func(_ context.Context, executable string) componentStatus {

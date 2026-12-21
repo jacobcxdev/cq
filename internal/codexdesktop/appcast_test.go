@@ -23,6 +23,7 @@ func TestNativeAppcastPreservesInstallationAndUnknownFields(t *testing.T) {
 			if err := os.WriteFile(path, original, mode); err != nil {
 				t.Fatal(err)
 			}
+			setAppcastFixtureOwner(t, path)
 			before := fixturePermissions(t, path)
 			if err := prepareNativeAppcast(path); err != nil {
 				t.Fatal(err)
@@ -61,6 +62,7 @@ func TestNativeAppcastLeavesFreshAndAlreadyDisabledProfilesAlone(t *testing.T) {
 				if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
 					t.Fatal(err)
 				}
+				testutil.SetMode(t, path, 0o644)
 			}
 			if err := prepareNativeAppcast(path); err != nil {
 				t.Fatal(err)
@@ -86,6 +88,7 @@ func TestNativeAppcastRejectsInvalidStateWithoutChanges(t *testing.T) {
 		if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
 			t.Fatal(err)
 		}
+		testutil.SetMode(t, path, 0o644)
 		if err := prepareNativeAppcast(path); err == nil {
 			t.Fatal("invalid updater state accepted")
 		}
@@ -105,6 +108,7 @@ func TestNativeAppcastRejectsSymlinksAndSharedWrites(t *testing.T) {
 			if err := os.WriteFile(path, original, 0o644); err != nil {
 				t.Fatal(err)
 			}
+			testutil.SetMode(t, path, 0o644)
 			target := path
 			switch variant {
 			case "file-link":

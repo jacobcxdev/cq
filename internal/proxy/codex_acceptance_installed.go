@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -508,6 +509,33 @@ func mergeCodexInstalledAcceptanceResult(result *CodexHTTPAcceptanceResult, inst
 	result.PongVerified = installed.PongVerified
 }
 
+// An elevated Windows process can create directories owned by Administrators
+// even under a private TMP. Bind the isolation root and its children to the
+// current user at creation, before writing the isolated client's auth file.
+func newCodexAcceptanceTempRoot(parent, prefix string) (string, error) {
+	if runtime.GOOS != "windows" {
+		return os.MkdirTemp(parent, prefix)
+	}
+	root := filepath.Join(parent, prefix+rand.Text())
+	return root, mkdirCodexAcceptanceDirectory(root)
+}
+
+func mkdirCodexAcceptanceDirectory(path string) error {
+	if runtime.GOOS != "windows" {
+		return os.Mkdir(path, 0o700)
+	}
+	parent, err := fsutil.OpenOwnerControlledDirectory(fsutil.OSFileSystem{}, filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	durable, ok := parent.(fsutil.DurableDirectory)
+	if !ok {
+		return fsutil.ErrSecureCapabilityUnavailable
+	}
+	return durable.Mkdir(filepath.Base(path), 0o700)
+}
+
 func runCodexInstalledClientAcceptance(ctx context.Context, dependencies codexAcceptanceDependencies) (result CodexHTTPAcceptanceResult, returnErr error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -536,7 +564,7 @@ func runCodexInstalledClientAcceptance(ctx context.Context, dependencies codexAc
 	}
 	result.InstalledVersion = codexAcceptanceVersion
 
-	root, err := os.MkdirTemp("", "cq-codex-installed-acceptance-")
+	root, err := newCodexAcceptanceTempRoot(os.TempDir(), "cq-codex-installed-acceptance-")
 	if err != nil {
 		return result, errors.New("create installed Codex acceptance isolation")
 	}
@@ -553,7 +581,7 @@ func runCodexInstalledClientAcceptance(ctx context.Context, dependencies codexAc
 	config := filepath.Join(root, "config")
 	data := filepath.Join(root, "data")
 	for _, directory := range []string{home, codexHome, work, tmp, cache, config, data} {
-		if err := os.MkdirAll(directory, 0o700); err != nil {
+		if err := mkdirCodexAcceptanceDirectory(directory); err != nil {
 			return result, errors.New("prepare installed Codex acceptance isolation")
 		}
 	}

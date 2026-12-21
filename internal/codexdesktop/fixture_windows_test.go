@@ -14,13 +14,31 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// Keep the inherited DACL for comparison with the atomic replacement.
+func setAppcastFixtureOwner(t *testing.T, path string) {
+	t.Helper()
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, user.User.Sid, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Write the real shortcut into a disposable Programs directory. Inspect
 // the stored argument string without launching the installed application.
 func fixtureInstallLauncher(t *testing.T, options *InstallOptions) func(string) {
 	t.Helper()
 	programs := testutil.PrivateRoot(t)
 	shortcut := filepath.Join(programs, windowsDotsShortcutName)
-	options.Executable = filepath.Join(filepath.Dir(options.Root), "cq.exe")
+	// WScript expands a short TEMP prefix (e.g. RUNNER~1) when reading
+	// the saved target. Use the same canonical base as the install root.
+	base, err := CanonicalPath(filepath.Dir(options.Root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	options.Executable = filepath.Join(base, "cq.exe")
 	if err := os.WriteFile(options.Executable, []byte("test helper"), 0o600); err != nil {
 		t.Fatal(err)
 	}

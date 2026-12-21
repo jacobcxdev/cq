@@ -1123,9 +1123,13 @@ func normalTransportGateAccessExpiryFixture(t *testing.T) (codex.Inventory, code
 	if err := os.MkdirAll(managedHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(managedHome, "auth.json"), authData, 0o600); err != nil {
+	testutil.SetMode(t, filepath.Dir(managedHome), 0o700)
+	testutil.SetMode(t, managedHome, 0o700)
+	authPath := filepath.Join(managedHome, "auth.json")
+	if err := os.WriteFile(authPath, authData, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, authPath, 0o600)
 	fingerprint := sha256.Sum256(authData)
 	manifest, err := json.Marshal(map[string]any{
 		"version": 3,
@@ -1140,9 +1144,11 @@ func normalTransportGateAccessExpiryFixture(t *testing.T) (codex.Inventory, code
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "managed-codex-accounts.json"), manifest, 0o600); err != nil {
+	manifestPath := filepath.Join(root, "managed-codex-accounts.json")
+	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, manifestPath, 0o600)
 
 	inventory := codex.DiscoverInventoryWithSources(context.Background(), fsutil.NewMemFS(), codex.NewCodexBarSource(root))
 	if len(inventory.Accounts) != 1 || len(inventory.Accounts[0].Candidates) != 1 {

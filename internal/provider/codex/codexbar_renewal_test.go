@@ -49,8 +49,6 @@ func newCodexBarRenewalTest(t *testing.T) (*CredentialCoordinator, *CodexBarSour
 	source := NewCodexBarSource(root)
 	c.ExternalSources = []ExternalCredentialSource{source}
 	if runtime.GOOS == "windows" {
-		testutil.SetMode(t, codexBarAuthPath(root), 0o600)
-		testutil.SetMode(t, filepath.Join(root, "managed-codex-accounts.json"), 0o600)
 		for _, path := range []string{filepath.Dir(codexBarAuthPath(root)), filepath.Join(root, "managed-codex-homes"), root} {
 			testutil.SetPrivateDir(t, path)
 		}
@@ -261,16 +259,9 @@ func TestCodexBarRenewalPreservesOwnerFieldsAndPermissions(t *testing.T) {
 func TestCodexBarRenewalNewOwnerLoginWins(t *testing.T) {
 	c, source, now := newCodexBarRenewalTest(t)
 	newHome := filepath.Join(source.root, "managed-codex-homes", "owner-new-home")
-	if err := os.MkdirAll(newHome, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	makeCodexBarFixtureDir(t, newHome, 0o755)
 	newAuth := inventoryAuth("new-owner-access", "acct-1", fakeCodexJWT("one@example.test", "acct-1", "user-1", "plus"), now.Add(time.Hour).UnixMilli())
-	if runtime.GOOS == "windows" {
-		testutil.SetMode(t, newHome, 0o700)
-	}
-	if err := os.WriteFile(filepath.Join(newHome, "auth.json"), newAuth, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeCodexBarFixtureFile(t, filepath.Join(newHome, "auth.json"), newAuth, 0o600)
 	c.RefreshExchange = func(context.Context, string) (*auth.CodexTokenResponse, error) {
 		// Simulate a nonparticipating writer; participating owner login
 		// commits after this operation releases the shared lock.
@@ -490,15 +481,8 @@ func TestCodexBarRenewalPartialPublicationKeepsHealthyOwnerAccount(t *testing.T)
 	}
 	healthyData := inventoryAuth(fakeCodexJWTWithExpiry("two@example.test", "acct-2", "user-2", "plus", now.Add(time.Hour).Unix()), "acct-2", fakeCodexJWT("two@example.test", "acct-2", "user-2", "plus"), 0)
 	healthyHome := filepath.Join(source.root, "managed-codex-homes", "healthy")
-	if err := os.MkdirAll(healthyHome, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if runtime.GOOS == "windows" {
-		testutil.SetMode(t, healthyHome, 0o700)
-	}
-	if err := os.WriteFile(filepath.Join(healthyHome, "auth.json"), healthyData, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	makeCodexBarFixtureDir(t, healthyHome, 0o700)
+	writeCodexBarFixtureFile(t, filepath.Join(healthyHome, "auth.json"), healthyData, 0o600)
 	record := manifest.value.Accounts[0]
 	record.ID = "healthy"
 	record.ManagedHomePath = healthyHome
@@ -650,14 +634,10 @@ func TestCodexBarRenewalIgnoresSystemAndOtherExternalSources(t *testing.T) {
 	c, source, now := newCodexBarRenewalTest(t)
 	before, _ := os.ReadFile(codexBarAuthPath(source.root))
 	home, _ := c.Store.FS.UserHomeDir()
-	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	makeCodexBarFixtureDir(t, filepath.Join(home, ".codex"), 0o700)
 	system := inventoryAuth(fakeCodexJWTWithExpiry("two@example.test", "acct-2", "user-2", "plus", now.Add(-time.Minute).Unix()), "acct-2", fakeCodexJWT("two@example.test", "acct-2", "user-2", "plus"), 0)
 	systemPath := filepath.Join(home, ".codex", "auth.json")
-	if err := os.WriteFile(systemPath, system, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeCodexBarFixtureFile(t, systemPath, system, 0o600)
 	c.ExternalSources = []ExternalCredentialSource{&fakeExternalCredentialSource{name: "codexbar"}}
 	c.RefreshExchange = func(context.Context, string) (*auth.CodexTokenResponse, error) {
 		t.Fatal("non-CodexBar authority refreshed")

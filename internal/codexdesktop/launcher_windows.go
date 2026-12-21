@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/httputil"
@@ -27,6 +28,49 @@ import (
 const windowsDotsShortcutName = "ChatGPT via CQ.lnk"
 const windowsDotsIconName = "ChatGPT.ico"
 const windowsDotsLaunchArguments = "codex dots launch --root "
+
+// Elevated processes can default to Administrators as owner. Specify the
+// user at creation while leaving the parent directory's ACL inheritance intact.
+func launcherSecurity() (*windows.SecurityAttributes, error) {
+	sid, err := dotsCurrentSID()
+	if err != nil {
+		return nil, err
+	}
+	sd, err := windows.SecurityDescriptorFromString("O:" + sid)
+	if err != nil {
+		return nil, err
+	}
+	return &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}, nil
+}
+
+func createLauncherTemp(dir string) (*os.File, error) {
+	security, err := launcherSecurity()
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, ".cq-launcher-"+rand.Text())
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, security, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(handle), path), nil
+}
+
+func mkdirLauncher(path string) error {
+	security, err := launcherSecurity()
+	if err != nil {
+		return err
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return err
+	}
+	return windows.CreateDirectory(name, security)
+}
 
 const windowsDotsShortcutStageScript = `$ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell

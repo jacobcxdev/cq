@@ -22,6 +22,7 @@ import (
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/modelregistry"
 	codexprov "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type fakeCodexRegistryAuthority struct {
@@ -591,9 +592,7 @@ func writeRegistryCodexBarFixture(t *testing.T, identity codexprov.AccountIdenti
 		t.Fatalf("MkdirAll(CodexBar managed home) error = %v", err)
 	}
 	for _, path := range []string{root, filepath.Dir(managedHome), managedHome} {
-		if err := os.Chmod(path, 0o700); err != nil {
-			t.Fatalf("Chmod(%s) error = %v", filepath.Base(path), err)
-		}
+		testutil.SetMode(t, path, 0o700)
 	}
 	authBytes, err := json.Marshal(map[string]any{
 		"auth_mode": "chatgpt",
@@ -609,6 +608,7 @@ func writeRegistryCodexBarFixture(t *testing.T, identity codexprov.AccountIdenti
 	if err := os.WriteFile(authPath, authBytes, 0o600); err != nil {
 		t.Fatalf("WriteFile(CodexBar auth) error = %v", err)
 	}
+	testutil.SetMode(t, authPath, 0o600)
 	fingerprint := sha256.Sum256(authBytes)
 	manifestBytes, err := json.Marshal(map[string]any{
 		"version": 3,
@@ -625,6 +625,7 @@ func writeRegistryCodexBarFixture(t *testing.T, identity codexprov.AccountIdenti
 	if err := os.WriteFile(manifestPath, manifestBytes, 0o600); err != nil {
 		t.Fatalf("WriteFile(CodexBar manifest) error = %v", err)
 	}
+	testutil.SetMode(t, manifestPath, 0o600)
 	return root, authPath, manifestPath
 }
 

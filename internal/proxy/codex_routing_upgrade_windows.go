@@ -25,7 +25,7 @@ func loadActiveCodexRoutingJournal(dir string) (codexRoutingJournal, bool, error
 	}
 	info, err := f.Stat()
 	if err == nil {
-		err = fsutil.ValidateExternalCacheFile(fs, info)
+		err = fsutil.ValidateRetainedExternalImportFile(fs, info)
 	}
 	if err != nil {
 		return codexRoutingJournal{}, false, errors.Join(err, f.Close())
@@ -41,16 +41,12 @@ func loadActiveCodexRoutingJournal(dir string) (codexRoutingJournal, bool, error
 	if err != nil || info.Mode().Perm() == 0o600 {
 		return journal, exists, err
 	}
-	id, ok := fs.FileIdentity(info)
-	if !ok {
-		return codexRoutingJournal{}, false, fsutil.ErrUnsafeSecurePath
-	}
 	parent, err := fsutil.OpenOwnerControlledDirectory(fs, dir)
 	if err != nil {
 		return codexRoutingJournal{}, false, err
 	}
 	defer parent.Close()
-	if err := fsutil.SealOwnedExternalCacheFileInDirectory(fs, parent, dir, name, id, data); err != nil {
+	if err := fsutil.SealLegacyRoutingJournal(fs, parent, dir, info, data); err != nil {
 		return codexRoutingJournal{}, false, err
 	}
 	return journal, true, nil
