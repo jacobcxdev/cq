@@ -38,7 +38,7 @@ func (task *geminiDisplayTask) searchNative(ctx context.Context, query string) (
 func (n *geminiNative) hostTools(ctx context.Context, profile *cloudHarnessProfilePlan) ([]antigravity.Tool, error) {
 	filter := func(offers []geminiOffer) []geminiOffer {
 		return slices.DeleteFunc(slices.Clone(offers), func(offer geminiOffer) bool {
-			if offer.Type == "function" && n.hasTool(offer.Name) {
+			if offer.Name == receiptNamespace || offer.Type == "function" && n.hasTool(offer.Name) {
 				return true
 			}
 			server, ok := strings.CutPrefix(offer.Name, "mcp__")

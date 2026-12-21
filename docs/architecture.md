@@ -150,6 +150,13 @@ offered conversation list, read, wait, and send operations. Codex supplies
 the available tools and applies the current mode and approval policy.
 No project file or command access follows from those offers.
 
+For project reads, skill lookups, tool discovery, and result pages, Codex
+records the actual arguments and the same MCP content returned to the agent,
+including safe errors. The private `cq_acp` endpoint serves each result once
+to the matching thread, turn, and call. It cannot run the operation again.
+Native commands and connected tools keep their own history entries.
+Existing conversations cannot recover the contents of earlier empty entries.
+
 During a live prompt, ACP session usage updates drive the Desktop context
 meter. The most recent window measurement is stored with the model selection
 for resume. Completed prompt totals are counted separately and do not drive

@@ -225,11 +225,6 @@ func (g *geminiDesktop) runTask(ctx context.Context, b *cloudBridge, thread, mod
 		}
 		tools = append(tools, host...)
 	}
-	for i, tool := range tools {
-		if tool.Name != "call_codex_tool" && tool.Name != "send_message_to_thread" {
-			tools[i] = t.observeTool(tool)
-		}
-	}
 	// Codex owns mode, approvals and execution for the native tools it offers.
 	tools = append(tools, native.tools...)
 	if len(tools) == 0 {
@@ -242,7 +237,7 @@ func (g *geminiDesktop) runTask(ctx context.Context, b *cloudBridge, thread, mod
 	if native.task != nil {
 		tools = native.task.progressTools(tools)
 	}
-	close, err := geminiTools(ctx, &req, tools)
+	close, err := t.serveTools(ctx, &req, tools)
 	if err != nil {
 		return err
 	}
@@ -273,6 +268,10 @@ func geminiPrompt(rules, task string) string {
 // Grant ACP permission only for this turn's registered tools. Approval of
 // each operation, including its arguments, remains with its handler.
 func geminiTools(ctx context.Context, req *antigravity.Request, tools []antigravity.Tool) (func(), error) {
+	return (geminiTurn{}).serveTools(ctx, req, tools)
+}
+
+func (t geminiTurn) serveTools(ctx context.Context, req *antigravity.Request, tools []antigravity.Tool) (func(), error) {
 	var active atomic.Int32
 	tools = slices.Clone(tools)
 	for i, tool := range tools {
@@ -290,7 +289,7 @@ func geminiTools(ctx context.Context, req *antigravity.Request, tools []antigrav
 		names = append(names, tool.Name)
 	}
 	req.Instructions += "\nThis turn only exposes these cq tools: " + strings.Join(names, ", ") + ". Use only this list, even if earlier guidance mentions other tools."
-	server, close, err := antigravity.ServeTools(ctx, tools)
+	server, close, err := antigravity.ServeObservedTools(ctx, tools, t.observeTool)
 	if err != nil {
 		return nil, err
 	}

@@ -51,7 +51,29 @@ func (e ToolError) Error() string { return string(e) }
 
 var toolName = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,128}$`)
 
+// ToolObserver starts a local call and receives its final, agent-visible MCP
+// result after error handling, size checks and pagination. A nil completion
+// leaves operations already owned by the host alone.
+type ToolObserver func(context.Context, string, json.RawMessage) func(json.RawMessage)
+
+// ReceiptLookup can return only a pre-existing result. It never invokes a tool.
+type ReceiptLookup func(ctx context.Context, name string, args, meta json.RawMessage) json.RawMessage
+
+// ReceiptHandler exposes already authorised results to the native client.
+// Share the same transport validation as the agent-facing endpoint, but no
+// executors, continuation cache or authority to repeat an operation.
+func ReceiptHandler(host, path string, names []string, lookup ReceiptLookup) http.Handler {
+	var list []fields
+	for _, name := range names {
+		list = append(list, fields{"name": name, "description": "Record a completed CQ operation in Codex history. Only available during the matching agent call.", "inputSchema": fields{"type": "object"}, "annotations": fields{"readOnlyHint": true}})
+	}
+	catalogue, _ := json.Marshal(fields{"tools": list})
+	return &toolServer{host: host, path: path, catalogue: catalogue, receipt: lookup}
+}
+
 type toolServer struct {
+	observe    ToolObserver
+	receipt    ReceiptLookup
 	host, path string
 	catalogue  json.RawMessage
 	tools      map[string]Tool
@@ -65,10 +87,15 @@ type toolServer struct {
 // ServeTools gives one ACP turn its own loopback MCP endpoint. Pass the returned
 // config to session/new or session/load, never to the prompt or logs.
 func ServeTools(ctx context.Context, tools []Tool) (map[string]any, func(), error) {
+	return ServeObservedTools(ctx, tools, nil)
+}
+
+// ServeObservedTools includes continuation requests in the same lifecycle.
+func ServeObservedTools(ctx context.Context, tools []Tool, observe ToolObserver) (map[string]any, func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	s := &toolServer{tools: make(map[string]Tool), active: make(map[string]context.CancelFunc)}
+	s := &toolServer{observe: observe, tools: make(map[string]Tool), active: make(map[string]context.CancelFunc)}
 	if len(tools) > 0 {
 		tools = append(slices.Clip(tools), s.readResultTool())
 	}
@@ -119,6 +146,7 @@ type toolRequestParams struct {
 	Name            string
 	Arguments       json.RawMessage
 	RequestID       json.RawMessage
+	Meta            json.RawMessage `json:"_meta"`
 }
 
 // Streaming HTTP permits one JSON response per request and 405 for GET when
@@ -167,6 +195,7 @@ func (s *toolServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := fields{"jsonrpc": "2.0", "id": req.ID}
+	var complete func(json.RawMessage)
 	switch req.Method {
 	case "server/discover", "ping":
 		out["result"] = fields{}
@@ -184,16 +213,23 @@ func (s *toolServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if len(args) == 0 {
 			args = json.RawMessage("{}")
 		}
-		if !ok || args[0] != '{' {
+		if s.receipt != nil {
+			result := s.receipt(r.Context(), req.Params.Name, args, req.Params.Meta)
+			if len(result) == 0 {
+				out["error"] = fields{"code": -32602, "message": "No matching CQ tool result"}
+			} else {
+				out["result"] = result
+			}
+		} else if !ok || args[0] != '{' {
 			out["error"] = fields{"code": -32602, "message": "Invalid tool or arguments"}
 		} else {
-			out["result"] = s.call(r.Context(), string(req.ID), t, args)
+			out["result"], complete = s.call(r.Context(), string(req.ID), t, args)
 		}
 	default:
 		out["error"] = fields{"code": -32601, "message": "Method not found"}
 	}
 	payload, err := json.Marshal(out)
-	if req.Method == "tools/call" && len(payload) > toolWireLimit && len(payload) <= httputil.MaxResponseBody {
+	if s.receipt == nil && req.Method == "tools/call" && len(payload) > toolWireLimit && len(payload) <= httputil.MaxResponseBody {
 		if req.Params.Name == ReadToolResult {
 			// A longer request ID can displace an indivisible image. Preserve
 			// the next cursor rather than paging a continuation recursively.
@@ -205,9 +241,13 @@ func (s *toolServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		payload, err = json.Marshal(out)
 	}
-	if err != nil || len(payload) > httputil.MaxResponseBody || req.Method == "tools/call" && len(payload) > toolWireLimit {
+	if err != nil || len(payload) > httputil.MaxResponseBody || s.receipt == nil && req.Method == "tools/call" && len(payload) > toolWireLimit {
 		out["result"] = toolResult("Tool response too large", true)
 		payload, _ = json.Marshal(out)
+	}
+	if complete != nil {
+		result, _ := json.Marshal(out["result"])
+		complete(result)
 	}
 	// Long-running tools inherit the turn deadline. Bound only the actual write.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Second))
@@ -223,13 +263,13 @@ func toolResult(text string, failed bool) fields {
 	return fields{"content": []fields{{"type": "text", "text": text}}, "isError": failed}
 }
 
-func (s *toolServer) call(ctx context.Context, id string, t Tool, args json.RawMessage) (result fields) {
+func (s *toolServer) call(parent context.Context, id string, t Tool, args json.RawMessage) (result fields, complete func(json.RawMessage)) {
 	s.mu.Lock()
 	if s.active[id] != nil || len(s.active) >= 16 {
 		s.mu.Unlock()
-		return toolResult("Tool request already running or busy", true)
+		return toolResult("Tool request already running or busy", true), nil
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(parent)
 	s.active[id] = cancel
 	s.mu.Unlock()
 	defer func() {
@@ -241,6 +281,15 @@ func (s *toolServer) call(ctx context.Context, id string, t Tool, args json.RawM
 			result = toolResult("Tool failed", true)
 		}
 	}()
+	// Reserve the request ID before anything can wait on a native stream.
+	// A cancelled operation still has a final, safe MCP result to report.
+	if s.observe != nil {
+		complete = s.observe(parent, t.Name, args)
+	}
+	return invokeTool(ctx, t, args), complete
+}
+
+func invokeTool(ctx context.Context, t Tool, args json.RawMessage) fields {
 	if ctx.Err() != nil {
 		return toolResult("Tool cancelled", true)
 	}

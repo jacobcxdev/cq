@@ -376,6 +376,12 @@ func (route desktopRoute) apply(params cloudMessage) {
 		})
 		config["model_providers"] = cloudHarnessRaw(servers)
 	}
+	// A native parent can also start an ACP child on the same display.
+	if route.acp || route.children {
+		config[receiptConfig] = cloudHarnessRaw(strings.TrimSuffix(route.base, "/native") + receiptPath)
+	} else {
+		delete(config, receiptConfig)
+	}
 	if route.acp {
 		config["model_catalog_json"] = cloudHarnessRaw(route.catalogue)
 		// ACP owns its context window. The native request is only a local

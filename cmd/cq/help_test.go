@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -227,7 +228,15 @@ func TestProxyHookCommandReachesHandler(t *testing.T) {
 }
 
 func TestGlobalHelpAndVersionDoNotCreateHomeOrXDGState(t *testing.T) {
-	if os.Getenv("CQ_TEST_BARE_PROXY_STATUS") == "1" {
+	if mode := os.Getenv("CQ_TEST_PROXY_STATUS"); mode != "" {
+		if mode == "json" {
+			// Windows ignores XDG for installed service discovery. PowerShell
+			// itself creates AppData in the empty test home when inspecting it.
+			defaultProxyInspectionTarget = func() ProxyInspectionTarget { return ProxyInspectionTarget{} }
+			os.Args = []string{os.Args[0], "proxy", "status", "--json"}
+			main()
+			return
+		}
 		useProxyStatusConfigFixture(t)
 		proxyStatusGet = func(string) (*http.Response, error) {
 			return &http.Response{Body: io.NopCloser(strings.NewReader(`{"status":"ok"}`))}, nil
@@ -245,10 +254,14 @@ func TestGlobalHelpAndVersionDoNotCreateHomeOrXDGState(t *testing.T) {
 	fixture := t.TempDir()
 	home := filepath.Join(fixture, "absent-home")
 	xdg := filepath.Join(fixture, "absent-xdg")
+	jsonHelper := ""
+	if runtime.GOOS == "windows" {
+		jsonHelper = "json"
+	}
 	for _, tt := range []struct {
 		args     []string
 		exitCode int
-		helper   bool
+		helper   string
 	}{
 		{args: []string{"--help"}},
 		{args: []string{"--version"}},
@@ -271,8 +284,8 @@ func TestGlobalHelpAndVersionDoNotCreateHomeOrXDGState(t *testing.T) {
 		{args: []string{"agent", "help", "install"}},
 		{args: []string{"agent", "unknown", "--help"}, exitCode: 1},
 		{args: []string{"proxy", "start", "--help"}},
-		{args: []string{"proxy", "status"}, helper: true},
-		{args: []string{"proxy", "status", "--json"}},
+		{args: []string{"proxy", "status"}, helper: "bare"},
+		{args: []string{"proxy", "status", "--json"}, helper: jsonHelper},
 		{args: []string{"proxy", "start", "--port", "29280", "--help"}},
 		{args: []string{"proxy", "help", "start"}},
 		{args: []string{"proxy", "hook", "--help"}},
@@ -315,14 +328,17 @@ func TestGlobalHelpAndVersionDoNotCreateHomeOrXDGState(t *testing.T) {
 		{args: []string{"codex", "canary", "unknown"}, exitCode: 1},
 	} {
 		command := exec.Command(binary, tt.args...)
-		if tt.helper {
+		if tt.helper != "" {
 			command = exec.Command(os.Args[0], "-test.run=^TestGlobalHelpAndVersionDoNotCreateHomeOrXDGState$")
 		}
 		command.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "XDG_CONFIG_HOME="+xdg)
-		if tt.helper {
-			command.Env = append(command.Env, "CQ_TEST_BARE_PROXY_STATUS=1")
+		if tt.helper != "" {
+			command.Env = append(command.Env, "CQ_TEST_PROXY_STATUS="+tt.helper)
 		}
 		output, err := command.CombinedOutput()
+		if tt.helper == "json" && !bytes.Contains(output, []byte(`"kind":"proxy_snapshot"`)) {
+			t.Fatalf("missing JSON snapshot: %s", output)
+		}
 		if got := command.ProcessState.ExitCode(); got != tt.exitCode {
 			t.Fatalf("cq %v exit = %d, want %d: %v\n%s", tt.args, got, tt.exitCode, err, output)
 		}

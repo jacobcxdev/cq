@@ -21,6 +21,7 @@ type geminiDisplay struct {
 	ctx        context.Context
 	host, path string
 	server     *http.Server
+	receipts   http.Handler
 	mu         sync.Mutex
 	tasks      map[string]*geminiDisplayTask
 	children   geminiChildRegistry
@@ -62,6 +63,7 @@ func newGeminiDisplay(ctx context.Context) (*geminiDisplay, error) {
 		ctx: ctx, host: l.Addr().String(), path: "/" + rand.Text(),
 		tasks: make(map[string]*geminiDisplayTask),
 	}
+	d.receipts = antigravity.ReceiptHandler(d.host, d.path+receiptPath, receiptTools, d.lookupReceipt)
 	d.server = &http.Server{
 		Handler: http.HandlerFunc(d.serve), BaseContext: func(net.Listener) context.Context { return ctx },
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 64 << 10,
@@ -332,6 +334,10 @@ func (d *geminiDisplay) start(task *geminiDisplayTask, tools geminiNative) {
 }
 
 func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == d.path+receiptPath {
+		d.receipts.ServeHTTP(w, r)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, d.path+"/native/") {
 		d.serveParent(w, r)
 		return
