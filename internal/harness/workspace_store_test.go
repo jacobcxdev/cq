@@ -159,6 +159,7 @@ func TestPortableRefusesLinksAndUnsafeDirectories(t *testing.T) {
 		t.Fatal(err)
 	}
 	if runtime.GOOS == "windows" {
+		testutil.SetMode(t, actual, 0o700)
 		testutil.SetMode(t, actualFile, 0o600)
 	}
 	if _, err := UpdateWorkspace(fsutil.OSFileSystem{}, actualFile, func(policy *WorkspacePolicy) error { policy.Rules.All.Profiles = []string{"minimal"}; return nil }); err != nil {

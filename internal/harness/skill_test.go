@@ -151,12 +151,14 @@ func TestCurationSkillSymlinksNeverOverwriteExternalContent(t *testing.T) {
 			if err := os.Mkdir(parent, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			testutil.SetMode(t, parent, 0o700)
 			target := filepath.Join(parent, "curate-harness")
 			link := target
 			if kind == "file" {
 				if err := os.Mkdir(target, 0o700); err != nil {
 					t.Fatal(err)
 				}
+				testutil.SetPrivateDir(t, target)
 				link = filepath.Join(target, "SKILL.md")
 			}
 			source := external
