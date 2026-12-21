@@ -10,8 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -72,7 +72,7 @@ func TestRenewableBrowserEnrollmentBindsLoginToCreditRead(t *testing.T) {
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
-			_, captured, err := inspectBillingBrowser(ctx, executable, t.TempDir(), "org-expected", true,
+			_, captured, err := inspectBillingBrowser(ctx, executable, browserTestProfile(t), "org-expected", true,
 				server.URL+"/billing", server.URL+"/v1/dashboard/billing/credit_grants", browserRenewal, "")
 			if tc.storedAccess != accessToken || tc.loginSession != billingSession {
 				if !errors.Is(err, ErrRenewalUnavailable) || captured.Session != "" || captured.Refresh.Token != "" {
@@ -143,7 +143,7 @@ func TestRenewableBrowserEnrollmentUsesImportedClearance(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	_, captured, err := inspectBillingBrowser(ctx, executable, t.TempDir(), "org-expected", true,
+	_, captured, err := inspectBillingBrowser(ctx, executable, browserTestProfile(t), "org-expected", true,
 		server.URL+"/billing", server.URL+"/v1/dashboard/billing/credit_grants", browserRenewal, clearance)
 	if err != nil || captured.Session != billingSession || captured.Refresh.Token != refreshToken {
 		t.Fatalf("imported clearance did not permit enrolment: captured=%+v error=%v", captured, err)
@@ -195,7 +195,7 @@ func TestReadBrowserKeepsProfilesSeparate(t *testing.T) {
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
-	profile1, profile2 := t.TempDir(), t.TempDir()
+	profile1, profile2 := browserTestProfile(t), browserTestProfile(t)
 	for _, tc := range []struct {
 		profile string
 		org     string
@@ -282,7 +282,7 @@ func TestReadBrowserRejectsUnsafeReadings(t *testing.T) {
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
-			reading, err := readBrowserAt(ctx, executable, t.TempDir(), "org-expected", true, server.URL+"/billing", server.URL+"/v1/dashboard/billing/credit_grants")
+			reading, err := readBrowserAt(ctx, executable, browserTestProfile(t), "org-expected", true, server.URL+"/billing", server.URL+"/v1/dashboard/billing/credit_grants")
 			if !errors.Is(err, tc.wantErr) || reading != (Reading{}) {
 				t.Fatalf("got reading %+v and error %v, want %v", reading, err, tc.wantErr)
 			}
@@ -316,7 +316,7 @@ func TestReadBrowserWaitsForNewestBillingRequest(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	reading, err := readBrowserAt(ctx, executable, t.TempDir(), "org-expected", true, server.URL+"/billing", server.URL+"/v1/dashboard/billing/credit_grants")
+	reading, err := readBrowserAt(ctx, executable, browserTestProfile(t), "org-expected", true, server.URL+"/billing", server.URL+"/v1/dashboard/billing/credit_grants")
 	if !errors.Is(err, ErrWrongOrganization) || reading != (Reading{}) {
 		t.Fatalf("got reading %+v and error %v, want the newer organisation mismatch", reading, err)
 	}
@@ -356,7 +356,7 @@ func TestReadBrowserReportsVerificationUntilBillingLoads(t *testing.T) {
 		t.Run(tc.query, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
-			reading, err := readBrowserAt(ctx, executable, t.TempDir(), "org-expected", true, server.URL+"/billing?"+tc.query, server.URL+"/v1/dashboard/billing/credit_grants")
+			reading, err := readBrowserAt(ctx, executable, browserTestProfile(t), "org-expected", true, server.URL+"/billing?"+tc.query, server.URL+"/v1/dashboard/billing/credit_grants")
 			if tc.want != nil {
 				if !errors.Is(err, tc.want) || reading != (Reading{}) {
 					t.Fatalf("persistent verification returned reading %+v and error %v", reading, err)
@@ -374,23 +374,39 @@ func grantFixture(amount string, expiry time.Time) string {
 	return fmt.Sprintf(`{"object":"credit_summary","total_available":%s,"total_granted":%s,"total_used":0,"grants":{"object":"list","data":[{"object":"credit_summary","id":"fixture-grant","is_scheduled":false,"is_held_for_prepaid_transition":false,"grant_amount":%s,"used_amount":0,"effective_at":%d,"expires_at":%d}]}}`, amount, amount, amount, expiry.Add(-24*time.Hour).Unix(), expiry.Unix())
 }
 
+// Chrome's network service can flush files after the main process exits.
+// Retry only a concurrent write into a directory being removed. TempDir
+// still owns the parent and performs its normal final cleanup.
+func browserTestProfile(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	t.Cleanup(func() {
+		deadline := time.Now().Add(time.Second)
+		for {
+			err := os.RemoveAll(dir)
+			if err == nil {
+				return
+			}
+			if !errors.Is(err, syscall.ENOTEMPTY) || time.Now().After(deadline) {
+				t.Errorf("remove disposable browser profile: %v", err)
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	return dir
+}
+
 func browserForTest(t *testing.T) string {
 	t.Helper()
 	if explicit := os.Getenv("CQ_BROWSER_TEST_EXEC"); explicit != "" {
 		return explicit
 	}
-	var candidates []string
-	switch runtime.GOOS {
-	case "darwin":
-		candidates = []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"}
-	case "windows":
-		for _, root := range []string{os.Getenv("ProgramFiles(x86)"), os.Getenv("ProgramFiles")} {
-			if root != "" {
-				candidates = append(candidates, filepath.Join(root, "Microsoft", "Edge", "Application", "msedge.exe"), filepath.Join(root, "Google", "Chrome", "Application", "chrome.exe"))
-			}
-		}
+	if path, err := DefaultBrowser(); err == nil {
+		return path
 	}
-	for _, candidate := range append(candidates, "google-chrome", "chromium", "microsoft-edge") {
+	// The loopback fixture also supports a Chromium binary on PATH.
+	for _, candidate := range []string{"google-chrome", "chromium", "microsoft-edge"} {
 		if path, err := exec.LookPath(candidate); err == nil {
 			return path
 		}

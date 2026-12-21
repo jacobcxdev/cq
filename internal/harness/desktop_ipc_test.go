@@ -14,24 +14,29 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 const desktopTestChat = "01a198eb-f8e9-72a1-856c-0e986d10f6f7"
 const desktopTestOwner = "11111111-2222-3333-4444-555555555555"
 
 func TestDesktopIPCMissingEndpointIsUnavailable(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix Desktop IPC")
-	}
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	client := DesktopIPC{SocketPath: filepath.Join(root, "ipc", "ipc.sock")}
 	for _, createDirectory := range []bool{false, true} {
 		if createDirectory {
 			if err := os.Mkdir(filepath.Join(root, "ipc"), 0o700); err != nil {
 				t.Fatal(err)
 			}
+			testutil.SetPrivateDir(t, filepath.Join(root, "ipc"))
 		}
-		_, err := client.ReadModel(context.Background(), desktopTestChat)
+		var err error
+		if runtime.GOOS == "windows" {
+			_, err = validateDesktopSocket(client.SocketPath)
+		} else {
+			_, err = client.ReadModel(context.Background(), desktopTestChat)
+		}
 		if !errors.Is(err, ErrDesktopUnavailable) || !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("missing endpoint misclassified: %v", err)
 		}
@@ -39,6 +44,27 @@ func TestDesktopIPCMissingEndpointIsUnavailable(t *testing.T) {
 }
 
 func desktopTestServer(t *testing.T, serve func(net.Conn)) DesktopIPC {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return desktopPipeTestServer(t, serve)
+	}
+	return desktopUnixTestServer(t, serve)
+}
+
+func desktopPipeTestServer(t *testing.T, serve func(net.Conn)) DesktopIPC {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ipc", "ipc.sock")
+	client, peer := net.Pipe()
+	desktopTestPeer(t, serve, func() (net.Conn, error) { return peer, nil }, client.Close)
+	return DesktopIPC{SocketPath: path, DialContext: func(_ context.Context, network, address string) (net.Conn, error) {
+		if network != "unix" || address != path {
+			t.Errorf("dial = %q %q, want unix %q", network, address, path)
+		}
+		return client, nil
+	}}
+}
+
+func desktopUnixTestServer(t *testing.T, serve func(net.Conn)) DesktopIPC {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("stock Desktop Unix IPC")
@@ -60,7 +86,12 @@ func desktopTestServer(t *testing.T, serve func(net.Conn)) DesktopIPC {
 	if err := os.Chmod(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = listener.Close() })
+	desktopTestPeer(t, serve, listener.Accept, listener.Close)
+	return DesktopIPC{SocketPath: path}
+}
+
+func desktopTestPeer(t *testing.T, serve func(net.Conn), accept func() (net.Conn, error), closePeer func() error) {
+	t.Helper()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -69,7 +100,7 @@ func desktopTestServer(t *testing.T, serve func(net.Conn)) DesktopIPC {
 				t.Errorf("test peer panic: %v", value)
 			}
 		}()
-		conn, err := listener.Accept()
+		conn, err := accept()
 		if err != nil {
 			return
 		}
@@ -77,8 +108,7 @@ func desktopTestServer(t *testing.T, serve func(net.Conn)) DesktopIPC {
 		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
 		serve(conn)
 	}()
-	t.Cleanup(func() { _ = listener.Close(); <-done })
-	return DesktopIPC{SocketPath: path}
+	t.Cleanup(func() { _ = closePeer(); <-done })
 }
 
 func desktopReadTest(t *testing.T, conn net.Conn) map[string]any {
@@ -271,7 +301,7 @@ func TestDesktopIPCRejectedOversizedFrame(t *testing.T) {
 }
 
 func TestDesktopIPCRejectedUnsafeSocket(t *testing.T) {
-	client := desktopTestServer(t, func(conn net.Conn) { t.Error("unsafe socket was dialled") })
+	client := desktopUnixTestServer(t, func(conn net.Conn) { t.Error("unsafe socket was dialled") })
 	if err := os.Chmod(client.SocketPath, 0o666); err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +313,7 @@ func TestDesktopIPCRejectedUnsafeSocket(t *testing.T) {
 func TestDesktopIPCRejectedUnsafeParentAndSymlinks(t *testing.T) {
 	for _, unsafe := range []string{"parent-mode", "home-mode", "socket-symlink", "parent-symlink"} {
 		t.Run(unsafe, func(t *testing.T) {
-			client := desktopTestServer(t, func(conn net.Conn) { t.Error("unsafe path was dialled") })
+			client := desktopUnixTestServer(t, func(conn net.Conn) { t.Error("unsafe path was dialled") })
 			parent := filepath.Dir(client.SocketPath)
 			switch unsafe {
 			case "parent-mode":
@@ -402,19 +432,17 @@ func TestDesktopIPCInspectRejectedBadSnapshotAndUnfollowed(t *testing.T) {
 }
 
 func TestDesktopIPCUsedInjectedDialAndCorrelatedReply(t *testing.T) {
-	client := desktopTestServer(t, func(conn net.Conn) {
+	client := desktopPipeTestServer(t, func(conn net.Conn) {
 		desktopHandshakeTest(t, conn, desktopTestOwner)
 		_ = desktopReadTest(t, conn)
 		desktopSnapshotTest(t, conn, desktopTestOwner, map[string]any{"model": "glm-5.3", "cwd": "/project", "effort": nil, "disabledPluginIds": []string{}})
 		_ = desktopReadTest(t, conn)
 	})
 	called := false
+	dial := client.DialContext
 	client.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		called = true
-		if network != "unix" || address != client.SocketPath {
-			t.Errorf("dial = %q %q", network, address)
-		}
-		return (&net.Dialer{}).DialContext(ctx, network, address)
+		return dial(ctx, network, address)
 	}
 	if _, err := client.Inspect(context.Background(), desktopTestChat); err != nil {
 		t.Fatal(err)
@@ -432,7 +460,8 @@ func TestDesktopIPCResolvedDefaultCodexHomeSocket(t *testing.T) {
 		_ = desktopReadTest(t, conn)
 	})
 	t.Setenv("CODEX_HOME", filepath.Dir(filepath.Dir(client.SocketPath)))
-	if _, err := (DesktopIPC{}).Inspect(context.Background(), desktopTestChat); err != nil {
+	client.SocketPath = ""
+	if _, err := client.Inspect(context.Background(), desktopTestChat); err != nil {
 		t.Fatal(err)
 	}
 }

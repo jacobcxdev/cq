@@ -1,5 +1,3 @@
-//go:build !windows
-
 package proxy
 
 import (
@@ -17,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +27,24 @@ import (
 	"github.com/jacobcxdev/cq/internal/modelregistry"
 	zaiprov "github.com/jacobcxdev/cq/internal/provider/zai"
 )
+
+func TestCodexAcceptanceIsolatedEnvironment(t *testing.T) {
+	home, codex, tmp := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("CQ_TEST_PARENT_MARKER", "parent")
+	env := map[string]string{}
+	for _, entry := range codexAcceptanceBaseEnvironment(home, codex, tmp, "", "") {
+		name, value, _ := strings.Cut(entry, "=")
+		env[name] = value
+	}
+	if env["HOME"] != home || env["CODEX_HOME"] != codex || env["TMPDIR"] != tmp || env["GIT_CONFIG_GLOBAL"] != os.DevNull || env["CQ_TEST_PARENT_MARKER"] != "" {
+		t.Fatal("acceptance environment escaped its temporary profile")
+	}
+	if runtime.GOOS == "windows" {
+		if env["USERPROFILE"] != home || env["TEMP"] != tmp || env["TMP"] != tmp || !filepath.IsAbs(env["COMSPEC"]) || !strings.HasPrefix(env["APPDATA"], home+string(os.PathSeparator)) || !strings.HasPrefix(env["LOCALAPPDATA"], home+string(os.PathSeparator)) {
+			t.Fatal("missing isolated Windows shell or profile")
+		}
+	}
+}
 
 func TestZAILiveNativeSubagentsAndFollowup(t *testing.T) {
 	if os.Getenv("CQ_ZAI_LIVE_TEST") != "1" {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 )
 
@@ -65,6 +66,9 @@ func WriteSanitisedCodexFixture(path string, fixture SanitisedCodexFixture) erro
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create Codex fixture directory: %w", err)
+	}
+	if runtime.GOOS == "windows" {
+		return writeCodexPrivateFile(path, data)
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestCodexJournalHashesComponentsAndResolvesAccount(t *testing.T) {
@@ -82,7 +83,7 @@ func TestCodexRuntimeObserverOpensForRetainedAuthorityWhileOff(t *testing.T) {
 		ModeEpoch:                   9,
 		RetainedAuthoritativeEpochs: []uint64{6},
 	}}
-	observer, err := OpenCodexRuntimeObserver(runtime, fsutil.NewMemFS())
+	observer, err := OpenCodexRuntimeObserver(runtime, testutil.MemFS())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +109,7 @@ func TestCodexJournalKeyLossFailsClosed(t *testing.T) {
 
 func TestOpenCodexLeaseStoreRejectsSymlinkKey(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	state := filepath.Join(root, "state")
 	if err := os.Mkdir(state, 0o700); err != nil {
 		t.Fatal(err)
@@ -121,7 +122,7 @@ func TestOpenCodexLeaseStoreRejectsSymlinkKey(t *testing.T) {
 	if err := os.Symlink(target, keyPath); err != nil {
 		t.Fatal(err)
 	}
-	store, err := OpenCodexLeaseStore(fsutil.OSFileSystem{}, filepath.Join(state, "leases.json"), keyPath)
+	store, err := OpenCodexLeaseStore(testutil.PrivateFS(t, state), filepath.Join(state, "leases.json"), keyPath)
 	if store != nil || err == nil {
 		t.Fatalf("OpenCodexLeaseStore = %v, %v; want symlink rejection", store, err)
 	}
@@ -129,11 +130,11 @@ func TestOpenCodexLeaseStoreRejectsSymlinkKey(t *testing.T) {
 
 func TestOpenCodexLeaseStoreRejectsSymlinkJournal(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	state := filepath.Join(root, "state")
 	journalPath := filepath.Join(state, "leases.json")
 	keyPath := filepath.Join(state, "leases.key")
-	store, err := OpenCodexLeaseStore(fsutil.OSFileSystem{}, journalPath, keyPath)
+	store, err := OpenCodexLeaseStore(testutil.PrivateFS(t, state), journalPath, keyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +148,7 @@ func TestOpenCodexLeaseStoreRejectsSymlinkJournal(t *testing.T) {
 	if err := os.Symlink(target, journalPath); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := OpenCodexLeaseStore(fsutil.OSFileSystem{}, journalPath, keyPath)
+	reopened, err := OpenCodexLeaseStore(testutil.PrivateFS(t, state), journalPath, keyPath)
 	if reopened != nil || err == nil {
 		t.Fatalf("OpenCodexLeaseStore = %v, %v; want symlink rejection", reopened, err)
 	}
@@ -197,11 +198,11 @@ func TestCodexJournalRestartCommitsThroughRetainedDirectory(t *testing.T) {
 	if _, ok := any(fsutil.OSFileSystem{}).(fsutil.SecurePathInspector); !ok {
 		t.Skip("secure path inspection is unavailable on this platform")
 	}
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	state := filepath.Join(root, "state")
 	journalPath := filepath.Join(state, "leases.json")
 	keyPath := filepath.Join(state, "leases.key")
-	store, err := OpenCodexLeaseStore(fsutil.OSFileSystem{}, journalPath, keyPath)
+	store, err := OpenCodexLeaseStore(testutil.PrivateFS(t, state), journalPath, keyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +214,7 @@ func TestCodexJournalRestartCommitsThroughRetainedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	heldState := state + ".held"
-	fys := &replaceLeaseDirectoryAfterReadsFS{OSFileSystem: fsutil.OSFileSystem{}, state: state, heldState: heldState}
+	fys := &replaceLeaseDirectoryAfterReadsFS{OSFileSystem: testutil.PrivateFS(t, state), state: state, heldState: heldState}
 	if _, err := OpenCodexLeaseStore(fys, journalPath, keyPath); err != nil {
 		t.Fatal(err)
 	}
@@ -258,8 +259,8 @@ func TestCodexJournalRetentionAndLateResumeTombstone(t *testing.T) {
 
 func TestCodexJournalDurableWriteOrderAndPermissions(t *testing.T) {
 	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "state")
-	fsys := &recordingDurableFS{OSFileSystem: fsutil.OSFileSystem{}}
+	dir := filepath.Join(testutil.PrivateRoot(t), "state")
+	fsys := &recordingDurableFS{OSFileSystem: testutil.PrivateFS(t, dir)}
 	store, err := OpenCodexLeaseStore(fsys, filepath.Join(dir, "leases.json"), filepath.Join(dir, "leases.key"))
 	if err != nil {
 		t.Fatal(err)
@@ -273,7 +274,7 @@ func TestCodexJournalDurableWriteOrderAndPermissions(t *testing.T) {
 		t.Fatalf("events = %v, want %v", fsys.events, want)
 	}
 	for _, name := range []string{"leases.key", "leases.json"} {
-		info, err := os.Stat(filepath.Join(dir, name))
+		info, err := fsys.Lstat(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -281,7 +282,7 @@ func TestCodexJournalDurableWriteOrderAndPermissions(t *testing.T) {
 			t.Fatalf("%s mode = %o", name, info.Mode().Perm())
 		}
 	}
-	info, err := os.Stat(dir)
+	info, err := fsys.Lstat(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,8 +293,8 @@ func TestCodexJournalDurableWriteOrderAndPermissions(t *testing.T) {
 
 func TestDurableAtomicWriteUsesUniqueExclusiveTemporaryFiles(t *testing.T) {
 	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "state")
-	fsys := &recordingDurableFS{OSFileSystem: fsutil.OSFileSystem{}}
+	dir := filepath.Join(testutil.PrivateRoot(t), "state")
+	fsys := &recordingDurableFS{OSFileSystem: testutil.PrivateFS(t, dir)}
 	path := filepath.Join(dir, "state.json")
 	if err := durableAtomicWrite(fsys, path, []byte("first")); err != nil {
 		t.Fatal(err)
@@ -381,7 +382,6 @@ type replaceLeaseDirectoryAfterReadsFS struct {
 	fsutil.OSFileSystem
 	state     string
 	heldState string
-	reads     int
 }
 
 func (fsys *replaceLeaseDirectoryAfterReadsFS) OpenSecureDirectory(path string) (fsutil.SecureDirectory, error) {
@@ -412,23 +412,16 @@ func (directory *replaceLeaseDirectoryAfterReads) RemoveChecked(name string, exp
 	return directory.SecureDirectory.(fsutil.IdentityBoundRemover).RemoveChecked(name, expected)
 }
 
-func (directory *replaceLeaseDirectoryAfterReads) OpenNoFollow(name string) (fsutil.SecureReadFile, error) {
-	file, err := directory.SecureDirectory.OpenNoFollow(name)
-	if err != nil {
+// Replace the namespace after both reads have closed and before the
+// recovery write. Windows cannot move a directory with open children.
+func (directory *replaceLeaseDirectoryAfterReads) CreateExclusive(name string, mode os.FileMode) (fsutil.DurableFile, error) {
+	if err := os.Rename(directory.fsys.state, directory.fsys.heldState); err != nil {
 		return nil, err
 	}
-	directory.fsys.reads++
-	if directory.fsys.reads == 2 {
-		if err := os.Rename(directory.fsys.state, directory.fsys.heldState); err != nil {
-			_ = file.Close()
-			return nil, err
-		}
-		if err := os.Mkdir(directory.fsys.state, 0o700); err != nil {
-			_ = file.Close()
-			return nil, err
-		}
+	if err := os.Mkdir(directory.fsys.state, 0o700); err != nil {
+		return nil, err
 	}
-	return file, nil
+	return directory.SecureDirectory.CreateExclusive(name, mode)
 }
 
 func (fsys *recordingDurableFS) OpenSecureDirectory(path string) (fsutil.SecureDirectory, error) {

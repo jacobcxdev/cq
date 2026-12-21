@@ -3,11 +3,13 @@ package codex
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestRegistryUpsertPreservesActiveAndUnknownFields(t *testing.T) {
 	fs := newFakeFS()
-	path := "/fake/home/.codex/accounts/registry.json"
+	path := testutil.Abs("/fake/home/.codex/accounts/registry.json")
 	fs.files[path] = []byte(`{
 		"schema_version": 3,
 		"active_account_key": "existing::active",
@@ -21,7 +23,7 @@ func TestRegistryUpsertPreservesActiveAndUnknownFields(t *testing.T) {
 		}]
 	}`)
 
-	registry := Registry{FS: fs, Home: "/fake/home"}
+	registry := Registry{FS: fs, Home: testutil.Abs("/fake/home")}
 	if err := registry.UpsertAccount(RegistryAccount{
 		AccountKey: "user-1::acct-1", AccountID: "acct-1", UserID: "user-1",
 		Email: "new@test.com", Plan: "pro", CreatedAt: 99,
@@ -50,12 +52,12 @@ func TestRegistryUpsertPreservesActiveAndUnknownFields(t *testing.T) {
 
 func TestRegistryProjectActiveChangesOnlyProjection(t *testing.T) {
 	fs := newFakeFS()
-	path := "/fake/home/.codex/accounts/registry.json"
+	path := testutil.Abs("/fake/home/.codex/accounts/registry.json")
 	beforeAccounts := []any{map[string]any{"account_key": "user-1::acct-1", "custom": true}}
 	data, _ := json.Marshal(map[string]any{"schema_version": 3, "accounts": beforeAccounts, "custom": "keep"})
 	fs.files[path] = data
 
-	registry := Registry{FS: fs, Home: "/fake/home"}
+	registry := Registry{FS: fs, Home: testutil.Abs("/fake/home")}
 	if err := registry.ProjectActive("user-1::acct-1"); err != nil {
 		t.Fatalf("ProjectActive: %v", err)
 	}

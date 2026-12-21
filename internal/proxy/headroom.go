@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -282,26 +283,36 @@ type headroomResponsesResponse struct {
 // installations over the system Python. LaunchAgents run with a minimal
 // PATH that excludes /opt/homebrew/bin, so we probe well-known paths first.
 func findPython3() (string, error) {
+	if runtime.GOOS == "windows" {
+		return findPython3In(nil)
+	}
 	var candidates []string
 	if runtime.GOARCH == "arm64" {
 		candidates = append(candidates, "/opt/homebrew/bin/python3")
 	}
 	candidates = append(candidates, "/usr/local/bin/python3")
-	if p, err := exec.LookPath("python3"); err == nil {
-		candidates = append(candidates, p)
-	}
+	return findPython3In(candidates)
+}
 
-	seen := make(map[string]bool)
-	for _, c := range candidates {
-		if seen[c] {
-			continue
-		}
-		seen[c] = true
-		if _, err := os.Stat(c); err == nil {
-			return c, nil
+func findPython3In(candidates []string) (string, error) {
+	for _, candidate := range candidates {
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate, nil
 		}
 	}
-	return "", fmt.Errorf("python3 not found in PATH or well-known locations")
+	python, err := exec.LookPath("python3")
+	// Windows installers normally supply python.exe. A Microsoft Store
+	// execution alias can be the only python3.exe on PATH.
+	if runtime.GOOS == "windows" && (errors.Is(err, exec.ErrNotFound) || isWindowsPythonAlias(python)) {
+		if exe, lookupErr := exec.LookPath("python"); lookupErr == nil && !isWindowsPythonAlias(exe) {
+			return exe, nil
+		}
+	}
+	return python, err
+}
+
+func isWindowsPythonAlias(path string) bool {
+	return strings.EqualFold(filepath.Base(filepath.Dir(path)), "WindowsApps")
 }
 
 // StartHeadroomBridge spawns the Python subprocess and verifies headroom-ai

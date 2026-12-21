@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/jacobcxdev/cq/internal/auth"
+	"github.com/jacobcxdev/cq/internal/fsutil"
 )
 
 const (
@@ -45,7 +46,9 @@ type codexBarReadFile interface {
 
 type osCodexBarReadFileSystem struct{}
 
-func (osCodexBarReadFileSystem) Lstat(path string) (os.FileInfo, error) { return os.Lstat(path) }
+func (osCodexBarReadFileSystem) Lstat(path string) (os.FileInfo, error) {
+	return fsutil.OSFileSystem{}.Lstat(path)
+}
 func (osCodexBarReadFileSystem) OpenNoFollow(root, path string) (codexBarReadFile, error) {
 	return openExternalFileNoFollow(root, path)
 }
@@ -54,9 +57,7 @@ func (osCodexBarReadFileSystem) EvalSymlinks(path string) (string, error) {
 }
 
 type externalFileGeneration struct {
-	device   uint64
-	inode    uint64
-	owner    uint64
+	identity string
 	size     int64
 	mode     os.FileMode
 	modified int64
@@ -566,12 +567,12 @@ func (s *CodexBarSource) confirmExternalFileGeneration(path string, expected ext
 }
 
 func generationForExternalFile(info os.FileInfo) (externalFileGeneration, bool) {
-	device, inode, owner, ok := externalFileIdentity(info)
+	identity, ok := externalFileIdentity(info)
 	if !ok {
 		return externalFileGeneration{}, false
 	}
 	return externalFileGeneration{
-		device: device, inode: inode, owner: owner, size: info.Size(),
+		identity: identity, size: info.Size(),
 		mode: info.Mode(), modified: info.ModTime().UnixNano(),
 	}, true
 }
@@ -581,13 +582,11 @@ func externalCredentialRevision(data []byte, path string, generation externalFil
 	hash.Write([]byte("cq-external-credential-v1\x00"))
 	hash.Write([]byte(filepath.Clean(path)))
 	hash.Write([]byte{0})
-	var metadata [6 * 8]byte
-	binary.LittleEndian.PutUint64(metadata[0:8], generation.device)
-	binary.LittleEndian.PutUint64(metadata[8:16], generation.inode)
-	binary.LittleEndian.PutUint64(metadata[16:24], generation.owner)
-	binary.LittleEndian.PutUint64(metadata[24:32], uint64(generation.size))
-	binary.LittleEndian.PutUint64(metadata[32:40], uint64(generation.mode))
-	binary.LittleEndian.PutUint64(metadata[40:48], uint64(generation.modified))
+	hash.Write([]byte(generation.identity))
+	var metadata [3 * 8]byte
+	binary.LittleEndian.PutUint64(metadata[0:8], uint64(generation.size))
+	binary.LittleEndian.PutUint64(metadata[8:16], uint64(generation.mode))
+	binary.LittleEndian.PutUint64(metadata[16:24], uint64(generation.modified))
 	hash.Write(metadata[:])
 	hash.Write(data)
 	return Revision(hex.EncodeToString(hash.Sum(nil)))

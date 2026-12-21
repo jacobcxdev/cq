@@ -8,7 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/dots"
+	"github.com/jacobcxdev/cq/internal/codexdesktop"
 )
 
 func TestDesktopReconciliationRetriesAndStops(t *testing.T) {
@@ -47,7 +47,7 @@ func TestDesktopUpgradeRetriesDuringShortIdleWindow(t *testing.T) {
 		var calls atomic.Int32
 		stop := startDesktopReconciliation(t.Context(), func(ctx context.Context) error {
 			if calls.Add(1) == 1 {
-				return dots.ErrDesktopUpgradePending
+				return codexdesktop.ErrDesktopUpgradePending
 			}
 			return nil
 		})

@@ -3,14 +3,211 @@ package codex
 import (
 	"context"
 	"errors"
+	"net"
 	"net/rpc"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/auth"
 )
+
+type blockingExternalCredentialSource struct {
+	started    chan struct{}
+	finished   chan struct{}
+	release    chan struct{}
+	startOnce  sync.Once
+	finishOnce sync.Once
+	candidate  ExternalCandidate
+}
+
+func (s *blockingExternalCredentialSource) Name() string { return "blocking-external" }
+func (s *blockingExternalCredentialSource) List(context.Context) ([]ExternalCandidate, error) {
+	return []ExternalCandidate{s.candidate}, nil
+}
+func (s *blockingExternalCredentialSource) Resolve(ctx context.Context, _ ExternalCandidateRef) (CredentialMaterial, error) {
+	s.startOnce.Do(func() { close(s.started) })
+	defer s.finishOnce.Do(func() { close(s.finished) })
+	select {
+	case <-ctx.Done():
+		return CredentialMaterial{}, ctx.Err()
+	case <-s.release:
+		return testCredentialMaterial(s.candidate.Identity, "released"), nil
+	}
+}
+
+func TestCredentialControlResolveExactHonoursClientCancellation(t *testing.T) {
+	coordinator, _ := testCoordinator(t)
+	source := &blockingExternalCredentialSource{
+		started: make(chan struct{}), finished: make(chan struct{}), release: make(chan struct{}),
+		candidate: ExternalCandidate{
+			Ref: ExternalCandidateRef{Source: "blocking-external", RecordID: "record-1", Revision: "revision-1"},
+			Identity: AccountIdentity{
+				AccountID: "rpc-account", UserID: "rpc-user", Email: "rpc@example.test",
+			},
+			Routable: true,
+		},
+	}
+	coordinator.ExternalSources = []ExternalCredentialSource{source}
+	serverConn, clientConn := net.Pipe()
+	server := rpc.NewServer()
+	ownerControl := &CredentialControl{owner: true, coordinator: coordinator}
+	if err := server.RegisterName("CredentialRPC", &credentialRPC{Coordinator: coordinator, Control: ownerControl}); err != nil {
+		t.Fatal(err)
+	}
+	go server.ServeConn(serverConn)
+	client := &CredentialControl{client: rpc.NewClient(clientConn)}
+	defer client.Close()
+	defer serverConn.Close()
+	defer close(source.release)
+
+	inventory, err := coordinator.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned := PlanCandidate(inventory.Accounts[0], inventory.Accounts[0].Candidates[0])
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() {
+		_, resolveErr := client.ResolveExact(ctx, planned)
+		result <- resolveErr
+	}()
+	select {
+	case <-source.started:
+	case <-time.After(time.Second):
+		t.Fatal("delegated exact resolution did not reach owner")
+	}
+	cancel()
+	select {
+	case resolveErr := <-result:
+		if !errors.Is(resolveErr, context.Canceled) {
+			t.Fatalf("ResolveExact error = %v, want context.Canceled", resolveErr)
+		}
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("delegated exact resolution ignored client cancellation")
+	}
+	select {
+	case <-source.finished:
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("delegated exact resolution did not cancel owner-side source resolution")
+	}
+}
+
+type blockingListExternalCredentialSource struct {
+	mu        sync.Mutex
+	calls     int
+	started   chan struct{}
+	finished  chan struct{}
+	release   chan struct{}
+	candidate ExternalCandidate
+}
+
+func (s *blockingListExternalCredentialSource) Name() string { return "blocking-list" }
+func (s *blockingListExternalCredentialSource) List(ctx context.Context) ([]ExternalCandidate, error) {
+	s.mu.Lock()
+	s.calls++
+	call := s.calls
+	s.mu.Unlock()
+	if call == 1 {
+		return []ExternalCandidate{s.candidate}, nil
+	}
+	close(s.started)
+	defer close(s.finished)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.release:
+		return []ExternalCandidate{s.candidate}, nil
+	}
+}
+func (s *blockingListExternalCredentialSource) Resolve(context.Context, ExternalCandidateRef) (CredentialMaterial, error) {
+	return CredentialMaterial{}, errors.New("unexpected external resolution")
+}
+
+func TestResolvePlannedCandidateCancelsDelegatedInventoryRelist(t *testing.T) {
+	coordinator, _ := testCoordinator(t)
+	identity := AccountIdentity{AccountID: "rpc-account", UserID: "rpc-user", Email: "rpc@example.test"}
+	source := &blockingListExternalCredentialSource{
+		started: make(chan struct{}), finished: make(chan struct{}), release: make(chan struct{}),
+		candidate: ExternalCandidate{
+			Ref:      ExternalCandidateRef{Source: "blocking-list", RecordID: "record-1", Revision: "revision-2"},
+			Identity: identity, Routable: true,
+		},
+	}
+	coordinator.ExternalSources = []ExternalCredentialSource{source}
+	serverConn, clientConn := net.Pipe()
+	server := rpc.NewServer()
+	ownerControl := &CredentialControl{owner: true, coordinator: coordinator}
+	if err := server.RegisterName("CredentialRPC", &credentialRPC{Coordinator: coordinator, Control: ownerControl}); err != nil {
+		t.Fatal(err)
+	}
+	go server.ServeConn(serverConn)
+	client := &CredentialControl{client: rpc.NewClient(clientConn)}
+	defer client.Close()
+	defer serverConn.Close()
+	defer close(source.release)
+
+	accountKey := generationAccountKey(identity, SourceExternal, source.Name()+":"+source.candidate.Ref.RecordID)
+	planned := PlannedCandidate{
+		Ref: CandidateRef{
+			AccountKey:  accountKey,
+			CandidateID: CandidateID(SourceExternal.String() + ":" + shortHash(source.Name()+":"+source.candidate.Ref.RecordID)),
+		},
+		Revision: "revision-1", Source: SourceExternal, Identity: identity,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan error, 1)
+	go func() {
+		_, _, resolveErr := ResolvePlannedCandidate(ctx, client, client, planned)
+		result <- resolveErr
+	}()
+	select {
+	case <-source.started:
+	case <-time.After(time.Second):
+		t.Fatal("stale replan did not reach delegated inventory relist")
+	}
+	cancel()
+	select {
+	case resolveErr := <-result:
+		if !errors.Is(resolveErr, context.Canceled) {
+			t.Fatalf("ResolvePlannedCandidate error = %v, want context.Canceled", resolveErr)
+		}
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("stale replan ignored client cancellation during delegated inventory relist")
+	}
+	select {
+	case <-source.finished:
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("delegated inventory relist did not cancel owner-side source listing")
+	}
+}
+
+func TestCredentialRPCCancellationCanArriveBeforeRequestBegins(t *testing.T) {
+	rpcServer := &credentialRPC{}
+	requestID := CredentialRPCRequestID{1}
+	if err := rpcServer.CancelRequest(CancelCredentialRPCArgs{RequestID: requestID}, &struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, finish := rpcServer.beginRequest(requestID)
+	defer finish()
+	select {
+	case <-ctx.Done():
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			t.Fatalf("request context error = %v, want context.Canceled", ctx.Err())
+		}
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("request did not consume cancellation that arrived before registration")
+	}
+	rpcServer.requestMu.Lock()
+	_, requestPresent := rpcServer.requests[requestID]
+	_, pendingPresent := rpcServer.pending[requestID]
+	rpcServer.requestMu.Unlock()
+	if requestPresent || pendingPresent {
+		t.Fatalf("request registry retained cancelled request: request=%t pending=%t", requestPresent, pendingPresent)
+	}
+}
 
 func TestDefaultCredentialControlPathUsesStateDirectory(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "cq", "state")

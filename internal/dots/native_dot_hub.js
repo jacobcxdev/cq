@@ -1,5 +1,4 @@
-(async () => {
-  const resolved = await import('app://-/assets/MODULE_ASSET_PLACEHOLDER');
+(async (resolved, scope, profileIDs) => {
   const runtime = (await import('app://-/assets/MODULE_ASSET_PLACEHOLDER')).__webpack_require__;
   const selectors = CQ_HUB_SELECTORS;
   const moduleId = selectors?.Gate.module ?? 'vXFM';
@@ -11,43 +10,10 @@
   const teamHub = CQ_TEAM_DOT_HUB;
   const catalogue = selectors ? runtime(selectors.Catalogue.module)[selectors.Catalogue.export] :
     teamHub ? runtime('imTH').Tr : hub.M1;
-  const root = document.getElementById('root');
-  const key = root && Object.keys(root).find(name => name.startsWith('__reactContainer$'));
-  const container = key && root[key];
-  const fibres = [container?.current ?? container];
-  const seen = new Set();
-  let scope;
+  if (scope.scope !== gate?.scope || scope.get(resolved.GMr) !== CQ_SYSTEM_ACCOUNT ||
+      typeof scope.get(resolved.XMr) !== 'string' || !scope.get(resolved.JMr)) return {enabled: false};
 
-  function inspect(value, depth) {
-    if (scope || !value || typeof value !== 'object' || seen.has(value)) return;
-    seen.add(value);
-    try {
-      if (value.scope === gate?.scope && typeof value.get === 'function' &&
-          typeof value.watch === 'function' && value.get(resolved.GMr) === CQ_SYSTEM_ACCOUNT &&
-          typeof value.get(resolved.XMr) === 'string' && value.get(resolved.JMr)) {
-        scope = value;
-        return;
-      }
-    } catch {}
-    if (depth > 0) {
-      for (const field of Object.values(Object.getOwnPropertyDescriptors(value))) {
-        if ('value' in field) inspect(field.value, depth - 1);
-      }
-    }
-  }
-
-  for (let i = 0; i < fibres.length && i < 10000 && !scope; i++) {
-    const fibre = fibres[i];
-    if (!fibre) continue;
-    inspect(fibre.memoizedProps, 3);
-    let hook = fibre.memoizedState;
-    for (let j = 0; hook && j < 100 && !scope; j++, hook = hook.next) inspect(hook.memoizedState, 3);
-    if (fibre.child) fibres.push(fibre.child);
-    if (fibre.sibling) fibres.push(fibre.sibling);
-  }
-  if (!scope) return {enabled: false};
-
-  const expected = new Set(CQ_DOT_PROFILE_IDS);
+  const expected = new Set(profileIDs);
   const profiles = scope.get(catalogue);
   if (!Array.isArray(profiles) || profiles.length !== expected.size ||
       new Set(profiles.map(profile => profile.id)).size !== expected.size ||
@@ -55,12 +21,20 @@
     return {enabled: false};
   }
 
-  const enabled = scope.get(gate);
+  let enabled = scope.get(gate);
   const store = scope.node.store;
   const binding = scope.node.cachedBindings.get(gate);
   const marker = Symbol.for(teamHub ? 'cq.dot-hub.30607.v1' : 'cq.dot-hub.29803.v1');
   const reachable = () => profiles.every(profile => scope.get(hub[CQ_DOT_REACHABILITY_EXPORT], profile.id) === true);
-  if (binding?.[marker]) return {enabled: enabled === true && reachable()};
+  const previous = binding?.[marker];
+  if (previous) {
+    if (previous.expected?.size === expected.size && profiles.every(p => previous.expected.has(p.id))) {
+      return {enabled: enabled === true && reachable()};
+    }
+    // Rebuild only after the validated roster changes, e.g. on sign-in recovery.
+    previous.restore();
+    enabled = scope.get(gate);
+  }
   if (!store && teamHub && binding && enabled === false) {
     const graph = scope.node.graph;
     const cache = scope.node.cachedBindings;
@@ -115,7 +89,7 @@
       const ids = new Set([...current.mine, ...current.shared].map(p => p.id));
       if (ids.size === expected.size && profiles.every(p => ids.has(p.id)) &&
           scope.get(gate) === true && reachable()) {
-        Object.defineProperty(binding, marker, {value: {restore}, configurable: true});
+        Object.defineProperty(binding, marker, {value: {restore, expected}, configurable: true});
         return {enabled: true};
       }
     } catch {}
@@ -211,7 +185,7 @@
     Object.defineProperties(binding, {
       init: {value: false, writable: true, configurable: true},
       write: {value: (_get, set, value) => set(binding, value), writable: true, configurable: true},
-      [marker]: {value: {restore}, configurable: true},
+      [marker]: {value: {restore, expected}, configurable: true},
     });
     binding.read = get => get(binding);
     store.set(binding, true);
@@ -219,4 +193,4 @@
   } catch {}
   restore();
   return {enabled: false};
-})()
+})

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestCaptureCodexInstalledProtectedDigestDetectsManagedAccountNamespaceChanges(t *testing.T) {
@@ -24,6 +25,7 @@ func TestCaptureCodexInstalledProtectedDigestDetectsManagedAccountNamespaceChang
 			if err := os.WriteFile(filepath.Join(accounts, "second.auth.json"), []byte("second\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			testutil.SetMode(t, filepath.Join(accounts, "second.auth.json"), 0o600)
 		}},
 		{name: "delete", mutate: func(t *testing.T, accounts string) {
 			t.Helper()
@@ -42,25 +44,28 @@ func TestCaptureCodexInstalledProtectedDigestDetectsManagedAccountNamespaceChang
 			if err := os.WriteFile(replacementPath, data, 0o600); err != nil {
 				t.Fatal(err)
 			}
+			testutil.SetMode(t, replacementPath, 0o600)
 			if err := os.Rename(replacementPath, path); err != nil {
 				t.Fatal(err)
 			}
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			accounts := filepath.Join(t.TempDir(), "accounts")
+			accounts := filepath.Join(testutil.PrivateRoot(t), "accounts")
 			if err := os.Mkdir(accounts, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			testutil.SetPrivateDir(t, accounts)
 			if err := os.WriteFile(filepath.Join(accounts, "first.auth.json"), []byte("first\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			before, err := captureCodexInstalledProtectedDigest(codexInstalledProtectedPath{path: accounts})
+			testutil.SetMode(t, filepath.Join(accounts, "first.auth.json"), 0o600)
+			before, err := captureCodexInstalledProtectedDigest(testutil.PrivateFS(t, accounts), codexInstalledProtectedPath{path: accounts})
 			if err != nil {
 				t.Fatalf("capture before: %v", err)
 			}
 			test.mutate(t, accounts)
-			after, err := captureCodexInstalledProtectedDigest(codexInstalledProtectedPath{path: accounts})
+			after, err := captureCodexInstalledProtectedDigest(testutil.PrivateFS(t, accounts), codexInstalledProtectedPath{path: accounts})
 			if err != nil {
 				t.Fatalf("capture after: %v", err)
 			}
@@ -72,28 +77,31 @@ func TestCaptureCodexInstalledProtectedDigestDetectsManagedAccountNamespaceChang
 }
 
 func TestCodexInstalledHTTPProtectedFileAcceptsStandardCodexCoreDirectory(t *testing.T) {
-	coreDir := filepath.Join(t.TempDir(), ".codex")
+	coreDir := filepath.Join(testutil.PrivateRoot(t), ".codex")
 	if err := os.Mkdir(coreDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, coreDir, 0o755)
 	authPath := filepath.Join(coreDir, "auth.json")
 	if err := os.WriteFile(authPath, []byte("protected"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, authPath, 0o600)
 	protected := codexInstalledProtectedPath{path: authPath, ownerControlledDirectory: true}
-	if digest, err := captureCodexInstalledProtectedDigest(protected); err != nil || digest.absent || digest.directory {
+	if digest, err := captureCodexInstalledProtectedDigest(testutil.PrivateFS(t, coreDir), protected); err != nil || digest.absent || digest.directory {
 		t.Fatalf("standard Codex protected file = %+v, %v", digest, err)
 	}
 	protected.ownerControlledDirectory = false
-	if _, err := captureCodexInstalledProtectedDigest(protected); !errors.Is(err, fsutil.ErrUnsafeSecurePath) {
+	if _, err := captureCodexInstalledProtectedDigest(testutil.PrivateFS(t, coreDir), protected); !errors.Is(err, fsutil.ErrUnsafeSecurePath) {
 		t.Fatalf("strict private-directory audit error = %v, want unsafe path", err)
 	}
 }
 
 func TestDefaultCodexInstalledHTTPProtectedPathsIncludeMarkerAndManagedAccounts(t *testing.T) {
-	home := t.TempDir()
-	markerDir := filepath.Join(t.TempDir(), "cq")
+	home := testutil.PrivateRoot(t)
+	markerDir := filepath.Join(testutil.PrivateRoot(t), "cq")
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("CODEX_HOME", "")
 	paths, err := defaultCodexInstalledHTTPProtectedPaths(markerDir)
 	if err != nil {
@@ -117,35 +125,33 @@ func TestDefaultCodexInstalledHTTPProtectedPathsIncludeMarkerAndManagedAccounts(
 }
 
 func TestCaptureCodexInstalledProtectedDigestsRejectsWrongDeclaredKind(t *testing.T) {
-	root := t.TempDir()
-	if err := os.Chmod(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	root := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, root)
 	file := filepath.Join(root, "auth.json")
 	if err := os.WriteFile(file, []byte("auth\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, file, 0o600)
 	for _, protected := range []codexInstalledProtectedPath{
 		{path: root},
 		{path: file, directory: true},
 	} {
-		if _, err := captureCodexInstalledProtectedDigests([]codexInstalledProtectedPath{protected}); err == nil {
+		if _, err := captureCodexInstalledProtectedDigests(testutil.PrivateFS(t, root), []codexInstalledProtectedPath{protected}); err == nil {
 			t.Fatalf("wrong declared kind accepted for %q", protected.path)
 		}
 	}
 }
 
 func TestCodexInstalledHTTPAuditAuthoritySealsIndependentDeltas(t *testing.T) {
-	root := t.TempDir()
-	if err := os.Chmod(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	root := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, root)
 	authPath := filepath.Join(root, "auth.json")
 	registryPath := filepath.Join(root, "registry.json")
 	for _, path := range []string{authPath, registryPath} {
 		if err := os.WriteFile(path, []byte("protected\n"), 0o600); err != nil {
 			t.Fatalf("write protected file: %v", err)
 		}
+		testutil.SetMode(t, path, 0o600)
 	}
 	privacyRoot := filepath.Join(root, "runtime")
 	if err := os.Mkdir(privacyRoot, 0o700); err != nil {
@@ -160,6 +166,7 @@ func TestCodexInstalledHTTPAuditAuthoritySealsIndependentDeltas(t *testing.T) {
 	}
 	outcome := &codexInstalledHTTPClientOutcome{}
 	authority := newCodexInstalledHTTPAuditAuthority(codexInstalledHTTPAuditAuthorityConfig{
+		filesystem:     testutil.PrivateFS(t, root),
 		routes:         routes,
 		client:         outcome,
 		protectedPaths: []codexInstalledProtectedPath{{path: authPath}, {path: registryPath}},
@@ -197,14 +204,13 @@ func TestCodexInstalledHTTPAuditAuthoritySealsIndependentDeltas(t *testing.T) {
 }
 
 func TestCodexInstalledHTTPAuditAuthorityCountsMutationLeakAndEgress(t *testing.T) {
-	root := t.TempDir()
-	if err := os.Chmod(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	root := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, root)
 	protected := filepath.Join(root, "auth.json")
 	if err := os.WriteFile(protected, []byte("before\n"), 0o600); err != nil {
 		t.Fatalf("write protected file: %v", err)
 	}
+	testutil.SetMode(t, protected, 0o600)
 	privacyRoot := filepath.Join(root, "runtime")
 	if err := os.Mkdir(privacyRoot, 0o700); err != nil {
 		t.Fatalf("mkdir privacy root: %v", err)
@@ -215,6 +221,7 @@ func TestCodexInstalledHTTPAuditAuthorityCountsMutationLeakAndEgress(t *testing.
 	}
 	outcome := &codexInstalledHTTPClientOutcome{}
 	authority := newCodexInstalledHTTPAuditAuthority(codexInstalledHTTPAuditAuthorityConfig{
+		filesystem:     testutil.PrivateFS(t, root),
 		routes:         routes,
 		client:         outcome,
 		protectedPaths: []codexInstalledProtectedPath{{path: protected}},
@@ -259,14 +266,13 @@ func TestCodexInstalledHTTPAuditAuthorityRejectsPriorClientOutcome(t *testing.T)
 		{name: "egress", prepare: func(outcome *codexInstalledHTTPClientOutcome) { outcome.egressAttempts.Store(1) }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			if err := os.Chmod(root, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			root := testutil.PrivateRoot(t)
+			testutil.SetPrivateDir(t, root)
 			protected := filepath.Join(root, "auth.json")
 			if err := os.WriteFile(protected, []byte("protected\n"), 0o600); err != nil {
 				t.Fatalf("write protected file: %v", err)
 			}
+			testutil.SetMode(t, protected, 0o600)
 			privacyRoot := filepath.Join(root, "runtime")
 			if err := os.Mkdir(privacyRoot, 0o700); err != nil {
 				t.Fatalf("mkdir privacy root: %v", err)
@@ -278,6 +284,7 @@ func TestCodexInstalledHTTPAuditAuthorityRejectsPriorClientOutcome(t *testing.T)
 			outcome := &codexInstalledHTTPClientOutcome{}
 			test.prepare(outcome)
 			authority := newCodexInstalledHTTPAuditAuthority(codexInstalledHTTPAuditAuthorityConfig{
+				filesystem:     testutil.PrivateFS(t, root),
 				routes:         routes,
 				client:         outcome,
 				protectedPaths: []codexInstalledProtectedPath{{path: protected}},

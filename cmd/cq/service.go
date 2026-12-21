@@ -99,6 +99,7 @@ type serviceStateStore interface {
 
 type serviceLifecycle struct {
 	Platform              servicePlatform
+	SnapshotFS            fsutil.OSFileSystem
 	Store                 serviceStateStore
 	Executable            string
 	Version               string
@@ -257,7 +258,7 @@ func (lifecycle *serviceLifecycle) Snapshot(ctx context.Context, owner installst
 	if len(data) > maxServiceSnapshotBytes {
 		return fmt.Errorf("service snapshot exceeds size limit")
 	}
-	write := func() error { return fsutil.SecureAtomicWrite(fsutil.OSFileSystem{}, path, data) }
+	write := func() error { return fsutil.SecureAtomicWrite(lifecycle.SnapshotFS, path, data) }
 	if owner == installstate.OwnerHomebrew && lifecycle.RuntimeSnapshotWrite != nil {
 		write = func() error { return lifecycle.RuntimeSnapshotWrite(ctx, path, data) }
 	}
@@ -274,7 +275,7 @@ func (lifecycle *serviceLifecycle) Restore(ctx context.Context, owner installsta
 	if err := validateServiceSnapshotPath(path); err != nil {
 		return err
 	}
-	data, err := fsutil.ReadSecureFile(fsutil.OSFileSystem{}, path, maxServiceSnapshotBytes)
+	data, err := fsutil.ReadSecureFile(lifecycle.SnapshotFS, path, maxServiceSnapshotBytes)
 	if err != nil {
 		return fmt.Errorf("read service snapshot: %w", err)
 	}

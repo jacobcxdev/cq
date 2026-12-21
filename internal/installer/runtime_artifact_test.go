@@ -1,5 +1,3 @@
-//go:build !windows
-
 package installer
 
 import (
@@ -13,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
@@ -67,14 +66,15 @@ func TestRuntimeArtifactPruningRejectsUnsafeReferencesAndSkipsUnknownEntries(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"relative", "/foreign/cq", filepath.Join(store.Roots.State, "runtime-artifacts", strings.Repeat("A", 64), "cq")} {
+	name := filepath.Base(artifact.Path)
+	for _, path := range []string{"relative", filepath.Join(testutil.Abs("/foreign"), name), store.artifactPath(strings.Repeat("A", 64))} {
 		if err := store.Prune(ctx, func() ([]string, error) { return []string{path}, nil }); err == nil {
 			t.Fatalf("unsafe reference accepted: %s", path)
 		}
 	}
 	root := filepath.Dir(filepath.Dir(artifact.Path))
 	outside := t.TempDir()
-	outsideFile := filepath.Join(outside, "cq")
+	outsideFile := filepath.Join(outside, name)
 	if err := os.WriteFile(outsideFile, []byte("keep"), 0o500); err != nil {
 		t.Fatal(err)
 	}
@@ -89,13 +89,15 @@ func TestRuntimeArtifactPruningRejectsUnsafeReferencesAndSkipsUnknownEntries(t *
 	if err := os.Mkdir(invalid, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(invalid, "cq"), []byte("foreign"), 0o500); err != nil {
+	testutil.SetPrivateDir(t, invalid)
+	if err := os.WriteFile(filepath.Join(invalid, name), []byte("foreign"), 0o500); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, filepath.Join(invalid, name), 0o500)
 	if err := store.Prune(ctx, func() ([]string, error) { return []string{artifact.Path}, nil }); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{artifact.Path, outsideFile, unknown, filepath.Join(invalid, "cq")} {
+	for _, path := range []string{artifact.Path, outsideFile, unknown, filepath.Join(invalid, name)} {
 		if _, err := os.Lstat(path); err != nil {
 			t.Fatalf("pruning removed unknown or referenced entry: %s %v", path, err)
 		}
@@ -104,6 +106,12 @@ func TestRuntimeArtifactPruningRejectsUnsafeReferencesAndSkipsUnknownEntries(t *
 
 func buildUpgradeArtifact(t *testing.T, version string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		// The installed CLI resolves real configuration through the registry.
+		// Use the same synthetic runtime-check protocol as the tampering tests.
+		t.Setenv("CQ_RUNTIME_ARTIFACT_TEST_CHECKS", filepath.Join(t.TempDir(), "checks"))
+		return buildRuntimeArtifactProbe(t, version)
+	}
 	path := filepath.Join(t.TempDir(), "cq")
 	cmd := exec.Command("go", "build", "-o", path, "-ldflags", "-X main.version="+version, "../../cmd/cq")
 	if output, err := cmd.CombinedOutput(); err != nil {
@@ -111,18 +119,17 @@ func buildUpgradeArtifact(t *testing.T, version string) string {
 	}
 	return path
 }
+
 func upgradeArtifactStore(t *testing.T) RuntimeArtifactStore {
 	t.Helper()
-	return RuntimeArtifactStore{FS: fsutil.OSFileSystem{}, Roots: userdirs.Roots{State: filepath.Join(t.TempDir(), "state")}}
+	fsys, root := secureInstallerTestRoot(t)
+	return RuntimeArtifactStore{FS: fsys, Roots: userdirs.Roots{State: filepath.Join(root, "state")}}
 }
 
 func TestRuntimeArtifactStageChecksOnceAndRejectsStorageTampering(t *testing.T) {
-	source := buildRuntimeArtifactProbe(t)
+	source := buildRuntimeArtifactProbe(t, "0.34.0")
 	for _, mode := range []string{"none", "contents", "mode", "symlink"} {
 		t.Run("tamper_"+mode, func(t *testing.T) {
-			if runtime.GOOS == "windows" && mode != "none" {
-				t.Skip("Windows does not allow replacing a running executable")
-			}
 			checks := filepath.Join(t.TempDir(), "checks")
 			t.Setenv("CQ_RUNTIME_ARTIFACT_TEST_CHECKS", checks)
 			t.Setenv("CQ_RUNTIME_ARTIFACT_TEST_TAMPER", mode)
@@ -143,9 +150,9 @@ func TestRuntimeArtifactStageChecksOnceAndRejectsStorageTampering(t *testing.T) 
 	}
 }
 
-func buildRuntimeArtifactProbe(t *testing.T) string {
+func buildRuntimeArtifactProbe(t *testing.T, version string) string {
 	t.Helper()
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	mainDirectory := filepath.Join(root, "cmd", "cq")
 	if err := os.MkdirAll(mainDirectory, 0o700); err != nil {
 		t.Fatal(err)
@@ -158,9 +165,13 @@ func buildRuntimeArtifactProbe(t *testing.T) string {
 import (
     "encoding/json"
     "os"
+    "os/exec"
+    "path/filepath"
     "runtime"
     "strconv"
 )
+
+var version string
 
 func main() {
     if len(os.Args) != 4 || os.Args[1] != "proxy" || os.Args[2] != "runtime-check" || os.Args[3] != "--json" {
@@ -184,7 +195,12 @@ func main() {
             panic(err)
         }
     case "mode":
-        if err := os.Chmod(executable, 0700); err != nil {
+        if runtime.GOOS == "windows" {
+            tool := filepath.Join(os.Getenv("SystemRoot"), "System32", "icacls.exe")
+            if err := exec.Command(tool, executable, "/grant", "*S-1-1-0:R").Run(); err != nil {
+                panic(err)
+            }
+        } else if err := os.Chmod(executable, 0700); err != nil {
             panic(err)
         }
     }
@@ -205,7 +221,7 @@ func main() {
         protocol = parsed
     }
     result := map[string]any{
-        "schema_version": 1, "version": "0.34.0", "protocol_version": protocol,
+        "schema_version": 1, "version": version, "protocol_version": protocol,
         "goos": runtime.GOOS, "goarch": runtime.GOARCH,
     }
     if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
@@ -216,12 +232,13 @@ func main() {
 	if err := os.WriteFile(filepath.Join(mainDirectory, "main.go"), []byte(code), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(root, "cq")
-	command := exec.Command("go", "build", "-o", path, "./cmd/cq")
+	path := filepath.Join(root, goDestinationExecutableName(runtime.GOOS))
+	command := exec.Command("go", "build", "-o", path, "-ldflags", "-X main.version="+version, "./cmd/cq")
 	command.Dir = root
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("build runtime probe: %v\n%s", err, output)
 	}
+	testutil.SetMode(t, path, 0o500)
 	return path
 }
 
@@ -238,19 +255,23 @@ func TestRuntimeArtifactSurvivesCaskRenameAndPurge(t *testing.T) {
 	if err := store.Verify(context.Background(), artifact); err != nil {
 		t.Fatal(err)
 	}
-	info, err := os.Stat(artifact.Path)
-	if err != nil || info.Mode().Perm() != 0o500 {
+	if runtime.GOOS == "windows" {
+		if err := fsutil.ValidateSecureRegularFile(store.FS, artifact.Path); err != nil {
+			t.Fatalf("runtime permissions: %v", err)
+		}
+	} else if info, err := os.Stat(artifact.Path); err != nil || info.Mode().Perm() != 0o500 {
 		t.Fatalf("runtime permissions: %v %v", info, err)
 	}
 }
+
 func TestRuntimeArtifactRejectsForeignOrChangedExecutable(t *testing.T) {
 	store := upgradeArtifactStore(t)
-	source := filepath.Join(t.TempDir(), "foreign")
+	source := filepath.Join(testutil.PrivateRoot(t), "foreign")
 	if err := os.WriteFile(source, []byte("#!/bin/sh\necho cq\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Stage(context.Background(), source); err == nil {
-		t.Fatal("foreign executable accepted")
+	if _, err := store.Stage(context.Background(), source); !errors.Is(err, ErrRuntimeArtifact) {
+		t.Fatalf("foreign executable returned %v, want invalid runtime artifact", err)
 	}
 	artifact, err := store.Stage(context.Background(), buildUpgradeArtifact(t, "0.34.0"))
 	if err != nil {
@@ -271,6 +292,17 @@ func TestRuntimeArtifactRejectsForeignOrChangedExecutable(t *testing.T) {
 		t.Fatal("changed executable accepted")
 	}
 }
+
+func TestRuntimeArtifactRejectsWritableSource(t *testing.T) {
+	store := upgradeArtifactStore(t)
+	source := buildRuntimeArtifactProbe(t, "0.34.0")
+	t.Setenv("CQ_RUNTIME_ARTIFACT_TEST_CHECKS", filepath.Join(t.TempDir(), "checks"))
+	testutil.SetMode(t, source, 0o722)
+	if _, err := store.Stage(context.Background(), source); err == nil {
+		t.Fatal("executable writable by others accepted")
+	}
+}
+
 func TestRuntimeArtifactsRetainSelectedPrevious(t *testing.T) {
 	store := upgradeArtifactStore(t)
 	old, err := store.Stage(context.Background(), buildUpgradeArtifact(t, "0.34.0"))
@@ -322,7 +354,7 @@ func TestRuntimeArtifactRejectsForgedVersion(t *testing.T) {
 }
 
 func TestRuntimeArtifactRetainsProbedProtocolForLegacyInspection(t *testing.T) {
-	source := buildRuntimeArtifactProbe(t)
+	source := buildRuntimeArtifactProbe(t, "0.34.0")
 	for _, protocol := range []string{"1", "2", "3"} {
 		t.Run(protocol, func(t *testing.T) {
 			t.Setenv("CQ_RUNTIME_ARTIFACT_TEST_PROTOCOL", protocol)

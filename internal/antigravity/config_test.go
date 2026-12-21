@@ -44,7 +44,7 @@ func TestConfigOnlySession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []Model{{"gemini-neon", "Gemini Neon"}, {"gemini-carbon", "Gemini Carbon"}}; !reflect.DeepEqual(c.models, want) {
+	if want := []Model{{ID: "claude", Name: "Claude"}, {ID: "gemini-neon", Name: "Gemini Neon"}, {ID: "gemini-carbon", Name: "Gemini Carbon"}, {ID: "gemini-bad", Name: "Other"}}; !reflect.DeepEqual(c.models, want) {
 		t.Fatalf("models = %+v, want %+v", c.models, want)
 	}
 }
@@ -54,7 +54,7 @@ func TestConfigOnlyDiscoveryUsesSelectedModelLevels(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Model{{"gemini-neon-high", "Gemini Neon"}, {"gemini-neon-low", "Gemini Neon"}, {"gemini-carbon", "Gemini Carbon"}}
+	want := []Model{{ID: "claude", Name: "Claude"}, {ID: "gemini-neon-high", Name: "Gemini Neon", Effort: "high"}, {ID: "gemini-neon-low", Name: "Gemini Neon", Effort: "low"}, {ID: "gemini-neon-max", Name: "Gemini Neon", Effort: "max"}, {ID: "gemini-carbon", Name: "Gemini Carbon"}, {ID: "gemini-bad", Name: "Other"}}
 	if got := c.pickerModels(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("picker = %+v, want %+v", got, want)
 	}
@@ -103,8 +103,8 @@ func TestConfigOnlyRejectsUnsupportedOrUnsafeSelections(t *testing.T) {
 		want               error
 	}{
 		{"unsupported level", base, "gemini-neon-xhigh", nil, ErrModelUnavailable},
-		{"unknown spelling", base, "gemini-neon-max", nil, ErrModelUnavailable},
-		{"unavailable model", base, "gemini-bad", nil, ErrModelUnavailable},
+		{"unknown spelling", base, "gemini-neon-unknown", nil, ErrModelUnavailable},
+		{"unavailable model", base, "gemini-missing", nil, ErrModelUnavailable},
 		{"missing response state", base, "gemini-carbon", []string{"{}"}, errProtocol},
 		{"ignored switch", base, "gemini-carbon", []string{base}, errProtocol},
 		{"changed mode", base, "gemini-carbon", []string{configSession("gemini-carbon", "auto", "low")}, ErrPermissionDenied},
@@ -142,5 +142,22 @@ func TestConfigExactVariantAndLegacyPrecedence(t *testing.T) {
 	}
 	if !strings.Contains(wire.String(), "session/set_mode") || !strings.Contains(wire.String(), "session/set_model") || strings.Contains(wire.String(), "set_config_option") {
 		t.Fatalf("legacy request sequence = %s", wire.String())
+	}
+}
+
+func TestConfigProviderDefinedEffort(t *testing.T) {
+	const id = "gemini-neon-very-high"
+	session := func(current string) string {
+		return strings.ReplaceAll(configSession("gemini-neon", "default", current), `"max"`, `"very-high"`)
+	}
+	c, wire, err := configClient(t, "", session("low"), session("very-high"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasModel(c.pickerModels(), id) {
+		t.Fatal("missing advertised effort")
+	}
+	if err := c.selectModel(id); err != nil || !strings.Contains(wire.String(), `"value":"very-high"`) {
+		t.Fatalf("provider effort not selected: %v", err)
 	}
 }

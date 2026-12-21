@@ -8,12 +8,12 @@ import (
 	"testing"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
-	"github.com/jacobcxdev/cq/internal/userdirs"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestInstallLockSerialisesMutations(t *testing.T) {
-	stateRoot := testInstallLockStateRoot(t)
-	locker := FileInstallLocker{FS: fsutil.OSFileSystem{}, StateRoot: stateRoot}
+	locker := testInstallLocker(t)
+	stateRoot := locker.StateRoot
 	first, err := locker.Acquire()
 	if err != nil {
 		t.Fatal(err)
@@ -42,8 +42,8 @@ func TestInstallLockSerialisesMutations(t *testing.T) {
 }
 
 func TestInstallLockExportsValidatedInheritedCapability(t *testing.T) {
-	stateRoot := testInstallLockStateRoot(t)
-	locker := FileInstallLocker{FS: fsutil.OSFileSystem{}, StateRoot: stateRoot}
+	locker := testInstallLocker(t)
+	stateRoot := locker.StateRoot
 	lock, err := locker.Acquire()
 	if err != nil {
 		t.Fatal(err)
@@ -106,57 +106,9 @@ type fileSystemWithoutInstallerLock struct {
 	fsutil.FileSystem
 }
 
-func testInstallLockStateRoot(t *testing.T) string {
+func testInstallLocker(t *testing.T) FileInstallLocker {
 	t.Helper()
-	if runtime.GOOS != "windows" {
-		return filepath.Join(t.TempDir(), "state")
-	}
-	roots, err := userdirs.Default()
-	if err != nil {
-		t.Fatal(err)
-	}
-	localRoot := filepath.Dir(roots.State)
-	stateExisted := pathExistsForInstallLockTest(t, roots.State)
-	localRootExisted := pathExistsForInstallLockTest(t, localRoot)
-	if err := fsutil.EnsureSecureDirectory(fsutil.OSFileSystem{}, roots.State); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if !stateExisted {
-			if err := os.Remove(roots.State); err != nil && !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("remove Windows installer lock state directory: %v", err)
-			}
-		}
-		if !localRootExisted {
-			if err := os.Remove(localRoot); err != nil && !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("remove Windows installer lock root: %v", err)
-			}
-		}
-	})
-	root, err := os.MkdirTemp(roots.State, "install-lock-test-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(root); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(root); err != nil {
-			t.Errorf("remove Windows installer lock test root: %v", err)
-		}
-	})
-	return root
-}
-
-func pathExistsForInstallLockTest(t *testing.T, path string) bool {
-	t.Helper()
-	_, err := os.Stat(path)
-	if err == nil {
-		return true
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return false
-	}
-	t.Fatal(err)
-	return false
+	root := filepath.Join(testutil.PrivateRoot(t), "state")
+	fsys := testutil.PrivateFS(t, root)
+	return FileInstallLocker{FS: fsys, StateRoot: root}
 }

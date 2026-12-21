@@ -5,10 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestCurationSkillInstallIsPrivateExactAndIdempotent(t *testing.T) {
@@ -132,10 +132,7 @@ func TestCurationSkillRejectsInvalidTargetsBeforeCreatingState(t *testing.T) {
 }
 
 func TestCurationSkillSymlinksNeverOverwriteExternalContent(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("temporary secure roots and symlink privileges are not enabled on Windows")
-	}
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := filepath.EvalSymlinks(testutil.PrivateRoot(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,12 +151,14 @@ func TestCurationSkillSymlinksNeverOverwriteExternalContent(t *testing.T) {
 			if err := os.Mkdir(parent, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			testutil.SetMode(t, parent, 0o700)
 			target := filepath.Join(parent, "curate-harness")
 			link := target
 			if kind == "file" {
 				if err := os.Mkdir(target, 0o700); err != nil {
 					t.Fatal(err)
 				}
+				testutil.SetPrivateDir(t, target)
 				link = filepath.Join(target, "SKILL.md")
 			}
 			source := external
@@ -169,7 +168,7 @@ func TestCurationSkillSymlinksNeverOverwriteExternalContent(t *testing.T) {
 			if err := os.Symlink(source, link); err != nil {
 				t.Fatal(err)
 			}
-			if result, err := InstallCurationSkill(fsutil.OSFileSystem{}, target); err == nil || result.Changed {
+			if result, err := InstallCurationSkill(testutil.PrivateFS(t, target), target); err == nil || result.Changed {
 				t.Fatalf("followed %s symlink: %#v, %v", kind, result, err)
 			}
 			got, err := os.ReadFile(externalFile)

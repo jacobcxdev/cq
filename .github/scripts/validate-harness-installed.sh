@@ -25,7 +25,7 @@ go version
 
 root=$(mktemp -d "${TMPDIR:-/tmp}/cq-harness-qualification.XXXXXX")
 trap 'rm -rf "$root"' EXIT
-go test -race -list '^TestHarnessInstalled' ./internal/dots >"$root/tests"
+go test -race -list '^TestHarnessInstalled' ./internal/codexdesktop >"$root/tests"
 sed -n '/^TestHarnessInstalled/{ /MCPHelper/d; p; }' "$root/tests" >"$root/required"
 [[ -s "$root/required" ]] || fail 'no installed harness tests were discovered'
 for required in \
@@ -42,7 +42,7 @@ pattern=$(paste -sd '|' "$root/required")
 echo 'Harness qualification cases:'
 cat "$root/required"
 if ! CQ_DOTS_HARNESS_INSTALLED_ACCEPTANCE=1 CQ_DOTS_HARNESS_INSTALLED_CODEX="$client" \
-  go test -race -count=1 -timeout=10m -json ./internal/dots -run "^($pattern)$" >"$root/results" 2>&1; then
+  go test -race -count=1 -timeout=10m -json ./internal/codexdesktop -run "^($pattern)$" >"$root/results" 2>&1; then
   cat "$root/results" >&2
   fail 'isolated native conformance failed'
 fi

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/auth"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type providerDoerFunc func(*http.Request) (*http.Response, error)
@@ -143,7 +144,7 @@ func TestFetchCredentialAuthorityLossReturnsPrivacySafeFetchError(t *testing.T) 
 func TestFetchPartialAuthorityWiringDoesNotUseReadableFilesystemCredentials(t *testing.T) {
 	identity := AccountIdentity{AccountID: "acct-1", UserID: "user-1", Email: "one@example.test"}
 	fs := newFakeFS()
-	fs.files["/fake/home/.codex/auth.json"] = codexAuthJSON(
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = codexAuthJSON(
 		"readable-filesystem-secret", identity.AccountID,
 		fakeCodexJWT(identity.Email, identity.AccountID, identity.UserID, "plus"),
 	)
@@ -400,9 +401,9 @@ func TestFetchRetainsLastLogicalInventoryAsStaleOnRealCoordinatorFailure(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join("/fake/home/.codex/accounts", string(ref.CandidateID)+".auth.json")
+	path := filepath.Join(testutil.Abs("/fake/home/.codex/accounts"), string(ref.CandidateID)+".auth.json")
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	before, err := fs.ReadFile(path)
 	if err != nil {
@@ -423,7 +424,7 @@ func TestFetchRetainsLastLogicalInventoryAsStaleOnRealCoordinatorFailure(t *test
 	}
 
 	const sensitive = "private managed directory and token-secret"
-	fs.readDirErr = map[string]error{"/fake/home/.codex/accounts": errors.New(sensitive)}
+	fs.readDirErr = map[string]error{testutil.Abs("/fake/home/.codex/accounts"): errors.New(sensitive)}
 	second, err := p.Fetch(context.Background(), time.Unix(1_700_000_000, 0))
 	if err != nil {
 		t.Fatalf("degraded Fetch error = %v, want typed result", err)
@@ -1160,7 +1161,7 @@ func TestFetchStaleManaged401UsesExactFreshCodexBarRevisionWithoutWrites(t *test
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	record, err := coordinator.loadRef(ref)
 	if err != nil {
@@ -1171,7 +1172,7 @@ func TestFetchStaleManaged401UsesExactFreshCodexBarRevisionWithoutWrites(t *test
 		t.Fatal(err)
 	}
 
-	codexBarRoot := filepath.Join(t.TempDir(), "CodexBar")
+	codexBarRoot := filepath.Join(testutil.PrivateRoot(t), "CodexBar")
 	writeCodexBarFixture(t, codexBarRoot, 0o600, nil)
 	coordinator.ExternalSources = []ExternalCredentialSource{NewCodexBarSource(codexBarRoot)}
 	inventory, err := coordinator.List(context.Background())

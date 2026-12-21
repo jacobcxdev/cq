@@ -23,7 +23,7 @@ func TestValidateCodexReleaseIgnoresCodexHomeForSystemAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("validate-codex-release: %v", err)
 	}
-	if got != want {
+	if got != shellPath(want) {
 		t.Fatalf("CQ_CODEX_LIVE_AUTH_FILE = %q, want %q", got, want)
 	}
 }
@@ -41,7 +41,7 @@ func TestValidateCodexReleasePrefersExplicitSystemAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("validate-codex-release: %v", err)
 	}
-	if got != want {
+	if got != shellPath(want) {
 		t.Fatalf("CQ_CODEX_LIVE_AUTH_FILE = %q, want %q", got, want)
 	}
 }
@@ -58,7 +58,7 @@ func TestValidateCodexReleaseSelectsDistinctManagedNormalClientAuth(t *testing.T
 		t.Fatalf("validate-codex-release: %v", err)
 	}
 	want := filepath.Join(home, "CodexBar", "managed-codex-homes", "fresh", "auth.json")
-	if !strings.Contains(events, "normal-client-auth="+want+"\n") {
+	if !strings.Contains(events, "normal-client-auth="+shellPath(want)+"\n") {
 		t.Fatalf("normal client auth was not propagated exactly:\n%s", events)
 	}
 }
@@ -282,10 +282,16 @@ func TestCodexValidationWorkflowsRunHardLimitFailoverGate(t *testing.T) {
 func TestValidateCodexReleaseRejectsInvalidSystemAuthBeforeStatusOrBuild(t *testing.T) {
 	repositoryRoot := validateCodexReleaseRepositoryRoot(t)
 	home := t.TempDir()
+	writeValidateCodexReleaseAuth(t, filepath.Join(home, ".codex", "auth.json"), 0o600)
 	decoy := filepath.Join(t.TempDir(), "decoy-codex-home")
 
+	malformed := filepath.Join(t.TempDir(), "malformed-auth.json")
+	if err := os.WriteFile(malformed, []byte(`{"account_id":"fixture-private-value",`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	unreadable := filepath.Join(t.TempDir(), "unreadable-auth.json")
-	writeValidateCodexReleaseAuth(t, unreadable, 0o000)
+	writeValidateCodexReleaseAuth(t, unreadable, 0o600)
+	denyFixtureRead(t, unreadable)
 	if file, err := os.Open(unreadable); err == nil {
 		_ = file.Close()
 		unreadable = ""
@@ -298,6 +304,7 @@ func TestValidateCodexReleaseRejectsInvalidSystemAuthBeforeStatusOrBuild(t *test
 	}{
 		{name: "relative", path: "relative-auth.json", want: "auth file must be absolute"},
 		{name: "directory", path: t.TempDir(), want: "auth file must be a regular file"},
+		{name: "malformed", path: malformed, want: "cannot decode routing account"},
 	}
 	if unreadable != "" {
 		fixtures = append(fixtures, struct {
@@ -307,15 +314,29 @@ func TestValidateCodexReleaseRejectsInvalidSystemAuthBeforeStatusOrBuild(t *test
 		}{name: "unreadable", path: unreadable, want: "auth file must be readable"})
 	}
 
+	check := func(t *testing.T, route, client, want string) {
+		t.Helper()
+		_, events, err := runValidateCodexReleaseShellWithNormalAuth(t, repositoryRoot, home, decoy, route, client)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("validate-codex-release = %v, want %q", err, want)
+		}
+		if strings.Contains(err.Error(), "jq:") || strings.Contains(err.Error(), "fixture-private-value") {
+			t.Fatal("auth failure exposed reader diagnostics or file content")
+		}
+		if events != "" {
+			t.Fatalf("invalid auth performed status or build work:\n%s", events)
+		}
+	}
 	for _, fixture := range fixtures {
 		t.Run(fixture.name, func(t *testing.T) {
-			_, events, err := runValidateCodexReleaseShell(t, repositoryRoot, home, decoy, fixture.path)
-			if err == nil || !strings.Contains(err.Error(), fixture.want) {
-				t.Fatalf("validate-codex-release = %v, want %q", err, fixture.want)
+			check(t, fixture.path, "", fixture.want)
+		})
+		t.Run("normal_client_"+fixture.name, func(t *testing.T) {
+			want := "normal client " + fixture.want
+			if fixture.name == "malformed" {
+				want = "cannot decode normal client account"
 			}
-			if events != "" {
-				t.Fatalf("invalid auth performed status or build work:\n%s", events)
-			}
+			check(t, "", fixture.path, want)
 		})
 	}
 }
@@ -477,38 +498,38 @@ JSON
 esac
 `,
 	}
+	if runtime.GOOS == "windows" {
+		// Native jq otherwise writes CRLF into POSIX command substitutions.
+		commands["jq"] = "#!/bin/sh\nexec \"$CQ_TEST_JQ\" --binary \"$@\"\n"
+	}
 	for name, body := range commands {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	path := bin + string(os.PathListSeparator) + "/usr/bin" + string(os.PathListSeparator) + "/bin"
-	if runtime.GOOS == "windows" {
-		t.Fatal("POSIX shell test ran on Windows")
-	}
 	env := []string{
-		"PATH=" + path,
-		"HOME=" + home,
-		"CODEX_HOME=" + codexHome,
-		"CQ_TEST_REPOSITORY_ROOT=" + repositoryRoot,
-		"CQ_TEST_AUTH_CAPTURE=" + authCapture,
-		"CQ_TEST_EVENTS=" + eventsPath,
-		"CQ_TEST_JQ=" + jq,
+		"PATH=" + shellPath(bin) + ":/usr/bin:/bin",
+		"HOME=" + shellPath(home),
+		"CODEX_HOME=" + shellPath(codexHome),
+		"CQ_TEST_REPOSITORY_ROOT=" + shellPath(repositoryRoot),
+		"CQ_TEST_AUTH_CAPTURE=" + shellPath(authCapture),
+		"CQ_TEST_EVENTS=" + shellPath(eventsPath),
+		"CQ_TEST_JQ=" + shellPath(jq),
 		"CQ_RELEASE_VALIDATION_VERSION=0.24.20",
 		"CQ_CODEX_ACCEPTANCE_EXECUTABLE=/usr/bin/true",
-		"CQ_CODEXBAR_LIVE_ROOT=" + filepath.Join(home, "CodexBar"),
+		"CQ_CODEXBAR_LIVE_ROOT=" + shellPath(filepath.Join(home, "CodexBar")),
 		"CQ_TEST_OMIT_RELEASE_TEST=" + omittedTest,
 	}
 	if explicitAuth != "" {
-		env = append(env, "CQ_CODEX_LIVE_AUTH_FILE="+explicitAuth)
+		env = append(env, "CQ_CODEX_LIVE_AUTH_FILE="+shellPath(explicitAuth))
 	}
 	if normalAuth != "" {
-		env = append(env, "CQ_CODEX_RELEASE_NORMAL_CLIENT_AUTH_FILE="+normalAuth)
+		env = append(env, "CQ_CODEX_RELEASE_NORMAL_CLIENT_AUTH_FILE="+shellPath(normalAuth))
 	}
 
 	env = append(env, extraEnvironment...)
-	command := exec.Command(filepath.Join(repositoryRoot, "scripts", "validate-codex-release"))
+	command := releaseScript(t, repositoryRoot, "validate-codex-release")
 	command.Dir = repositoryRoot
 	command.Env = env
 	output, err := command.CombinedOutput()

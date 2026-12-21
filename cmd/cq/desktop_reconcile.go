@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/dots"
+	"github.com/jacobcxdev/cq/internal/codexdesktop"
 )
 
 // The installed worker outlives individual refresh tasks and runs in the
@@ -40,7 +40,7 @@ func startDesktopReconciliation(parent context.Context, reconcile func(context.C
 				stop()
 				// A pending Windows handoff can otherwise miss the idle
 				// interval between turns. Never overlap expensive checks.
-				if errors.Is(err, dots.ErrDesktopUpgradePending) {
+				if errors.Is(err, codexdesktop.ErrDesktopUpgradePending) {
 					timer.Reset(10 * time.Second)
 					continue
 				}

@@ -2,9 +2,13 @@
 
 package installer
 
-import "testing"
+import (
+	"testing"
 
-func secureInstallerTestRoot(t *testing.T) string {
+	"github.com/jacobcxdev/cq/internal/fsutil"
+)
+
+func secureInstallerTestRoot(t *testing.T) (fsutil.OSFileSystem, string) {
 	t.Helper()
-	return t.TempDir()
+	return fsutil.OSFileSystem{}, t.TempDir()
 }

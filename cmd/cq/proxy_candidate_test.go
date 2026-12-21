@@ -20,11 +20,30 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/proxy"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
+func TestCandidateExecutableDigestRequiresProtectedFile(t *testing.T) {
+	base := testutil.PrivateRoot(t)
+	path := filepath.Join(base, "client")
+	if err := os.WriteFile(path, []byte("synthetic client"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testutil.SetMode(t, path, 0o700)
+	if _, err := digestCandidateExecutable(path, 1); !errors.Is(err, fsutil.ErrSecureFileTooLarge) {
+		t.Fatalf("oversized executable: %v", err)
+	}
+	testutil.SetMode(t, path, 0o722)
+	if _, err := digestCandidateExecutable(path, candidateExecutableMaxBytes); !errors.Is(err, fsutil.ErrUnsafeSecurePath) {
+		t.Fatalf("writable executable: %v", err)
+	}
+}
+
 func TestProxyCandidatePrepareStatusStartStop(t *testing.T) {
-	base := t.TempDir()
+	base := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, base)
 	root := filepath.Join(base, "candidate")
+	fsys := testutil.PrivateFS(t, base)
 	files := map[string]string{
 		"source.json":   `{"port":29280}`,
 		"release.json":  `{"release":"target"}`,
@@ -33,12 +52,12 @@ func TestProxyCandidatePrepareStatusStartStop(t *testing.T) {
 		"policy.json":   `{"generation":1}`,
 	}
 	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(base, name), []byte(body), 0o600); err != nil {
+		if err := fsutil.SecureAtomicWrite(fsys, filepath.Join(base, name), []byte(body)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	deps := candidateCommandDependencies{
-		FS: fsutil.OSFileSystem{}, Random: rand.Reader, Now: time.Now,
+		FS: fsys, Random: rand.Reader, Now: time.Now,
 		Start: func(_ context.Context, _ string, state proxy.CandidateLifecycleStateV1, token []byte) ([]byte, error) {
 			if len(token) != 32 {
 				t.Fatalf("control token length = %d", len(token))
@@ -102,19 +121,21 @@ func TestProxyCandidatePrepareStatusStartStop(t *testing.T) {
 }
 
 func TestProxyCandidateBarrierArtifactValidationAndRemoval(t *testing.T) {
-	base := t.TempDir()
+	base := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, base)
 	root := filepath.Join(base, "candidate")
+	fsys := testutil.PrivateFS(t, base)
 	for name, body := range map[string]string{
 		"source.json": `{"port":29281}`, "release.json": `{"release":"target"}`,
 		"codex": "synthetic executable", "registry.json": `{"clients":[]}`,
 	} {
-		if err := os.WriteFile(filepath.Join(base, name), []byte(body), 0o600); err != nil {
+		if err := fsutil.SecureAtomicWrite(fsys, filepath.Join(base, name), []byte(body)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	removed := false
 	deps := candidateCommandDependencies{
-		FS: fsutil.OSFileSystem{}, Random: rand.Reader, Now: time.Now,
+		FS: fsys, Random: rand.Reader, Now: time.Now,
 		Start: func(context.Context, string, proxy.CandidateLifecycleStateV1, []byte) ([]byte, error) {
 			return []byte("started"), nil
 		},
@@ -156,7 +177,7 @@ func TestProxyCandidateBarrierArtifactValidationAndRemoval(t *testing.T) {
 	if exit, runErr := runProxyCandidateCommand(context.Background(), io.Discard, prepare, deps); runErr != nil || exit != 0 {
 		t.Fatalf("prepare = %d, %v", exit, runErr)
 	}
-	store, state, err := proxy.OpenCandidateLifecycle(context.Background(), fsutil.OSFileSystem{}, root)
+	store, state, err := proxy.OpenCandidateLifecycle(context.Background(), fsys, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,8 +209,9 @@ func TestCandidateBarrierPersistsAuthenticatedReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	registrySum := sha256.Sum256(registryBody)
-	root := filepath.Join(t.TempDir(), "candidate")
-	store, state, err := proxy.PrepareCandidateLifecycle(context.Background(), fsutil.OSFileSystem{}, proxy.CandidatePrepareInputV1{
+	root := filepath.Join(testutil.PrivateRoot(t), "candidate")
+	fsys := testutil.PrivateFS(t, root)
+	store, state, err := proxy.PrepareCandidateLifecycle(context.Background(), fsys, proxy.CandidatePrepareInputV1{
 		Root: root, Port: 29282, SourceConfigDigest: strings.Repeat("1", 64), TargetReleaseBundleDigest: strings.Repeat("2", 64),
 		TargetReleaseSetDigest: strings.Repeat("3", 64), ClientBuild: "codex-test", ClientExecutableDigest: strings.Repeat("4", 64),
 		LocalTokenClientRegistryDigest: hex.EncodeToString(registrySum[:]), LocalTokenClientRegistry: registryBody, CredentialMode: "none",
@@ -204,7 +226,7 @@ func TestCandidateBarrierPersistsAuthenticatedReceipt(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	receiptBody, err := refreshCandidateBearerBarrier(context.Background(), fsutil.OSFileSystem{}, root, state, token, state.ValidationRunID)
+	receiptBody, err := refreshCandidateBearerBarrier(context.Background(), fsys, root, state, token, state.ValidationRunID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,8 +243,9 @@ func TestCandidateBarrierPersistsAuthenticatedReceipt(t *testing.T) {
 func TestCandidateRemovalRetiresRoot(t *testing.T) {
 	registry := []byte(`{"schema_version":1}`)
 	registrySum := sha256.Sum256(registry)
-	root := filepath.Join(t.TempDir(), "candidate")
-	store, _, err := proxy.PrepareCandidateLifecycle(context.Background(), fsutil.OSFileSystem{}, proxy.CandidatePrepareInputV1{
+	root := filepath.Join(testutil.PrivateRoot(t), "candidate")
+	fsys := testutil.PrivateFS(t, root)
+	store, _, err := proxy.PrepareCandidateLifecycle(context.Background(), fsys, proxy.CandidatePrepareInputV1{
 		Root: root, Port: 29283, SourceConfigDigest: strings.Repeat("1", 64), TargetReleaseBundleDigest: strings.Repeat("2", 64),
 		TargetReleaseSetDigest: strings.Repeat("3", 64), ClientBuild: "codex-test", ClientExecutableDigest: strings.Repeat("4", 64),
 		LocalTokenClientRegistryDigest: hex.EncodeToString(registrySum[:]), LocalTokenClientRegistry: registry, CredentialMode: "none",
@@ -237,7 +260,7 @@ func TestCandidateRemovalRetiresRoot(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeCandidateStateRoot(context.Background(), fsutil.OSFileSystem{}, root, state); err != nil {
+	if err := removeCandidateStateRoot(context.Background(), fsys, root, state); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
@@ -246,7 +269,10 @@ func TestCandidateRemovalRetiresRoot(t *testing.T) {
 }
 
 func TestCandidateReleaseValidationExportsAuthenticatedReceipt(t *testing.T) {
-	base := t.TempDir()
+	base := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, base)
+	root := filepath.Join(base, "candidate")
+	fsys := testutil.PrivateFS(t, base)
 	targetBody, target := operationalCandidateBundleForTest(t, "target", "1123456789abcdef0123456789abcdef01234567")
 	floorBody, _ := operationalCandidateBundleForTest(t, "floor", "0123456789abcdef0123456789abcdef01234567")
 	targetPath, floorPath := filepath.Join(base, "target.json"), filepath.Join(base, "floor.json")
@@ -254,13 +280,14 @@ func TestCandidateReleaseValidationExportsAuthenticatedReceipt(t *testing.T) {
 	floorReceipt := []byte(`{"kind":"synthetic-floor-acceptance"}`)
 	clientPath := filepath.Join(base, "client")
 	for path, body := range map[string][]byte{targetPath: targetBody, floorPath: floorBody, floorReceiptPath: floorReceipt} {
-		if err := os.WriteFile(path, body, 0o600); err != nil {
+		if err := fsutil.SecureAtomicWrite(fsys, path, body); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := os.WriteFile(clientPath, []byte("synthetic client"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, clientPath, 0o700)
 	clientDigest, err := digestCandidateExecutable(clientPath, candidateExecutableMaxBytes)
 	if err != nil {
 		t.Fatal(err)
@@ -272,9 +299,10 @@ func TestCandidateReleaseValidationExportsAuthenticatedReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
-	_ = listener.Close()
-	root := filepath.Join(base, "candidate")
-	store, _, err := proxy.PrepareCandidateLifecycle(context.Background(), fsutil.OSFileSystem{}, proxy.CandidatePrepareInputV1{
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, _, err := proxy.PrepareCandidateLifecycle(context.Background(), fsys, proxy.CandidatePrepareInputV1{
 		Root: root, Port: port, SourceConfigDigest: strings.Repeat("1", 64), TargetReleaseBundleDigest: hex.EncodeToString(targetSum[:]),
 		TargetReleaseSetDigest: target.Digest, ClientBuild: "codex-test", ClientExecutableDigest: clientDigest,
 		LocalTokenClientRegistryDigest: hex.EncodeToString(registrySum[:]), LocalTokenClientRegistry: registry, CredentialMode: "none",
@@ -282,6 +310,11 @@ func TestCandidateReleaseValidationExportsAuthenticatedReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	token, err := store.RuntimeControlToken()
 	if err != nil {
 		t.Fatal(err)
@@ -307,26 +340,27 @@ func TestCandidateReleaseValidationExportsAuthenticatedReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _, _ = stopCandidateRuntime(context.Background(), root, state, token) }()
+	defer func() {
+		if _, err := stopCandidateRuntime(context.Background(), root, state, token); err != nil {
+			t.Error(err)
+		}
+	}()
 	arguments := CandidateValidateReleaseArgumentsV1{
 		InstanceStateRoot: root, TargetReleaseBundle: targetPath, FloorReleaseBundle: floorPath,
 		FloorAcceptanceReceiptFile: floorReceiptPath, FloorAcceptanceReceipt: candidateDomainDigest("cq/release-import-floor/v1\x00", floorReceipt),
 		ClientBuild: "codex-test", ClientExecutable: clientPath, ValidationRun: state.ValidationRunID, ReceiptOut: outputPath,
 		ConfirmControlHealth: true,
 	}
-	digest, err := validateCandidateRelease(ctx, fsutil.OSFileSystem{}, arguments, state, token)
+	digest, err := validateCandidateRelease(ctx, fsys, arguments, state, token)
 	if err != nil || len(digest) != 64 {
 		t.Fatalf("validation = %q, %v", digest, err)
 	}
 	if output, err := os.ReadFile(outputPath); err != nil || len(output) == 0 || output[len(output)-1] != '\n' {
 		t.Fatalf("promotion output = %q, %v", output, err)
 	}
-	inspection, err := proxy.InspectCandidateReceiptState(ctx, fsutil.OSFileSystem{}, root, state.OperationID)
+	inspection, err := proxy.InspectCandidateReceiptState(ctx, fsys, root, state.OperationID)
 	if err != nil || !inspection.Found || inspection.PromotionDigest != digest {
 		t.Fatalf("receipt inspection = %#v, %v", inspection, err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
 	}
 }
 

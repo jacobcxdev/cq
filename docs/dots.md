@@ -114,6 +114,26 @@ catalogue immediately. If it reports `restart_required`, the installed proxy
 waits for an idle CQ session before reopening ChatGPT. To apply the update
 yourself, quit ChatGPT and open **ChatGPT via CQ**.
 
+If Remote Control disconnects during a send, Desktop may report “An earlier
+turn submission is not yet confirmed”. CQ watches for this alert and failed
+cross-host chat sends, including background handoffs. Once reconnected, CQ
+checks the saved chat, pending request, and queue. It waits for work to finish
+before refreshing the affected chat on the sending device. It preserves unread
+replies and stops if another request replaces the original. If the window
+reloads during recovery, CQ resumes checking the same request. It keeps
+only routing and request identifiers in the window's session storage.
+
+When you authorise a chat to coordinate with another chat, CQ tells the
+model to use that authorisation within the agreed scope. Codex still applies
+its tool permissions and approval prompts. Messages from another chat
+cannot grant permission.
+
+CQ never resends a message. Check the latest messages before retrying because
+a lost confirmation does not tell you whether the message arrived. If automatic
+recovery did not run, use **Refresh chat** or run
+`cq codex desktop recover '<remote chat link>'` on the sending device.
+Include the link’s `hostId` so CQ can identify the destination machine.
+
 On macOS, use `cq codex desktop install --mode isolated` for disposable research. This mode creates a separate app-data directory and Codex home. If its fresh window shows welcome or role onboarding, complete the native flow through the role stage. The window stays open while CQ setup messages and the relay pause. The watcher resumes them when the native workspace is ready. On macOS, existing installations without a mode use the isolated profile until you reinstall them.
 
 The default installation root is `~/.local/share/cq/dots` on macOS and
@@ -140,6 +160,11 @@ The installation root must be private and outside source checkouts, app packages
 The installer checks renderer contracts. Known archives retain their reviewed bindings. For rebuilt archives, CQ discovers the API, readiness, cache, local executor and message bus exports from source. Asset hashes and minified names may change between app builds. Missing or ambiguous contracts stop startup with a compatibility diagnostic. The build `22943` source excerpts exercise native cache ownership. Live UI and egress readiness have separate checks.
 
 When a renderer splits its room cache into lazy chunks, CQ verifies the runtime references and checks that the copies agree before loading the cache. For Team Dots, CQ follows the shared membership selector to the authenticated catalogue, grouping, and navigation selectors. It checks the active roster and verifies reachability after applying the sidebar override. Ambiguous selectors leave the optional override off unless the renderer has a previously qualified binding. On builds with a separate personal Dot, open **Dots** to see the full roster.
+
+When you open a chat in a separate window, CQ installs model picker headings
+there as well. CQ checks Team Dots as the new sidebar loads. The relay
+rechecks each window, including after a reload. The signed-in account and
+roster must match before CQ updates the sidebar.
 
 After a compatible app update, `start` or `sync` refreshes the renderer
 snapshot and preserves accounts, stable handles and setup records. An

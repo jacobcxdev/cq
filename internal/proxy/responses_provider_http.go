@@ -81,7 +81,7 @@ func (s *Server) tryHandleProviderResponsesEncoded(w http.ResponseWriter, r *htt
 		}
 	}
 	if provider == ProviderSharedBudget {
-		decoded, _, err = normaliseCQCompactionInput(decoded, s.cqCompactionToken())
+		decoded, _, err = normaliseCQCompactionInput(r.Header, decoded, s.cqCompactionToken())
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_request_error", "invalid CQ compaction input")
 			return true, model

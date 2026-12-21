@@ -17,10 +17,11 @@ import (
 )
 
 func TestWeeklyPlanPublicationMatchesCommittedSchedule(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state", "schedule.json")
+	disk, root := codexTestDisk(t)
+	path := filepath.Join(root, "state", "schedule.json")
 	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 	next := now.Add(5 * time.Minute)
-	store := NewResetAutomationStore(fsutil.OSFileSystem{}, path)
+	store := NewResetAutomationStore(disk, path)
 	saved, err := store.Update(context.Background(), func(s *ResetAutomationState) error {
 		s.Enabled, s.Mode, s.AutoEnrol = true, ResetAutomationAdaptive, true
 		s.PlanValid, s.LastReplanAt, s.NextReplanAt = true, &now, &next
@@ -50,10 +51,10 @@ func TestWeeklyPlanPublicationMatchesCommittedSchedule(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := fsutil.SecureAtomicWrite(fsutil.OSFileSystem{}, path+".weekly", data); err != nil {
+			if err := fsutil.SecureAtomicWrite(disk, path+".weekly", data); err != nil {
 				t.Fatal(err)
 			}
-			s, err := NewResetAutomationStore(fsutil.OSFileSystem{}, path).Load()
+			s, err := NewResetAutomationStore(disk, path).Load()
 			if err != nil || !s.AutoEnrol {
 				t.Fatalf("restart lost legacy consent: %+v, %v", s, err)
 			}
@@ -65,8 +66,9 @@ func TestWeeklyPlanPublicationMatchesCommittedSchedule(t *testing.T) {
 }
 
 func TestSharedCreditInventorySurvivesPrivatePublication(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state", "schedule.json")
-	store := NewResetAutomationStore(fsutil.OSFileSystem{}, path)
+	disk, root := codexTestDisk(t)
+	path := filepath.Join(root, "state", "schedule.json")
+	store := NewResetAutomationStore(disk, path)
 	now := time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)
 	expiry := now.Add(time.Minute)
 	count := 3
@@ -100,8 +102,9 @@ func TestSharedCreditInventorySurvivesPrivatePublication(t *testing.T) {
 }
 
 func TestWeeklyPlanAndHintSurviveInterruptedCommit(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state", "schedule.json")
-	fs := &resetScheduleFaultFS{}
+	disk, root := codexTestDisk(t)
+	path := filepath.Join(root, "state", "schedule.json")
+	fs := &resetScheduleFaultFS{OSFileSystem: disk}
 	store := NewResetAutomationStore(fs, path)
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	next := now.Add(5 * time.Minute)
@@ -135,7 +138,7 @@ func TestWeeklyPlanAndHintSurviveInterruptedCommit(t *testing.T) {
 	if !errors.Is(err, injected) {
 		t.Fatalf("unexpected update result: %v", err)
 	}
-	s, err := NewResetAutomationStore(fsutil.OSFileSystem{}, path).Load()
+	s, err := NewResetAutomationStore(disk, path).Load()
 	if err != nil || s.FreshWeeklyPlan(now, time.Time{}) == nil || s.WeeklyPlan.Accounts[0] != "a" || s.WeeklyPlan.ScopeInputs == nil || s.WeeklyPlan.ScopeInputs.Actions[0].CreditID != "accepted" || s.DemandHint.Multiplier != 1 || !s.AutoEnrol {
 		t.Fatalf("initial decision did not survive failed commit: %+v, %v", s, err)
 	}

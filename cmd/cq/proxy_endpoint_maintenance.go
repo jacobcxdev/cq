@@ -18,7 +18,19 @@ import (
 
 const legacyEndpointProofMaxBytes = 16 << 10
 
+type endpointTransition interface {
+	Ticket() codexprov.LegacyCredentialEndpointTransitionTicket
+	State() codexprov.CredentialEndpointMaintenanceState
+	Activate(context.Context) error
+	Rollback(context.Context) error
+	Close() error
+}
+
 type proxyEndpointMaintenanceDependencies struct {
+	proofFS      fsutil.FileSystem
+	inspect      func(context.Context, string) (codexprov.LegacyCredentialEndpointSnapshot, error)
+	prepare      func(context.Context, string, codexprov.LegacyCredentialEndpointSnapshot, codexprov.DrainAuthority) (endpointTransition, error)
+	resume       func(context.Context, string, codexprov.LegacyCredentialEndpointTransitionTicket, codexprov.DrainAuthority) (endpointTransition, error)
 	resolveRoots func() (userdirs.Roots, error)
 	stdin        io.Reader
 	stdout       io.Writer
@@ -28,6 +40,14 @@ type proxyEndpointMaintenanceDependencies struct {
 
 func defaultProxyEndpointMaintenanceDependencies() proxyEndpointMaintenanceDependencies {
 	return proxyEndpointMaintenanceDependencies{
+		proofFS: fsutil.OSFileSystem{},
+		inspect: codexprov.InspectLegacyCredentialEndpoint,
+		prepare: func(ctx context.Context, path string, snapshot codexprov.LegacyCredentialEndpointSnapshot, authority codexprov.DrainAuthority) (endpointTransition, error) {
+			return codexprov.PrepareLegacyCredentialEndpointTransition(ctx, path, snapshot, authority)
+		},
+		resume: func(ctx context.Context, path string, ticket codexprov.LegacyCredentialEndpointTransitionTicket, authority codexprov.DrainAuthority) (endpointTransition, error) {
+			return codexprov.ResumeLegacyCredentialEndpointTransition(ctx, path, ticket, authority)
+		},
 		resolveRoots: userdirs.Default, stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, stdinIsTTY: isStdinTerminal,
 	}
 }
@@ -41,7 +61,7 @@ func runProxyEndpoint(args []string) error {
 }
 
 func runProxyEndpointWithDependencies(ctx context.Context, args []string, deps proxyEndpointMaintenanceDependencies) error {
-	if deps.resolveRoots == nil || deps.stdin == nil || deps.stdout == nil || deps.stderr == nil || deps.stdinIsTTY == nil {
+	if deps.proofFS == nil || deps.inspect == nil || deps.prepare == nil || deps.resume == nil || deps.resolveRoots == nil || deps.stdin == nil || deps.stdout == nil || deps.stderr == nil || deps.stdinIsTTY == nil {
 		return fmt.Errorf("proxy endpoint: missing command dependency")
 	}
 	if len(args) == 0 || helpRequested(args) {
@@ -63,7 +83,7 @@ func runProxyEndpointWithDependencies(ctx context.Context, args []string, deps p
 		if len(args) != 1 {
 			return fmt.Errorf("usage: cq proxy endpoint inspect-legacy")
 		}
-		return inspectLegacyEndpointCommand(ctx, endpointPath, deps.stdout)
+		return inspectLegacyEndpointCommand(ctx, endpointPath, deps)
 	case "transition-legacy":
 		return transitionLegacyEndpointCommand(ctx, endpointPath, args[1:], deps)
 	default:
@@ -71,8 +91,9 @@ func runProxyEndpointWithDependencies(ctx context.Context, args []string, deps p
 	}
 }
 
-func inspectLegacyEndpointCommand(ctx context.Context, path string, out io.Writer) error {
-	snapshot, snapshotErr := codexprov.InspectLegacyCredentialEndpoint(ctx, path)
+func inspectLegacyEndpointCommand(ctx context.Context, path string, deps proxyEndpointMaintenanceDependencies) error {
+	out := deps.stdout
+	snapshot, snapshotErr := deps.inspect(ctx, path)
 	if snapshotErr == nil {
 		return encodeLegacyEndpointCommandResult(out, snapshot)
 	}
@@ -115,10 +136,10 @@ func transitionLegacyEndpointCommand(ctx context.Context, path string, args []st
 		}
 		return assertCtx.Err()
 	})
-	var transition *codexprov.LegacyCredentialEndpointTransition
+	var transition endpointTransition
 	switch opts.action {
 	case "prepare":
-		data, err := fsutil.ReadSecureFile(fsutil.OSFileSystem{}, opts.snapshotFile, legacyEndpointProofMaxBytes)
+		data, err := fsutil.ReadSecureFile(deps.proofFS, opts.snapshotFile, legacyEndpointProofMaxBytes)
 		if err != nil {
 			return fmt.Errorf("read snapshot file: %w", err)
 		}
@@ -129,12 +150,12 @@ func transitionLegacyEndpointCommand(ctx context.Context, path string, args []st
 		if snapshot.Path != path {
 			return codexprov.ErrCredentialEndpointMaintenanceSnapshotChanged
 		}
-		transition, err = codexprov.PrepareLegacyCredentialEndpointTransition(ctx, path, snapshot, authority)
+		transition, err = deps.prepare(ctx, path, snapshot, authority)
 		if err != nil {
 			return err
 		}
 	case "resume", "activate", "rollback", "finalise":
-		data, err := fsutil.ReadSecureFile(fsutil.OSFileSystem{}, opts.ticketFile, legacyEndpointProofMaxBytes)
+		data, err := fsutil.ReadSecureFile(deps.proofFS, opts.ticketFile, legacyEndpointProofMaxBytes)
 		if err != nil {
 			return fmt.Errorf("read ticket file: %w", err)
 		}
@@ -153,7 +174,7 @@ func transitionLegacyEndpointCommand(ctx context.Context, path string, args []st
 				State: codexprov.CredentialEndpointMaintenanceCommitted, Ticket: ticket,
 			})
 		}
-		transition, err = codexprov.ResumeLegacyCredentialEndpointTransition(ctx, path, ticket, authority)
+		transition, err = deps.resume(ctx, path, ticket, authority)
 		if err != nil {
 			return err
 		}

@@ -1,14 +1,18 @@
-//go:build !windows
-
 package proxy
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/auth"
+	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 )
 
 func TestReadCodexLiveAcceptanceCredentialIsAccessOnly(t *testing.T) {
@@ -77,4 +81,77 @@ func codexLiveAcceptanceTestJWT(t *testing.T, claims map[string]any) string {
 		t.Fatal(err)
 	}
 	return "e30." + base64.RawURLEncoding.EncodeToString(payload) + ".signature"
+}
+
+const codexLiveAcceptanceMinimumCredentialLifetime = 15 * time.Minute
+
+type codexLiveAcceptanceCredential struct {
+	identity     codex.AccountIdentity
+	material     codex.CredentialMaterial
+	localToken   string
+	sourceDigest [sha256.Size]byte
+	sourceInfo   os.FileInfo
+}
+
+func readCodexLiveAcceptanceCredential(path string) (codexLiveAcceptanceCredential, error) {
+	var result codexLiveAcceptanceCredential
+	if !filepath.IsAbs(path) {
+		return result, errors.New("live Codex auth file must be absolute")
+	}
+	before, err := os.Lstat(path)
+	if err != nil || before.Mode()&os.ModeSymlink != 0 || !before.Mode().IsRegular() {
+		return result, errors.New("live Codex auth file is unavailable")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return result, errors.New("open live Codex auth file")
+	}
+	body, readErr := io.ReadAll(io.LimitReader(file, (1<<20)+1))
+	closeErr := file.Close()
+	if readErr != nil || closeErr != nil || len(body) == 0 || len(body) > 1<<20 {
+		return result, errors.New("read live Codex auth file")
+	}
+	defer clearBytes(body)
+	after, err := os.Lstat(path)
+	if err != nil || !os.SameFile(before, after) {
+		return result, errors.New("live Codex auth file changed during read")
+	}
+	var document struct {
+		Tokens struct {
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+			IDToken      string `json:"id_token"`
+			AccountID    string `json:"account_id"`
+		} `json:"tokens"`
+	}
+	if err := json.Unmarshal(body, &document); err != nil {
+		return result, errors.New("decode live Codex auth file")
+	}
+	claims := auth.DecodeCodexClaims(document.Tokens.IDToken)
+	accessClaims := auth.DecodeCodexClaims(document.Tokens.AccessToken)
+	if document.Tokens.AccessToken == "" || document.Tokens.IDToken == "" || claims.AccountID == "" || claims.UserID == "" ||
+		(document.Tokens.AccountID != "" && document.Tokens.AccountID != claims.AccountID) ||
+		accessClaims.ExpiresAt == 0 || time.Unix(accessClaims.ExpiresAt, 0).Before(time.Now().Add(codexLiveAcceptanceMinimumCredentialLifetime)) {
+		return result, errors.New("live Codex auth credential is incomplete or expired")
+	}
+	localToken, err := newCodexInstalledHTTPValidationToken()
+	if err != nil {
+		return result, err
+	}
+	result.identity = codex.AccountIdentity{
+		AccountID: claims.AccountID,
+		UserID:    claims.UserID,
+		Email:     claims.Email,
+		PlanType:  claims.PlanType,
+		RecordKey: claims.RecordKey(),
+	}
+	result.material = codex.CredentialMaterial{
+		AccessToken: document.Tokens.AccessToken,
+		IDToken:     document.Tokens.IDToken,
+		AccountID:   claims.AccountID,
+	}
+	result.localToken = localToken
+	result.sourceDigest = sha256.Sum256(body)
+	result.sourceInfo = after
+	return result, nil
 }

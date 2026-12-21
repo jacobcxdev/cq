@@ -7,14 +7,11 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -171,33 +168,19 @@ func TestPluginCLIOutputLimitAlsoBoundsReaderFromCopy(t *testing.T) {
 }
 
 func TestPluginCLINativePeerProtocolAndTeardown(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("helper shell executable")
-	}
-	for _, scenario := range []string{"success", "init-error", "query-error", "malformed", "truncated", "oversized", "message-limit", "wrong-id", "nonzero-exit", "cancel", "inherited-pipe"} {
+	executable := nativePeerExecutable(t)
+	for _, scenario := range []string{"success", "success-inherited-stdout", "cancel-inherited-stdout", "nonzero-inherited-stdout", "init-error", "query-error", "malformed", "truncated", "oversized", "message-limit", "wrong-id", "nonzero-exit", "cancel", "inherited-pipe"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
-			executable := filepath.Join(dir, "native codex")
-			if err := os.WriteFile(executable, []byte("#!/bin/sh\nexec \"$CQ_TEST_PLUGIN_TEST_BINARY\" -test.run=^TestPluginCLIHelperProcess$ -- \"$@\"\n"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			testBinary, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("CQ_TEST_PLUGIN_TEST_BINARY", testBinary)
 			t.Setenv("CQ_TEST_PLUGIN_HELPER", scenario)
 			t.Setenv("CQ_TEST_PLUGIN_CWD", dir)
 			t.Setenv("CQ_TEST_PLUGIN_RECEIPT", filepath.Join(dir, "receipt"))
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			if scenario == "cancel" || scenario == "inherited-pipe" {
-				cancel()
-				bound := 100 * time.Millisecond
-				if scenario == "inherited-pipe" {
-					bound = 750 * time.Millisecond
-				}
-				ctx, cancel = context.WithTimeout(context.Background(), bound)
+			timeout := 3 * time.Second
+			cancelled := scenario == "cancel" || scenario == "inherited-pipe" || scenario == "cancel-inherited-stdout"
+			if cancelled {
+				timeout = peerDeadline
 			}
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 			defer func() {
 				if data, err := os.ReadFile(filepath.Join(dir, "holder-pid")); err == nil {
@@ -210,62 +193,40 @@ func TestPluginCLINativePeerProtocolAndTeardown(t *testing.T) {
 			}()
 			started := time.Now()
 			ids, err := (PluginCLI{Executable: executable}).Installed(ctx, dir)
-			if scenario == "inherited-pipe" {
+			if scenario == "inherited-pipe" || strings.HasSuffix(scenario, "-inherited-stdout") {
 				if _, err := os.Stat(filepath.Join(dir, "holder-pid")); err != nil {
 					t.Fatal("fixture did not start stdout holder")
 				}
-				if time.Since(started) > 2*time.Second {
+				if cancelled && time.Since(started) > 2*time.Second {
 					t.Fatal("inventory cancellation waited for inherited stdout")
 				}
 			}
-			if scenario == "success" {
+			if scenario == "success" || scenario == "success-inherited-stdout" {
 				if err != nil || !slices.Equal(ids, []string{"one@market"}) {
 					t.Fatalf("native inventory = %v, %v", ids, err)
-				}
-				receipt, err := os.ReadFile(filepath.Join(dir, "receipt"))
-				if err != nil || string(receipt) != "stdin-closed" {
-					t.Fatalf("child was not reaped after stdin EOF: %q, %v", receipt, err)
 				}
 			} else if err == nil || ids != nil {
 				t.Fatalf("invalid peer accepted: %v, %v", ids, err)
 			}
-			if (scenario == "cancel" || scenario == "inherited-pipe") && !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("cancellation was lost: %v", err)
-			}
-			if pidData, readErr := os.ReadFile(filepath.Join(dir, "pid")); readErr == nil {
-				pid, _ := strconv.Atoi(string(pidData))
-				process, _ := os.FindProcess(pid)
-				if process != nil {
-					defer process.Release()
-					if err := process.Signal(syscall.Signal(0)); err == nil {
-						t.Fatalf("native child %d remained alive", pid)
-					}
+			if scenario == "success" || strings.HasSuffix(scenario, "-inherited-stdout") {
+				receipt, readErr := os.ReadFile(filepath.Join(dir, "receipt"))
+				if readErr != nil || string(receipt) != "stdin-closed" {
+					t.Fatalf("child did not observe stdin EOF: %q, %v", receipt, readErr)
 				}
 			}
+			if cancelled != errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("cancellation was lost: %v", err)
+			}
+			pidData, readErr := os.ReadFile(filepath.Join(dir, "pid"))
+			if readErr != nil {
+				t.Fatal("native plugin peer did not start")
+			}
+			requirePeerExit(t, pidData)
 		})
 	}
 }
 
-func TestPluginCLIHelperProcess(t *testing.T) {
-	scenario := os.Getenv("CQ_TEST_PLUGIN_HELPER")
-	if scenario == "" {
-		return
-	}
-	if scenario == "hold-stdout" {
-		time.Sleep(3 * time.Second)
-		os.Exit(0)
-	}
-	if len(os.Args) < 3 {
-		os.Exit(70)
-	}
-	if slices.Equal(os.Args[len(os.Args)-3:], []string{"app-server", "--print-startup-config", "--strict-config"}) {
-		_, _ = io.WriteString(os.Stdout, "{}\n")
-		return
-	}
-	args := os.Args[len(os.Args)-3:]
-	if !slices.Equal(args, []string{"app-server", "--stdio", "--strict-config"}) {
-		os.Exit(70)
-	}
+func pluginCLIPeer(scenario string) {
 	_ = os.WriteFile(filepath.Join(os.Getenv("CQ_TEST_PLUGIN_CWD"), "pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 	reader := bufio.NewReader(os.Stdin)
 	read := func() map[string]any {
@@ -288,16 +249,12 @@ func TestPluginCLIHelperProcess(t *testing.T) {
 	if first["method"] != "initialize" {
 		os.Exit(74)
 	}
-	if scenario == "inherited-pipe" {
-		child := exec.Command(os.Args[0], "-test.run=^TestPluginCLIHelperProcess$")
-		child.Env = append(os.Environ(), "CQ_TEST_PLUGIN_HELPER=hold-stdout")
-		child.Stdout = os.Stdout
-		if child.Start() != nil {
-			os.Exit(80)
+	if scenario == "inherited-pipe" || strings.HasSuffix(scenario, "-inherited-stdout") {
+		startStdoutHolder(os.Getenv("CQ_TEST_PLUGIN_CWD"))
+		if scenario == "inherited-pipe" {
+			_, _ = io.Copy(io.Discard, reader)
+			os.Exit(0)
 		}
-		_ = os.WriteFile(filepath.Join(os.Getenv("CQ_TEST_PLUGIN_CWD"), "holder-pid"), []byte(strconv.Itoa(child.Process.Pid)), 0o600)
-		_, _ = io.Copy(io.Discard, reader)
-		os.Exit(0)
 	}
 	if scenario == "cancel" {
 		_, _ = io.Copy(io.Discard, reader)
@@ -358,7 +315,7 @@ func TestPluginCLIHelperProcess(t *testing.T) {
 		os.Exit(79)
 	}
 	_ = os.WriteFile(os.Getenv("CQ_TEST_PLUGIN_RECEIPT"), []byte("stdin-closed"), 0o600)
-	if scenario == "nonzero-exit" {
+	if scenario == "nonzero-exit" || scenario == "nonzero-inherited-stdout" {
 		os.Exit(7)
 	}
 	os.Exit(0)

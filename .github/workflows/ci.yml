@@ -350,35 +350,44 @@ jobs:
       - run: .\cq.exe --version
       - run: .\cq-install.exe --help
       - run: go vet ./...
-      - run: go test -race -count=1 ./internal/fsutil
+      - uses: actions/setup-node@v6
         if: matrix.architecture == 'amd64'
-      - run: go test -race -count=1 ./internal/installer -run '^(TestWindows|TestInstallLock|TestInstaller)'
-        if: matrix.architecture == 'amd64'
-      - run: go test -race -count=1 ./cmd/cq-install
-        if: matrix.architecture == 'amd64'
-      - run: go test -race -count=1 ./cmd/cq -run '^(TestWindows|TestRefreshAccountsRenewsOpenCode|TestRefreshManagedCodexAuthority|TestRefreshExitCode|TestRunService|TestServiceSnapshot|TestGrokCommandsManageOnlyCQAccounts|TestZCodeOuterLogin)'
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Run full Windows race suite and require native checks
         if: matrix.architecture == 'amd64'
         env:
           CQ_NATIVE_WINDOWS_SCHEDULER_TEST: "1"
-      - name: Validate Windows account login and browser behaviour
-        if: matrix.architecture == 'amd64'
         run: |
-          go test -race -count=1 ./internal/auth
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          go test -race -count=1 ./internal/app -run '^TestWindowsCodexLogin'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          go test -race -count=1 ./internal/provider/codex ./internal/provider/grok ./internal/provider/zai/zcode -run '^TestWindows'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          go test -race -count=1 ./internal/provider/codex -run '^(TestRefreshRecoveredLiveResultWithoutReplayingExchange|TestManagedRefreshStartupRecovery|TestNewLoginRestoresRenewalAfterUncertainRotation|TestNewLoginSupersedesUncommittedRefreshResult)$'
-      - name: Validate isolated proxy configuration
-        if: matrix.architecture == 'amd64'
-        run: go test -race -count=1 ./internal/proxy -run '^(TestConfig|TestSaveConfig|TestLoadExistingConfig|TestRescueBootstrap|TestGeneratedConfig|TestCodexEgressRescue|TestWireGuardConfigurationPersists|TestStandaloneCallerIngress)'
-      - name: Validate mapped Windows Dots helper recovery
-        if: matrix.architecture == 'amd64'
-        run: go test -race -count=1 ./internal/dots -run '^(TestDesktopLaunchRetriesMappedHelperAfterReleasingWorkers|TestWindowsDesktopStagesBeforeMappedWatchdog|TestWindowsDotsTaskbarPropertiesUseCQIconAndRelaunch|TestWindowsSkydive.*|TestWindowsGatewayTCP.*)$'
-      - name: Validate isolated Codex routing
-        if: matrix.architecture == 'amd64'
-        run: go test -race -count=1 ./internal/proxy -run '^(TestCodexInstalledHTTPValidationRuntimeCore|TestCodexInstalledHTTPValidationExercise|TestCodexRefreshAuthority$)'
+          # Run the MSYS shells directly. Git's bin launchers put their own
+          # utilities ahead of the fixtures' uname, git and brew commands.
+          $git = Join-Path $env:ProgramFiles 'Git'
+          $env:PATH = "$git\usr\bin;$git\bin;$env:PATH"
+          $env:CQ_BROWSER_TEST_EXEC = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+          $log = Join-Path $env:RUNNER_TEMP 'windows-tests.log'
+          go test -race -count=1 ./internal/proxy ./... -v *> $log
+          $result = $LASTEXITCODE
+          if ($result) {
+            Get-Content $log
+            exit $result
+          }
+          Get-Content $log | Select-String '^(ok\s|\?\s|--- SKIP:)'
+          $required = @(
+            'TestWindowsTaskFolderSecurityLifecycleNative'
+            'TestWindowsTaskAbsenceUsesStructuredCodesNative'
+            'TestWindowsTaskRuntimeStateNative'
+            'TestWindowsDesktopStagesBeforeMappedWatchdog'
+            'TestDesktopDelegationNativeWebSocket'
+            'TestRemoteSubmissionRecovery'
+            'TestNativePickerHeadings'
+            'TestVerifyReleaseBundleDirectoryV1RecomputesPhysicalFiles'
+          )
+          foreach ($test in $required) {
+            if (!(Select-String -Path $log -Quiet -Pattern "^--- PASS: $test ")) {
+              throw "Missing passing Windows test $test"
+            }
+          }
 
   windows-msi:
     # Exercise both upgrade paths concurrently in separate, clean profiles.

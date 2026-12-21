@@ -1225,6 +1225,16 @@ func TestServerLegacyCodexWebSocketRejectsOversizedDecodedRequest(t *testing.T) 
 }
 
 func TestServerPayloadDiagnosticsLegacyCodexWebSocketFrameEmitsEvent(t *testing.T) {
+	t.Run("continuation", func(t *testing.T) {
+		checkWebSocketFrameDiagnostics(t, []byte(`{"jsonrpc":"2.0","id":1,"method":"response/create","params":{"model":"gpt-5.5","previous_response_id":"resp_prev"}}`), "ws:previous_response_id", "continuation")
+	})
+	t.Run("thread start", func(t *testing.T) {
+		checkWebSocketFrameDiagnostics(t, []byte(`{"jsonrpc":"2.0","id":1,"method":"thread/start","params":{"model":"gpt-5.5","thread_id":"thread-ws-1"}}`), "ws:thread_id", "new_session")
+	})
+}
+
+func checkWebSocketFrameDiagnostics(t *testing.T, frame []byte, source, signal string) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "payloads.jsonl")
 	payloadDiag, err := OpenPayloadWriter(path)
 	if err != nil {
@@ -1250,7 +1260,7 @@ func TestServerPayloadDiagnosticsLegacyCodexWebSocketFrameEmitsEvent(t *testing.
 			messageType int
 			body        []byte
 		}{
-			{messageType: websocket.TextMessage, body: []byte(`{"jsonrpc":"2.0","id":1,"method":"response/create","params":{"model":"gpt-5.5","previous_response_id":"resp_prev"}}`)},
+			{messageType: websocket.TextMessage, body: frame},
 			{messageType: websocket.BinaryMessage, body: []byte{0x00, 0xff, 0x10, 0x7f}},
 		}
 		responses := [][]byte{
@@ -1302,7 +1312,7 @@ func TestServerPayloadDiagnosticsLegacyCodexWebSocketFrameEmitsEvent(t *testing.
 		messageType int
 		body        []byte
 	}{
-		{messageType: websocket.TextMessage, body: []byte(`{"jsonrpc":"2.0","id":1,"method":"response/create","params":{"model":"gpt-5.5","previous_response_id":"resp_prev"}}`)},
+		{messageType: websocket.TextMessage, body: frame},
 		{messageType: websocket.BinaryMessage, body: []byte{0x00, 0xff, 0x10, 0x7f}},
 	}
 	for index, frame := range frames {
@@ -1358,8 +1368,11 @@ func TestServerPayloadDiagnosticsLegacyCodexWebSocketFrameEmitsEvent(t *testing.
 	if len(wantFrames) != 0 {
 		t.Fatalf("missing payload frames = %#v", wantFrames)
 	}
-	if requestEvent.SessionSource != "ws:previous_response_id" || requestEvent.SessionSignal != "continuation" {
-		t.Fatalf("source/signal = %q/%q, want ws:previous_response_id/continuation", requestEvent.SessionSource, requestEvent.SessionSignal)
+	if requestEvent.Model != "gpt-5.5" || requestEvent.FrameIndex != 1 {
+		t.Fatalf("first frame model=%q index=%d", requestEvent.Model, requestEvent.FrameIndex)
+	}
+	if requestEvent.SessionSource != source || requestEvent.SessionSignal != signal {
+		t.Fatalf("source/signal = %q/%q, want %s/%s", requestEvent.SessionSource, requestEvent.SessionSignal, source, signal)
 	}
 	if requestEvent.SessionKey == "" || !strings.HasPrefix(requestEvent.SessionKey, "ws-session:") {
 		t.Fatalf("SessionKey = %q, want ws-session:<hash>", requestEvent.SessionKey)
@@ -1480,98 +1493,6 @@ func TestServerLegacyCodexWebSocketEmitsOneSafeEventPerAcceptedClientRequest(t *
 			}
 		})
 	}
-}
-
-func TestServerPayloadDiagnosticsCodexAppServerWebSocketFrameEmitsEvent(t *testing.T) {
-	t.Skip("invalid app-server facade retired; native Responses websocket is tested separately")
-	path := filepath.Join(t.TempDir(), "payloads.jsonl")
-	payloadDiag, err := OpenPayloadWriter(path)
-	if err != nil {
-		t.Fatalf("OpenPayloadWriter: %v", err)
-	}
-	defer payloadDiag.Close()
-
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Errorf("upstream upgrade error = %v", err)
-			return
-		}
-		defer conn.Close()
-		messageType, message, err := conn.ReadMessage()
-		if err != nil {
-			t.Errorf("upstream read error = %v", err)
-			return
-		}
-		if !strings.Contains(string(message), "thread/start") {
-			t.Errorf("upstream message = %q, want thread/start frame", message)
-		}
-		if err := conn.WriteMessage(messageType, []byte(`{"jsonrpc":"2.0","id":1,"result":{}}`)); err != nil {
-			t.Errorf("upstream write error = %v", err)
-		}
-	}))
-	defer upstream.Close()
-
-	srv := &Server{
-		Config: &Config{ClaudeUpstream: "https://api.anthropic.com", CodexUpstream: upstream.URL, LocalToken: "tok"},
-		CodexUpgradeTransport: &legacyCodexTokenTransport{
-			Selector: &fakeCodexSelector{account: &codex.CodexAccount{AccessToken: "codex-tok", AccountID: "acct-codex"}},
-			Inner:    http.DefaultTransport,
-		},
-		PayloadDiag: payloadDiag,
-	}
-	handler, err := srv.handler()
-	if err != nil {
-		t.Fatalf("handler() error = %v", err)
-	}
-	proxy := httptest.NewServer(handler)
-	defer proxy.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(proxy.URL, "http") + codexAppServerPath
-	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		if resp != nil {
-			defer resp.Body.Close()
-		}
-		t.Fatalf("Dial() error = %v", err)
-	}
-	defer conn.Close()
-	frame := []byte(`{"jsonrpc":"2.0","id":1,"method":"thread/start","params":{"model":"gpt-5.5","thread_id":"thread-ws-1"}}`)
-	if err := conn.WriteMessage(websocket.TextMessage, frame); err != nil {
-		t.Fatalf("WriteMessage() error = %v", err)
-	}
-	if _, _, err := conn.ReadMessage(); err != nil {
-		t.Fatalf("ReadMessage() error = %v", err)
-	}
-	if err := payloadDiag.Close(); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	events := readPayloadEvents(t, path)
-	if len(events) != 1 {
-		t.Fatalf("events = %d, want 1", len(events))
-	}
-	ev := events[0]
-	if ev.Path != codexAppServerPath || ev.RouteKind != "codex_websocket_frame" || ev.Provider != "codex" {
-		t.Fatalf("event route = %+v", ev)
-	}
-	if ev.Model != "gpt-5.5" {
-		t.Fatalf("Model = %q, want gpt-5.5", ev.Model)
-	}
-	if ev.SessionSource != "ws:thread_id" || ev.SessionSignal != "new_session" {
-		t.Fatalf("source/signal = %q/%q, want ws:thread_id/new_session", ev.SessionSource, ev.SessionSignal)
-	}
-	if ev.SessionKey == "" || !strings.HasPrefix(ev.SessionKey, "ws-session:") {
-		t.Fatalf("SessionKey = %q, want ws-session:<hash>", ev.SessionKey)
-	}
-	if ev.FrameIndex != 1 {
-		t.Fatalf("FrameIndex = %d, want 1", ev.FrameIndex)
-	}
-	if string(ev.Body) != string(frame) {
-		t.Fatalf("Body = %s, want raw frame %s", ev.Body, frame)
-	}
-	assertPayloadLogDoesNotContain(t, path, "codex-tok")
-	assertPayloadLogDoesNotContain(t, path, "acct-codex")
 }
 
 func TestServerDiagnosticsCompactRoutesEmitEvents(t *testing.T) {
@@ -2972,232 +2893,51 @@ func TestServer_Handler_AppServerIsRetired(t *testing.T) {
 	}
 }
 
-func TestServer_AppServerDowngradesSparkForPlusAccount(t *testing.T) {
-	t.Skip("invalid app-server facade retired; native Responses websocket is tested separately")
-	var gotModel string
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Errorf("upstream upgrade error = %v", err)
-			return
-		}
-		defer conn.Close()
-
-		if got := r.Header.Get("Authorization"); got != "Bearer plus-tok" {
-			t.Errorf("upstream auth = %q, want Bearer plus-tok", got)
-		}
-		if got := r.Header.Get("ChatGPT-Account-ID"); got != "acct-plus" {
-			t.Errorf("upstream account ID = %q, want acct-plus", got)
-		}
-
-		_, msg, err := conn.ReadMessage()
-		if err != nil {
-			t.Errorf("upstream read error = %v", err)
-			return
-		}
-		var payload struct {
-			Params struct {
-				Model string `json:"model"`
-			} `json:"params"`
-		}
-		if err := json.Unmarshal(msg, &payload); err != nil {
-			t.Errorf("unmarshal websocket payload: %v", err)
-			return
-		}
-		gotModel = payload.Params.Model
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"jsonrpc":"2.0","id":1,"result":{}}`)); err != nil {
-			t.Errorf("upstream write error = %v", err)
-		}
-	}))
-	defer upstream.Close()
-
-	srv := &Server{
-		Config: &Config{ClaudeUpstream: "https://api.anthropic.com", CodexUpstream: upstream.URL, LocalToken: "tok"},
-		CodexUpgradeTransport: &legacyCodexTokenTransport{
-			Selector: &fakeCodexSelector{account: &codex.CodexAccount{AccessToken: "plus-tok", AccountID: "acct-plus", PlanType: "plus"}},
-			Inner:    http.DefaultTransport,
-		},
-	}
-	proxyHandler, err := srv.handler()
-	if err != nil {
-		t.Fatalf("handler() error = %v", err)
-	}
-	proxy := httptest.NewServer(proxyHandler)
-	defer proxy.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(proxy.URL, "http") + codexAppServerPath
-	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		if resp != nil {
-			defer resp.Body.Close()
-		}
-		t.Fatalf("Dial() error = %v", err)
-	}
-	defer conn.Close()
-	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		t.Fatalf("SetReadDeadline() error = %v", err)
-	}
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"jsonrpc":"2.0","id":1,"method":"thread/start","params":{"model":"gpt-5.3-codex-spark"}}`)); err != nil {
-		t.Fatalf("WriteMessage() error = %v", err)
-	}
-	if _, _, err := conn.ReadMessage(); err != nil {
-		t.Fatalf("ReadMessage() error = %v", err)
-	}
-
-	if gotModel != "gpt-5.3-codex" {
-		t.Fatalf("upstream model = %q, want gpt-5.3-codex", gotModel)
-	}
-}
-
-func TestServer_AppServerDowngradesSparkSuffixForPlusAccount(t *testing.T) {
-	t.Skip("invalid app-server facade retired; native Responses websocket is tested separately")
-	var gotModel string
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Errorf("upstream upgrade error = %v", err)
-			return
-		}
-		defer conn.Close()
-
-		_, msg, err := conn.ReadMessage()
-		if err != nil {
-			t.Errorf("upstream read error = %v", err)
-			return
-		}
-		var payload struct {
-			Params struct {
-				Model string `json:"model"`
-			} `json:"params"`
-		}
-		if err := json.Unmarshal(msg, &payload); err != nil {
-			t.Errorf("unmarshal websocket payload: %v", err)
-			return
-		}
-		gotModel = payload.Params.Model
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"jsonrpc":"2.0","id":1,"result":{}}`)); err != nil {
-			t.Errorf("upstream write error = %v", err)
-		}
-	}))
-	defer upstream.Close()
-
-	srv := &Server{
-		Config: &Config{ClaudeUpstream: "https://api.anthropic.com", CodexUpstream: upstream.URL, LocalToken: "tok"},
-		CodexUpgradeTransport: &legacyCodexTokenTransport{
-			Selector: &fakeCodexSelector{account: &codex.CodexAccount{AccessToken: "plus-tok", AccountID: "acct-plus", PlanType: "plus"}},
-			Inner:    http.DefaultTransport,
-		},
-	}
-	proxyHandler, err := srv.handler()
-	if err != nil {
-		t.Fatalf("handler() error = %v", err)
-	}
-	proxy := httptest.NewServer(proxyHandler)
-	defer proxy.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(proxy.URL, "http") + codexAppServerPath
-	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		if resp != nil {
-			defer resp.Body.Close()
-		}
-		t.Fatalf("Dial() error = %v", err)
-	}
-	defer conn.Close()
-	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		t.Fatalf("SetReadDeadline() error = %v", err)
-	}
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"jsonrpc":"2.0","id":1,"method":"thread/start","params":{"model":"gpt-5.3-codex-spark-high"}}`)); err != nil {
-		t.Fatalf("WriteMessage() error = %v", err)
-	}
-	if _, _, err := conn.ReadMessage(); err != nil {
-		t.Fatalf("ReadMessage() error = %v", err)
-	}
-
-	if gotModel != "gpt-5.3-codex-high" {
-		t.Fatalf("upstream model = %q, want gpt-5.3-codex-high", gotModel)
-	}
-}
-
-func TestServer_AppServerPrefersProAccountForSpark(t *testing.T) {
-	t.Skip("invalid app-server facade retired; native Responses websocket is tested separately")
-	var gotModel, gotAuth string
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAuth = r.Header.Get("Authorization")
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			t.Errorf("upstream upgrade error = %v", err)
-			return
-		}
-		defer conn.Close()
-
-		_, msg, err := conn.ReadMessage()
-		if err != nil {
-			t.Errorf("upstream read error = %v", err)
-			return
-		}
-		var payload struct {
-			Params struct {
-				Model string `json:"model"`
-			} `json:"params"`
-		}
-		if err := json.Unmarshal(msg, &payload); err != nil {
-			t.Errorf("unmarshal websocket payload: %v", err)
-			return
-		}
-		gotModel = payload.Params.Model
-		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"jsonrpc":"2.0","id":1,"result":{}}`)); err != nil {
-			t.Errorf("upstream write error = %v", err)
-		}
-	}))
-	defer upstream.Close()
-
-	srv := &Server{
-		Config: &Config{ClaudeUpstream: "https://api.anthropic.com", CodexUpstream: upstream.URL, LocalToken: "tok"},
-		CodexUpgradeTransport: &legacyCodexTokenTransport{
-			Selector: NewCodexSelector(func() []codex.CodexAccount {
-				return []codex.CodexAccount{
-					{Email: "plus@test.com", AccessToken: "plus-tok", AccountID: "acct-plus", PlanType: "plus", IsActive: true},
-					{Email: "pro@test.com", AccessToken: "pro-tok", AccountID: "acct-pro", PlanType: "pro", IsActive: false},
+func TestServerSparkSelectionAndTransport(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, wantModel string
+		havePro                    bool
+		wantAccount                codex.AccountKey
+	}{
+		{"plus fallback", "gpt-5.3-codex-spark", "gpt-5.3-codex", false, "plus"},
+		{"plus fallback preserves suffix", "gpt-5.3-codex-spark-high", "gpt-5.3-codex-high", false, "plus"},
+		{"prefer pro", "gpt-5.3-codex-spark", "gpt-5.3-codex-spark", true, "pro"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			accounts := []codex.CodexAccount{{AccountKey: "plus", PlanType: "plus", AccountID: "acct-plus", AccessToken: "plus-tok", IsActive: true}}
+			if tc.havePro {
+				accounts = append(accounts, codex.CodexAccount{AccountKey: "pro", PlanType: "pro", AccountID: "acct-pro", AccessToken: "pro-tok"})
+			}
+			selector := NewCodexSelector(func() []codex.CodexAccount { return accounts }, nil)
+			choice, err := selector.Choose(t.Context(), CodexRouteRequirements{RequestedModel: tc.requested})
+			if err != nil || choice.AccountKey != tc.wantAccount {
+				t.Fatalf("choice = %+v, %v, want %s", choice, err, tc.wantAccount)
+			}
+			var selected codex.CodexAccount
+			for _, account := range accounts {
+				if account.AccountKey == choice.AccountKey {
+					selected = account
 				}
-			}, nil),
-			Inner: http.DefaultTransport,
-		},
-	}
-	proxyHandler, err := srv.handler()
-	if err != nil {
-		t.Fatalf("handler() error = %v", err)
-	}
-	proxy := httptest.NewServer(proxyHandler)
-	defer proxy.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(proxy.URL, "http") + codexAppServerPath
-	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
-	if err != nil {
-		if resp != nil {
-			defer resp.Body.Close()
-		}
-		t.Fatalf("Dial() error = %v", err)
-	}
-	defer conn.Close()
-	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		t.Fatalf("SetReadDeadline() error = %v", err)
-	}
-	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"jsonrpc":"2.0","id":1,"method":"thread/start","params":{"model":"gpt-5.3-codex-spark"}}`)); err != nil {
-		t.Fatalf("WriteMessage() error = %v", err)
-	}
-	if _, _, err := conn.ReadMessage(); err != nil {
-		t.Fatalf("ReadMessage() error = %v", err)
-	}
-
-	if gotAuth != "Bearer pro-tok" {
-		t.Fatalf("upstream auth = %q, want Bearer pro-tok", gotAuth)
-	}
-	if gotModel != "gpt-5.3-codex-spark" {
-		t.Fatalf("upstream model = %q, want gpt-5.3-codex-spark", gotModel)
+			}
+			dispatched := false
+			transport := CodexTokenTransport{Inner: codexTransportRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				dispatched = true
+				if r.Header.Get("Authorization") != "Bearer "+string(tc.wantAccount)+"-tok" || r.Header.Get("ChatGPT-Account-ID") != "acct-"+string(tc.wantAccount) {
+					t.Error("wrong account dispatched")
+				}
+				var body struct {
+					Model string `json:"model"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Model != tc.wantModel {
+					t.Errorf("upstream model=%q, err=%v, want %q", body.Model, err, tc.wantModel)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
+			})}
+			req := makeCodexRequest(fmt.Sprintf(`{"model":%q,"input":[]}`, tc.requested))
+			if _, err := transport.Do(req, choice, codex.CredentialMaterial{AccountID: selected.AccountID, AccessToken: selected.AccessToken}); err != nil || !dispatched {
+				t.Fatalf("dispatch=%t err=%v", dispatched, err)
+			}
+		})
 	}
 }
 

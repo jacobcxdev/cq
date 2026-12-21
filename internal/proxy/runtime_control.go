@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -231,26 +230,6 @@ func ReadRuntimeSecret(reader io.ReadCloser) (*RuntimeSecret, error) {
 		return nil, ErrRuntimeControlFrame
 	}
 	return NewRuntimeSecret(material)
-}
-
-func NewRuntimePrivateTransport() (net.Conn, net.Conn, error) {
-	firstFile, secondFile, err := newRuntimePrivateSocketFiles()
-	if err != nil {
-		return nil, nil, err
-	}
-	first, firstErr := net.FileConn(firstFile)
-	second, secondErr := net.FileConn(secondFile)
-	closeErr := errors.Join(firstFile.Close(), secondFile.Close())
-	if firstErr != nil || secondErr != nil || closeErr != nil {
-		if first != nil {
-			_ = first.Close()
-		}
-		if second != nil {
-			_ = second.Close()
-		}
-		return nil, nil, errors.Join(firstErr, secondErr, closeErr)
-	}
-	return first, second, nil
 }
 
 func WriteRuntimeControlMessage(writer io.Writer, secret *RuntimeSecret, frame RuntimeControlFrameV1) error {

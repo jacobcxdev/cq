@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type sessionPolicyPermitRecorder struct {
@@ -193,14 +193,14 @@ func TestSessionPolicyResolverKeepsPoolIdentityAcrossRename(t *testing.T) {
 
 func TestCodexHTTPAndWebSocketPoolRoutingSurvivesControlRename(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
-	root := filepath.Join(t.TempDir(), "state")
+	root := filepath.Join(testutil.PrivateRoot(t), "state")
 	if err := InitialiseProxyResilienceState(context.Background(), ProxyResilienceStateOptions{
-		FS: fsutil.OSFileSystem{}, Root: root, Random: rand.Reader, Now: func() time.Time { return now },
+		FS: testutil.PrivateFS(t, root), Root: root, Random: rand.Reader, Now: func() time.Time { return now },
 	}); err != nil {
 		t.Fatal(err)
 	}
 	state, err := OpenProxyResilienceState(context.Background(), ProxyResilienceStateOptions{
-		FS: fsutil.OSFileSystem{}, Root: root, Random: rand.Reader, Now: func() time.Time { return now },
+		FS: testutil.PrivateFS(t, root), Root: root, Random: rand.Reader, Now: func() time.Time { return now },
 	})
 	if err != nil {
 		t.Fatal(err)

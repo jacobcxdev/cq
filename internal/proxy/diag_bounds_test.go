@@ -228,9 +228,9 @@ func TestJSONLWriterReportsRepeatedRotationFailure(t *testing.T) {
 	if err := w.encode(strings.Repeat("x", 40)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(dir, dir+".moved"); err != nil {
-		t.Fatal(err)
-	}
+	// Block both rotation and reopening without renaming an open Windows file.
+	dir = filepath.Join(dir, "obstruction")
+	w.path = filepath.Join(dir, "routes.jsonl")
 	if err := os.WriteFile(dir, []byte("blocked"), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -5,17 +5,22 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
 
+// Source fixtures can be checked out with CRLF on Windows.
+func readReleaseSource(path string) ([]byte, error) {
+	body, err := os.ReadFile(path)
+	return bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n")), err
+}
+
 func TestReleaseEmbedsCodexStage11Provenance(t *testing.T) {
-	workflow, err := os.ReadFile("../../.github/workflows/release.yml")
+	workflow, err := readReleaseSource("../../.github/workflows/release.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	releaser, err := os.ReadFile("../../.goreleaser.yml")
+	releaser, err := readReleaseSource("../../.goreleaser.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +47,7 @@ func TestReleaseEmbedsCodexStage11Provenance(t *testing.T) {
 
 func TestReleaseDoesNotEmbedAntigravityCredentials(t *testing.T) {
 	for _, path := range []string{"../../.github/workflows/ci.yml", "../../.github/workflows/release.yml", "../../.goreleaser.yml"} {
-		data, err := os.ReadFile(path)
+		data, err := readReleaseSource(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +59,7 @@ func TestReleaseDoesNotEmbedAntigravityCredentials(t *testing.T) {
 
 func TestReleaseBindsReviewedNativeCompanionToCask(t *testing.T) {
 	for _, name := range []string{"release", "ci"} {
-		workflow, err := os.ReadFile("../../.github/workflows/" + name + ".yml")
+		workflow, err := readReleaseSource("../../.github/workflows/" + name + ".yml")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -67,7 +72,7 @@ func TestReleaseBindsReviewedNativeCompanionToCask(t *testing.T) {
 			t.Fatalf("%s workflow does not run the companion upgrade regression", name)
 		}
 	}
-	releaser, err := os.ReadFile("../../.goreleaser.yml")
+	releaser, err := readReleaseSource("../../.goreleaser.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +82,7 @@ func TestReleaseBindsReviewedNativeCompanionToCask(t *testing.T) {
 }
 
 func TestHomebrewServiceLeavesListenerToRuntimeSupervisor(t *testing.T) {
-	releaser, err := os.ReadFile("../../.goreleaser.yml")
+	releaser, err := readReleaseSource("../../.goreleaser.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,11 +92,11 @@ func TestHomebrewServiceLeavesListenerToRuntimeSupervisor(t *testing.T) {
 }
 
 func TestReleaseBuildsCompletePackageArtifacts(t *testing.T) {
-	workflow, err := os.ReadFile("../../.github/workflows/release.yml")
+	workflow, err := readReleaseSource("../../.github/workflows/release.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	releaser, err := os.ReadFile("../../.goreleaser.yml")
+	releaser, err := readReleaseSource("../../.goreleaser.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +149,7 @@ func TestReleaseBuildsCompletePackageArtifacts(t *testing.T) {
 }
 
 func TestWindowsMSIPackageOwnsCompleteLifecycle(t *testing.T) {
-	source, err := os.ReadFile("../../packaging/windows/cq.wxs")
+	source, err := readReleaseSource("../../packaging/windows/cq.wxs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +187,7 @@ func TestWindowsMSIPackageOwnsCompleteLifecycle(t *testing.T) {
 }
 
 func TestWindowsMSIRecoversUnmanagedProxyBeforeReplacingFiles(t *testing.T) {
-	source, err := os.ReadFile("../../packaging/windows/cq.wxs")
+	source, err := readReleaseSource("../../packaging/windows/cq.wxs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +207,7 @@ func TestWindowsMSIRecoversUnmanagedProxyBeforeReplacingFiles(t *testing.T) {
 }
 
 func TestReleaseArchivesContainOnlyCQExecutable(t *testing.T) {
-	releaser, err := os.ReadFile("../../.goreleaser.yml")
+	releaser, err := readReleaseSource("../../.goreleaser.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,11 +217,11 @@ func TestReleaseArchivesContainOnlyCQExecutable(t *testing.T) {
 }
 
 func TestReleaseDoesNotDependOnAppStoreConnect(t *testing.T) {
-	workflow, err := os.ReadFile("../../.github/workflows/release.yml")
+	workflow, err := readReleaseSource("../../.github/workflows/release.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	releaser, err := os.ReadFile("../../.goreleaser.yml")
+	releaser, err := readReleaseSource("../../.goreleaser.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +251,7 @@ func TestReleaseDoesNotDependOnAppStoreConnect(t *testing.T) {
 }
 
 func TestReleasePublishesHomebrewCaskLifecycle(t *testing.T) {
-	releaser, err := os.ReadFile("../../.goreleaser.yml")
+	releaser, err := readReleaseSource("../../.goreleaser.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +295,7 @@ func TestReleasePublishesHomebrewCaskLifecycle(t *testing.T) {
 		t.Fatal("Homebrew Cask uninstall backstop requires privilege escalation")
 	}
 
-	workflow, err := os.ReadFile("../../.github/workflows/release.yml")
+	workflow, err := readReleaseSource("../../.github/workflows/release.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +316,7 @@ func TestReleasePublishesHomebrewCaskLifecycle(t *testing.T) {
 
 func TestReleaseRequiresVerifiedDistributionWrites(t *testing.T) {
 	for _, publisher := range []string{"publish-homebrew-casks", "submit-winget-manifest"} {
-		source, err := os.ReadFile("../../.github/scripts/" + publisher + ".sh")
+		source, err := readReleaseSource("../../.github/scripts/" + publisher + ".sh")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -323,7 +328,7 @@ func TestReleaseRequiresVerifiedDistributionWrites(t *testing.T) {
 			t.Fatalf("%s retained an unsigned commit path", publisher)
 		}
 	}
-	submitter, err := os.ReadFile("../../.github/scripts/submit-winget-manifest.sh")
+	submitter, err := readReleaseSource("../../.github/scripts/submit-winget-manifest.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +342,7 @@ func TestReleaseRequiresVerifiedDistributionWrites(t *testing.T) {
 		t.Fatal("automated WinGet publication requires upstream assignment permission")
 	}
 	for _, workflow := range []string{"pr", "ci"} {
-		source, err := os.ReadFile("../../.github/workflows/" + workflow + ".yml")
+		source, err := readReleaseSource("../../.github/workflows/" + workflow + ".yml")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -350,7 +355,7 @@ func TestReleaseRequiresVerifiedDistributionWrites(t *testing.T) {
 }
 
 func TestHomebrewCaskFormatterChecksTappedBytes(t *testing.T) {
-	script, err := os.ReadFile("../../.github/scripts/format-homebrew-cask.sh")
+	script, err := readReleaseSource("../../.github/scripts/format-homebrew-cask.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,10 +383,7 @@ func TestHomebrewCaskFormatterChecksTappedBytes(t *testing.T) {
 }
 
 func TestNativeCompanionPinRejectsChangedSource(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("native companion preparation uses POSIX shell paths")
-	}
-	script, err := os.ReadFile("../../.github/scripts/prepare-native-network.sh")
+	script, err := readReleaseSource("../../.github/scripts/prepare-native-network.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,8 +423,9 @@ esac
 		{name: "failed source fetch", env: []string{"FETCH_ERROR=1"}, fail: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			command := exec.Command("bash", "-c", "set -euo pipefail\n"+gate)
-			command.Env = append(os.Environ(), "PATH="+directory+string(os.PathListSeparator)+os.Getenv("PATH"), "source_commit="+strings.Repeat("a", 40), "published_fixture=")
+			command := exec.Command("bash", "-c", "set -euo pipefail\ngit() { sh ./git \"$@\"; }\n"+gate)
+			command.Dir = directory
+			command.Env = append(os.Environ(), "source_commit="+strings.Repeat("a", 40), "published_fixture=")
 			command.Env = append(command.Env, tc.env...)
 			output, err := command.CombinedOutput()
 			if (err != nil) != tc.fail {
@@ -433,7 +436,7 @@ esac
 }
 
 func TestHomebrewCaskValidationFailsClosed(t *testing.T) {
-	script, err := os.ReadFile("../../.github/scripts/validate-homebrew-cask.sh")
+	script, err := readReleaseSource("../../.github/scripts/validate-homebrew-cask.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,7 +469,7 @@ func TestHomebrewCaskValidationFailsClosed(t *testing.T) {
 }
 
 func TestReleasePublishesAfterNativePackageProof(t *testing.T) {
-	releaser, err := os.ReadFile("../../.goreleaser.yml")
+	releaser, err := readReleaseSource("../../.goreleaser.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +485,7 @@ func TestReleasePublishesAfterNativePackageProof(t *testing.T) {
 		}
 	}
 
-	workflow, err := os.ReadFile("../../.github/workflows/release.yml")
+	workflow, err := readReleaseSource("../../.github/workflows/release.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -560,7 +563,7 @@ func TestReleasePublishesAfterNativePackageProof(t *testing.T) {
 }
 
 func TestCICoversSupportedNativePlatforms(t *testing.T) {
-	workflow, err := os.ReadFile("../../.github/workflows/ci.yml")
+	workflow, err := readReleaseSource("../../.github/workflows/ci.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -610,8 +613,26 @@ func TestCICoversSupportedNativePlatforms(t *testing.T) {
 	if count := strings.Count(text, "runs-on: macos-15"); count != 4 {
 		t.Fatalf("CI has %d macOS jobs, want native companion, package build, Codex and Homebrew", count)
 	}
-	if count := strings.Count(text, "go test -race -count=1 ./internal/proxy ./..."); count != 1 {
-		t.Fatalf("full race suite appears in %d job definitions, want Linux matrix only", count)
+	linux, windows, found := strings.Cut(text, "\n  windows:\n")
+	if !found {
+		t.Fatal("no Windows CI job")
+	}
+	windows, _, _ = strings.Cut(windows, "\n  windows-msi:\n")
+	const race = "go test -race -count=1 ./internal/proxy ./..."
+	for name, job := range map[string]string{"Linux": linux, "Windows": windows} {
+		if strings.Count(job, race) != 1 {
+			t.Errorf("%s must run the full race suite once per supported architecture", name)
+		}
+	}
+	for _, line := range strings.Split(windows, "\n") {
+		if strings.Contains(line, race) && (strings.Contains(line, " -run") || strings.Contains(line, " -skip") || strings.Contains(line, " -short")) {
+			t.Errorf("Windows race run excludes cases in %s", line)
+		}
+	}
+	for _, check := range []string{"TestDesktopDelegationNativeWebSocket", "TestRemoteSubmissionRecovery", "TestWindowsTaskFolderSecurityLifecycleNative"} {
+		if !strings.Contains(windows, check) {
+			t.Errorf("Windows CI must check for a passing %s", check)
+		}
 	}
 }
 
@@ -620,7 +641,7 @@ func TestTrustedValidationAndManualReleaseTriggers(t *testing.T) {
 		"../../.github/workflows/ci.yml",
 		"../../.github/workflows/release.yml",
 	} {
-		workflow, err := os.ReadFile(path)
+		workflow, err := readReleaseSource(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -647,11 +668,11 @@ func TestTrustedValidationAndManualReleaseTriggers(t *testing.T) {
 }
 
 func TestNativeInstallationScriptsHaveExactCleanupGuards(t *testing.T) {
-	windows, err := os.ReadFile("../../.github/scripts/validate-windows-install.ps1")
+	windows, err := readReleaseSource("../../.github/scripts/validate-windows-install.ps1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	linux, err := os.ReadFile("../../.github/scripts/validate-linux-install.sh")
+	linux, err := readReleaseSource("../../.github/scripts/validate-linux-install.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -722,7 +743,7 @@ func TestNativeInstallationScriptsHaveExactCleanupGuards(t *testing.T) {
 			t.Errorf("Windows deployment validation redirects native user profile with %q", redirected)
 		}
 	}
-	windowsMSI, err := os.ReadFile("../../.github/scripts/validate-windows-msi.ps1")
+	windowsMSI, err := readReleaseSource("../../.github/scripts/validate-windows-msi.ps1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -759,7 +780,7 @@ func TestNativeInstallationScriptsHaveExactCleanupGuards(t *testing.T) {
 			t.Errorf("Windows installation script does not seal fixture state before initialisation: %q", script.seal)
 		}
 	}
-	homebrewInstall, err := os.ReadFile("../../.github/scripts/validate-homebrew-install.sh")
+	homebrewInstall, err := readReleaseSource("../../.github/scripts/validate-homebrew-install.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -816,21 +837,14 @@ func TestNativeInstallationScriptsHaveExactCleanupGuards(t *testing.T) {
 }
 
 func TestLinuxNativeInstallAcceptsMissingPreviousVersion(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires Unix shell tools")
+	script, err := readReleaseSource("../../.github/scripts/validate-linux-install.sh")
+	if err != nil {
+		t.Fatal(err)
 	}
-	toolDirectory := t.TempDir()
-	for _, name := range []string{"mktemp", "mkdir", "chmod", "find"} {
-		target, err := exec.LookPath(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(target, filepath.Join(toolDirectory, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	command := exec.Command("bash", "../../.github/scripts/validate-linux-install.sh", "0.30.1")
-	command.Env = []string{"PATH=" + toolDirectory}
+	// Isolate command discovery inside Bash, after the shell has resolved its own tools.
+	command := exec.Command("bash", "-s", "--", "0.30.1")
+	command.Dir = t.TempDir()
+	command.Stdin = strings.NewReader("PATH=$PWD\n" + string(script))
 	output, err := command.CombinedOutput()
 	if err == nil {
 		t.Fatal("validation unexpectedly succeeded without Go")
@@ -844,10 +858,7 @@ func TestLinuxNativeInstallAcceptsMissingPreviousVersion(t *testing.T) {
 }
 
 func TestNativeStaplerValidationRetriesNetworkDisconnects(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires bash")
-	}
-	source, err := os.ReadFile("../../.github/scripts/prepare-native-network.sh")
+	source, err := readReleaseSource("../../.github/scripts/prepare-native-network.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -892,7 +903,8 @@ exit 68
 				t.Fatal(err)
 			}
 			command := exec.Command("bash", "-c", "set -euo pipefail\ntemporary=$STAPLER_TEMP\napp=unused\nsleep() { :; }\n"+validation)
-			command.Env = append(os.Environ(), "STAPLER_FAKE="+fake, "STAPLER_CALLS="+calls, "STAPLER_MODE="+tc.mode, "STAPLER_TEMP="+directory)
+			command.Dir = directory
+			command.Env = append(os.Environ(), "STAPLER_FAKE=./stapler", "STAPLER_CALLS=./calls", "STAPLER_MODE="+tc.mode, "STAPLER_TEMP=.")
 			output, err := command.CombinedOutput()
 			code := 0
 			if err != nil {

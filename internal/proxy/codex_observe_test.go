@@ -13,6 +13,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestCodexObserveDiagnosticsNeverLeakRawIdentity(t *testing.T) {
@@ -479,7 +480,7 @@ func TestSanitisedCodexFixtureCapture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "fixture.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "fixture.json")
 	if err := WriteSanitisedCodexFixture(path, fixture); err != nil {
 		t.Fatal(err)
 	}
@@ -492,7 +493,7 @@ func TestSanitisedCodexFixtureCapture(t *testing.T) {
 			t.Fatalf("fixture leaked %q: %s", raw, data)
 		}
 	}
-	info, err := os.Stat(path)
+	info, err := testutil.PrivateFS(t, path).Lstat(path)
 	if err != nil {
 		t.Fatal(err)
 	}

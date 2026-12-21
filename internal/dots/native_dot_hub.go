@@ -1,10 +1,10 @@
 package dots
 
 import (
-	"context"
 	_ "embed"
+	"encoding/json"
 	"runtime"
-	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -25,8 +25,27 @@ const (
 //go:embed native_dot_hub.js
 var nativeDotHubJS string
 
-func teamDotHubSupported(s *Settings) bool {
-	if s.NativeBindings != nil && s.NativeBindings.Rspack != nil && s.NativeBindings.Rspack.TeamHub != nil {
+// HubSelector references a verified renderer export.
+type HubSelector struct {
+	Module string `json:"module"`
+	Export string `json:"export"`
+}
+
+type HubSelectors struct {
+	Gate, Groups, Members, Reachable, Catalogue HubSelector
+}
+
+// NativeHub describes a candidate renderer and its optional verified selectors.
+type NativeHub struct {
+	AppVersion  string
+	AppBuild    string
+	ModuleAsset string
+	ASARSHA256  string
+	Selectors   *HubSelectors
+}
+
+func (s NativeHub) teamSupported() bool {
+	if s.Selectors != nil {
 		return true
 	}
 	return (s.AppBuild == "30607" && s.ASARSHA256 == dotHubArchive30607) ||
@@ -46,45 +65,28 @@ func teamDotHubSupported(s *Settings) bool {
 				s.ModuleAsset == "348410.814aad19a5.js" && s.ASARSHA256 == dotHubArchive5006)))
 }
 
-func nativeDotHubSupported(s *Settings) bool {
-	return s.IntegrationMode == "native" && len(s.Dots) > 1 &&
-		s.NativeBindings != nil && s.NativeBindings.Rspack != nil &&
-		(s.AppBuild == "29803" && s.ASARSHA256 == dotHubArchive29803 ||
-			teamDotHubSupported(s))
+func (s NativeHub) Supported() bool {
+	return s.AppBuild == "29803" && s.ASARSHA256 == dotHubArchive29803 || s.teamSupported()
 }
 
-func enableNativeDotHub(ctx context.Context, s *Settings, e NativeEvaluator) bool {
-	if !nativeDotHubSupported(s) {
-		return false
+func (s NativeHub) Script(systemAccountID string) string {
+	if !s.Supported() {
+		return "null"
 	}
-	profiles := make([]string, 0, len(s.Dots))
-	for _, dot := range s.Dots {
-		profiles = append(profiles, dot.ProfileID)
-	}
-	sort.Strings(profiles)
+	selectors, _ := json.Marshal(s.Selectors)
 	reachabilityExport := "bb"
 	if s.AppBuild == "5006" || s.AppBuild == "33981" || s.AppBuild == "39845" || s.AppBuild == "2770" {
 		reachabilityExport = "Jm"
 	}
-	hub := s.NativeBindings.Rspack.TeamHub
-	if hub != nil {
-		reachabilityExport = hub.Reachable.Export
+	if s.Selectors != nil {
+		reachabilityExport = s.Selectors.Reachable.Export
 	}
-	expression := strings.NewReplacer(
-		"CQ_HUB_SELECTORS", nativeJSON(hub),
-		"CQ_TEAM_DOT_HUB", nativeJSON(teamDotHubSupported(s)),
-		"CQ_DOT_REACHABILITY_EXPORT", nativeJSON(reachabilityExport),
-		"CQ_DOT_PROFILE_IDS", nativeJSON(profiles),
-		"CQ_SYSTEM_ACCOUNT", nativeJSON(s.SystemAccountID),
+	reachable, _ := json.Marshal(reachabilityExport)
+	account, _ := json.Marshal(systemAccountID)
+	return strings.NewReplacer(
+		"CQ_HUB_SELECTORS", string(selectors),
+		"CQ_TEAM_DOT_HUB", strconv.FormatBool(s.teamSupported()),
+		"CQ_DOT_REACHABILITY_EXPORT", string(reachable),
+		"CQ_SYSTEM_ACCOUNT", string(account),
 	).Replace(nativeDotHubJS)
-	values, err := e.EvaluateAll(ctx, nativeAsset(expression, s))
-	if err != nil {
-		return false
-	}
-	for _, value := range values {
-		if result, ok := value.(map[string]any); ok && result["enabled"] == true {
-			return true
-		}
-	}
-	return false
 }

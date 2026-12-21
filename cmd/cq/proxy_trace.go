@@ -212,7 +212,7 @@ func parseProxyTraceOptions(args []string) (proxyTraceOptions, error) {
 func readProxyTraceRecords(path string, filter proxyTraceFilter) ([]proxyTraceRecord, error) {
 	var records []proxyTraceRecord
 	for _, candidate := range proxy.DiagnosticsLogPaths(path) {
-		file, err := os.Open(candidate)
+		file, err := openProxyTraceLog(candidate)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -311,7 +311,7 @@ func openProxyTraceFiles(path string) ([]proxyTraceOpenFile, error) {
 }
 
 func openProxyTraceFile(path string) (*proxyTraceOpenFile, error) {
-	file, err := os.Open(path)
+	file, err := openProxyTraceLog(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/installer"
+	"github.com/jacobcxdev/cq/internal/testutil"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
@@ -70,9 +72,6 @@ func (file receiptReadReplacementFile) Read(data []byte) (int, error) {
 }
 
 func TestRuntimeUpgradeReceiptRetriesAtomicReplacement(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX opened-unlinked descriptor regression")
-	}
 	store, receipt := upgradeReceiptFixture(t)
 	for _, phase := range []string{"prepared", "waiting"} {
 		receipt.Phase = phase
@@ -81,22 +80,34 @@ func TestRuntimeUpgradeReceiptRetriesAtomicReplacement(t *testing.T) {
 		}
 	}
 	base := store
-	fsys := &receiptReadReplacementFS{replace: func() error {
+	fsys := &receiptReadReplacementFS{OSFileSystem: store.FS.(fsutil.OSFileSystem), replace: func() error {
 		receipt.Phase = "deferred"
 		receipt.ErrorCode = "quiet_deadline"
 		return base.Save(receipt)
 	}}
 	store.FS = fsys
 	loaded, err := store.Load()
+	if runtime.GOOS == "windows" {
+		// NT rejects replacement while a handle to the destination is open.
+		// The failed commit must leave the previous receipt fully readable.
+		var status interface{ Errno() syscall.Errno }
+		if !errors.As(err, &status) || !errors.Is(status.Errno(), os.ErrPermission) || fsys.opens != 1 || !fsys.replaced {
+			t.Fatalf("replacement while open: opens=%d err=%v", fsys.opens, err)
+		}
+		if previous, err := base.Load(); err != nil || previous.Phase != "waiting" {
+			t.Fatalf("previous receipt after blocked replacement: phase=%s err=%v", previous.Phase, err)
+		}
+		if err := base.Save(receipt); err != nil {
+			t.Fatalf("publish after reader closed: %v", err)
+		}
+		loaded, err = store.Load()
+	}
 	if err != nil || loaded.Phase != "deferred" || fsys.oldLinks != 0 || fsys.opens != 2 {
 		t.Fatalf("receipt replacement did not reopen strictly: phase=%s old_links=%d opens=%d err=%v", loaded.Phase, fsys.oldLinks, fsys.opens, err)
 	}
 }
 
 func TestRuntimeUpgradeReceiptRejectsPermanentUnsafeFiles(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX mode and link validation")
-	}
 	for _, kind := range []string{"mode", "symlink", "hardlink"} {
 		t.Run(kind, func(t *testing.T) {
 			store, receipt := upgradeReceiptFixture(t)
@@ -105,9 +116,7 @@ func TestRuntimeUpgradeReceiptRejectsPermanentUnsafeFiles(t *testing.T) {
 			}
 			switch kind {
 			case "mode":
-				if err := os.Chmod(store.Path(), 0o644); err != nil {
-					t.Fatal(err)
-				}
+				testutil.SetMode(t, store.Path(), 0o644)
 			case "hardlink":
 				if err := os.Link(store.Path(), store.Path()+".link"); err != nil {
 					t.Fatal(err)
@@ -120,7 +129,7 @@ func TestRuntimeUpgradeReceiptRejectsPermanentUnsafeFiles(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			fsys := &receiptReadReplacementFS{}
+			fsys := &receiptReadReplacementFS{OSFileSystem: store.FS.(fsutil.OSFileSystem)}
 			store.FS = fsys
 			if _, err := store.Load(); err == nil {
 				t.Fatal("permanently unsafe receipt was accepted")
@@ -139,7 +148,7 @@ func TestRuntimeUpgradeReceiptDoesNotRetryOtherFailures(t *testing.T) {
 			if err := store.Save(receipt); err != nil {
 				t.Fatal(err)
 			}
-			fsys := &receiptReadReplacementFS{}
+			fsys := &receiptReadReplacementFS{OSFileSystem: store.FS.(fsutil.OSFileSystem)}
 			if kind == "io" {
 				fsys.openErr = io.ErrUnexpectedEOF
 			} else {
@@ -162,9 +171,9 @@ func TestRuntimeUpgradeReceiptDoesNotRetryOtherFailures(t *testing.T) {
 
 func upgradeReceiptFixture(t *testing.T) (RuntimeUpgradeStore, RuntimeUpgradeReceiptV1) {
 	t.Helper()
-	roots := userdirs.Roots{State: filepath.Join(t.TempDir(), "state")}
+	roots := userdirs.Roots{State: filepath.Join(testutil.PrivateRoot(t), "state")}
 	artifact := installer.RuntimeArtifact{Path: filepath.Join(roots.State, "runtime-artifacts", strings.Repeat("a", 64), "cq"), SHA256: strings.Repeat("a", 64), Version: "0.34.0", ProtocolVersion: installer.RuntimeUpgradeProtocolVersion}
-	return RuntimeUpgradeStore{FS: fsutil.OSFileSystem{}, Roots: roots}, RuntimeUpgradeReceiptV1{SchemaVersion: 1, TransactionID: "test-upgrade", Generation: 1, Phase: "prepared", Previous: artifact, Candidate: artifact, ListenerIdentity: "tcp:127.0.0.1:12345", SupervisorPID: os.Getpid()}
+	return RuntimeUpgradeStore{FS: testutil.PrivateFS(t, roots.State), Roots: roots}, RuntimeUpgradeReceiptV1{SchemaVersion: 1, TransactionID: "test-upgrade", Generation: 1, Phase: "prepared", Previous: artifact, Candidate: artifact, ListenerIdentity: "tcp:127.0.0.1:12345", SupervisorPID: os.Getpid()}
 }
 func TestRuntimeUpgradeReceiptRejectsInvalidTransitions(t *testing.T) {
 	store, receipt := upgradeReceiptFixture(t)
@@ -205,7 +214,7 @@ func TestRuntimeUpgradeReceiptInterruptedWriteKeepsPrevious(t *testing.T) {
 	if err := store.Save(receipt); err != nil {
 		t.Fatal(err)
 	}
-	store.FS = upgradeReceiptFailRenameFS{}
+	store.FS = upgradeReceiptFailRenameFS{store.FS.(fsutil.OSFileSystem)}
 	receipt.Phase = "waiting"
 	if err := store.Save(receipt); err == nil {
 		t.Fatal("failed rename reported success")
@@ -221,8 +230,8 @@ func TestRuntimeUpgradeReceiptInterruptedWriteKeepsPrevious(t *testing.T) {
 
 type upgradeReceiptFailRenameFS struct{ fsutil.OSFileSystem }
 
-func (upgradeReceiptFailRenameFS) OpenSecureDirectory(path string) (fsutil.SecureDirectory, error) {
-	dir, err := (fsutil.OSFileSystem{}).OpenSecureDirectory(path)
+func (fs upgradeReceiptFailRenameFS) OpenSecureDirectory(path string) (fsutil.SecureDirectory, error) {
+	dir, err := fs.OSFileSystem.OpenSecureDirectory(path)
 	if err != nil {
 		return nil, err
 	}

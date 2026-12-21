@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestCodexLeaseV2AdmissionEvidenceStampedOnceWithStreamingCAS(t *testing.T) {
@@ -341,17 +343,21 @@ func TestCodexLeaseV2AdmissionCommitOutcomesDoNotPublishFalseEvidence(t *testing
 }
 
 func TestCodexLeaseV2OwnerCloseWaitsForAdmissionCommit(t *testing.T) {
-	credentialFS := fsutil.NewMemFS()
+	credentialFS := testutil.MemFS()
 	managed, err := codex.NewManagedStore(credentialFS)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stateDir := filepath.Join(filepath.VolumeName(os.TempDir())+string(filepath.Separator), "cq-state")
+	stateDir := testutil.Abs("/cq-state")
 	credentialCoordinator, err := codex.NewCredentialCoordinator(managed, stateDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tempRoot, err := filepath.EvalSymlinks("/tmp")
+	temp := "/tmp"
+	if runtime.GOOS == "windows" {
+		temp = os.TempDir()
+	}
+	tempRoot, err := filepath.EvalSymlinks(temp)
 	if err != nil {
 		t.Fatal(err)
 	}

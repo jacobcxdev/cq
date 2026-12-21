@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/proxy"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestRunProxyValidateHTTPRequestsConfiguredCandidateService(t *testing.T) {
@@ -29,7 +30,7 @@ func TestRunProxyValidateHTTPRequestsConfiguredCandidateService(t *testing.T) {
 		t.Fatal("candidate validation read shared proxy config")
 		return nil, errors.New("unreachable")
 	}
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	binding := validInstalledHTTPValidationServiceBinding()
 	binding.label = candidateProxyAgentLabel
 	binding.port = 29280
@@ -77,7 +78,7 @@ func TestRunProxyValidateHTTPReportsCandidateCleanupFailure(t *testing.T) {
 	binding.label = candidateProxyAgentLabel
 	binding.port = 29280
 	defaultInstalledHTTPValidationRequestStoreFn = func() (installedHTTPValidationRequestStore, error) {
-		return installedHTTPValidationTestStore(t, filepath.Join(t.TempDir(), "private", "request.json"), time.Now().UTC(), binding), nil
+		return installedHTTPValidationTestStore(t, filepath.Join(testutil.PrivateRoot(t), "private", "request.json"), time.Now().UTC(), binding), nil
 	}
 	authority := installedHTTPValidationCandidateAuthority{binding: binding, pid: 4242, worker: 4243, workerStart: 91}
 	validateInstalledHTTPValidationCandidateFn = func(int) (installedHTTPValidationCandidateAuthority, error) { return authority, nil }
@@ -106,7 +107,7 @@ func TestRunProxyValidateHTTPDoesNotRestartAbsentCandidate(t *testing.T) {
 		return installedHTTPValidationCandidateAuthority{}, errors.New("candidate unavailable")
 	}
 	defaultInstalledHTTPValidationRequestStoreFn = func() (installedHTTPValidationRequestStore, error) {
-		return installedHTTPValidationTestStore(t, filepath.Join(t.TempDir(), "request.json"), time.Now(), validInstalledHTTPValidationServiceBinding()), nil
+		return installedHTTPValidationTestStore(t, filepath.Join(testutil.PrivateRoot(t), "request.json"), time.Now(), validInstalledHTTPValidationServiceBinding()), nil
 	}
 	restartInstalledHTTPValidationCandidateFn = func(string) error {
 		t.Fatal("absent candidate restarted service")
@@ -131,7 +132,7 @@ func TestRunProxyValidateHTTPCancelsWhenCandidateAuthorityChanges(t *testing.T) 
 		invalidateInstalledHTTPValidationMarkerFn = oldInvalidate
 	})
 	loadProxyStartConfigFn = func() (*proxy.Config, error) { return &proxy.Config{Port: 29280}, nil }
-	path := filepath.Join(t.TempDir(), "private", "request.json")
+	path := filepath.Join(testutil.PrivateRoot(t), "private", "request.json")
 	binding := validInstalledHTTPValidationServiceBinding()
 	binding.label = candidateProxyAgentLabel
 	binding.port = 29280

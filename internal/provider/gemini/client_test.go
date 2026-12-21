@@ -7,8 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestUsageOutputLimit(t *testing.T) {
@@ -21,24 +25,30 @@ func TestUsageOutputLimit(t *testing.T) {
 	}
 }
 
-func TestUsageCommand(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("fixture is a shell script")
+func TestMain(m *testing.M) {
+	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") == "agy" {
+		if os.Getenv("GEMINI_API_KEY") != "" || os.Getenv("CQ_TEST_PRIVATE") != "" {
+			os.Exit(3)
+		}
+		if !slices.Equal(os.Args[1:], []string{"usage", "--json"}) {
+			os.Exit(2)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(os.Args[0]), "fail")); err == nil {
+			_, _ = os.Stdout.WriteString("{}\n")
+			os.Exit(1)
+		}
+		_, _ = os.Stderr.WriteString("diagnostic\n")
+		_, _ = os.Stdout.Write(quotaFixture(validGeminiBuckets))
+		os.Exit(0)
 	}
-	dir := t.TempDir()
+	os.Exit(m.Run())
+}
+
+func TestUsageCommand(t *testing.T) {
+	dir := filepath.Dir(testutil.CopyTestExecutable(t, "agy"))
 	t.Setenv("PATH", dir)
 	t.Setenv("GEMINI_API_KEY", "test")
 	t.Setenv("CQ_TEST_PRIVATE", "test")
-	path := filepath.Join(dir, "agy")
-	script := `#!/bin/sh
-[ -z "$GEMINI_API_KEY" ] && [ -z "$CQ_TEST_PRIVATE" ] || exit 3
-[ "$#" = 2 ] && [ "$1" = usage ] && [ "$2" = --json ] || exit 2
-echo 'diagnostic' >&2
-echo '` + string(quotaFixture(validGeminiBuckets)) + `'
-`
-	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	result, err := New().Fetch(t.Context(), time.Time{})
 	if err != nil || len(result) != 1 || !result[0].IsUsable() {
 		t.Fatalf("quota = %#v, err = %v", result, err)
@@ -48,10 +58,11 @@ echo '` + string(quotaFixture(validGeminiBuckets)) + `'
 	if body, err := runUsage(ctx); len(body) > 0 || !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled: %d bytes, %v", len(body), err)
 	}
-	if err := os.WriteFile(path, []byte("#!/bin/sh\necho '{}'; exit 1\n"), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "fail"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if body, err := runUsage(t.Context()); len(body) > 0 || err == nil {
+	var exitErr *exec.ExitError
+	if body, err := runUsage(t.Context()); len(body) > 0 || !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
 		t.Fatalf("failed: %d bytes, %v", len(body), err)
 	}
 }

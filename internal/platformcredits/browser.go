@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
@@ -38,6 +40,30 @@ const (
 	maxReadingAge  = 5 * time.Minute
 	maxBalance     = 100_000_000 * 1_000_000
 )
+
+// DefaultBrowser resolves the Platform billing browser for the current operating system.
+func DefaultBrowser() (string, error) {
+	var candidates []string
+	switch runtime.GOOS {
+	case "darwin":
+		candidates = []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "/Applications/Dia.app/Contents/MacOS/Dia"}
+	case "windows":
+		for _, variable := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
+			if root := os.Getenv(variable); filepath.IsAbs(root) {
+				candidates = append(candidates, filepath.Join(root, "Google", "Chrome", "Application", "chrome.exe"),
+					filepath.Join(root, "Microsoft", "Edge", "Application", "msedge.exe"))
+			}
+		}
+	default:
+		candidates = []string{"google-chrome", "chromium", "chromium-browser", "microsoft-edge"}
+	}
+	for _, candidate := range candidates {
+		if path, err := exec.LookPath(candidate); err == nil {
+			return filepath.Abs(path)
+		}
+	}
+	return "", errors.New("Chrome or Edge was not found; specify its executable with --browser")
+}
 
 //go:embed observer.js
 var creditObserver string

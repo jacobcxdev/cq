@@ -312,7 +312,7 @@ func (s *Server) serveZAIWebSocket(ctx context.Context, downstream *websocket.Co
 
 func (s *Server) streamZAIWebSocketResponse(ctx context.Context, downstream *websocket.Conn, header http.Header, body []byte) (string, []json.RawMessage, error) {
 	s.observeHarness(header, extractModel(body), body)
-	body, _, err := normaliseCQCompactionInput(body, s.cqCompactionToken())
+	body, _, err := normaliseCQCompactionInput(header, body, s.cqCompactionToken())
 	if err != nil {
 		return "", nil, err
 	}

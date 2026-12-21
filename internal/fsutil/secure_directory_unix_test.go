@@ -5,102 +5,12 @@ package fsutil
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 )
-
-func TestUnixSecureDirectoryRenameNoReplaceHasOneWinner(t *testing.T) {
-	t.Parallel()
-	state := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for name, value := range map[string]string{"first": "one", "second": "two"} {
-		if err := os.WriteFile(filepath.Join(state, name), []byte(value), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	directory, err := (OSFileSystem{}).OpenSecureDirectory(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer directory.Close()
-
-	var wait sync.WaitGroup
-	errorsBySource := make([]error, 2)
-	for index, source := range []string{"first", "second"} {
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
-			errorsBySource[index] = directory.RenameNoReplace(source, "canonical")
-		}()
-	}
-	wait.Wait()
-	winners := 0
-	losers := 0
-	for _, err := range errorsBySource {
-		switch {
-		case err == nil:
-			winners++
-		case errors.Is(err, os.ErrExist):
-			losers++
-		case errors.Is(err, ErrSecureCapabilityUnavailable):
-			t.Skip("kernel no-replace rename is unavailable")
-		default:
-			t.Fatalf("rename error = %v", err)
-		}
-	}
-	if winners != 1 || losers != 1 {
-		t.Fatalf("rename winners/losers = %d/%d, want 1/1", winners, losers)
-	}
-	got, err := os.ReadFile(filepath.Join(state, "canonical"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "one" && string(got) != "two" {
-		t.Fatalf("canonical content = %q", got)
-	}
-}
-
-func TestUnixSecureDirectoryRetainsOpenedIdentity(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	state := filepath.Join(root, "state")
-	held := filepath.Join(root, "held")
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	directory, err := (OSFileSystem{}).OpenSecureDirectory(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer directory.Close()
-	if err := os.Rename(state, held); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	file, err := directory.CreateExclusive("value", 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := file.Write([]byte("opened")); err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(state, "value")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("replacement directory file error = %v, want not exist", err)
-	}
-	if got, err := os.ReadFile(filepath.Join(held, "value")); err != nil || string(got) != "opened" {
-		t.Fatalf("opened directory content = %q, %v; want opened", got, err)
-	}
-}
 
 type directoryLinkCountChangingFS struct {
 	OSFileSystem
@@ -158,68 +68,6 @@ func TestValidateRetainedDirectoryPathAllowsLinkCountChange(t *testing.T) {
 	}
 }
 
-func TestUnixRenameNoReplaceCheckedRestoresSourceWhenDestinationExists(t *testing.T) {
-	state := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for name, value := range map[string]string{"source": "source", "destination": "destination"} {
-		if err := os.WriteFile(filepath.Join(state, name), []byte(value), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	directory, err := (OSFileSystem{}).OpenSecureDirectory(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer directory.Close()
-	identity := unixTestFileIdentity(t, filepath.Join(state, "source"))
-	err = directory.(IdentityBoundRenamer).RenameNoReplaceChecked("source", "destination", identity)
-	if errors.Is(err, ErrSecureCapabilityUnavailable) {
-		t.Skip("kernel no-replace rename is unavailable")
-	}
-	if !errors.Is(err, os.ErrExist) || errors.Is(err, ErrCommitIndeterminate) {
-		t.Fatalf("rename error = %v, want existing destination with successful restore", err)
-	}
-	assertUnixIdentityQuarantineShape(t, state, map[string]string{"source": "source", "destination": "destination"})
-}
-
-func TestUnixIdentityBoundOperationsRestoreMismatchedSource(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		run  func(SecureDirectory, SecureFileIdentity) error
-	}{
-		{name: "rename", run: func(directory SecureDirectory, identity SecureFileIdentity) error {
-			return directory.(IdentityBoundRenamer).RenameChecked("source", "destination", identity)
-		}},
-		{name: "remove", run: func(directory SecureDirectory, identity SecureFileIdentity) error {
-			return directory.(IdentityBoundRemover).RemoveChecked("source", identity)
-		}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			state := filepath.Join(t.TempDir(), "state")
-			if err := os.Mkdir(state, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(state, "source"), []byte("source"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			directory, err := (OSFileSystem{}).OpenSecureDirectory(state)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer directory.Close()
-			identity := unixTestFileIdentity(t, filepath.Join(state, "source"))
-			identity.Inode++
-			err = test.run(directory, identity)
-			if !errors.Is(err, ErrUnsafeSecurePath) || errors.Is(err, ErrCommitIndeterminate) {
-				t.Fatalf("operation error = %v, want unsafe path with successful restore", err)
-			}
-			assertUnixIdentityQuarantineShape(t, state, map[string]string{"source": "source"})
-		})
-	}
-}
-
 func TestRestoreIdentityQuarantineReportsRetainedNameOnFailure(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "state")
 	if err := os.Mkdir(state, 0o700); err != nil {
@@ -240,147 +88,7 @@ func TestRestoreIdentityQuarantineReportsRetainedNameOnFailure(t *testing.T) {
 	if !errors.Is(err, ErrCommitIndeterminate) || !strings.Contains(err.Error(), `.cq-quarantine-known`) {
 		t.Fatalf("restore error = %v, want indeterminate named quarantine", err)
 	}
-	assertUnixIdentityQuarantineShape(t, state, map[string]string{".cq-quarantine-known": "trusted", "source": "replacement"})
-}
-
-func unixTestFileIdentity(t *testing.T, path string) SecureFileIdentity {
-	t.Helper()
-	info, err := os.Lstat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	identity, ok := (OSFileSystem{}).FileIdentity(info)
-	if !ok {
-		t.Fatal("file identity unavailable")
-	}
-	return identity
-}
-
-func assertUnixIdentityQuarantineShape(t *testing.T, state string, expected map[string]string) {
-	t.Helper()
-	entries, err := os.ReadDir(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != len(expected) {
-		t.Fatalf("entries = %v, want %v", entries, expected)
-	}
-	for _, entry := range entries {
-		value, ok := expected[entry.Name()]
-		if !ok {
-			t.Fatalf("unexpected entry %q (expected %v)", entry.Name(), expected)
-		}
-		body, err := os.ReadFile(filepath.Join(state, entry.Name()))
-		if err != nil || string(body) != value {
-			t.Fatalf("entry %q = %q, %v; want %q", entry.Name(), body, err, value)
-		}
-	}
-}
-
-func TestSecureAtomicWriteInDirectoryStaysInOpenedNamespace(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	state := filepath.Join(root, "state")
-	held := filepath.Join(root, "held")
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	directory, err := (OSFileSystem{}).OpenSecureDirectory(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer directory.Close()
-	if err := os.Rename(state, held); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := SecureAtomicWriteInDirectory(OSFileSystem{}, directory, "value", []byte("trusted")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(state, "value")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("replacement directory file error = %v, want not exist", err)
-	}
-	if got, err := os.ReadFile(filepath.Join(held, "value")); err != nil || string(got) != "trusted" {
-		t.Fatalf("opened directory content = %q, %v; want trusted", got, err)
-	}
-}
-
-func TestReadSecureFileInDirectoryStaysInOpenedNamespace(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	state := filepath.Join(root, "state")
-	held := filepath.Join(root, "held")
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(state, "value"), []byte("trusted"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	directory, err := (OSFileSystem{}).OpenSecureDirectory(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer directory.Close()
-	if err := os.Rename(state, held); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(state, "value"), []byte("replacement"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := ReadSecureFileInDirectory(OSFileSystem{}, directory, "value", 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "trusted" {
-		t.Fatalf("content = %q, want trusted", got)
-	}
-}
-
-func TestAcquireExclusiveLockInDirectoryStaysInOpenedNamespace(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	state := filepath.Join(root, "state")
-	held := filepath.Join(root, "held")
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	directory, err := (OSFileSystem{}).OpenSecureDirectory(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer directory.Close()
-	if err := os.Rename(state, held); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-
-	lock, err := AcquireExclusiveLockInDirectory(OSFileSystem{}, directory, "owner.lock")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Close()
-	if _, err := os.Stat(filepath.Join(state, "owner.lock")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("replacement directory lock error = %v, want not exist", err)
-	}
-	if info, err := os.Stat(filepath.Join(held, "owner.lock")); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("opened directory lock = %#v, %v", info, err)
-	}
-	second, err := AcquireExclusiveLockInDirectory(OSFileSystem{}, directory, "owner.lock")
-	if second != nil {
-		_ = second.Close()
-	}
-	if !errors.Is(err, ErrExclusiveLockHeld) {
-		t.Fatalf("second lock error = %v, want ErrExclusiveLockHeld", err)
-	}
+	assertDirectoryContents(t, state, map[string]string{".cq-quarantine-known": "trusted", "source": "replacement"})
 }
 
 func TestUnixValidateExclusiveLockHeldInDirectory(t *testing.T) {
@@ -440,3 +148,138 @@ func TestUnixAcquireNewExclusiveLockNeverOpensExistingFile(t *testing.T) {
 		t.Fatalf("create error = %v, want already exists", err)
 	}
 }
+
+func nativeSecureRoot(t *testing.T) (OSFileSystem, string) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return OSFileSystem{}, root
+}
+
+func setNativePermissions(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSecurePathValidationRejectsSpecialUnixModes(t *testing.T) {
+	root := t.TempDir()
+	privateFile := filepath.Join(root, "state.json")
+	if err := os.WriteFile(privateFile, []byte("state"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("directory special mode", func(t *testing.T) {
+		path := filepath.Join(root, "sticky-directory")
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o700|os.ModeSticky); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateSecureDirectory(OSFileSystem{}, path); err == nil {
+			t.Fatal("ValidateSecureDirectory error = nil")
+		}
+	})
+	t.Run("file special mode", func(t *testing.T) {
+		if err := ValidateSecureRegularFile(specialModeFS{OSFileSystem{}}, privateFile); err == nil {
+			t.Fatal("ValidateSecureRegularFile error = nil")
+		}
+	})
+}
+
+func TestExclusiveLockHasOneCrossProcessOwner(t *testing.T) {
+	if os.Getenv("CQ_TEST_EXCLUSIVE_LOCK_HELPER") != "" {
+		lock, err := AcquireExclusiveLock(OSFileSystem{}, os.Getenv("CQ_TEST_EXCLUSIVE_LOCK_PATH"))
+		if errors.Is(err, ErrExclusiveLockHeld) {
+			os.Exit(3)
+		}
+		if err != nil {
+			os.Exit(4)
+		}
+		if err := lock.Close(); err != nil {
+			os.Exit(5)
+		}
+		os.Exit(0)
+	}
+
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := EnsureSecureDirectory(OSFileSystem{}, dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "owner.lock")
+	first, err := AcquireExclusiveLock(OSFileSystem{}, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command(os.Args[0], "-test.run=^TestExclusiveLockHasOneCrossProcessOwner$")
+	command.Env = append(os.Environ(), "CQ_TEST_EXCLUSIVE_LOCK_HELPER=1", "CQ_TEST_EXCLUSIVE_LOCK_PATH="+path)
+	if err := command.Run(); err == nil {
+		t.Fatal("second process acquired held lock")
+	} else if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 3 {
+		t.Fatalf("second process error = %v, want held-lock exit 3", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	second, err := AcquireExclusiveLock(OSFileSystem{}, path)
+	if err != nil {
+		t.Fatalf("acquire after release: %v", err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExclusiveLockRejectsPathReplacementAfterAcquisition(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := EnsureSecureDirectory(OSFileSystem{}, dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "owner.lock")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fsys := &replacingLockFS{OSFileSystem: OSFileSystem{}}
+	lock, err := AcquireExclusiveLock(fsys, path)
+	if lock != nil {
+		_ = lock.Close()
+	}
+	if err == nil {
+		t.Fatal("AcquireExclusiveLock error = nil after lock path replacement")
+	}
+}
+
+type replacingLockFS struct{ OSFileSystem }
+
+func (fsys *replacingLockFS) OpenSecureDirectory(path string) (SecureDirectory, error) {
+	directory, err := fsys.OSFileSystem.OpenSecureDirectory(path)
+	if err != nil {
+		return nil, err
+	}
+	return &replacingLockPathDirectory{SecureDirectory: directory}, nil
+}
+
+func (foreignOwnerFS) FileOwnerUID(os.FileInfo) (uint64, bool) {
+	return uint64(os.Geteuid() + 1), true
+}
+
+type specialModeFS struct{ OSFileSystem }
+
+func (fsys specialModeFS) Lstat(path string) (os.FileInfo, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	return specialModeFileInfo{FileInfo: info, mode: info.Mode() | os.ModeSetuid}, nil
+}
+
+type specialModeFileInfo struct {
+	os.FileInfo
+	mode os.FileMode
+}
+
+func (info specialModeFileInfo) Mode() os.FileMode { return info.mode }

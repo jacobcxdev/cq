@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 // fakeCodexJWT builds a Codex-style JWT with the given claims.
@@ -48,7 +50,7 @@ func TestAccountParsingUsesAccessTokenExpiry(t *testing.T) {
 	accessToken := fakeCodexJWTWithExpiry("", "", "", "", accessExpiresAt)
 	data := codexAuthJSON(accessToken, "acct-123", idToken)
 	fs := newFakeFS()
-	const path = "/fake/home/.codex/auth.json"
+	path := testutil.Abs("/fake/home/.codex/auth.json")
 	fs.files[path] = data
 
 	fromData, ok := parseAccountData(data, path)
@@ -168,12 +170,12 @@ func TestDiscoverAccountsMultiple(t *testing.T) {
 	jwt1 := fakeCodexJWT("alice@test.com", "acct-aaa", "user-aaa", "plus")
 	jwt2 := fakeCodexJWT("bob@test.com", "acct-bbb", "user-bbb", "pro")
 
-	fs.files["/fake/home/.codex/auth.json"] = codexAuthJSON("tok-alice", "acct-aaa", jwt1)
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = codexAuthJSON("tok-alice", "acct-aaa", jwt1)
 	// Simulate codex-auth accounts directory
-	fs.files["/fake/home/.codex/accounts/user-aaa::acct-aaa.auth.json"] = codexAuthJSON("tok-alice", "acct-aaa", jwt1)
-	fs.files["/fake/home/.codex/accounts/user-bbb::acct-bbb.auth.json"] = codexAuthJSON("tok-bob", "acct-bbb", jwt2)
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/user-aaa::acct-aaa.auth.json")] = codexAuthJSON("tok-alice", "acct-aaa", jwt1)
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/user-bbb::acct-bbb.auth.json")] = codexAuthJSON("tok-bob", "acct-bbb", jwt2)
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {
+		testutil.Abs("/fake/home/.codex/accounts"): {
 			{name: "user-aaa::acct-aaa.auth.json"},
 			{name: "user-bbb::acct-bbb.auth.json"},
 			{name: "registry.json"}, // should be skipped (not .auth.json)
@@ -193,7 +195,7 @@ func TestDiscoverAccountsMultiple(t *testing.T) {
 		t.Error("accts[0] should be active")
 	}
 	// Automatic discovery keeps the live system credential authoritative.
-	if accts[0].FilePath != "/fake/home/.codex/auth.json" {
+	if accts[0].FilePath != testutil.Abs("/fake/home/.codex/auth.json") {
 		t.Errorf("accts[0].FilePath = %q, want live system path", accts[0].FilePath)
 	}
 
@@ -221,10 +223,10 @@ func TestDiscoverAccountsDedup(t *testing.T) {
 	jwt := fakeCodexJWT("user@test.com", "acct-111", "user-111", "plus")
 	authData := codexAuthJSON("tok-same", "acct-111", jwt)
 
-	fs.files["/fake/home/.codex/auth.json"] = authData
-	fs.files["/fake/home/.codex/accounts/user-111::acct-111.auth.json"] = authData
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = authData
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/user-111::acct-111.auth.json")] = authData
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {
+		testutil.Abs("/fake/home/.codex/accounts"): {
 			{name: "user-111::acct-111.auth.json"},
 		},
 	}
@@ -241,7 +243,7 @@ func TestDiscoverAccountsDedup(t *testing.T) {
 func TestAccountsDiscover(t *testing.T) {
 	fs := newFakeFS()
 	jwt := fakeCodexJWT("user@test.com", "acct-x", "user-x", "team")
-	fs.files["/fake/home/.codex/auth.json"] = codexAuthJSON("tok", "acct-x", jwt)
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = codexAuthJSON("tok", "acct-x", jwt)
 
 	mgr := &Accounts{FS: fs}
 	accts, err := mgr.Discover(context.Background())
@@ -272,7 +274,7 @@ func TestAccountsMutationRequiresCoordinator(t *testing.T) {
 func TestAccountsSwitchNotFound(t *testing.T) {
 	fs := newFakeFS()
 	jwt := fakeCodexJWT("user@test.com", "acct-1", "user-1", "plus")
-	fs.files["/fake/home/.codex/auth.json"] = codexAuthJSON("tok", "acct-1", jwt)
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = codexAuthJSON("tok", "acct-1", jwt)
 
 	mgr := &Accounts{FS: fs}
 	_, err := mgr.Switch(context.Background(), "nonexistent@test.com")
@@ -290,7 +292,7 @@ func TestAccountsSwitchThroughCoordinatorActivatesExactManagedCandidate(t *testi
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	mgr := &Accounts{FS: fs, Admin: coordinator}
 	account, err := mgr.Switch(context.Background(), "target@test.com")
@@ -335,7 +337,7 @@ func TestAccountsSwitchUsesSharedInventory(t *testing.T) {
 	if !account.Active || account.Email != "target@test.com" {
 		t.Fatalf("account = %+v", account)
 	}
-	active, ok := parseAccountFile(fs, "/fake/home/.codex/auth.json")
+	active, ok := parseAccountFile(fs, testutil.Abs("/fake/home/.codex/auth.json"))
 	if !ok || active.AccessToken != credential.Tokens.AccessToken {
 		t.Fatal("shared-inventory candidate was not activated")
 	}
@@ -350,7 +352,7 @@ func TestAccountsRemoveThroughCoordinatorDeactivatesExactActiveAccount(t *testin
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	if _, err := coordinator.Activate(context.Background(), ref, revision); err != nil {
 		t.Fatal(err)
@@ -359,7 +361,7 @@ func TestAccountsRemoveThroughCoordinatorDeactivatesExactActiveAccount(t *testin
 	if err := mgr.Remove(context.Background(), "target@test.com"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := fs.files["/fake/home/.codex/auth.json"]; ok {
+	if _, ok := fs.files[testutil.Abs("/fake/home/.codex/auth.json")]; ok {
 		t.Fatal("active system credential remains")
 	}
 	if _, ok := fs.files[ref.path]; ok {
@@ -395,11 +397,11 @@ func TestAccountsExternalSourcesRejectsDegradedSource(t *testing.T) {
 func TestAccountsCoordinatorSupportsRefreshSuspendedLegacyCandidate(t *testing.T) {
 	coordinator, fs := testCoordinator(t)
 	jwt := fakeCodexJWT("legacy@test.com", "acct-legacy", "user-legacy", "plus")
-	path := "/fake/home/.codex/accounts/user-legacy::acct-legacy.auth.json"
+	path := testutil.Abs("/fake/home/.codex/accounts/user-legacy::acct-legacy.auth.json")
 	fs.files[path] = codexAuthJSON("legacy", "acct-legacy", jwt)
 	fs.modes[path] = 0o600
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: "user-legacy::acct-legacy.auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: "user-legacy::acct-legacy.auth.json"}},
 	}
 	mgr := &Accounts{FS: fs, Admin: coordinator}
 	if _, err := mgr.Switch(context.Background(), "legacy@test.com"); err != nil {
@@ -417,10 +419,10 @@ func TestAccountsSwitchRefusesAmbiguousEmail(t *testing.T) {
 	fs := newFakeFS()
 	jwt1 := fakeCodexJWT("same@test.com", "acct-1", "user-1", "plus")
 	jwt2 := fakeCodexJWT("same@test.com", "acct-2", "user-2", "pro")
-	fs.files["/fake/home/.codex/accounts/user-1::acct-1.auth.json"] = codexAuthJSON("tok-1", "acct-1", jwt1)
-	fs.files["/fake/home/.codex/accounts/user-2::acct-2.auth.json"] = codexAuthJSON("tok-2", "acct-2", jwt2)
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/user-1::acct-1.auth.json")] = codexAuthJSON("tok-1", "acct-1", jwt1)
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/user-2::acct-2.auth.json")] = codexAuthJSON("tok-2", "acct-2", jwt2)
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {
+		testutil.Abs("/fake/home/.codex/accounts"): {
 			{name: "user-1::acct-1.auth.json"},
 			{name: "user-2::acct-2.auth.json"},
 		},
@@ -430,7 +432,7 @@ func TestAccountsSwitchRefusesAmbiguousEmail(t *testing.T) {
 	if _, err := mgr.Switch(context.Background(), "same@test.com"); err == nil {
 		t.Fatal("Switch error = nil, want ambiguous email rejection")
 	}
-	if _, ok := fs.files["/fake/home/.codex/auth.json"]; ok {
+	if _, ok := fs.files[testutil.Abs("/fake/home/.codex/auth.json")]; ok {
 		t.Fatal("ambiguous switch wrote system auth")
 	}
 }
@@ -439,7 +441,7 @@ func TestDiscoverAccountsIncludesRefreshMetadata(t *testing.T) {
 	fs := newFakeFS()
 	jwt := fakeCodexJWT("refresh@test.com", "acct-refresh", "user-refresh", "plus")
 	accessToken := fakeCodexJWTWithExpiry("", "", "", "", 1774076490)
-	fs.files["/fake/home/.codex/auth.json"] = codexAuthJSON(accessToken, "acct-refresh", jwt)
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = codexAuthJSON(accessToken, "acct-refresh", jwt)
 
 	accts := DiscoverAccounts(fs)
 	if len(accts) != 1 {
@@ -465,10 +467,10 @@ func TestDiscoverAccountsIncludesRefreshMetadata(t *testing.T) {
 func TestDiscoverAccountsPrefersLiveCopyForActiveDuplicate(t *testing.T) {
 	fs := newFakeFS()
 	jwt := fakeCodexJWT("user@test.com", "acct-1", "user-1", "plus")
-	fs.files["/fake/home/.codex/auth.json"] = codexAuthJSON("tok-old", "acct-1", jwt)
-	fs.files["/fake/home/.codex/accounts/user-1::acct-1.auth.json"] = codexAuthJSON("tok-new", "acct-1", jwt)
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = codexAuthJSON("tok-old", "acct-1", jwt)
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/user-1::acct-1.auth.json")] = codexAuthJSON("tok-new", "acct-1", jwt)
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {
+		testutil.Abs("/fake/home/.codex/accounts"): {
 			{name: "user-1::acct-1.auth.json"},
 		},
 	}
@@ -483,17 +485,17 @@ func TestDiscoverAccountsPrefersLiveCopyForActiveDuplicate(t *testing.T) {
 	if got := accts[0].AccessToken; got != "tok-old" {
 		t.Fatalf("AccessToken = %q, want live token", got)
 	}
-	if got := accts[0].FilePath; got != "/fake/home/.codex/auth.json" {
+	if got := accts[0].FilePath; got != testutil.Abs("/fake/home/.codex/auth.json") {
 		t.Fatalf("FilePath = %q, want live system path", got)
 	}
 }
 
 func TestDiscoverAccountsMalformedClaimsDoNotCollapseAtEmptyRecordKey(t *testing.T) {
 	fs := newFakeFS()
-	fs.files["/fake/home/.codex/auth.json"] = codexAuthJSON("system-token", "", "")
-	fs.files["/fake/home/.codex/accounts/first.auth.json"] = codexAuthJSON("managed-token", "", "")
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = codexAuthJSON("system-token", "", "")
+	fs.files[testutil.Abs("/fake/home/.codex/accounts/first.auth.json")] = codexAuthJSON("managed-token", "", "")
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: "first.auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: "first.auth.json"}},
 	}
 
 	accts := DiscoverAccounts(fs)

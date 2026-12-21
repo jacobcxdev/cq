@@ -35,9 +35,10 @@ const (
 )
 
 type codexInstalledHTTPValidationRuntimeCore struct {
-	tempRoot string
-	handler  *CodexNativeHTTPHandler
-	upstream *codexInstalledHTTPValidationUpstream
+	workspace codexInstalledValidationWorkspace
+	tempRoot  string
+	handler   *CodexNativeHTTPHandler
+	upstream  *codexInstalledHTTPValidationUpstream
 
 	credentialOwner *codex.CredentialControl
 	continuity      *CodexContinuityCoordinator
@@ -63,14 +64,30 @@ func (fsys codexInstalledHTTPValidationFileSystem) UserHomeDir() (string, error)
 	return fsys.home, nil
 }
 
-func newCodexInstalledHTTPValidationRuntimeCore(ctx context.Context) (core *codexInstalledHTTPValidationRuntimeCore, returnErr error) {
+type codexInstalledValidationWorkspace struct {
+	parent     string
+	filesystem fsutil.OSFileSystem
+}
+
+func newCodexInstalledHTTPValidationRuntimeCore(ctx context.Context) (*codexInstalledHTTPValidationRuntimeCore, error) {
+	return (codexInstalledValidationWorkspace{}).open(ctx)
+}
+
+func (workspace codexInstalledValidationWorkspace) open(ctx context.Context) (core *codexInstalledHTTPValidationRuntimeCore, returnErr error) {
 	if ctx == nil {
 		return nil, errors.New("Codex installed HTTP validation context unavailable")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	core = &codexInstalledHTTPValidationRuntimeCore{}
+	if runtime.GOOS == "windows" && workspace.parent == "" {
+		roots, err := userdirs.Default()
+		if err != nil {
+			return nil, errors.New("resolve Codex installed HTTP validation isolation parent")
+		}
+		workspace.parent = roots.Runtime
+	}
+	core = &codexInstalledHTTPValidationRuntimeCore{workspace: workspace}
 	ownedCore := core
 	defer func() {
 		if recover() != nil {
@@ -83,15 +100,15 @@ func newCodexInstalledHTTPValidationRuntimeCore(ctx context.Context) (core *code
 		}
 	}()
 
-	root, err := newCodexInstalledHTTPValidationTempRoot()
+	root, err := workspace.newTempRoot()
 	core.tempRoot = root
 	if err != nil {
 		return nil, err
 	}
-	if err := fsutil.ValidateSecureDirectory(fsutil.OSFileSystem{}, root); err != nil {
+	if err := fsutil.ValidateSecureDirectory(workspace.filesystem, root); err != nil {
 		return nil, errors.New("validate Codex installed HTTP validation isolation")
 	}
-	fsys := codexInstalledHTTPValidationFileSystem{home: root}
+	fsys := codexInstalledHTTPValidationFileSystem{OSFileSystem: workspace.filesystem, home: root}
 
 	ownerDir := filepath.Join(root, "owner")
 	if err := fsutil.EnsureSecureDirectory(fsys, ownerDir); err != nil {
@@ -188,7 +205,7 @@ func newCodexInstalledHTTPValidationRuntimeCore(ctx context.Context) (core *code
 	return core, nil
 }
 
-func newCodexInstalledHTTPValidationTempRoot() (string, error) {
+func (workspace codexInstalledValidationWorkspace) newTempRoot() (string, error) {
 	if runtime.GOOS != "windows" {
 		parent, err := filepath.EvalSymlinks("/tmp")
 		if err != nil {
@@ -203,20 +220,16 @@ func newCodexInstalledHTTPValidationTempRoot() (string, error) {
 		}
 		return root, nil
 	}
-	roots, err := userdirs.Default()
-	if err != nil {
-		return "", errors.New("resolve Codex installed HTTP validation isolation parent")
-	}
-	filesystem := fsutil.OSFileSystem{}
-	if err := fsutil.EnsureSecureDirectory(filesystem, roots.Runtime); err != nil {
+	filesystem := workspace.filesystem
+	if err := fsutil.EnsureSecureDirectory(filesystem, workspace.parent); err != nil {
 		return "", fmt.Errorf("prepare Codex installed HTTP validation isolation parent: %w", err)
 	}
-	parent, err := filesystem.OpenSecureDirectory(roots.Runtime)
+	parent, err := filesystem.OpenSecureDirectory(workspace.parent)
 	if err != nil {
 		return "", fmt.Errorf("open Codex installed HTTP validation isolation parent: %w", err)
 	}
 	defer parent.Close()
-	if err := fsutil.ValidateSecureDirectoryHandle(filesystem, parent, roots.Runtime); err != nil {
+	if err := fsutil.ValidateSecureDirectoryHandle(filesystem, parent, workspace.parent); err != nil {
 		return "", fmt.Errorf("verify Codex installed HTTP validation isolation parent: %w", err)
 	}
 	durable, ok := parent.(fsutil.DurableDirectory)
@@ -227,7 +240,7 @@ func newCodexInstalledHTTPValidationTempRoot() (string, error) {
 	if err := durable.Mkdir(name, 0o700); err != nil {
 		return "", fmt.Errorf("create Codex installed HTTP validation isolation: %w", err)
 	}
-	root := filepath.Join(roots.Runtime, name)
+	root := filepath.Join(workspace.parent, name)
 	if err := parent.Sync(); err != nil {
 		return root, fmt.Errorf("sync Codex installed HTTP validation isolation parent: %w", err)
 	}
@@ -333,7 +346,7 @@ func (core *codexInstalledHTTPValidationRuntimeCore) closeWithTimeout(timeout ti
 		closeErr = errors.Join(closeErr, core.credentialOwner.Close())
 	}
 	if core.tempRoot != "" {
-		closeErr = errors.Join(closeErr, removeCodexInstalledHTTPValidationTempRoot(core.tempRoot))
+		closeErr = errors.Join(closeErr, core.workspace.removeTempRoot(core.tempRoot))
 	}
 	core.handler = nil
 	core.capacity = nil
@@ -343,15 +356,14 @@ func (core *codexInstalledHTTPValidationRuntimeCore) closeWithTimeout(timeout ti
 	return core.closeErr
 }
 
-func removeCodexInstalledHTTPValidationTempRoot(root string) error {
+func (workspace codexInstalledValidationWorkspace) removeTempRoot(root string) error {
 	clean := filepath.Clean(root)
 	if !filepath.IsAbs(clean) || filepath.Dir(clean) == clean || filepath.Dir(clean) == string(filepath.Separator) ||
 		!strings.HasPrefix(filepath.Base(clean), codexInstalledHTTPValidationTempPrefix) {
 		return errors.New("refuse unsafe Codex installed HTTP validation cleanup")
 	}
 	if runtime.GOOS == "windows" {
-		roots, err := userdirs.Default()
-		if err != nil || filepath.Dir(clean) != roots.Runtime || fsutil.ValidateSecureDirectory(fsutil.OSFileSystem{}, clean) != nil {
+		if filepath.Dir(clean) != workspace.parent || fsutil.ValidateSecureDirectory(workspace.filesystem, clean) != nil {
 			return errors.New("refuse unsafe Codex installed HTTP validation cleanup")
 		}
 	}

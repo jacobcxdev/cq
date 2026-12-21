@@ -1,8 +1,6 @@
 package installstate
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,12 +9,13 @@ import (
 	"testing"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
 func TestStoreRoundTrip(t *testing.T) {
-	stateRoot := newStateRoot(t)
-	store := Store{FS: fsutil.OSFileSystem{}, Roots: userdirs.Roots{State: stateRoot}}
+	store := newTestStore(t)
+	stateRoot := store.Roots.State
 	want := validRecord(filepath.Join(stateRoot, "bin", executableName()))
 
 	if err := store.Save(want); err != nil {
@@ -43,7 +42,7 @@ func TestStoreRoundTrip(t *testing.T) {
 }
 
 func TestStoreLoadReportsMissingInstallation(t *testing.T) {
-	store := Store{FS: fsutil.OSFileSystem{}, Roots: userdirs.Roots{State: newStateRoot(t)}}
+	store := newTestStore(t)
 
 	_, err := store.Load()
 	if !errors.Is(err, ErrNotInstalled) {
@@ -52,7 +51,7 @@ func TestStoreLoadReportsMissingInstallation(t *testing.T) {
 }
 
 func TestStoreRejectsUnknownSchema(t *testing.T) {
-	store := Store{FS: fsutil.OSFileSystem{}, Roots: userdirs.Roots{State: newStateRoot(t)}}
+	store := newTestStore(t)
 	writeInstallState(t, store, `{"schema_version":2,"owner":"go","version":"0.27.0","executable":"/tmp/cq","services":["proxy","refresh"]}`)
 
 	_, err := store.Load()
@@ -62,7 +61,7 @@ func TestStoreRejectsUnknownSchema(t *testing.T) {
 }
 
 func TestStoreRejectsUnknownJSONFields(t *testing.T) {
-	store := Store{FS: fsutil.OSFileSystem{}, Roots: userdirs.Roots{State: newStateRoot(t)}}
+	store := newTestStore(t)
 	writeInstallState(t, store, `{"schema_version":1,"owner":"go","version":"0.27.0","executable":"/tmp/cq","services":["proxy","refresh"],"unexpected":true}`)
 
 	_, err := store.Load()
@@ -72,7 +71,8 @@ func TestStoreRejectsUnknownJSONFields(t *testing.T) {
 }
 
 func TestStoreRejectsInvalidRecords(t *testing.T) {
-	stateRoot := newStateRoot(t)
+	store := newTestStore(t)
+	stateRoot := store.Roots.State
 	valid := validRecord(filepath.Join(stateRoot, "bin", executableName()))
 	tests := []struct {
 		name   string
@@ -96,7 +96,7 @@ func TestStoreRejectsInvalidRecords(t *testing.T) {
 			record := valid
 			record.Services = append([]string(nil), valid.Services...)
 			test.mutate(&record)
-			store := Store{FS: fsutil.OSFileSystem{}, Roots: userdirs.Roots{State: filepath.Join(stateRoot, test.name)}}
+			store := Store{FS: store.FS, Roots: userdirs.Roots{State: filepath.Join(stateRoot, test.name)}}
 
 			if err := store.Save(record); !errors.Is(err, ErrInvalidRecord) {
 				t.Fatalf("Save() error = %v, want ErrInvalidRecord", err)
@@ -109,9 +109,9 @@ func TestStoreRejectsInvalidRecords(t *testing.T) {
 }
 
 func TestStoreCheckClaim(t *testing.T) {
-	stateRoot := newStateRoot(t)
+	store := newTestStore(t)
+	stateRoot := store.Roots.State
 	executable := filepath.Join(stateRoot, "bin", executableName())
-	store := Store{FS: fsutil.OSFileSystem{}, Roots: userdirs.Roots{State: stateRoot}}
 
 	if err := store.CheckClaim(OwnerGo, executable); err != nil {
 		t.Fatalf("CheckClaim() absent error = %v", err)
@@ -131,8 +131,8 @@ func TestStoreCheckClaim(t *testing.T) {
 }
 
 func TestStoreRemoveIsIdempotent(t *testing.T) {
-	stateRoot := newStateRoot(t)
-	store := Store{FS: fsutil.OSFileSystem{}, Roots: userdirs.Roots{State: stateRoot}}
+	store := newTestStore(t)
+	stateRoot := store.Roots.State
 	if err := store.Save(validRecord(filepath.Join(stateRoot, executableName()))); err != nil {
 		t.Fatal(err)
 	}
@@ -149,11 +149,9 @@ func TestStoreRemoveIsIdempotent(t *testing.T) {
 }
 
 func TestStoreSaveFailsClosedWithoutSecureFilesystem(t *testing.T) {
-	stateRoot := newStateRoot(t)
-	store := Store{
-		FS:    fileSystemOnly{FileSystem: fsutil.OSFileSystem{}},
-		Roots: userdirs.Roots{State: stateRoot},
-	}
+	store := newTestStore(t)
+	stateRoot := store.Roots.State
+	store.FS = fileSystemOnly{FileSystem: store.FS}
 
 	err := store.Save(validRecord(filepath.Join(stateRoot, executableName())))
 	if !errors.Is(err, fsutil.ErrSecureCapabilityUnavailable) {
@@ -182,40 +180,11 @@ func executableName() string {
 	return "cq"
 }
 
-func newStateRoot(t *testing.T) string {
+func newTestStore(t *testing.T) Store {
 	t.Helper()
-	if runtime.GOOS != "windows" {
-		return filepath.Join(t.TempDir(), "state")
-	}
-	roots, err := userdirs.Default()
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := filepath.Dir(roots.State)
-	_, statErr := os.Stat(base)
-	baseExisted := statErr == nil
-	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatal(statErr)
-	}
-	random := make([]byte, 16)
-	if _, err := rand.Read(random); err != nil {
-		t.Fatal(err)
-	}
-	root := filepath.Join(base, "installstate-test-"+hex.EncodeToString(random))
-	if err := fsutil.EnsureSecureDirectory(fsutil.OSFileSystem{}, root); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(root); err != nil {
-			t.Errorf("remove install state test root: %v", err)
-		}
-		if !baseExisted {
-			if err := os.Remove(base); err != nil && !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("remove empty CQ test root: %v", err)
-			}
-		}
-	})
-	return filepath.Join(root, "state")
+	root := filepath.Join(testutil.PrivateRoot(t), "state")
+	fsys := testutil.PrivateFS(t, root)
+	return Store{FS: fsys, Roots: userdirs.Roots{State: root}}
 }
 
 func writeInstallState(t *testing.T, store Store, data string) {

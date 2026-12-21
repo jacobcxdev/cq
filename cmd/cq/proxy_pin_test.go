@@ -4,174 +4,200 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/jacobcxdev/cq/internal/fsutil"
 	codexprov "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/proxy"
+	"github.com/jacobcxdev/cq/internal/testutil"
+	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
-// setupPinTest isolates proxy config to a temp dir and optionally seeds an
-// existing pin value. Returns the config dir path for inspection.
-func setupPinTest(t *testing.T, existingPin string) string {
-	t.Helper()
-	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
-
-	if existingPin != "" {
-		// Seed a config with the given pin so tests that need a pre-existing
-		// value can verify it remains unchanged.
-		cfg, err := proxy.LoadConfig()
-		if err != nil {
-			t.Fatalf("seed LoadConfig: %v", err)
-		}
-		cfg.PinnedClaudeAccount = existingPin
-		if err := proxy.SaveConfig(cfg); err != nil {
-			t.Fatalf("seed SaveConfig: %v", err)
-		}
-	}
-	return filepath.Join(dir, "cq")
+type proxyConfigFixture struct {
+	paths proxy.DefaultPaths
+	fsys  fsutil.OSFileSystem
 }
 
-// loadPin reads the persisted pin from the proxy config under XDG_CONFIG_HOME.
-func loadPin(t *testing.T) string {
+func newProxyConfigFixture(t *testing.T) proxyConfigFixture {
 	t.Helper()
-	cfg, err := proxy.LoadConfig()
+	root := testutil.PrivateRoot(t)
+	paths := proxy.PathsForRoots(userdirs.Roots{
+		Config: filepath.Join(root, "config"),
+		State:  filepath.Join(root, "state"),
+	})
+	return proxyConfigFixture{paths: paths, fsys: testutil.PrivateFS(t, paths.StateDir)}
+}
+
+func (f proxyConfigFixture) load() (*proxy.Config, error) {
+	return proxy.LoadOrGenerateConfig(f.paths.ConfigFile)
+}
+
+func (f proxyConfigFixture) save(cfg *proxy.Config) error {
+	return proxy.SaveConfigForPaths(cfg, f.paths, f.fsys)
+}
+
+func setupPinTest(t *testing.T, existingPin string) proxyConfigFixture {
+	t.Helper()
+	f := newProxyConfigFixture(t)
+	if existingPin != "" {
+		cfg, err := f.load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.PinnedClaudeAccount = existingPin
+		if err := f.save(cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
+}
+
+func (f proxyConfigFixture) runPin(args []string) error {
+	return runProxyPinWithDependencies(context.Background(), args, proxyCodexDefaultDependencies{
+		LoadConfig: f.load, SaveConfig: f.save, Stdout: io.Discard,
+	})
+}
+
+func (f proxyConfigFixture) loadPin(t *testing.T) string {
+	t.Helper()
+	cfg, err := proxy.LoadConfigFile(f.paths.ConfigFile)
 	if err != nil {
-		t.Fatalf("LoadConfig: %v", err)
+		t.Fatal(err)
 	}
 	return cfg.PinnedClaudeAccount
 }
 
 func TestProxyPin(t *testing.T) {
 	t.Run("no args no pin configured prints message", func(t *testing.T) {
-		setupPinTest(t, "")
+		f := setupPinTest(t, "")
 		// No pin is set; runProxyPin(nil) should return nil and print no-pin message.
-		if err := runProxyPin(nil); err != nil {
+		if err := f.runPin(nil); err != nil {
 			t.Fatalf("runProxyPin(nil) returned error: %v", err)
 		}
 	})
 
 	t.Run("no args with pin configured prints pin", func(t *testing.T) {
-		setupPinTest(t, "pinned@example.com")
-		if err := runProxyPin(nil); err != nil {
+		f := setupPinTest(t, "pinned@example.com")
+		if err := f.runPin(nil); err != nil {
 			t.Fatalf("runProxyPin(nil) returned error: %v", err)
 		}
 		// Pin should remain unchanged.
-		if got := loadPin(t); got != "pinned@example.com" {
+		if got := f.loadPin(t); got != "pinned@example.com" {
 			t.Errorf("pin = %q, want %q", got, "pinned@example.com")
 		}
 	})
 
 	t.Run("--clear clears existing pin", func(t *testing.T) {
-		setupPinTest(t, "user@example.com")
-		if err := runProxyPin([]string{"claude", "--clear"}); err != nil {
+		f := setupPinTest(t, "user@example.com")
+		if err := f.runPin([]string{"claude", "--clear"}); err != nil {
 			t.Fatalf("runProxyPin(--clear) returned error: %v", err)
 		}
-		if got := loadPin(t); got != "" {
+		if got := f.loadPin(t); got != "" {
 			t.Errorf("pin after --clear = %q, want empty", got)
 		}
 	})
 
 	t.Run("clear (bare word) returns error and leaves pin unchanged", func(t *testing.T) {
-		setupPinTest(t, "user@example.com")
-		err := runProxyPin([]string{"claude", "clear"})
+		f := setupPinTest(t, "user@example.com")
+		err := f.runPin([]string{"claude", "clear"})
 		if err == nil {
 			t.Fatal("runProxyPin(clear) expected error, got nil")
 		}
 		if !strings.Contains(err.Error(), "clear") {
 			t.Errorf("error %q does not mention 'clear'", err.Error())
 		}
-		if got := loadPin(t); got != "user@example.com" {
+		if got := f.loadPin(t); got != "user@example.com" {
 			t.Errorf("pin changed to %q, want %q", got, "user@example.com")
 		}
 	})
 
 	t.Run("remove (bare word) returns error and leaves pin unchanged", func(t *testing.T) {
-		setupPinTest(t, "user@example.com")
-		err := runProxyPin([]string{"claude", "remove"})
+		f := setupPinTest(t, "user@example.com")
+		err := f.runPin([]string{"claude", "remove"})
 		if err == nil {
 			t.Fatal("runProxyPin(remove) expected error, got nil")
 		}
 		if !strings.Contains(err.Error(), "remove") {
 			t.Errorf("error %q does not mention 'remove'", err.Error())
 		}
-		if got := loadPin(t); got != "user@example.com" {
+		if got := f.loadPin(t); got != "user@example.com" {
 			t.Errorf("pin changed to %q, want %q", got, "user@example.com")
 		}
 	})
 
 	t.Run("CLEAR (case-insensitive) returns error and leaves pin unchanged", func(t *testing.T) {
-		setupPinTest(t, "user@example.com")
-		err := runProxyPin([]string{"claude", "CLEAR"})
+		f := setupPinTest(t, "user@example.com")
+		err := f.runPin([]string{"claude", "CLEAR"})
 		if err == nil {
 			t.Fatal("runProxyPin(CLEAR) expected error, got nil")
 		}
-		if got := loadPin(t); got != "user@example.com" {
+		if got := f.loadPin(t); got != "user@example.com" {
 			t.Errorf("pin changed to %q, want %q", got, "user@example.com")
 		}
 	})
 
 	t.Run("REMOVE (case-insensitive) returns error and leaves pin unchanged", func(t *testing.T) {
-		setupPinTest(t, "user@example.com")
-		err := runProxyPin([]string{"claude", "REMOVE"})
+		f := setupPinTest(t, "user@example.com")
+		err := f.runPin([]string{"claude", "REMOVE"})
 		if err == nil {
 			t.Fatal("runProxyPin(REMOVE) expected error, got nil")
 		}
-		if got := loadPin(t); got != "user@example.com" {
+		if got := f.loadPin(t); got != "user@example.com" {
 			t.Errorf("pin changed to %q, want %q", got, "user@example.com")
 		}
 	})
 
 	t.Run("--help returns help and leaves pin unchanged", func(t *testing.T) {
-		setupPinTest(t, "user@example.com")
-		err := runProxyPin([]string{"--help"})
+		f := setupPinTest(t, "user@example.com")
+		err := f.runPin([]string{"--help"})
 		if err != nil {
 			t.Fatalf("runProxyPin(--help) returned error: %v", err)
 		}
-		if got := loadPin(t); got != "user@example.com" {
+		if got := f.loadPin(t); got != "user@example.com" {
 			t.Errorf("pin changed to %q, want %q", got, "user@example.com")
 		}
 	})
 
 	t.Run("other flag-like arg returns error and leaves pin unchanged", func(t *testing.T) {
-		setupPinTest(t, "user@example.com")
-		err := runProxyPin([]string{"claude", "--unknown"})
+		f := setupPinTest(t, "user@example.com")
+		err := f.runPin([]string{"claude", "--unknown"})
 		if err == nil {
 			t.Fatal("runProxyPin(--unknown) expected error, got nil")
 		}
-		if got := loadPin(t); got != "user@example.com" {
+		if got := f.loadPin(t); got != "user@example.com" {
 			t.Errorf("pin changed to %q, want %q", got, "user@example.com")
 		}
 	})
 
 	t.Run("valid email sets pin", func(t *testing.T) {
-		setupPinTest(t, "")
-		if err := runProxyPin([]string{"claude", "new@example.com"}); err != nil {
+		f := setupPinTest(t, "")
+		if err := f.runPin([]string{"claude", "new@example.com"}); err != nil {
 			t.Fatalf("runProxyPin(email) returned error: %v", err)
 		}
-		if got := loadPin(t); got != "new@example.com" {
+		if got := f.loadPin(t); got != "new@example.com" {
 			t.Errorf("pin = %q, want %q", got, "new@example.com")
 		}
 	})
 
 	t.Run("UUID-like value sets pin", func(t *testing.T) {
-		setupPinTest(t, "")
+		f := setupPinTest(t, "")
 		uuid := "550e8400-e29b-41d4-a716-446655440000"
-		if err := runProxyPin([]string{"claude", uuid}); err != nil {
+		if err := f.runPin([]string{"claude", uuid}); err != nil {
 			t.Fatalf("runProxyPin(uuid) returned error: %v", err)
 		}
-		if got := loadPin(t); got != uuid {
+		if got := f.loadPin(t); got != uuid {
 			t.Errorf("pin = %q, want %q", got, uuid)
 		}
 	})
 
 	t.Run("multiple args returns usage error", func(t *testing.T) {
-		setupPinTest(t, "")
-		err := runProxyPin([]string{"claude", "one@example.com", "two@example.com"})
+		f := setupPinTest(t, "")
+		err := f.runPin([]string{"claude", "one@example.com", "two@example.com"})
 		if err == nil {
 			t.Fatal("runProxyPin with multiple args expected error, got nil")
 		}
@@ -179,12 +205,12 @@ func TestProxyPin(t *testing.T) {
 }
 
 func TestProxyPinClaudeProviderSetsClaudePin(t *testing.T) {
-	setupPinTest(t, "")
+	f := setupPinTest(t, "")
 
-	if err := runProxyPin([]string{"claude", "new@example.com"}); err != nil {
+	if err := f.runPin([]string{"claude", "new@example.com"}); err != nil {
 		t.Fatalf("runProxyPin(claude email) returned error: %v", err)
 	}
-	if got := loadPin(t); got != "new@example.com" {
+	if got := f.loadPin(t); got != "new@example.com" {
 		t.Fatalf("Claude pin = %q, want new@example.com", got)
 	}
 }
@@ -208,14 +234,14 @@ func TestProxyPinClaudeUsesInjectedConfigAuthority(t *testing.T) {
 }
 
 func TestProxyPinRejectsAmbiguousAccountWithoutProvider(t *testing.T) {
-	setupPinTest(t, "existing@example.com")
+	f := setupPinTest(t, "existing@example.com")
 
-	err := runProxyPin([]string{"new@example.com"})
+	err := f.runPin([]string{"new@example.com"})
 
 	if err == nil || !strings.Contains(err.Error(), "provider") {
 		t.Fatalf("runProxyPin(ambiguous account) error = %v, want provider guidance", err)
 	}
-	if got := loadPin(t); got != "existing@example.com" {
+	if got := f.loadPin(t); got != "existing@example.com" {
 		t.Fatalf("Claude pin changed to %q", got)
 	}
 }
@@ -366,35 +392,25 @@ func TestProxyPinCodexInventoryFailureIsPrivate(t *testing.T) {
 	assertProxyCodexDefaultCalls(t, h.calls, "inventory")
 }
 
-// TestProxyPinNoConfigDirCreation verifies that read-only operations (show
-// current pin) do not fail when XDG_CONFIG_HOME is set to a non-existent path.
-// The LoadConfig path will create the directory on first run, so this test
-// just verifies no crash occurs on a fresh temp dir with no prior config.
 func TestProxyPinFreshConfig(t *testing.T) {
-	dir := t.TempDir()
-	// Point at a sub-directory that doesn't exist yet.
-	configHome := filepath.Join(dir, "new-config")
-	t.Setenv("XDG_CONFIG_HOME", configHome)
-
-	// LoadConfig will create the dir and generate a default config.
-	if err := runProxyPin(nil); err != nil {
+	f := setupPinTest(t, "")
+	if err := f.runPin(nil); err != nil {
 		t.Fatalf("runProxyPin(nil) on fresh config: %v", err)
 	}
 
 	// Verify the config file was created.
-	if _, err := os.Stat(filepath.Join(configHome, "cq", "proxy.json")); err != nil {
+	if _, err := os.Stat(f.paths.ConfigFile); err != nil {
 		t.Errorf("proxy.json not created: %v", err)
 	}
 }
 
 func TestProxyPinPreservesFutureConfigFields(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
-	configDir := filepath.Join(dir, "cq")
+	f := setupPinTest(t, "")
+	configDir := filepath.Dir(f.paths.ConfigFile)
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(configDir, "proxy.json")
+	path := f.paths.ConfigFile
 	if err := os.WriteFile(path, []byte(`{
 		"local_token":"token",
 		"codex_turn_routing":"observe",
@@ -403,7 +419,7 @@ func TestProxyPinPreservesFutureConfigFields(t *testing.T) {
 	}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := runProxyPin([]string{"claude", "person@example.test"}); err != nil {
+	if err := f.runPin([]string{"claude", "person@example.test"}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -426,13 +442,12 @@ func TestProxyPinPreservesFutureConfigFields(t *testing.T) {
 }
 
 func TestProxyConfigReloadAppliesPin(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", dir)
-	configDir := filepath.Join(dir, "cq")
+	f := setupPinTest(t, "")
+	configDir := filepath.Dir(f.paths.ConfigFile)
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(configDir, "proxy.json")
+	path := f.paths.ConfigFile
 	if err := os.WriteFile(path, []byte(`{
 		"local_token":"token",
 		"pinned_claude_account":"person@example.test",
@@ -443,7 +458,7 @@ func TestProxyConfigReloadAppliesPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	selector := proxy.NewPinnedClaudeSelector(nil, nil, "", nil)
-	reloadProxyConfig(selector)
+	reloadProxyConfig(selector, f.load)
 	if selector.Pin() != "person@example.test" {
 		t.Fatalf("pin = %q, want reloaded pin", selector.Pin())
 	}

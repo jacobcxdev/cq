@@ -4,8 +4,16 @@ package proxy
 
 import (
 	"crypto/sha256"
+	"net"
 	"os"
 )
+
+// NewRuntimePrivateTransport connects two in-process peers. A named
+// endpoint is unnecessary because neither connection crosses a process.
+func NewRuntimePrivateTransport() (net.Conn, net.Conn, error) {
+	first, second := net.Pipe()
+	return first, second, nil
+}
 
 func newRuntimePrivateSocketFiles() (*os.File, *os.File, error) {
 	return nil, nil, ErrRuntimeRoleUnavailable

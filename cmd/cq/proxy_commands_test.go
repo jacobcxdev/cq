@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -264,13 +265,14 @@ func TestProxyCommandClassifiesCandidateReceiptLookupBeforeState(t *testing.T) {
 }
 
 func TestProxyCommandClassifiesCandidateLifecycleCommands(t *testing.T) {
-	root := "/tmp/cq-candidate"
+	base := t.TempDir()
+	root := filepath.Join(base, "cq-candidate")
 	prepare, err := ClassifyProxyCommand([]string{
 		"proxy", "candidate", "prepare", "--instance-state-root", root, "--port", "29280",
-		"--source-config", "/tmp/source.json", "--target-release-bundle", "/tmp/release.json",
+		"--source-config", filepath.Join(base, "source.json"), "--target-release-bundle", filepath.Join(base, "release.json"),
 		"--target-release-set", strings.Repeat("a", 64), "--client-build", "codex-test",
-		"--client-executable", "/tmp/codex", "--local-token-client-registry", "/tmp/registry.json",
-		"--credential-mode", "none", "--policy-snapshot", "/tmp/policy.json", "--json", "150s",
+		"--client-executable", filepath.Join(base, "codex"), "--local-token-client-registry", filepath.Join(base, "registry.json"),
+		"--credential-mode", "none", "--policy-snapshot", filepath.Join(base, "policy.json"), "--json", "150s",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -287,7 +289,7 @@ func TestProxyCommandClassifiesCandidateLifecycleCommands(t *testing.T) {
 		{[]string{"proxy", "candidate", "start", "--instance-state-root", root, "--json", "30s"}, "candidate_start"},
 		{[]string{"proxy", "candidate", "client-bearer-barrier", "refresh", "--instance-state-root", root, "--validation-run", strings.Repeat("1", 64), "150s"}, "candidate_barrier_refresh"},
 		{[]string{"proxy", "candidate", "artifact", "switch", "--instance-state-root", root, "--role", "runtime-bundle", "--release-set", strings.Repeat("2", 64), "--validation-run", strings.Repeat("1", 64), "--confirm-artifact-switch", "90s"}, "candidate_artifact_switch"},
-		{[]string{"proxy", "candidate", "validate-release", "--instance-state-root", root, "--target-release-bundle", "/tmp/target", "--floor-release-bundle", "/tmp/floor", "--floor-acceptance-receipt-file", "/tmp/floor-receipt", "--floor-acceptance-receipt", strings.Repeat("3", 64), "--client-build", "codex-test", "--client-executable", "/tmp/codex", "--validation-run", strings.Repeat("1", 64), "--receipt-out", "/tmp/receipt", "--confirm-control-health"}, "candidate_validate_release"},
+		{[]string{"proxy", "candidate", "validate-release", "--instance-state-root", root, "--target-release-bundle", filepath.Join(base, "target"), "--floor-release-bundle", filepath.Join(base, "floor"), "--floor-acceptance-receipt-file", filepath.Join(base, "floor-receipt"), "--floor-acceptance-receipt", strings.Repeat("3", 64), "--client-build", "codex-test", "--client-executable", filepath.Join(base, "codex"), "--validation-run", strings.Repeat("1", 64), "--receipt-out", filepath.Join(base, "receipt"), "--confirm-control-health"}, "candidate_validate_release"},
 		{[]string{"proxy", "candidate", "stop", "--instance-state-root", root, "--confirm-client-stopped", "30s"}, "candidate_stop"},
 		{[]string{"proxy", "candidate", "remove", "--instance-state-root", root, "--confirm-candidate-state-loss", "30s"}, "candidate_remove"},
 	} {
@@ -310,9 +312,10 @@ func TestProxyCommandClassifiesCandidateLifecycleCommands(t *testing.T) {
 }
 
 func TestProxyCommandClassifiesReconciledStatusAndRescue(t *testing.T) {
-	status, err := ClassifyProxyCommand([]string{"proxy", "status", "--instance-state-root", "/tmp/instance", "--human", "--strict", "--timeout", "3s"})
+	root := filepath.Join(t.TempDir(), "instance")
+	status, err := ClassifyProxyCommand([]string{"proxy", "status", "--instance-state-root", root, "--human", "--strict", "--timeout", "3s"})
 	arguments, ok := status.Arguments.(ProxyStatusArgumentsV1)
-	if err != nil || status.Row != "proxy_status" || !ok || arguments.InstanceStateRoot != "/tmp/instance" || !arguments.Human || !arguments.Strict || arguments.Timeout != 3*time.Second || status.Deadline.Total != 3*time.Second {
+	if err != nil || status.Row != "proxy_status" || !ok || arguments.InstanceStateRoot != root || !arguments.Human || !arguments.Strict || arguments.Timeout != 3*time.Second || status.Deadline.Total != 3*time.Second {
 		t.Fatalf("status authority = %+v args=%+v err=%v", status, arguments, err)
 	}
 	rescue, err := ClassifyProxyCommand([]string{"proxy", "rescue", "status", "--port", "29280"})

@@ -11,12 +11,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 const nativeCurationFixture = `{
@@ -533,21 +534,10 @@ func TestNativeInventoryRunCouldNotBypassOutputBound(t *testing.T) {
 }
 
 func TestNativeInventoryPeerUsedOnlyReadMethodsAndClosedPipes(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("helper shell executable")
-	}
-	for _, scenario := range []string{"success", "remote-details", "detail-window", "detail-rejected", "detail-mismatch", "detail-not-object", "ambiguous-locator", "detail-hang", "detail-oversized", "partial", "malformed", "request-error", "wrong-id", "oversized", "inherited-stdout"} {
+	executable := nativePeerExecutable(t)
+	for _, scenario := range []string{"success", "success-inherited-stdout", "remote-details", "detail-window", "detail-rejected", "detail-mismatch", "detail-not-object", "ambiguous-locator", "detail-hang", "detail-oversized", "partial", "malformed", "request-error", "wrong-id", "oversized", "inherited-stdout"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
-			executable := filepath.Join(dir, "native codex")
-			if err := os.WriteFile(executable, []byte("#!/bin/sh\nexec \"$CQ_TEST_NATIVE_INVENTORY_BINARY\" -test.run=^TestNativeInventoryPeerHelper$ -- \"$@\"\n"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			testBinary, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("CQ_TEST_NATIVE_INVENTORY_BINARY", testBinary)
 			t.Setenv("CQ_TEST_NATIVE_INVENTORY_SCENARIO", scenario)
 			t.Setenv("CQ_TEST_NATIVE_INVENTORY_DIR", dir)
 			t.Cleanup(func() {
@@ -561,13 +551,13 @@ func TestNativeInventoryPeerUsedOnlyReadMethodsAndClosedPipes(t *testing.T) {
 			})
 			timeout := 3 * time.Second
 			if scenario == "inherited-stdout" || scenario == "detail-hang" {
-				timeout = 500 * time.Millisecond
+				timeout = peerDeadline
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 			started := time.Now()
 			inventory, err := (NativeInventory{Executable: executable}).Snapshot(ctx, dir)
-			if slices.Contains([]string{"success", "remote-details", "detail-window", "detail-rejected", "detail-mismatch", "detail-not-object", "ambiguous-locator"}, scenario) {
+			if slices.Contains([]string{"success", "success-inherited-stdout", "remote-details", "detail-window", "detail-rejected", "detail-mismatch", "detail-not-object", "ambiguous-locator"}, scenario) {
 				wantCount := 10
 				if scenario == "detail-window" {
 					wantCount = 18
@@ -607,9 +597,7 @@ func TestNativeInventoryPeerUsedOnlyReadMethodsAndClosedPipes(t *testing.T) {
 }
 
 func TestNativeInventoryRecoveredCachedPluginOwners(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("helper shell executable")
-	}
+	executable := nativePeerExecutable(t)
 	for _, scenario := range []string{"enabled", "disabled", "project-disabled", "rejected", "wrong-id", "wrong-source", "duplicate", "uninstalled", "hang"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
@@ -620,21 +608,12 @@ func TestNativeInventoryRecoveredCachedPluginOwners(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(source, "skills", "tooling", "SKILL.md"), []byte("Synthetic cached skill"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			binary, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			executable := filepath.Join(dir, "native codex")
-			if err := os.WriteFile(executable, []byte("#!/bin/sh\nexec \"$CQ_TEST_NATIVE_INVENTORY_BINARY\" -test.run=^TestNativeInventoryPeerHelper$ -- \"$@\"\n"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("CQ_TEST_NATIVE_INVENTORY_BINARY", binary)
 			t.Setenv("CQ_TEST_NATIVE_INVENTORY_SCENARIO", "cached-owner-"+scenario)
 			t.Setenv("CQ_TEST_NATIVE_INVENTORY_DIR", dir)
 			client := NativeInventory{Executable: executable}
 			if scenario == "hang" {
 				client.Run = func(ctx context.Context, executable, cwd string, output io.Writer) error {
-					ctx, cancel := context.WithTimeoutCause(ctx, 500*time.Millisecond, errNativeInventoryBudget)
+					ctx, cancel := context.WithTimeoutCause(ctx, peerDeadline, errNativeInventoryBudget)
 					defer cancel()
 					return runNativeCurationInventory(ctx, executable, cwd, output)
 				}
@@ -685,9 +664,7 @@ func TestNativeInventoryRecoveredCachedPluginOwners(t *testing.T) {
 }
 
 func TestNativeInventoryDetailBudgetKeptCompletedMetadata(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("helper shell executable")
-	}
+	executable := nativePeerExecutable(t)
 	for _, test := range []struct {
 		name, scenario, caller string
 		budget, partial        bool
@@ -703,38 +680,59 @@ func TestNativeInventoryDetailBudgetKeptCompletedMetadata(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dir := t.TempDir()
-			executable := filepath.Join(dir, "native codex")
-			if err := os.WriteFile(executable, []byte("#!/bin/sh\nexec \"$CQ_TEST_NATIVE_INVENTORY_BINARY\" -test.run=^TestNativeInventoryPeerHelper$ -- \"$@\"\n"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			binary, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Setenv("CQ_TEST_NATIVE_INVENTORY_BINARY", binary)
 			t.Setenv("CQ_TEST_NATIVE_INVENTORY_SCENARIO", test.scenario)
 			t.Setenv("CQ_TEST_NATIVE_INVENTORY_DIR", dir)
 			ctx := context.Background()
 			if test.caller == "deadline" {
 				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
+				ctx, cancel = context.WithTimeout(ctx, peerDeadline)
 				defer cancel()
 			} else if test.caller == "cancel" {
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithCancel(ctx)
 				defer cancel()
-				timer := time.AfterFunc(500*time.Millisecond, cancel)
+				timer := time.AfterFunc(peerDeadline, cancel)
 				defer timer.Stop()
 			}
+			started := time.Now()
 			client := NativeInventory{Executable: executable, Run: func(ctx context.Context, executable, cwd string, output io.Writer) error {
+				if test.partial {
+					// Start the detail budget only after the peer has sent the core
+					// replies and the first detail. Snapshot still bounds startup.
+					ctx, expire := context.WithCancelCause(ctx)
+					defer expire(nil)
+					done := make(chan error, 1)
+					go func() {
+						defer func() {
+							if recover() != nil {
+								done <- errors.New("native inventory runner panicked")
+							}
+						}()
+						done <- runNativeCurationInventory(ctx, executable, cwd, output)
+					}()
+					tick := time.NewTicker(10 * time.Millisecond)
+					defer tick.Stop()
+					for {
+						select {
+						case err := <-done:
+							return err
+						case <-tick.C:
+							if _, err := os.Stat(filepath.Join(dir, "detail-pending")); err == nil {
+								started = time.Now()
+								timer := time.AfterFunc(peerDeadline, func() { expire(errNativeInventoryBudget) })
+								defer timer.Stop()
+								return <-done
+							}
+						}
+					}
+				}
 				if test.budget {
 					var cancel context.CancelFunc
-					ctx, cancel = context.WithTimeoutCause(ctx, 500*time.Millisecond, errNativeInventoryBudget)
+					ctx, cancel = context.WithTimeoutCause(ctx, peerDeadline, errNativeInventoryBudget)
 					defer cancel()
 				}
 				return runNativeCurationInventory(ctx, executable, cwd, output)
 			}}
-			started := time.Now()
 			inventory, err := client.Snapshot(ctx, dir)
 			if time.Since(started) > 2*time.Second {
 				t.Fatal("native metadata deadline did not bound child cleanup")
@@ -743,9 +741,7 @@ func TestNativeInventoryDetailBudgetKeptCompletedMetadata(t *testing.T) {
 			if readErr != nil {
 				t.Fatal("native metadata peer did not start")
 			}
-			if exec.Command("kill", "-0", string(pid)).Run() == nil {
-				t.Fatal("native metadata child survived snapshot completion")
-			}
+			requirePeerExit(t, pid)
 			if !test.partial {
 				if err == nil {
 					t.Fatal("caller or core failure returned a partial inventory")
@@ -780,21 +776,67 @@ func TestNativeInventoryDetailBudgetKeptCompletedMetadata(t *testing.T) {
 	}
 }
 
-func TestNativeInventoryPeerHelper(t *testing.T) {
-	scenario := os.Getenv("CQ_TEST_NATIVE_INVENTORY_SCENARIO")
-	if scenario == "" {
-		return
+// Allow the peer and any pipe holder to start
+// before cancellation. Teardown must still finish within two seconds total.
+const peerDeadline = time.Second
+
+func nativePeerExecutable(t *testing.T) string {
+	t.Helper()
+	// Keep the race runtime's one-second exit delay outside the metadata budget.
+	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0")
+	executable := testutil.CopyTestExecutable(t, "native codex")
+	// Start the fresh binary once before timing cancellation of the running peer.
+	if err := exec.CommandContext(t.Context(), executable, "warm-up").Run(); err != nil {
+		t.Fatal(err)
 	}
-	if len(os.Args) < 3 {
-		os.Exit(80)
+	return executable
+}
+
+func TestMain(m *testing.M) {
+	if strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") != "native codex" {
+		os.Exit(m.Run())
 	}
-	if slices.Equal(os.Args[len(os.Args)-3:], []string{"app-server", "--print-startup-config", "--strict-config"}) {
-		_, _ = io.WriteString(os.Stdout, "{}\n")
-		return
+	if slices.Equal(os.Args[1:], []string{"hold-stdout"}) {
+		time.Sleep(5 * time.Second)
+		os.Exit(0)
 	}
-	if !slices.Equal(os.Args[len(os.Args)-3:], []string{"app-server", "--stdio", "--strict-config"}) {
-		os.Exit(80)
+	if slices.Equal(os.Args[1:], []string{"warm-up"}) {
+		os.Exit(0)
 	}
+	if slices.Equal(os.Args[1:], []string{"app-server", "--stdio"}) {
+		if scenario := os.Getenv("CQ_TEST_NATIVE_INVENTORY_SCENARIO"); scenario != "" {
+			nativeInventoryPeer(scenario)
+		} else if scenario := os.Getenv("CQ_TEST_PLUGIN_HELPER"); scenario != "" {
+			pluginCLIPeer(scenario)
+		}
+	}
+	os.Exit(81)
+}
+
+func requirePeerExit(t *testing.T, pidData []byte) {
+	t.Helper()
+	pid, err := strconv.Atoi(string(pidData))
+	if err != nil || pid <= 0 {
+		t.Fatalf("invalid peer PID %q", pidData)
+	}
+	if err := checkPeerExited(pid); err != nil {
+		t.Fatalf("native child %d: %v", pid, err)
+	}
+}
+
+func startStdoutHolder(dir string) {
+	child := exec.Command(os.Args[0], "hold-stdout")
+	child.Stdout = os.Stdout
+	if child.Start() != nil {
+		os.Exit(85)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "holder-pid"), []byte(strconv.Itoa(child.Process.Pid)), 0o600); err != nil {
+		_ = child.Process.Kill()
+		os.Exit(85)
+	}
+}
+
+func nativeInventoryPeer(scenario string) {
 	dir := os.Getenv("CQ_TEST_NATIVE_INVENTORY_DIR")
 	_ = os.WriteFile(filepath.Join(dir, "peer-pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 	reader := bufio.NewReader(os.Stdin)
@@ -818,15 +860,11 @@ func TestNativeInventoryPeerHelper(t *testing.T) {
 	if initialize["method"] != "initialize" {
 		os.Exit(84)
 	}
-	if scenario == "inherited-stdout" {
-		binary, _ := os.Executable()
-		holder := exec.Command(binary, "-test.run=^TestNativeInventoryPipeHolder$")
-		holder.Stdout, holder.Stderr = os.Stdout, io.Discard
-		if holder.Start() != nil {
-			os.Exit(85)
+	if scenario == "inherited-stdout" || scenario == "success-inherited-stdout" {
+		startStdoutHolder(dir)
+		if scenario == "inherited-stdout" {
+			os.Exit(0)
 		}
-		_ = os.WriteFile(filepath.Join(dir, "holder-pid"), []byte(strconv.Itoa(holder.Process.Pid)), 0o600)
-		os.Exit(0)
 	}
 	if scenario == "malformed" {
 		_, _ = io.WriteString(os.Stdout, "invalid JSON\n")
@@ -845,7 +883,7 @@ func TestNativeInventoryPeerHelper(t *testing.T) {
 	}
 	fixture := strings.ReplaceAll(nativeCurationFixture, `"cwd":"/work"`, `"cwd":`+strconv.Quote(dir))
 	var response map[string]json.RawMessage
-	_ = json.Unmarshal([]byte(fixture), &response)
+	_ = json.Unmarshal([]byte(testJSONFixturePaths(fixture)), &response)
 	if strings.HasPrefix(scenario, "cached-owner-") {
 		var skills map[string]any
 		_ = json.Unmarshal(response["skills"], &skills)
@@ -868,6 +906,9 @@ func TestNativeInventoryPeerHelper(t *testing.T) {
 			response["plugins"] = json.RawMessage(strings.Replace(string(response["plugins"]), `"name":"`+name+`"`, `"name":"`+name+`","remotePluginId":"remote-`+name+`"`, 1))
 		}
 	}
+	const marketplaceFixture = "/private/marketplace.json"
+	fixtureMarketplacePath := testAbsPath(marketplaceFixture)
+	response["plugins"] = json.RawMessage(strings.Replace(string(response["plugins"]), strconv.Quote(marketplaceFixture), strconv.Quote(fixtureMarketplacePath), 1))
 	if scenario == "ambiguous-locator" {
 		response["plugins"] = json.RawMessage(strings.Replace(string(response["plugins"]), `"name":"disabled"`, `"name":"one"`, 1))
 	}
@@ -935,7 +976,7 @@ func TestNativeInventoryPeerHelper(t *testing.T) {
 			for index := 0; index < count; index++ {
 				request := read()
 				params, ok := request["params"].(map[string]any)
-				if request["method"] != "plugin/read" || !ok || params["marketplacePath"] != "/private/marketplace.json" {
+				if request["method"] != "plugin/read" || !ok || params["marketplacePath"] != fixtureMarketplacePath {
 					os.Exit(96)
 				}
 				batch = append(batch, request)
@@ -1035,10 +1076,13 @@ func TestNativeInventoryPeerHelper(t *testing.T) {
 				if params["remoteMarketplaceName"] != "market" || params["marketplacePath"] != nil {
 					os.Exit(94)
 				}
-			} else if params["marketplacePath"] != "/private/marketplace.json" || params["remoteMarketplaceName"] != nil {
+			} else if params["marketplacePath"] != fixtureMarketplacePath || params["remoteMarketplaceName"] != nil {
 				os.Exit(95)
 			}
 			if name == "one" && (scenario == "detail-hang" || scenario == "invalid-core-detail-hang") {
+				if err := os.WriteFile(filepath.Join(dir, "detail-pending"), nil, 0o600); err != nil {
+					os.Exit(104)
+				}
 				_, _ = io.Copy(io.Discard, reader)
 				os.Exit(0)
 			}
@@ -1073,14 +1117,6 @@ func TestNativeInventoryPeerHelper(t *testing.T) {
 		os.Exit(92)
 	}
 	_ = os.WriteFile(filepath.Join(dir, "eof"), []byte("closed"), 0o600)
-	os.Exit(0)
-}
-
-func TestNativeInventoryPipeHolder(t *testing.T) {
-	if os.Getenv("CQ_TEST_NATIVE_INVENTORY_SCENARIO") != "inherited-stdout" {
-		return
-	}
-	time.Sleep(5 * time.Second)
 	os.Exit(0)
 }
 

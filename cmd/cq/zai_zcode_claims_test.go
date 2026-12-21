@@ -272,7 +272,7 @@ func TestZCodeClaimRejectsChangedOfferOrAccountBeforeDispatch(t *testing.T) {
 
 func TestZCodeClaimPathsAndInvalidAccountsAreIsolated(t *testing.T) {
 	path := zcodeClaimAttemptPath("/state/claims", "../../account", "../../plan")
-	if filepath.Dir(path) != "/state/claims" || strings.Contains(filepath.Base(path), "account") || strings.Contains(filepath.Base(path), "plan") || path == zcodeClaimAttemptPath("/state/claims", "../../account2", "../../plan") {
+	if filepath.Dir(path) != filepath.FromSlash("/state/claims") || strings.Contains(filepath.Base(path), "account") || strings.Contains(filepath.Base(path), "plan") || path == zcodeClaimAttemptPath("/state/claims", "../../account2", "../../plan") {
 		t.Fatal("journal path not hash safe or scoped")
 	}
 	deps, _, _, _ := zcodeClaimDeps(t, func(*http.Request) (*http.Response, error) {

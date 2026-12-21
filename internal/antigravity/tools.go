@@ -194,7 +194,15 @@ func (s *toolServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	payload, err := json.Marshal(out)
 	if req.Method == "tools/call" && len(payload) > toolWireLimit && len(payload) <= httputil.MaxResponseBody {
-		s.pageResult(req.Params.Name, out)
+		if req.Params.Name == ReadToolResult {
+			// A longer request ID can displace an indivisible image. Preserve
+			// the next cursor rather than paging a continuation recursively.
+			result := out["result"].(fields)
+			text, _ := result["content"].([]fields)[0]["text"].(string)
+			out["result"] = toolResult(imagesOmitted+text, result["isError"].(bool))
+		} else {
+			s.pageResult(req.Params.Name, out)
+		}
 		payload, err = json.Marshal(out)
 	}
 	if err != nil || len(payload) > httputil.MaxResponseBody || req.Method == "tools/call" && len(payload) > toolWireLimit {
@@ -255,18 +263,18 @@ func (s *toolServer) call(ctx context.Context, id string, t Tool, args json.RawM
 		// Keep the original text when images would overflow the response.
 		encoded, _ := json.Marshal(text)
 		budget := httputil.MaxResponseBody - 2048 - len(encoded)
-		var content []fields
-		if text != "" {
-			content = append(content, fields{"type": "text", "text": text})
-		}
+		page := resultPage{text: text}
 		for _, image := range attachments {
-			budget -= len(image.Data)
-			if budget < 0 {
-				return toolResult(imagesOmitted+text, false)
+			if len(image.Data) > budget {
+				continue
 			}
-			content = append(content, fields{"type": "image", "data": image.Data, "mimeType": image.MIMEType})
+			budget -= len(image.Data)
+			page.images = append(page.images, image)
 		}
-		return fields{"content": content, "isError": false}
+		if len(page.images) != len(attachments) {
+			page.text = imagesOmitted + text
+		}
+		return fields{"content": page.content(), "isError": false}
 	default:
 		return toolResult(text, false)
 	}

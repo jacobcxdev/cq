@@ -174,20 +174,6 @@ func fakeRefreshCodexJWT(email, accountID, userID string, exp time.Time) string 
 	return header + "." + encoded + ".fakesig"
 }
 
-func codexRefreshAuthJSON(accessToken, refreshToken, idToken, accountID string) []byte {
-	m := map[string]any{
-		"auth_mode": "chatgpt",
-		"tokens": map[string]any{
-			"access_token":  accessToken,
-			"refresh_token": refreshToken,
-			"id_token":      idToken,
-			"account_id":    accountID,
-		},
-	}
-	b, _ := json.Marshal(m)
-	return b
-}
-
 // TestSyncAnonymousToIdentifiedReturnsChangedTrue verifies that when
 // syncAnonymousToIdentifiedWithChange successfully syncs an anonymous entry's
 // fresh tokens into an identified account, it returns changed=true.
@@ -297,12 +283,17 @@ func TestRunRefreshSkipsAnonymousExpiredReauth(t *testing.T) {
 	origDiscover := discoverClaudeAccountsFn
 	origNewClient := newHTTPClientFn
 	origRefreshCodex := refreshCodexAccountsFn
+	origGrok, origRoots := refreshGrokAccountsFn, resolveRefreshRootsFn
+	dir := t.TempDir()
+	resolveRefreshRootsFn = func() (userdirs.Roots, error) { return userdirs.Roots{Config: dir}, nil }
+	refreshGrokAccountsFn = func(context.Context) (bool, error) { return false, nil }
 	origInvalidate := invalidateProviderCacheFn
 	origIsTerminal := isStdinTerminalFn
 	defer func() {
 		discoverClaudeAccountsFn = origDiscover
 		newHTTPClientFn = origNewClient
 		refreshCodexAccountsFn = origRefreshCodex
+		refreshGrokAccountsFn, resolveRefreshRootsFn = origGrok, origRoots
 		invalidateProviderCacheFn = origInvalidate
 		isStdinTerminalFn = origIsTerminal
 	}()
@@ -406,45 +397,22 @@ func TestSyncAnonymousToIdentifiedPersistsAndRemovesMergedAnonymous(t *testing.T
 	}
 }
 
-// TestInvalidateProviderCacheRemovesFile verifies that invalidateProviderCache
-// removes the cached result file for the given provider.
 func TestInvalidateProviderCacheRemovesFile(t *testing.T) {
-	dir := t.TempDir()
-	// Point XDG_CACHE_HOME so DefaultDir() resolves to our temp tree.
-	t.Setenv("XDG_CACHE_HOME", dir)
-
-	// Compute what DefaultDir returns and write a placeholder cache file.
-	cacheDir := filepath.Join(dir, "cq")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	cachePath := filepath.Join(cacheDir, string(provider.Claude)+".json")
-	if err := os.WriteFile(cachePath, []byte(`[]`), 0o600); err != nil {
-		t.Fatalf("write cache file: %v", err)
-	}
-
-	invalidateProviderCache(provider.Claude)
-
-	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
-		t.Errorf("cache file should have been removed; stat err = %v", err)
-	}
+	testInvalidateProviderCache(t, provider.Claude)
 }
 
 func TestInvalidateProviderCacheRemovesCodexFile(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_CACHE_HOME", dir)
+	testInvalidateProviderCache(t, provider.Codex)
+}
 
-	cacheDir := filepath.Join(dir, "cq")
-	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	cachePath := filepath.Join(cacheDir, string(provider.Codex)+".json")
+func testInvalidateProviderCache(t *testing.T, id provider.ID) {
+	t.Helper()
+	cacheDir := t.TempDir()
+	cachePath := filepath.Join(cacheDir, string(id)+".json")
 	if err := os.WriteFile(cachePath, []byte(`[]`), 0o600); err != nil {
 		t.Fatalf("write cache file: %v", err)
 	}
-
-	invalidateProviderCache(provider.Codex)
-
+	invalidateProviderCacheAt(cacheDir, id)
 	if _, err := os.Stat(cachePath); !os.IsNotExist(err) {
 		t.Errorf("cache file should have been removed; stat err = %v", err)
 	}
@@ -454,11 +422,16 @@ func TestRunRefreshUsesBrokeredCodexRefreshPass(t *testing.T) {
 	origDiscover := discoverClaudeAccountsFn
 	origNewClient := newHTTPClientFn
 	origRefreshCodex := refreshCodexAccountsFn
+	origGrok, origRoots := refreshGrokAccountsFn, resolveRefreshRootsFn
+	dir := t.TempDir()
+	resolveRefreshRootsFn = func() (userdirs.Roots, error) { return userdirs.Roots{Config: dir}, nil }
+	refreshGrokAccountsFn = func(context.Context) (bool, error) { return false, nil }
 	origInvalidate := invalidateProviderCacheFn
 	defer func() {
 		discoverClaudeAccountsFn = origDiscover
 		newHTTPClientFn = origNewClient
 		refreshCodexAccountsFn = origRefreshCodex
+		refreshGrokAccountsFn, resolveRefreshRootsFn = origGrok, origRoots
 		invalidateProviderCacheFn = origInvalidate
 	}()
 
@@ -785,195 +758,42 @@ func TestRefreshManagedCodexAuthorityAllowsOptionalAbsentExternalInventory(t *te
 	}
 }
 
-func TestRefreshCodexAccountsWithoutIDTokenKeepsDiscoveredExpiryFresh(t *testing.T) {
-	t.Skip("legacy direct shared-credential refresh contract is permanently retired")
-	now := time.Now()
-	expiredIDToken := fakeRefreshCodexJWT("refresh@example.com", "acct-1", "user-1", now.Add(-time.Hour))
-	accountPath := "/fake/home/.codex/accounts/user-1::acct-1.auth.json"
-	fs := &refreshCodexFS{base: fsutil.OSFileSystem{}, home: "/fake/home", files: map[string][]byte{
-		accountPath: codexRefreshAuthJSON("old-tok", "old-ref", expiredIDToken, "acct-1"),
-	}}
-	fs.dirEntries = map[string][]os.DirEntry{
-		"/fake/home/.codex/accounts": {refreshDirEntry{name: "user-1::acct-1.auth.json"}},
+func TestRefreshManagedCodexAuthorityRespectsRenewedExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	candidate := codexprov.CredentialCandidate{
+		Ref:      codexprov.CandidateRef{AccountKey: "managed", CandidateID: "managed-candidate"},
+		Revision: "old", Source: codexprov.SourceManaged, AccessExpiresAt: now.Add(-time.Hour),
+		CQAuthored: true, RefreshEligible: true,
 	}
-
-	origNewClient := newHTTPClientFn
-	defer func() { newHTTPClientFn = origNewClient }()
-	newHTTPClientFn = func(timeout time.Duration, version string) httputil.Doer {
-		return testDoer(func(req *http.Request) (*http.Response, error) {
-			switch req.URL.Path {
-			case "/oauth/token":
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     http.Header{"Content-Type": []string{"application/json"}},
-					Body:       io.NopCloser(strings.NewReader(`{"access_token":"new-tok","refresh_token":"new-ref","expires_in":7200}`)),
-				}, nil
-			default:
-				t.Fatalf("unexpected path: %s", req.URL.Path)
-				return nil, nil
-			}
-		})
+	authority := &testCodexRefreshAuthority{inventory: codexprov.Inventory{Accounts: []codexprov.LogicalAccount{{Key: candidate.Ref.AccountKey, Candidates: []codexprov.CredentialCandidate{candidate}}}}}
+	authority.refresh = func(int) error {
+		updated := &authority.inventory.Accounts[0].Candidates[0]
+		updated.Revision = "renewed"
+		updated.AccessExpiresAt = now.Add(2 * time.Hour)
+		return nil
 	}
-
-	client := newHTTPClientFn(10*time.Second, version)
-	origFS := refreshFSFactory
-	defer func() { refreshFSFactory = origFS }()
-	refreshFSFactory = func() fsutil.DurableFileSystem { return fs }
-
-	changed, err := refreshCodexAccounts(context.Background(), client, now.UnixMilli())
-	if err != nil {
-		t.Fatalf("refreshCodexAccounts error = %v", err)
+	for _, step := range []struct {
+		at      time.Time
+		changed bool
+		calls   int
+	}{
+		{now, true, 1}, {now.Add(time.Minute), false, 1}, {now.Add(2 * time.Hour), true, 2},
+	} {
+		changed, err := refreshManagedCodexAuthority(t.Context(), authority, step.at)
+		if err != nil || changed != step.changed || len(authority.calls) != step.calls {
+			t.Fatalf("at %v: changed=%t calls=%d err=%v, want %t and %d calls", step.at, changed, len(authority.calls), err, step.changed, step.calls)
+		}
 	}
-	if !changed {
-		t.Fatal("expected refreshCodexAccounts to report changed=true")
-	}
-
-	accts := codexprov.DiscoverAccounts(fs)
-	if len(accts) != 1 {
-		t.Fatalf("len(accts) = %d, want 1", len(accts))
-	}
-	if got := accts[0].ExpiresAt; got <= now.UnixMilli() {
-		t.Fatalf("ExpiresAt = %d, want > %d after background refresh without id_token", got, now.UnixMilli())
+	if authority.calls[0].revision != "old" || authority.calls[1].revision != "renewed" {
+		t.Fatal("renewal reused a stale revision")
 	}
 }
 
-func TestRefreshCodexAccountsWithIDTokenMissingExpFallsBackToExpiresIn(t *testing.T) {
-	t.Skip("legacy direct shared-credential refresh contract is permanently retired")
-	now := time.Now()
-	expiredIDToken := fakeRefreshCodexJWT("refresh@example.com", "acct-1", "user-1", now.Add(-time.Hour))
-	refreshedBody, _ := json.Marshal(map[string]any{
-		"email": "refresh@example.com",
-		"https://api.openai.com/auth": map[string]any{
-			"chatgpt_account_id": "acct-1",
-			"chatgpt_user_id":    "user-1",
-		},
-	})
-	refreshedIDToken := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`)) + "." + base64.RawURLEncoding.EncodeToString(refreshedBody) + ".fakesig"
-	accountPath := "/fake/home/.codex/accounts/user-1::acct-1.auth.json"
-	fs := &refreshCodexFS{base: fsutil.OSFileSystem{}, home: "/fake/home", files: map[string][]byte{
-		accountPath: codexRefreshAuthJSON("old-tok", "old-ref", expiredIDToken, "acct-1"),
-	}}
-	fs.dirEntries = map[string][]os.DirEntry{
-		"/fake/home/.codex/accounts": {refreshDirEntry{name: "user-1::acct-1.auth.json"}},
-	}
-
-	origNewClient := newHTTPClientFn
-	defer func() { newHTTPClientFn = origNewClient }()
-	newHTTPClientFn = func(timeout time.Duration, version string) httputil.Doer {
-		return testDoer(func(req *http.Request) (*http.Response, error) {
-			switch req.URL.Path {
-			case "/oauth/token":
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     http.Header{"Content-Type": []string{"application/json"}},
-					Body:       io.NopCloser(strings.NewReader(`{"access_token":"new-tok","refresh_token":"new-ref","id_token":"` + refreshedIDToken + `","expires_in":7200}`)),
-				}, nil
-			default:
-				t.Fatalf("unexpected path: %s", req.URL.Path)
-				return nil, nil
-			}
-		})
-	}
-
-	client := newHTTPClientFn(10*time.Second, version)
-	origFS := refreshFSFactory
-	defer func() { refreshFSFactory = origFS }()
-	refreshFSFactory = func() fsutil.DurableFileSystem { return fs }
-
-	changed, err := refreshCodexAccounts(context.Background(), client, now.UnixMilli())
-	if err != nil {
-		t.Fatalf("refreshCodexAccounts error = %v", err)
-	}
-	if !changed {
-		t.Fatal("expected refreshCodexAccounts to report changed=true")
-	}
-
-	accts := codexprov.DiscoverAccounts(fs)
-	if len(accts) != 1 {
-		t.Fatalf("len(accts) = %d, want 1", len(accts))
-	}
-	if got := accts[0].ExpiresAt; got <= now.UnixMilli() {
-		t.Fatalf("ExpiresAt = %d, want > %d after background refresh with id_token missing exp", got, now.UnixMilli())
-	}
-}
-
-type refreshCodexFS struct {
-	base       fsutil.OSFileSystem
-	home       string
-	files      map[string][]byte
-	dirEntries map[string][]os.DirEntry
-}
-
-func (f *refreshCodexFS) Stat(name string) (os.FileInfo, error) {
-	if _, ok := f.files[name]; ok {
-		return refreshFileInfo{name: filepath.Base(name)}, nil
-	}
-	return nil, os.ErrNotExist
-}
-
-// refreshFileInfo is a minimal os.FileInfo implementation for refreshCodexFS.
-type refreshFileInfo struct{ name string }
-
-func (fi refreshFileInfo) Name() string                                { return fi.name }
-func (fi refreshFileInfo) Size() int64                                 { return 0 }
-func (fi refreshFileInfo) Mode() os.FileMode                           { return 0o600 }
-func (fi refreshFileInfo) ModTime() time.Time                          { return time.Time{} }
-func (fi refreshFileInfo) IsDir() bool                                 { return false }
-func (fi refreshFileInfo) Sys() any                                    { return nil }
-func (f *refreshCodexFS) MkdirAll(path string, perm os.FileMode) error { return nil }
-func (f *refreshCodexFS) UserHomeDir() (string, error)                 { return f.home, nil }
-func (f *refreshCodexFS) ReadDir(name string) ([]os.DirEntry, error) {
-	entries, ok := f.dirEntries[name]
-	if !ok {
-		return nil, os.ErrNotExist
-	}
-	return entries, nil
-}
-func (f *refreshCodexFS) ReadFile(name string) ([]byte, error) {
-	data, ok := f.files[name]
-	if !ok {
-		return nil, os.ErrNotExist
-	}
-	return data, nil
-}
-func (f *refreshCodexFS) WriteFile(name string, data []byte, perm os.FileMode) error {
-	copied := append([]byte(nil), data...)
-	f.files[name] = copied
-	return nil
-}
-func (f *refreshCodexFS) Rename(oldpath, newpath string) error {
-	data, ok := f.files[oldpath]
-	if !ok {
-		return os.ErrNotExist
-	}
-	f.files[newpath] = append([]byte(nil), data...)
-	delete(f.files, oldpath)
-	return nil
-}
-func (f *refreshCodexFS) Remove(name string) error {
-	delete(f.files, name)
-	return nil
-}
-func (f *refreshCodexFS) Chmod(name string, mode os.FileMode) error { return nil }
-func (f *refreshCodexFS) SyncFile(name string) error                { return nil }
-func (f *refreshCodexFS) SyncDir(name string) error                 { return nil }
-
-type refreshDirEntry struct{ name string }
-
-func (e refreshDirEntry) Name() string               { return e.name }
-func (e refreshDirEntry) IsDir() bool                { return false }
-func (e refreshDirEntry) Type() os.FileMode          { return 0 }
-func (e refreshDirEntry) Info() (os.FileInfo, error) { return nil, nil }
-
-// TestRefreshCodexFSStatIsHermetic proves that refreshCodexFS.Stat uses the
-// in-memory file map instead of delegating to the real OS, so tests are fully
-// isolated from the host filesystem.
 func TestRefreshCodexFSStatIsHermetic(t *testing.T) {
-	fs := &refreshCodexFS{
-		home:  "/fake/home",
-		files: map[string][]byte{"/fake/home/.codex/auth.json": []byte(`{}`)},
+	fs := fsutil.NewMemFS()
+	if err := fs.WriteFile("/fake/home/.codex/auth.json", []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
-
 	// File present in map — should succeed without touching the real OS.
 	fi, err := fs.Stat("/fake/home/.codex/auth.json")
 	if err != nil {

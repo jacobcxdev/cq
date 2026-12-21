@@ -7,10 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/installstate"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestSystemdServiceDefinitionsMatchGoldenFiles(t *testing.T) {
@@ -24,7 +27,7 @@ func TestSystemdServiceDefinitionsMatchGoldenFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if string(got) != string(want) {
+		if string(got) != strings.ReplaceAll(string(want), "\r\n", "\n") {
 			t.Fatalf("%s differs\ngot:\n%s\nwant:\n%s", name, got, want)
 		}
 	}
@@ -410,19 +413,30 @@ func TestSystemdServiceInspectRejectsRunningProxyWithZeroMainPID(t *testing.T) {
 
 func newSystemdServiceHarness(t *testing.T) (*systemdServicePlatform, *fakeSystemctl) {
 	t.Helper()
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	executable := filepath.Join(root, "bin", "cq")
-	if err := os.MkdirAll(filepath.Dir(executable), 0o700); err != nil {
+	unitDirectory := filepath.Join(root, "config", "systemd", "user")
+	var files fsutil.FileSystem = fsutil.OSFileSystem{}
+	if runtime.GOOS == "windows" {
+		// systemd consumes Unix paths and executable bits even when the
+		// user manager is being simulated on Windows.
+		executable = "/home/test/bin/cq"
+		files = fsutil.NewMemFS()
+		// Elevated Windows processes can create directories owned by Administrators.
+		unitDirectory = root
+	}
+	if err := files.MkdirAll(filepath.Dir(executable), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(executable, []byte("cq"), 0o700); err != nil {
+	if err := files.WriteFile(executable, []byte("cq"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	runner := &fakeSystemctl{fail: map[string]error{}, show: map[string][]byte{}}
 	platform := &systemdServicePlatform{
-		unitDirectory: filepath.Join(root, "config", "systemd", "user"),
-		executable:    executable,
-		run:           runner.Run,
+		statExecutable: files.Stat,
+		unitDirectory:  unitDirectory,
+		executable:     executable,
+		run:            runner.Run,
 		inspectProxy: func(_ context.Context, executable string) componentStatus {
 			return componentStatus{
 				ID:             systemdProxyUnit,

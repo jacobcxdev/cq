@@ -91,6 +91,43 @@ func newWindowsOwnerControlledTestRoot(t *testing.T) string {
 	return root
 }
 
+func nativeSecureRoot(t *testing.T) (OSFileSystem, string) {
+	t.Helper()
+	// Windows can expand a short TEMP path when resolving a symlink.
+	root, err := filepath.EvalSymlinks(newWindowsOwnerControlledTestRoot(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newWindowsTestFileSystem(t, root), root
+}
+
+func setNativePermissions(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	user, err := currentWindowsUserSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sddl := fmt.Sprintf("O:%sD:P(A;;FA;;;%s)(A;;FA;;;SY)(A;;FA;;;BA)", user.String(), user.String())
+	switch mode {
+	case 0o600, 0o700:
+	case 0o644:
+		sddl += "(A;;GR;;;WD)"
+	case 0o755:
+		sddl += "(A;;GRGX;;;WD)"
+	default:
+		t.Fatalf("unsupported fixture permissions %o", mode)
+	}
+	setWindowsTestSecurity(t, path, sddl)
+}
+
+func (fsys foreignOwnerFS) FileOwnerPrincipal(info os.FileInfo) (SecurePrincipal, bool) {
+	owner, ok := fsys.OSFileSystem.FileOwnerPrincipal(info)
+	if ok {
+		owner.SID[owner.SIDLength-1] ^= 1
+	}
+	return owner, ok
+}
+
 func TestWindowsSecureAtomicWriteStaysInRetainedDirectory(t *testing.T) {
 	root := newWindowsOwnerControlledTestRoot(t)
 	canonical := filepath.Join(root, "state")
@@ -1351,6 +1388,60 @@ func TestWindowsZeroValueBoundaryIgnoresEnvironmentAndGlobalState(t *testing.T) 
 	}
 	if _, err := fsys.resolveSecureBoundary(filepath.Join(attacker, "cq"), secureBoundaryCQPrivate); !errors.Is(err, ErrUnsafeSecurePath) {
 		t.Fatalf("temporary boundary error = %v, want ErrUnsafeSecurePath", err)
+	}
+}
+
+func TestWindowsRenameNoReplaceDirectory(t *testing.T) {
+	root := newWindowsOwnerControlledTestRoot(t)
+	parent, err := OpenOwnerControlledDirectory(OSFileSystem{}, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer parent.Close()
+	source := filepath.Join(root, "candidate")
+	if err := os.Mkdir(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "state"), []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fsys := OSFileSystem{}
+	before, err := fsys.Lstat(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, ok := fsys.FileIdentity(before)
+	if !ok {
+		t.Fatal("source directory identity unavailable")
+	}
+	if err := os.Symlink(source, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.RenameNoReplace("link", "moved"); !errors.Is(err, ErrUnsafeSecurePath) {
+		t.Errorf("reparse point rename = %v, want unsafe path", err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "occupied"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.RenameNoReplace("candidate", "occupied"); !errors.Is(err, os.ErrExist) {
+		t.Errorf("directory collision = %v, want existing destination", err)
+	}
+	if err := parent.RenameNoReplace("candidate", ".removed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(source); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old directory after rename = %v", err)
+	}
+	after, err := fsys.Lstat(filepath.Join(root, ".removed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, ok := fsys.FileIdentity(after)
+	if !ok || !SameSecureObject(identity, moved) {
+		t.Fatalf("directory identity after rename = %v, want %v", moved, identity)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, ".removed", "state")); err != nil || string(data) != "fixture" {
+		t.Fatalf("renamed contents = %q, %v", data, err)
 	}
 }
 

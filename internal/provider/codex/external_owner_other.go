@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package codex
 
@@ -9,8 +9,8 @@ import (
 
 func ownedByCurrentUser(os.FileInfo) bool { return false }
 
-func externalFileIdentity(os.FileInfo) (device, inode, owner uint64, ok bool) {
-	return 0, 0, 0, false
+func externalFileIdentity(os.FileInfo) (string, bool) {
+	return "", false
 }
 
 func openExternalFileNoFollow(string, string) (*os.File, error) {

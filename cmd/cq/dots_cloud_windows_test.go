@@ -7,12 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jacobcxdev/cq/internal/dots"
+	"github.com/jacobcxdev/cq/internal/codexdesktop"
 )
 
 func TestWindowsDotsCloudEntryRecognisesOnlyStagedHelper(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "dots")
-	helper := dots.WindowsCloudWrapperPath(root)
+	helper := codexdesktop.WindowsCloudWrapperPath(root)
 	if windowsDotsCloudRoot(strings.ToUpper(helper), root, []string{"--version"}) != root ||
 		windowsDotsCloudRoot(helper, root, []string{"app-server"}) != root {
 		t.Fatal("staged executable did not select the Dots cloud entry")
@@ -27,7 +27,7 @@ func TestWindowsDotsCloudEntryRecognisesOnlyStagedHelper(t *testing.T) {
 
 func TestWindowsDotsCloudEntryRecognisesBrowserWorkerWithoutMarker(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "dots")
-	helper := dots.WindowsCloudWrapperPath(root)
+	helper := codexdesktop.WindowsCloudWrapperPath(root)
 	args := []string{"-c", "features.code_mode_host=true", "--version"}
 	if got := windowsDotsCloudRoot(helper, "", args); got != root {
 		t.Fatalf("resolved root without the launcher marker = %q, want %q", got, root)

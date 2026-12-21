@@ -1,11 +1,10 @@
-//go:build !windows
-
 package proxy
 
 import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,6 +16,11 @@ func TestCodexAcceptanceExecutionFailureClassification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	termination := "exit_code=-1 signal=15 stderr_class=unknown"
+	if runtime.GOOS == "windows" {
+		// TerminateProcess returns an exit code, without a POSIX signal.
+		termination = "exit_code=1 signal=0 stderr_class=unknown"
+	}
 	for _, test := range []struct {
 		mode string
 		want string
@@ -24,7 +28,7 @@ func TestCodexAcceptanceExecutionFailureClassification(t *testing.T) {
 		{mode: "stream", want: "exit_code=23 signal=0 stderr_class=stream_disconnected"},
 		{mode: "rate", want: "exit_code=23 signal=0 stderr_class=rate_limited"},
 		{mode: "unknown", want: "exit_code=23 signal=0 stderr_class=unknown"},
-		{mode: "signal", want: "exit_code=-1 signal=15 stderr_class=unknown"},
+		{mode: "signal", want: termination},
 	} {
 		t.Run(test.mode, func(t *testing.T) {
 			_, err := runCodexAcceptanceExecution(context.Background(), codexAcceptanceExecution{
@@ -56,13 +60,22 @@ func TestCodexAcceptanceDiagnosticHelperProcess(t *testing.T) {
 	case "rate":
 		fmt.Fprintln(os.Stderr, "unexpected status 429 Too Many Requests")
 	case "signal":
-		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		self, err := os.FindProcess(os.Getpid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS == "windows" {
+			err = self.Kill()
+		} else {
+			err = self.Signal(syscall.SIGTERM)
+		}
+		if err != nil {
 			t.Fatal(err)
 		}
 		// Signal delivery is asynchronous. Do not race the expected signal
 		// termination against the ordinary failure exit below.
 		time.Sleep(5 * time.Second)
-		t.Fatal("SIGTERM did not terminate helper")
+		t.Fatal("helper did not terminate")
 	}
 	fmt.Fprintln(os.Stderr, strings.Repeat("synthetic-private-diagnostic", 1024))
 	os.Exit(23)

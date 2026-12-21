@@ -41,7 +41,7 @@ func restoreCQCompactionHTTPBody(request *http.Request, body []byte, token strin
 		}
 		decoded = envelope.Decoded()
 	}
-	updated, changed, err := normaliseCQCompactionInput(decoded, token)
+	updated, changed, err := normaliseCQCompactionInput(request.Header, decoded, token)
 	if err != nil {
 		return nil, err
 	}

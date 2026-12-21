@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -38,10 +39,11 @@ var systemdShowProperties = []string{
 }
 
 type systemdServicePlatform struct {
-	unitDirectory string
-	executable    string
-	run           func(context.Context, ...string) ([]byte, error)
-	inspectProxy  func(context.Context, string) componentStatus
+	unitDirectory  string
+	statExecutable func(string) (os.FileInfo, error)
+	executable     string
+	run            func(context.Context, ...string) ([]byte, error)
+	inspectProxy   func(context.Context, string) componentStatus
 }
 
 func renderSystemdServiceDefinitions(executable string) (map[string][]byte, error) {
@@ -49,7 +51,7 @@ func renderSystemdServiceDefinitions(executable string) (map[string][]byte, erro
 }
 
 func renderSystemdServiceDefinitionsWithInterval(executable string, interval int) (map[string][]byte, error) {
-	if executable == "" || !filepath.IsAbs(executable) || filepath.Clean(executable) != executable {
+	if !path.IsAbs(executable) || path.Clean(executable) != executable {
 		return nil, fmt.Errorf("systemd executable must be a clean absolute path")
 	}
 	if interval <= 0 {
@@ -129,7 +131,7 @@ func encodeSystemdArgument(argument string) (string, error) {
 }
 
 func (platform *systemdServicePlatform) Preflight(ctx context.Context, executable string) error {
-	if err := validateSystemdExecutable(executable); err != nil {
+	if err := platform.validateSystemdExecutable(executable); err != nil {
 		return err
 	}
 	if platform.run == nil {
@@ -578,13 +580,14 @@ func atomicWriteSystemdUnit(path string, data []byte) error {
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return fmt.Errorf("create systemd user directory: %w", err)
 	}
-	info, err := os.Lstat(directory)
+	inspector := fsutil.OSFileSystem{}
+	info, err := inspector.Lstat(directory)
 	if err != nil {
 		return err
 	}
-	inspector := fsutil.OSFileSystem{}
-	owner, ownerOK := inspector.FileOwnerUID(info)
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o022 != 0 || !ownerOK || owner != inspector.EffectiveUID() {
+	// The Windows inspector reports zero permissions for an unsafe ACL.
+	permissions := info.Mode().Perm()
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || permissions == 0 || permissions&0o022 != 0 || fsutil.ValidateSecureOwner(inspector, info) != nil {
 		return fmt.Errorf("systemd user directory is not private and user-owned")
 	}
 	temporary, err := os.CreateTemp(directory, "."+filepath.Base(path)+".tmp-")
@@ -614,20 +617,19 @@ func atomicWriteSystemdUnit(path string, data []byte) error {
 	return syncSystemdDirectory(directory)
 }
 
-func syncSystemdDirectory(path string) error {
-	directory, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer directory.Close()
-	return directory.Sync()
+func syncSystemdDirectory(name string) error {
+	return (fsutil.OSFileSystem{}).SyncDir(name)
 }
 
-func validateSystemdExecutable(path string) error {
-	if path == "" || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+func (platform *systemdServicePlatform) validateSystemdExecutable(executable string) error {
+	if !path.IsAbs(executable) || path.Clean(executable) != executable {
 		return fmt.Errorf("service executable must be a clean absolute path")
 	}
-	info, err := os.Stat(path)
+	stat := platform.statExecutable
+	if stat == nil {
+		stat = os.Stat
+	}
+	info, err := stat(executable)
 	if err != nil {
 		return fmt.Errorf("inspect service executable: %w", err)
 	}

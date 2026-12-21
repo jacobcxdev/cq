@@ -97,7 +97,9 @@ func TestReleaseDownloadVerifiesAndExtractsArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	staged, err := release.Download(context.Background(), secureInstallerTestRoot(t))
+	fsys, destination := secureInstallerTestRoot(t)
+	release.fsys = fsys
+	staged, err := release.Download(context.Background(), destination)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +140,9 @@ func TestReleaseDownloadRejectsHTTPFailuresAndOversizedBodies(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := release.Download(context.Background(), secureInstallerTestRoot(t)); err == nil {
+			fsys, destination := secureInstallerTestRoot(t)
+			release.fsys = fsys
+			if _, err := release.Download(context.Background(), destination); err == nil {
 				t.Fatal("Download succeeded")
 			}
 		})
@@ -158,7 +162,9 @@ func TestReleaseDownloadRejectsChecksumMismatchAndMalformedManifest(t *testing.T
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := release.Download(context.Background(), secureInstallerTestRoot(t)); err == nil {
+		fsys, destination := secureInstallerTestRoot(t)
+		release.fsys = fsys
+		if _, err := release.Download(context.Background(), destination); err == nil {
 			t.Fatalf("Download accepted checksums %q", checksums)
 		}
 	}

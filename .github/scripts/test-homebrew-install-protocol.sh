@@ -11,7 +11,7 @@ text = File.read(source)
 functions = %w[runtime_selection runtime_receipt_digest assert_protocol_rejection upgrade_cq_package].map do |name|
   text.match(/^#{name}\(\) \{\n.*?^\}$/m)&.to_s or abort "missing #{name}"
 end
-File.write(destination, functions.join("\n"))
+File.binwrite(destination, functions.join("\n"))
 RUBY
 cat >"$root/bin/cq" <<'SH'
 #!/usr/bin/env bash

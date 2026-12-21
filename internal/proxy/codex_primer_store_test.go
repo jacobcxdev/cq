@@ -11,6 +11,7 @@ import (
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/quota"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func testPrimerTarget() CodexPrimerTarget {
@@ -463,19 +464,21 @@ func TestCodexPrimerStoreRetiresLegacyCoalescedDormantTarget(t *testing.T) {
 }
 
 func TestCodexPrimerStoreUsesPrivateFiles(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
+	dir := filepath.Join(testutil.PrivateRoot(t), "state")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	store, err := OpenCodexPrimerStore(fsutil.OSFileSystem{}, dir+"/primer.json", dir+"/primer.key")
+	testutil.SetPrivateDir(t, dir)
+	fsys := testutil.PrivateFS(t, dir)
+	store, err := OpenCodexPrimerStore(fsys, filepath.Join(dir, "primer.json"), filepath.Join(dir, "primer.key"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Observe("account-secret", testPrimerTarget()); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{dir + "/primer.json", dir + "/primer.key"} {
-		info, err := os.Stat(path)
+	for _, path := range []string{filepath.Join(dir, "primer.json"), filepath.Join(dir, "primer.key")} {
+		info, err := fsys.Lstat(path)
 		if err != nil {
 			t.Fatal(err)
 		}

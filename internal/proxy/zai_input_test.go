@@ -218,3 +218,14 @@ func zaiInputJSONValue(t *testing.T, raw json.RawMessage) any {
 	}
 	return value
 }
+
+func TestLegacyAssignmentFollowedByMetadata(t *testing.T) {
+	const opaque = `{"type":"agent_message","author":"/root","recipient":"/root/worker","content":[{"type":"input_text","text":"Message Type: NEW_TASK\nTask name: /root/worker\nSender: /root\nPayload:\n"},{"type":"encrypted_content","encrypted_content":"gAAAAAfixtureonly"}]}`
+	const notice = `{"type":"message","role":"developer","content":"current permissions"}`
+	for _, tail := range []string{notice, `{"type":"additional_tools","tools":[]}`, `{"type":"reasoning","summary":[]}`} {
+		body := []byte(`{"model":"glm-test","input":[` + notice + "," + opaque + "," + tail + "]}")
+		if _, err := normaliseZAIRequest(body); err != errEncryptedSubscriptionAgentMessage {
+			t.Fatalf("accepted unavailable assignment before %s: %v", tail, err)
+		}
+	}
+}

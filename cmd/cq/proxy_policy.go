@@ -32,6 +32,8 @@ type proxyPolicyOptions struct {
 }
 
 type proxyPolicyDependencies struct {
+	FS             fsutil.OSFileSystem
+	SaveConfig     func(*proxy.Config) error
 	LoadConfig     func() (*proxy.Config, error)
 	Doer           httputil.Doer
 	Stdin          io.Reader
@@ -49,6 +51,8 @@ func runProxyPolicy(args []string, output io.Writer) error {
 		},
 	}
 	return runProxyPolicyWithDependencies(context.Background(), args, output, proxyPolicyDependencies{
+		FS:         fsys,
+		SaveConfig: proxy.SaveConfig,
 		LoadConfig: proxy.LoadConfig,
 		Doer:       client,
 		Stdin:      os.Stdin,
@@ -86,15 +90,18 @@ func runProxyPolicyWithDependencies(ctx context.Context, args []string, output i
 		if options.StateRoot == "" || options.File != "" {
 			return errors.New("usage: cq proxy policy initialise --state-root DIR")
 		}
-		if err := proxy.InitialiseProxyResilienceState(context.Background(), proxy.ProxyResilienceStateOptions{FS: fsutil.OSFileSystem{}, Root: options.StateRoot, Random: rand.Reader, Now: proxyPolicyNow}); err != nil {
+		if deps.LoadConfig == nil || deps.SaveConfig == nil {
+			return errors.New("proxy policy configuration unavailable")
+		}
+		if err := proxy.InitialiseProxyResilienceState(ctx, proxy.ProxyResilienceStateOptions{FS: deps.FS, Root: options.StateRoot, Random: rand.Reader, Now: proxyPolicyNow}); err != nil {
 			return err
 		}
-		cfg, err := proxy.LoadConfig()
+		cfg, err := deps.LoadConfig()
 		if err != nil {
 			return err
 		}
 		cfg.ProxyResilienceStateDir = options.StateRoot
-		if err := proxy.SaveConfig(cfg); err != nil {
+		if err := deps.SaveConfig(cfg); err != nil {
 			return err
 		}
 		_, err = fmt.Fprintf(output, "proxy resilience state initialised: %s\n", options.StateRoot)
@@ -114,11 +121,7 @@ func runProxyPolicyWithDependencies(ctx context.Context, args []string, output i
 			}
 			return writeProxyPolicyJSON(output, current)
 		}
-		root, err := resolveProxyPolicyRoot(options.StateRoot)
-		if err != nil {
-			return err
-		}
-		state, err := proxy.OpenProxyResilienceState(context.Background(), proxy.ProxyResilienceStateOptions{FS: fsutil.OSFileSystem{}, Root: root, Random: rand.Reader, Now: proxyPolicyNow})
+		state, err := proxy.OpenProxyResilienceState(ctx, proxy.ProxyResilienceStateOptions{FS: deps.FS, Root: options.StateRoot, Random: rand.Reader, Now: proxyPolicyNow})
 		if err != nil {
 			return err
 		}
@@ -142,11 +145,7 @@ func runProxyPolicyWithDependencies(ctx context.Context, args []string, output i
 			}
 			return writeProxyPolicyJSON(output, current)
 		}
-		root, err := resolveProxyPolicyRoot(options.StateRoot)
-		if err != nil {
-			return err
-		}
-		state, err := proxy.OpenProxyResilienceState(context.Background(), proxy.ProxyResilienceStateOptions{FS: fsutil.OSFileSystem{}, Root: root, Random: rand.Reader, Now: proxyPolicyNow})
+		state, err := proxy.OpenProxyResilienceState(ctx, proxy.ProxyResilienceStateOptions{FS: deps.FS, Root: options.StateRoot, Random: rand.Reader, Now: proxyPolicyNow})
 		if err != nil {
 			return err
 		}
@@ -637,20 +636,6 @@ func parseProxyPolicyOptions(args []string) (proxyPolicyOptions, error) {
 		index++
 	}
 	return options, nil
-}
-
-func resolveProxyPolicyRoot(explicit string) (string, error) {
-	if explicit != "" {
-		return explicit, nil
-	}
-	cfg, err := proxy.LoadExistingConfig()
-	if err != nil {
-		return "", err
-	}
-	if cfg.ProxyResilienceStateDir == "" {
-		return "", errors.New("proxy resilience state is not configured")
-	}
-	return cfg.ProxyResilienceStateDir, nil
 }
 
 func readProxyRoutingPolicy(path string) (proxy.RoutingPolicyDocument, error) {

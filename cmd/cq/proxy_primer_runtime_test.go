@@ -10,13 +10,26 @@ import (
 	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
+func primerFixtureFS(t *testing.T) *fsutil.MemFS {
+	t.Helper()
+	paths, err := proxy.ResolveDefaultPaths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsys := fsutil.NewMemFS()
+	if err := fsys.MkdirAll(paths.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return fsys
+}
+
 func TestBuildCodexPrimerRequiresEnabledOwner(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "/config")
 	catalog := modelregistry.NewCatalog(modelregistry.Snapshot{Entries: []modelregistry.Entry{
 		{Provider: modelregistry.ProviderCodex, ID: "gpt-5.3-codex-spark", Visibility: "list"},
 		{Provider: modelregistry.ProviderCodex, ID: "gpt-5.4", Visibility: "list"},
 	}})
-	fsys := fsutil.NewMemFS()
+	fsys := primerFixtureFS(t)
 	inventory := &staticProxyCodexRoutingInventory{}
 	cfg := &proxy.Config{CodexUpstream: "https://chatgpt.example/backend-api/codex"}
 	primer, err := buildCodexPrimer(cfg, true, nil, inventory, catalog, fsys)
@@ -46,7 +59,7 @@ func TestBuildCodexPrimerRejectsUnavailableOverride(t *testing.T) {
 		{Provider: modelregistry.ProviderCodex, ID: "gpt-5.3-codex-spark", Visibility: "list"},
 		{Provider: modelregistry.ProviderCodex, ID: "gpt-5.4", Visibility: "list"},
 	}})
-	if _, err := buildCodexPrimer(cfg, true, &proxy.CodexRequestRouter{}, &staticProxyCodexRoutingInventory{}, catalog, fsutil.NewMemFS()); err == nil {
+	if _, err := buildCodexPrimer(cfg, true, &proxy.CodexRequestRouter{}, &staticProxyCodexRoutingInventory{}, catalog, primerFixtureFS(t)); err == nil {
 		t.Fatal("unavailable override accepted")
 	}
 }
@@ -69,7 +82,7 @@ func TestBuildCodexPrimerEnumeratesAccountsOutsideRoutingAllowlist(t *testing.T)
 		CodexWindowPriming: proxy.CodexWindowPrimingConfig{Enabled: true},
 	}
 
-	primer, err := buildCodexPrimer(cfg, true, router, source, catalog, fsutil.NewMemFS())
+	primer, err := buildCodexPrimer(cfg, true, router, source, catalog, primerFixtureFS(t))
 	if err != nil {
 		t.Fatal(err)
 	}

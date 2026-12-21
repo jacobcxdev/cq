@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/dots"
+	"github.com/jacobcxdev/cq/internal/codexdesktop"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/installer"
 	"github.com/jacobcxdev/cq/internal/installstate"
@@ -25,7 +25,7 @@ func init() {
 	windowsMSICommitHook = commitWindowsDesktopUpgrade
 	reconcileDesktopUpgradeFn = reconcileWindowsDesktopUpgrade
 	reconcileRefreshRuntimeFn = func(ctx context.Context, _ func() error) error {
-		if err := reconcileWindowsDesktopUpgrade(ctx); err != nil && !errors.Is(err, dots.ErrDesktopUpgradePending) {
+		if err := reconcileWindowsDesktopUpgrade(ctx); err != nil && !errors.Is(err, codexdesktop.ErrDesktopUpgradePending) {
 			fmt.Fprintf(os.Stderr, "cq: adopt Windows Desktop upgrade: %v\n", err)
 		}
 		return nil
@@ -35,8 +35,8 @@ func init() {
 const desktopUpgradeMarker = "cq-upgrade.json"
 
 type windowsDesktopUpgrade struct {
-	Digest  string                      `json:"digest"`
-	Pending *dots.WindowsDesktopHandoff `json:"pending,omitempty"`
+	Digest  string                              `json:"digest"`
+	Pending *codexdesktop.WindowsDesktopHandoff `json:"pending,omitempty"`
 }
 
 func saveWindowsDesktopUpgrade(path string, upgrade windowsDesktopUpgrade) error {
@@ -94,7 +94,7 @@ func reconcileWindowsDesktopUpgrade(ctx context.Context) error {
 		return err
 	}
 	if _, err := os.Lstat(filepath.Join(root, desktopUpgradeMarker)); errors.Is(err, os.ErrNotExist) {
-		stale, err := (dots.Controller{Root: root}).DesktopCatalogueStale()
+		stale, err := (codexdesktop.Controller{Root: root}).DesktopCatalogueStale()
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -111,7 +111,7 @@ func reconcileWindowsDesktopUpgrade(ctx context.Context) error {
 		if errors.Is(err, os.ErrNotExist) {
 			// A catalogue change can happen outside an MSI transaction. Only
 			// persist a handoff once we have verified ownership and idle state.
-			stale, err := (dots.Controller{Root: root}).DesktopCatalogueStale()
+			stale, err := (codexdesktop.Controller{Root: root}).DesktopCatalogueStale()
 			if err != nil || !stale {
 				return err
 			}
@@ -130,11 +130,11 @@ func reconcileWindowsDesktopUpgrade(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		controller := dots.Controller{
+		controller := codexdesktop.Controller{
 			Root: root, Executable: record.Executable, BaseURL: baseURL,
 			Stdout: os.Stdout, Stderr: os.Stderr,
 		}
-		adopted, err := controller.ReconcileWindowsDesktopUpgrade(ctx, record.BinaryDigest, upgrade.Pending, release, func(handoff *dots.WindowsDesktopHandoff) error {
+		adopted, err := controller.ReconcileWindowsDesktopUpgrade(ctx, record.BinaryDigest, upgrade.Pending, release, func(handoff *codexdesktop.WindowsDesktopHandoff) error {
 			upgrade.Pending = handoff
 			return saveWindowsDesktopUpgrade(marker, upgrade)
 		})
@@ -217,12 +217,12 @@ func refreshDotsShortcutAfterServiceInstall(executable string) error {
 	if err != nil {
 		return err
 	}
-	return dots.RefreshWindowsDotsLauncher(root, "", executable)
+	return codexdesktop.RefreshWindowsDotsLauncher(root, "", executable)
 }
 
-func resolveDotsInstallApp() (dots.Settings, string, error) { return resolveWindowsDotsApp() }
+func resolveDotsInstallApp() (codexdesktop.Settings, string, error) { return resolveWindowsDotsApp() }
 
-func dotsInstallApp(options *CodexDotsInstallCmd, resolve func() (dots.Settings, string, error)) error {
+func dotsInstallApp(options *CodexDotsInstallCmd, resolve func() (codexdesktop.Settings, string, error)) error {
 	if options.Mode == "isolated" {
 		return errors.New("Isolated Windows Dots runtime is unavailable")
 	}
@@ -241,6 +241,6 @@ func dotsInstallApp(options *CodexDotsInstallCmd, resolve func() (dots.Settings,
 }
 
 // resolveWindowsDotsApp qualifies the registered official package and renderer.
-func resolveWindowsDotsApp() (dots.Settings, string, error) {
-	return dots.ResolveRegisteredWindowsApp()
+func resolveWindowsDotsApp() (codexdesktop.Settings, string, error) {
+	return codexdesktop.ResolveRegisteredWindowsApp()
 }

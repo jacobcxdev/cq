@@ -9,13 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/quota"
 )
 
 func TestLargeWeeklyTrajectoryCannotBlockSubsequentPublication(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state", "schedule.json")
-	fs := &resetScheduleFaultFS{}
+	disk, root := codexTestDisk(t)
+	path := filepath.Join(root, "state", "schedule.json")
+	fs := &resetScheduleFaultFS{OSFileSystem: disk}
 	store := NewResetAutomationStore(fs, path)
 	now := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 	hint := &quota.DemandHint{Start: now, Until: now.Add(time.Hour), ReferenceRate: 5, Multiplier: 2}
@@ -53,7 +53,7 @@ func TestLargeWeeklyTrajectoryCannotBlockSubsequentPublication(t *testing.T) {
 			if _, err := store.Update(context.Background(), update); !errors.Is(err, fail) {
 				t.Fatalf("oversize retry did not reach core commit: %v", err)
 			}
-			committed, err := NewResetAutomationStore(fsutil.OSFileSystem{}, path).Load()
+			committed, err := NewResetAutomationStore(disk, path).Load()
 			if err != nil || committed.FreshWeeklyPlan(now, time.Time{}) == nil || committed.WeeklyPlan.PriorityAccount != "first" || committed.DemandHint == nil || !committed.AutoEnrol {
 				t.Fatalf("compacting drift evidence lost committed plan on failure: %v", err)
 			}
@@ -84,7 +84,8 @@ func TestLargeWeeklyScopeKeepsPlanAuthorityAndHint(t *testing.T) {
 	for _, key := range keys {
 		scope.Workloads = append(scope.Workloads, quota.DemandHintWorkload{AccountKey: key, EligibleAccounts: keys, BurnUnitsPerS: 1})
 	}
-	store := NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	disk, root := codexTestDisk(t)
+	store := NewResetAutomationStore(disk, filepath.Join(root, "state", "schedule.json"))
 	_, err := store.Update(context.Background(), func(s *ResetAutomationState) error {
 		s.Enabled, s.AutoEnrol, s.PlanValid, s.Mode = true, true, true, ResetAutomationAdaptive
 		s.LastReplanAt, s.NextReplanAt = &now, &later

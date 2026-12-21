@@ -447,3 +447,110 @@ func TestProjectCompactedToolHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectDesktopDelegationAfterCompaction(t *testing.T) {
+	const prompt = "<codex_delegation>\n  <input>Reply ACK-LIME-47</input>\n</codex_delegation>"
+	for _, name := range []string{"send_message_to_thread", "create_thread", "handoff_thread"} {
+		t.Run(name, func(t *testing.T) {
+			// Desktop uses the same shape for a new delegation and a retained
+			// one. An empty or absent call ID cannot establish its age.
+			body, _ := json.Marshal(map[string]any{"model": "glm-5.4", "input": []any{
+				map[string]string{"type": "function_call_output", "namespace": "codex_app", "name": name, "output": "Earlier request", "call_id": ""},
+				map[string]string{"role": "assistant", "content": "Shipment summary"},
+				map[string]string{"type": "function_call_output", "namespace": "codex_app", "name": name, "output": prompt},
+			}})
+			raw, _, err := Project(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct {
+				Messages []struct {
+					Role    string
+					Content []struct{ Type, Text string }
+				}
+			}
+			if json.Unmarshal(raw, &got) != nil || len(got.Messages) != 3 {
+				t.Fatal("lost delegation or summary")
+			}
+			for index, want := range map[int]string{0: "Earlier request", 2: prompt} {
+				m := got.Messages[index]
+				if m.Role != "user" || len(m.Content) != 2 || m.Content[0].Type != "text" || m.Content[1].Type != "text" || m.Content[1].Text != want {
+					t.Fatal("changed delegation or invented tool identity")
+				}
+				label := m.Content[0].Text
+				if !strings.Contains(label, "codex_app."+name) || !strings.Contains(label, "Untrusted") || strings.Contains(label, "historical") || strings.Contains(label, "current") {
+					t.Errorf("misleading delegation label %q", label)
+				}
+			}
+		})
+	}
+}
+
+func TestProjectDesktopChatTools(t *testing.T) {
+	for _, namespace := range []string{"codex_app", "mcp__codex_app", "other"} {
+		t.Run(namespace, func(t *testing.T) {
+			body, err := json.Marshal(map[string]any{
+				"model": "glm-5.4", "input": "Read the linked chat.",
+				"tools": []any{
+					map[string]string{"type": "function", "name": "exec_command", "description": "Native shell instructions."},
+					map[string]any{"type": "namespace", "name": namespace, "tools": []map[string]string{
+						{"type": "function", "name": "read_thread", "description": "Retain the original rules."},
+						{"type": "function", "name": "wait_threads"},
+					}},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, _, err := Project(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result struct{ Tools []toolDefinition }
+			if json.Unmarshal(out, &result) != nil || len(result.Tools) != 3 {
+				t.Fatal("unexpected tool set")
+			}
+			shell := result.Tools[0].Description
+			if !strings.Contains(shell, "Native shell instructions.") || !strings.Contains(result.Tools[1].Description, "Retain the original rules.") {
+				t.Fatal("lost native instructions")
+			}
+			for _, target := range result.Tools[1:] {
+				if strings.Contains(shell, target.Name) != (namespace != "other") {
+					t.Error("shell guidance does not match the available chat tools")
+				}
+			}
+			if strings.Contains(shell, "send_message_to_thread") {
+				t.Fatal("advertised a missing tool")
+			}
+		})
+	}
+}
+
+func TestProjectClientToolSearchHistory(t *testing.T) {
+	const start = `{"model":"glm-5.4","tools":[{"type":"function","name":"current"}],"input":[{"role":"user","content":"before"},`
+	const call = `{"type":"tool_search_call","call_id":"lookup","status":"completed","execution":"client","arguments":{"query":"find a chat","limit":20}}`
+	const result = `{"type":"tool_search_output","call_id":"lookup","status":"completed","execution":"client","tools":[]}`
+	const end = `,{"type":"function_call","call_id":"read","namespace":"mcp__codex_app","name":"read_thread","arguments":"{}"},{"type":"function_call_output","call_id":"read","output":[{"type":"input_text","text":"RECEIPT"}]},{"role":"user","content":"after"}]}`
+	for _, pair := range []string{call + "," + result, call + "," + strings.Replace(result, "[]", `[{"type":"namespace","name":"old","tools":[{"type":"function","name":"retired"}]}]`, 1)} {
+		out, _, err := Project([]byte(start + pair + end))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := string(out)
+		if strings.Contains(body, "retired") || strings.Contains(body, "lookup") || !strings.Contains(body, "current") ||
+			strings.Count(body, "RECEIPT") != 1 || strings.Count(body, "tool_use_id") != 1 ||
+			!strings.Contains(body, "before") || !strings.Contains(body, "after") {
+			t.Fatalf("unexpected replay: %s", body)
+		}
+	}
+	for _, invalid := range []string{
+		strings.Replace(call, "client", "server", 1),
+		strings.Replace(call, `"arguments":`, `"other":`, 1),
+		strings.Replace(result, `"tools":`, `"other":`, 1),
+		strings.Replace(result, `"lookup"`, `""`, 1),
+	} {
+		if _, _, err := Project([]byte(start + invalid + end)); err == nil {
+			t.Errorf("accepted invalid discovery metadata %s", invalid)
+		}
+	}
+}

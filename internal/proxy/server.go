@@ -1462,7 +1462,7 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			s.observeHarness(r.Header, model, firstFrame)
-			firstFrame, _, err = normaliseCQCompactionInput(firstFrame, s.cqCompactionToken())
+			firstFrame, _, err = normaliseCQCompactionInput(r.Header, firstFrame, s.cqCompactionToken())
 			if err != nil {
 				return
 			}
@@ -1661,7 +1661,7 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	requestedModel := ""
 	if messageType == websocket.TextMessage {
-		message, _, err = normaliseCQCompactionInput(message, s.cqCompactionToken())
+		message, _, err = normaliseCQCompactionInput(r.Header, message, s.cqCompactionToken())
 		if err != nil {
 			return
 		}
@@ -1786,7 +1786,7 @@ func (s *Server) proxyCodexUpgrade(w http.ResponseWriter, r *http.Request) {
 		if s.knownSharedBudgetState(body) {
 			return nil, errSharedBudgetContinuation
 		}
-		restored, _, err := normaliseCQCompactionInput(body, s.cqCompactionToken())
+		restored, _, err := normaliseCQCompactionInput(r.Header, body, s.cqCompactionToken())
 		return restored, err
 	}}
 	if zaiEnabled || grokEnabled || sharedBudgetEnabled {

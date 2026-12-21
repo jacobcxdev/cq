@@ -14,6 +14,19 @@ import (
 	"github.com/Microsoft/go-winio"
 )
 
+func assertFailedCredentialEndpointReleased(t *testing.T, path string) {
+	t.Helper()
+	coordinator, _ := testCoordinator(t)
+	replacement, err := OpenCredentialControl(path, coordinator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacement.Close()
+	if !replacement.Owner() {
+		t.Fatal("failed initializer retained named pipe ownership")
+	}
+}
+
 func TestWindowsCredentialControlHandshakeHonoursCancellation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "credential.sock")
 	pipePath, sid, err := windowsCredentialPipePath(path)

@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/desktopnotify"
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type resetAnnouncementTestHTTP func(*http.Request) (*http.Response, error)
@@ -44,7 +44,8 @@ func TestAnnouncedResetCacheRetainsKnownTimeDuringOutageAndClearsOnWithdrawal(t 
 			return resetAnnouncementTestResponse(http.StatusOK, time.Time{}), nil
 		}
 	})}
-	source := codexResetAnnouncementSource(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "cache"), client)
+	cacheDir := filepath.Join(testutil.PrivateRoot(t), "cache")
+	source := codexResetAnnouncementSource(testutil.PrivateFS(t, cacheDir), cacheDir, client)
 	for _, after := range []time.Duration{0, time.Second, 2 * time.Minute, 3 * time.Minute} {
 		if got := source(context.Background(), now.Add(after)); !got.Equal(at) {
 			t.Fatalf("after %s got %v, want %v", after, got, at)
@@ -61,7 +62,8 @@ func TestAnnouncedResetCacheRetainsKnownTimeDuringOutageAndClearsOnWithdrawal(t 
 func TestAnnouncedResetCacheCoalescesConcurrentRefreshesAndIgnoresPastTime(t *testing.T) {
 	now := time.Date(2026, 12, 1, 19, 0, 0, 0, time.UTC)
 	at := now.Add(time.Minute)
-	cacheDir := filepath.Join(t.TempDir(), "cache")
+	cacheDir := filepath.Join(testutil.PrivateRoot(t), "cache")
+	fs := testutil.PrivateFS(t, cacheDir)
 	var calls atomic.Int32
 	client := codex.ResetAnnouncementClient{HTTP: resetAnnouncementTestHTTP(func(*http.Request) (*http.Response, error) {
 		calls.Add(1)
@@ -70,22 +72,22 @@ func TestAnnouncedResetCacheCoalescesConcurrentRefreshesAndIgnoresPastTime(t *te
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
-			source := codexResetAnnouncementSource(fsutil.OSFileSystem{}, cacheDir, client)
+			source := codexResetAnnouncementSource(fs, cacheDir, client)
 			if got := source(context.Background(), now); !got.Equal(at) {
 				t.Errorf("reset = %v, want %v", got, at)
 			}
 		})
 	}
 	wg.Wait()
-	source := codexResetAnnouncementSource(fsutil.OSFileSystem{}, cacheDir, client)
+	source := codexResetAnnouncementSource(fs, cacheDir, client)
 	if got := source(context.Background(), at); !got.IsZero() || calls.Load() != 1 {
 		t.Fatalf("past reset = %v, refreshes = %d", got, calls.Load())
 	}
 }
 
 func TestGlobalResetNotificationsUseFeedConfirmationAndSuppressOlderHistory(t *testing.T) {
-	fs := fsutil.OSFileSystem{}
-	dir := filepath.Join(t.TempDir(), "cache")
+	dir := filepath.Join(testutil.PrivateRoot(t), "cache")
+	fs := testutil.PrivateFS(t, dir)
 	now := time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC)
 	scheduledAt := now.Add(time.Minute)
 	reportedAt := scheduledAt.Add(30 * time.Second)

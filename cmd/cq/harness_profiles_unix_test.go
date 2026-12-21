@@ -1,5 +1,3 @@
-//go:build !windows
-
 package main
 
 import (
@@ -7,10 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestCodexHarnessProfileReadsDirectoryAliasWithoutFollowingFileLinks(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := filepath.EvalSymlinks(testutil.PrivateRoot(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,6 +26,7 @@ func TestCodexHarnessProfileReadsDirectoryAliasWithoutFollowingFileLinks(t *test
 	if err := os.WriteFile(filepath.Join(directory, "profile.json"), contents, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, filepath.Join(directory, "profile.json"), 0o600)
 	runner := defaultCodexHarnessRunner()
 	data, err := runner.readHarnessProfileFile(filepath.Join(alias, "profile.json"))
 	if err != nil || !bytes.Equal(data, contents) {

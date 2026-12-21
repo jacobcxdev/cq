@@ -8,18 +8,20 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
+
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/quota"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestResetAutomationStoreDefaultsAndRestart(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state", "schedule.json")
-	store := NewResetAutomationStore(fsutil.OSFileSystem{}, path)
+	disk, root := codexTestDisk(t)
+	path := filepath.Join(root, "state", "schedule.json")
+	store := NewResetAutomationStore(disk, path)
 	state, err := store.Load()
 	if err != nil || state.Enabled || state.Mode != ResetAutomationFixed || state.Revision != 0 {
 		t.Fatalf("defaults = %+v, %v", state, err)
@@ -33,25 +35,26 @@ func TestResetAutomationStoreDefaultsAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err = NewResetAutomationStore(fsutil.OSFileSystem{}, path).Load()
+	state, err = NewResetAutomationStore(disk, path).Load()
 	if err != nil || !state.Enabled || state.Revision != 1 || len(state.Entries) != 1 || state.Entries[0].CreditID != "credit" {
 		t.Fatalf("restart = %+v, %v", state, err)
 	}
-	info, err := os.Stat(path)
-	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
+	info, err := disk.Lstat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("permissions = %v, %v", info, err)
 	}
 }
 
 func TestResetAutomationStoreRejectsCorruptionAndInvalidMutations(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	disk, root := codexTestDisk(t)
+	dir := filepath.Join(root, "state")
+	if err := fsutil.EnsureSecureDirectory(disk, dir); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "schedule.json")
-	store := NewResetAutomationStore(fsutil.OSFileSystem{}, path)
+	store := NewResetAutomationStore(disk, path)
 	for _, data := range []string{`{`, `{"version":99}`, `{"version":1,"mode":"spend_everything"}`} {
-		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		if err := fsutil.SecureAtomicWrite(disk, path, []byte(data)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := store.Load(); err == nil {
@@ -75,7 +78,8 @@ func TestResetAutomationStoreRejectsCorruptionAndInvalidMutations(t *testing.T) 
 }
 
 func TestResetAutomationStoreRejectsInvalidPacePhase(t *testing.T) {
-	store := NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	disk, root := codexTestDisk(t)
+	store := NewResetAutomationStore(disk, filepath.Join(root, "state", "schedule.json"))
 	now := time.Date(2026, 11, 28, 4, 0, 0, 0, time.UTC)
 	_, err := store.Update(context.Background(), func(state *ResetAutomationState) error {
 		state.NextPace = &quota.ResetPacePhase{From: now, Until: now.Add(time.Hour), Percent: -1}
@@ -122,8 +126,9 @@ func readResetScheduleV1(t *testing.T, path string) resetScheduleV1 {
 }
 
 func TestResetAutomationStoreKeepsV1CompatibleMetadataAcrossInterruptedCommit(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state", "schedule.json")
-	fs := &resetScheduleFaultFS{}
+	disk, root := codexTestDisk(t)
+	path := filepath.Join(root, "state", "schedule.json")
+	fs := &resetScheduleFaultFS{OSFileSystem: disk}
 	store := NewResetAutomationStore(fs, path)
 	now := time.Date(2026, 11, 28, 4, 0, 0, 0, time.UTC)
 	pace := quota.ResetPacePhase{From: now, Until: now.Add(time.Hour), Percent: 75}
@@ -139,7 +144,7 @@ func TestResetAutomationStoreKeepsV1CompatibleMetadataAcrossInterruptedCommit(t 
 	if legacy.Version != 1 || legacy.Revision != 1 || !legacy.Enabled || legacy.Mode != ResetAutomationAdaptive {
 		t.Fatalf("unexpected v1 schedule: %+v", legacy)
 	}
-	restarted := NewResetAutomationStore(fsutil.OSFileSystem{}, path)
+	restarted := NewResetAutomationStore(disk, path)
 	assertCommitted := func() {
 		t.Helper()
 		state, err := restarted.Load()
@@ -171,7 +176,7 @@ func TestResetAutomationStoreKeepsV1CompatibleMetadataAcrossInterruptedCommit(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := fsutil.SecureAtomicWrite(fsutil.OSFileSystem{}, path, data); err != nil {
+	if err := fsutil.SecureAtomicWrite(disk, path, data); err != nil {
 		t.Fatal(err)
 	}
 	state, err := restarted.Load()
@@ -210,8 +215,9 @@ func (d *resetScheduleFaultDirectory) RenameChecked(oldName, newName string, ide
 }
 
 func TestResetAutomationStoreSerialisesProcessesAndHonoursContext(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "state")
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	disk, root := codexTestDisk(t)
+	dir := filepath.Join(root, "state")
+	if err := fsutil.EnsureSecureDirectory(disk, dir); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "schedule.json")
@@ -221,7 +227,7 @@ func TestResetAutomationStoreSerialisesProcessesAndHonoursContext(t *testing.T) 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := NewResetAutomationStore(fsutil.OSFileSystem{}, path).Update(context.Background(), func(*ResetAutomationState) error { return nil })
+			_, err := NewResetAutomationStore(disk, path).Update(context.Background(), func(*ResetAutomationState) error { return nil })
 			errs <- err
 		}()
 	}
@@ -232,12 +238,12 @@ func TestResetAutomationStoreSerialisesProcessesAndHonoursContext(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	store := NewResetAutomationStore(fsutil.OSFileSystem{}, path)
+	store := NewResetAutomationStore(disk, path)
 	state, err := store.Load()
 	if err != nil || state.Revision != 8 {
 		t.Fatalf("lost update: %+v, %v", state, err)
 	}
-	lock, err := fsutil.AcquireExclusiveLock(fsutil.OSFileSystem{}, path+".lock")
+	lock, err := fsutil.AcquireExclusiveLock(disk, path+".lock")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,8 +257,9 @@ func TestResetAutomationStoreSerialisesProcessesAndHonoursContext(t *testing.T) 
 }
 
 func TestResetAutomationStoreRejectsDuplicateAndUnsafeState(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state", "schedule.json")
-	store := NewResetAutomationStore(fsutil.OSFileSystem{}, path)
+	disk, root := codexTestDisk(t)
+	path := filepath.Join(root, "state", "schedule.json")
+	store := NewResetAutomationStore(disk, path)
 	at := time.Now().UTC()
 	entry := ResetAutomationEntry{ID: "one", AccountKey: "account", CreditID: "credit", At: &at, State: ResetAutomationPending}
 	for _, duplicateID := range []bool{false, true} {
@@ -271,12 +278,7 @@ func TestResetAutomationStoreRejectsDuplicateAndUnsafeState(t *testing.T) {
 	if _, err := store.Update(context.Background(), func(state *ResetAutomationState) error { state.Entries = []ResetAutomationEntry{entry}; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if runtime.GOOS == "windows" {
-		return
-	} // POSIX modes do not change Windows ACLs.
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.SetMode(t, path, 0o644)
 	if _, err := store.Load(); err == nil {
 		t.Fatal("insecure schedule accepted")
 	}

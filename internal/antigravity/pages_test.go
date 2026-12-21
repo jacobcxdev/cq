@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -138,5 +139,97 @@ func TestToolPagesWithImages(t *testing.T) {
 			strings.Contains(answer, png.Data) == oversized || strings.Contains(answer, "Images omitted") != oversized {
 			t.Fatalf("wrong mixed result, oversized=%v", oversized)
 		}
+	}
+}
+
+func TestToolPagesRetainTypedImages(t *testing.T) {
+	image := func(n int) Image {
+		png, err := base64.StdEncoding.DecodeString(testPNG)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Image{Data: base64.StdEncoding.EncodeToString(append(png, make([]byte, n)...)), MIMEType: "image/png"}
+	}
+	trio := []Image{image(3020), image(3380), image(3670)}
+	longID := `"` + strings.Repeat("<", 254) + `"`
+	for _, tc := range []struct {
+		name, text      string
+		firstID, nextID string
+		want            []Image
+		oversize        int
+	}{
+		{"images-only", "", longID, longID, trio, 0},
+		{"mixed", strings.Repeat("café\n", 4000), longID, longID, trio, 0},
+		{"oversized-sibling", "caption", longID, longID, trio, 9000},
+		{"over-transport-sibling", "caption", longID, longID, trio, 800000},
+		{"larger-request-id", strings.Repeat("A", 15000), "1", longID, trio, 0},
+		{"fits-only-last-page", strings.Repeat("A", 15000), "1", "2", []Image{image(5820)}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := tc.want
+			if tc.oversize != 0 {
+				input = slices.Insert(slices.Clone(input), 1, image(tc.oversize))
+			}
+			var calls atomic.Int32
+			source := toolFixture(func(ctx context.Context, _ json.RawMessage) (string, error) {
+				calls.Add(1)
+				if !AttachToolImages(ctx, input) {
+					t.Error("rejected valid attachments")
+				}
+				return tc.text, nil
+			})
+			url := pageServer(t, source)
+			var got []Image
+			var text strings.Builder
+			name, args, id := source.Name, "{}", tc.firstID
+			for n := 0; n < 20; n++ {
+				request := `{"jsonrpc":"2.0","id":` + id + `,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`
+				answer := toolRequest(t, url, request, nil, http.StatusOK)
+				var reply struct {
+					Result struct {
+						IsError bool
+						Content []struct{ Type, Text, Data, MIMEType string }
+					}
+				}
+				if len(answer) > toolWireLimit || json.Unmarshal([]byte(answer), &reply) != nil || reply.Result.IsError {
+					t.Fatalf("bad page (%d bytes)", len(answer))
+				}
+				if name == ReadToolResult && toolRequest(t, url, request, nil, http.StatusOK) != answer {
+					t.Fatal("continuation changed on repeat")
+				}
+				args = ""
+				for _, part := range reply.Result.Content {
+					switch part.Type {
+					case "text":
+						prefix, rest, more := strings.Cut(part.Text, "\n\n[More output: read_tool_result ")
+						text.WriteString(prefix)
+						if more {
+							args = strings.TrimSuffix(rest, "]")
+						}
+					case "image":
+						got = append(got, Image{Data: part.Data, MIMEType: part.MIMEType})
+					default:
+						t.Fatal("unexpected content type")
+					}
+				}
+				if args == "" {
+					break
+				}
+				name, id = ReadToolResult, tc.nextID
+			}
+			if args != "" {
+				t.Fatal("continuation loop")
+			}
+			body := text.String()
+			if tc.oversize != 0 {
+				if !strings.HasPrefix(body, imagesOmitted) {
+					t.Fatal("no explicit omission notice")
+				}
+				body = strings.TrimPrefix(body, imagesOmitted)
+			}
+			if !slices.Equal(got, tc.want) || body != tc.text || calls.Load() != 1 {
+				t.Fatalf("received %d/%d images, %d/%d text bytes, %d calls", len(got), len(tc.want), len(body), len(tc.text), calls.Load())
+			}
+		})
 	}
 }

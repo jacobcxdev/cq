@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func testCoordinator(t *testing.T) (*CredentialCoordinator, *durableFakeFS) {
@@ -28,10 +29,10 @@ func testCoordinator(t *testing.T) (*CredentialCoordinator, *durableFakeFS) {
 	return coordinator, fs
 }
 
-func testCQStateDir() string { return "/cq/state" }
+func testCQStateDir() string { return testutil.Abs("/cq/state") }
 
 func TestNewCredentialCoordinatorDoesNotCreateCredentialOwnerAuthority(t *testing.T) {
-	filesystem := fsutil.NewMemFS()
+	filesystem := newCodexMemFS(t)
 	store, err := NewManagedStore(filesystem)
 	if err != nil {
 		t.Fatal(err)
@@ -52,11 +53,11 @@ func TestNewCredentialCoordinatorRequiresStrictStateDirectory(t *testing.T) {
 	tests := map[string]string{
 		"empty":    "",
 		"relative": "cq/state",
-		"unclean":  "/cq/state/../state",
+		"unclean":  testCQStateDir() + string(filepath.Separator) + ".." + string(filepath.Separator) + "state",
 	}
 	for name, stateDir := range tests {
 		t.Run(name, func(t *testing.T) {
-			filesystem := fsutil.NewMemFS()
+			filesystem := newCodexMemFS(t)
 			store, err := NewManagedStore(filesystem)
 			if err != nil {
 				t.Fatal(err)
@@ -73,12 +74,12 @@ func TestNewCredentialCoordinatorRequiresStrictStateDirectory(t *testing.T) {
 }
 
 func TestNewCredentialCoordinatorKeepsCQStateSeparateFromProviderHome(t *testing.T) {
-	filesystem := fsutil.NewMemFS()
+	filesystem := newCodexMemFS(t)
 	store, err := NewManagedStore(filesystem)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stateDir := "/cq/state"
+	stateDir := testutil.Abs("/cq/state")
 	coordinator, err := NewCredentialCoordinator(store, stateDir)
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +97,7 @@ func TestNewCredentialCoordinatorKeepsCQStateSeparateFromProviderHome(t *testing
 }
 
 func TestNewCredentialCoordinatorWithAuthorityRejectsCandidate(t *testing.T) {
-	filesystem := fsutil.NewMemFS()
+	filesystem := newCodexMemFS(t)
 	store, err := NewManagedStore(filesystem)
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +121,7 @@ func TestNewCredentialCoordinatorWithAuthorityRejectsCandidate(t *testing.T) {
 }
 
 func TestNewCredentialCoordinatorWithAuthorityDerivesSeparatePurposeKeys(t *testing.T) {
-	filesystem := fsutil.NewMemFS()
+	filesystem := newCodexMemFS(t)
 	store, err := NewManagedStore(filesystem)
 	if err != nil {
 		t.Fatal(err)
@@ -179,7 +180,7 @@ func TestCredentialCoordinatorListNeverReturnsCredentialMaterial(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	inventory, err := coordinator.List(context.Background())
 	if err != nil {
@@ -246,19 +247,19 @@ func TestCredentialCoordinatorListFailsClosedOnCoreInventoryErrors(t *testing.T)
 		{
 			name: "managed directory unreadable",
 			setup: func(_ *testing.T, _ *CredentialCoordinator, fs *durableFakeFS) {
-				path := "/fake/home/.codex/accounts/readable.auth.json"
+				path := testutil.Abs("/fake/home/.codex/accounts/readable.auth.json")
 				fs.files[path] = codexAuthJSON("readable-secret", "acct-1", fakeCodexJWT("user@example.test", "acct-1", "user-1", "plus"))
 				fs.modes[path] = 0o600
-				fs.readDirErr = map[string]error{"/fake/home/.codex/accounts": errors.New(sensitive)}
+				fs.readDirErr = map[string]error{testutil.Abs("/fake/home/.codex/accounts"): errors.New(sensitive)}
 			},
 		},
 		{
 			name: "managed credential malformed",
 			setup: func(_ *testing.T, _ *CredentialCoordinator, fs *durableFakeFS) {
-				path := "/fake/home/.codex/accounts/malformed.auth.json"
+				path := testutil.Abs("/fake/home/.codex/accounts/malformed.auth.json")
 				fs.files[path] = []byte(`{"tokens":`)
 				fs.modes[path] = 0o600
-				fs.dirEntries = map[string][]fakeDirEntry{"/fake/home/.codex/accounts": {{name: "malformed.auth.json"}}}
+				fs.dirEntries = map[string][]fakeDirEntry{testutil.Abs("/fake/home/.codex/accounts"): {{name: "malformed.auth.json"}}}
 			},
 		},
 		{
@@ -270,20 +271,20 @@ func TestCredentialCoordinatorListFailsClosedOnCoreInventoryErrors(t *testing.T)
 				}
 				path := coordinator.candidatePath(ref.CandidateID)
 				fs.modes[path] = 0o644
-				fs.dirEntries = map[string][]fakeDirEntry{"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}}}
+				fs.dirEntries = map[string][]fakeDirEntry{testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}}}
 			},
 		},
 		{
 			name: "system credential malformed",
 			setup: func(_ *testing.T, _ *CredentialCoordinator, fs *durableFakeFS) {
-				fs.files["/fake/home/.codex/auth.json"] = []byte(`{"tokens":`)
-				fs.modes["/fake/home/.codex/auth.json"] = 0o600
+				fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = []byte(`{"tokens":`)
+				fs.modes[testutil.Abs("/fake/home/.codex/auth.json")] = 0o600
 			},
 		},
 		{
 			name: "system credential unsafe",
 			setup: func(_ *testing.T, _ *CredentialCoordinator, fs *durableFakeFS) {
-				path := "/fake/home/.codex/auth.json"
+				path := testutil.Abs("/fake/home/.codex/auth.json")
 				fs.files[path] = codexAuthJSON("system-secret", "acct-1", fakeCodexJWT("user@example.test", "acct-1", "user-1", "plus"))
 				fs.modes[path] = 0o644
 			},
@@ -345,9 +346,7 @@ func TestCredentialCoordinatorListRejectsUnsafeCoreCredentialPaths(t *testing.T)
 				if err := os.MkdirAll(accountsDir, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Chmod(accountsDir, 0o777); err != nil {
-					t.Fatal(err)
-				}
+				testutil.SetMode(t, accountsDir, 0o777)
 			},
 		},
 		{
@@ -384,13 +383,13 @@ func TestCredentialCoordinatorListRejectsUnsafeCoreCredentialPaths(t *testing.T)
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			home := t.TempDir()
+			disk, home := codexTestDisk(t)
 			test.setup(t, home)
-			store, err := NewManagedStore(fixedHomeDurableFS{home: home})
+			store, err := NewManagedStore(fixedHomeDurableFS{OSFileSystem: disk, home: home})
 			if err != nil {
 				t.Fatal(err)
 			}
-			coordinator, err := NewCredentialCoordinator(store, filepath.Join(t.TempDir(), "state"))
+			coordinator, err := NewCredentialCoordinator(store, filepath.Join(home, "state"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -405,7 +404,7 @@ func TestCredentialCoordinatorListRejectsUnsafeCoreCredentialPaths(t *testing.T)
 }
 
 func TestCredentialCoordinatorListAcceptsStandardCodexCoreDirectoryPermissions(t *testing.T) {
-	home := t.TempDir()
+	disk, home := codexTestDisk(t)
 	coreDir := filepath.Join(home, ".codex")
 	if err := os.Mkdir(coreDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -418,11 +417,14 @@ func TestCredentialCoordinatorListAcceptsStandardCodexCoreDirectoryPermissions(t
 		t.Fatal(err)
 	}
 
-	store, err := NewManagedStore(fixedHomeDurableFS{home: home})
+	testutil.SetMode(t, coreDir, 0o755)
+	testutil.SetMode(t, filepath.Join(coreDir, "auth.json"), 0o600)
+	testutil.SetMode(t, accountsDir, 0o700)
+	store, err := NewManagedStore(fixedHomeDurableFS{OSFileSystem: disk, home: home})
 	if err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := NewCredentialCoordinator(store, filepath.Join(t.TempDir(), "state"))
+	coordinator, err := NewCredentialCoordinator(store, filepath.Join(home, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,12 +440,12 @@ func TestCredentialCoordinatorListAcceptsStandardCodexCoreDirectoryPermissions(t
 }
 
 func TestCredentialCoordinatorRejectsCredentialSuffixDirectoryButLegacyIgnoresIt(t *testing.T) {
-	home := t.TempDir()
+	disk, home := codexTestDisk(t)
 	credentialDir := filepath.Join(home, ".codex", "accounts", "decoy.auth.json")
 	if err := os.MkdirAll(credentialDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	fsys := fixedHomeDurableFS{home: home}
+	fsys := fixedHomeDurableFS{OSFileSystem: disk, home: home}
 	if inventory := DiscoverInventory(fsys); len(inventory.Accounts) != 0 {
 		t.Fatalf("legacy inventory = %+v, want credential-shaped directory ignored", inventory)
 	}
@@ -451,7 +453,7 @@ func TestCredentialCoordinatorRejectsCredentialSuffixDirectoryButLegacyIgnoresIt
 	if err != nil {
 		t.Fatal(err)
 	}
-	coordinator, err := NewCredentialCoordinator(store, filepath.Join(t.TempDir(), "state"))
+	coordinator, err := NewCredentialCoordinator(store, filepath.Join(home, "state"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +493,7 @@ func TestCredentialCoordinatorListAllowsAbsentSystemAndCodexBar(t *testing.T) {
 
 func TestCredentialCoordinatorMarksPreviouslyPresentCodexBarDisappearanceDegraded(t *testing.T) {
 	coordinator, _ := testCoordinator(t)
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	writeCodexBarFixture(t, root, 0o600, nil)
 	coordinator.ExternalSources = []ExternalCredentialSource{NewCodexBarSource(root)}
 
@@ -545,7 +547,7 @@ func TestCredentialCoordinatorBoundsExternalPlanStateToLatestList(t *testing.T) 
 func TestCredentialCoordinatorResolveReadsSystemCandidateWithoutWriting(t *testing.T) {
 	coordinator, fs := testCoordinator(t)
 	jwt := fakeCodexJWT("system@test.com", "acct-system", "user-system", "plus")
-	systemPath := "/fake/home/.codex/auth.json"
+	systemPath := testutil.Abs("/fake/home/.codex/auth.json")
 	before := codexAuthJSON("system-access", "acct-system", jwt)
 	fs.files[systemPath] = append([]byte(nil), before...)
 	fs.modes[systemPath] = 0o600
@@ -621,7 +623,7 @@ func TestCredentialCoordinatorRepeatedLoginRotatesSameCandidateAndPreservesUnkno
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	credential.Tokens.AccessToken = "rotated"
 	ref2, revision2, err := coordinator.SaveLogin(context.Background(), credential)
@@ -663,7 +665,7 @@ func TestCredentialCoordinatorActivateMakesOwnershipPermanentlyExported(t *testi
 		t.Fatalf("metadata = %+v", record.Metadata)
 	}
 	var system map[string]any
-	_ = json.Unmarshal(fs.files["/fake/home/.codex/auth.json"], &system)
+	_ = json.Unmarshal(fs.files[testutil.Abs("/fake/home/.codex/auth.json")], &system)
 	if _, ok := system["_cq"]; ok {
 		t.Fatal("system auth contains _cq metadata")
 	}
@@ -672,7 +674,7 @@ func TestCredentialCoordinatorActivateMakesOwnershipPermanentlyExported(t *testi
 func TestCredentialCoordinatorAdoptsAndRollsForwardBorrowedSystem(t *testing.T) {
 	coordinator, fs := testCoordinator(t)
 	jwt := fakeCodexJWT("system@test.com", "acct-system", "user-system", "plus")
-	systemPath := "/fake/home/.codex/auth.json"
+	systemPath := testutil.Abs("/fake/home/.codex/auth.json")
 	fs.files[systemPath] = codexAuthJSON("system-one", "acct-system", jwt)
 	fs.modes[systemPath] = 0o600
 	snapshot, err := coordinator.Activator.Active(context.Background())
@@ -684,7 +686,7 @@ func TestCredentialCoordinatorAdoptsAndRollsForwardBorrowedSystem(t *testing.T) 
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	fs.files[systemPath] = codexAuthJSON("system-two", "acct-system", jwt)
 	fs.modes[systemPath] = 0o600
@@ -705,8 +707,8 @@ func TestCredentialCoordinatorAdoptsAndRollsForwardBorrowedSystem(t *testing.T) 
 func TestCredentialCoordinatorMigratesLegacyManagedRoutingIdentity(t *testing.T) {
 	coordinator, fs := testCoordinator(t)
 	jwt := fakeCodexJWT("legacy@test.com", "acct-legacy", "user-legacy", "plus")
-	systemPath := "/fake/home/.codex/auth.json"
-	managedPath := "/fake/home/.codex/accounts/legacy.auth.json"
+	systemPath := testutil.Abs("/fake/home/.codex/auth.json")
+	managedPath := testutil.Abs("/fake/home/.codex/accounts/legacy.auth.json")
 	systemBefore := codexAuthJSON("system", "acct-legacy", jwt)
 	managedBefore := []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"managed","id_token":"` + jwt + `","account_id":"acct-legacy"},"unknown":{"kept":true}}`)
 	fs.files[systemPath] = append([]byte(nil), systemBefore...)
@@ -714,7 +716,7 @@ func TestCredentialCoordinatorMigratesLegacyManagedRoutingIdentity(t *testing.T)
 	fs.modes[systemPath] = 0o600
 	fs.modes[managedPath] = 0o600
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: "legacy.auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: "legacy.auth.json"}},
 	}
 
 	before := DiscoverInventory(fs)
@@ -758,15 +760,15 @@ func TestCredentialCoordinatorResumesLegacyManagedMigration(t *testing.T) {
 		fakeCodexJWT("legacy-b@test.com", "acct-legacy-b", "user-legacy-b", "plus"),
 	}
 	paths := []string{
-		"/fake/home/.codex/accounts/legacy-a.auth.json",
-		"/fake/home/.codex/accounts/legacy-b.auth.json",
+		testutil.Abs("/fake/home/.codex/accounts/legacy-a.auth.json"),
+		testutil.Abs("/fake/home/.codex/accounts/legacy-b.auth.json"),
 	}
 	for index, path := range paths {
 		fs.files[path] = []byte(fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":"managed-%d","id_token":"%s","account_id":"acct-legacy-%c"}}`, index, jwts[index], 'a'+index))
 		fs.modes[path] = 0o600
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: "legacy-a.auth.json"}, {name: "legacy-b.auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: "legacy-a.auth.json"}, {name: "legacy-b.auth.json"}},
 	}
 	before := DiscoverInventory(fs)
 	if len(before.Accounts) != 2 {
@@ -810,10 +812,10 @@ func TestCredentialCoordinatorAdoptionNeverOverwritesCQOwnedRecord(t *testing.T)
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
-	fs.files["/fake/home/.codex/auth.json"] = codexAuthJSON("external", "acct-1", credential.Tokens.IDToken)
-	fs.modes["/fake/home/.codex/auth.json"] = 0o600
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = codexAuthJSON("external", "acct-1", credential.Tokens.IDToken)
+	fs.modes[testutil.Abs("/fake/home/.codex/auth.json")] = 0o600
 	snapshot, _ := coordinator.Activator.Active(context.Background())
 	returnedRef, returnedRevision, err := coordinator.Adopt(context.Background(), snapshot)
 	if err != nil {
@@ -835,7 +837,7 @@ func TestCredentialCoordinatorRemoveUsesExactJournaledRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	result, err := coordinator.RemoveManaged(context.Background(), ref.AccountKey, RevisionSet{ref.CandidateID: revision}, false)
 	if err != nil {
@@ -853,7 +855,7 @@ func TestCredentialCoordinatorRemovalRejectsPartialCandidateSetBeforeJournal(t *
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	if _, err := coordinator.RemoveManaged(context.Background(), ref.AccountKey, RevisionSet{}, false); !errors.Is(err, ErrStaleRevision) {
 		t.Fatalf("RemoveManaged error = %v", err)
@@ -866,7 +868,7 @@ func TestCredentialCoordinatorRemovalRejectsPartialCandidateSetBeforeJournal(t *
 func TestCredentialCoordinatorRemovingInactiveAccountKeepsOtherSystemAccount(t *testing.T) {
 	coordinator, fs := testCoordinator(t)
 	activeJWT := fakeCodexJWT("active@test.com", "acct-active", "user-active", "plus")
-	systemPath := "/fake/home/.codex/auth.json"
+	systemPath := testutil.Abs("/fake/home/.codex/auth.json")
 	fs.files[systemPath] = codexAuthJSON("active", "acct-active", activeJWT)
 	fs.modes[systemPath] = 0o600
 	credential := testLoginCredential()
@@ -876,7 +878,7 @@ func TestCredentialCoordinatorRemovingInactiveAccountKeepsOtherSystemAccount(t *
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	result, err := coordinator.RemoveManaged(context.Background(), ref.AccountKey, RevisionSet{ref.CandidateID: revision}, false)
 	if err != nil {
@@ -899,7 +901,7 @@ func TestCredentialCoordinatorSystemRevisionRaceLeavesRemovalRecoverable(t *test
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	if _, err := coordinator.Activate(context.Background(), ref, revision); err != nil {
 		t.Fatal(err)
@@ -920,7 +922,7 @@ func TestCredentialCoordinatorSystemRevisionRaceLeavesRemovalRecoverable(t *test
 	if err := coordinator.Journal.Save(plan); err != nil {
 		t.Fatal(err)
 	}
-	fs.files["/fake/home/.codex/auth.json"] = append(fs.files["/fake/home/.codex/auth.json"], ' ')
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = append(fs.files[testutil.Abs("/fake/home/.codex/auth.json")], ' ')
 	result, err := coordinator.RecoverRemoval(context.Background())
 	if !errors.Is(err, ErrStaleRevision) || !result.PendingRecovery {
 		t.Fatalf("RecoverRemoval = %+v, %v", result, err)
@@ -939,7 +941,7 @@ func TestCredentialCoordinatorRecoveryTreatsAlreadyRemovedSystemAsComplete(t *te
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	if _, err := coordinator.Activate(context.Background(), ref, revision); err != nil {
 		t.Fatal(err)
@@ -962,8 +964,8 @@ func TestCredentialCoordinatorRecoveryTreatsAlreadyRemovedSystemAsComplete(t *te
 	}
 	delete(fs.files, ref.path)
 	delete(fs.modes, ref.path)
-	delete(fs.files, "/fake/home/.codex/auth.json")
-	delete(fs.modes, "/fake/home/.codex/auth.json")
+	delete(fs.files, testutil.Abs("/fake/home/.codex/auth.json"))
+	delete(fs.modes, testutil.Abs("/fake/home/.codex/auth.json"))
 	result, err := coordinator.RecoverRemoval(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -982,7 +984,7 @@ func TestCredentialCoordinatorSerialisesActivateAndRemove(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
@@ -1041,4 +1043,10 @@ func TestCredentialCoordinatorListDoesNotWrite(t *testing.T) {
 	if len(fs.files) != before {
 		t.Fatal("read-only inventory wrote state")
 	}
+}
+
+func codexTestDisk(t *testing.T) (fsutil.OSFileSystem, string) {
+	t.Helper()
+	root := testutil.PrivateRoot(t)
+	return testutil.PrivateFS(t, filepath.Join(root, "state")), root
 }

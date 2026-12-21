@@ -10,6 +10,9 @@ For a user-facing failure, start with the [diagnostics and issue-reporting guide
 
 Install Git and the Go version declared in [go.mod](go.mod), currently **1.27.4**.
 Race tests also require a working C toolchain supported by Go on the host.
+The release script tests use `jq` and a POSIX shell. On Windows, add the `usr/bin`
+directory from Git for Windows and the directory containing `jq.exe` to `PATH`.
+The tests use temporary fixtures. Building a production release still requires macOS.
 Clone the repository, then run:
 
 ```sh
@@ -120,7 +123,9 @@ Its native-companion and package jobs run independently; their outputs feed
 separate macOS Codex/Cask and Homebrew lifecycle jobs. Linux and Windows each
 have AMD64 and ARM64 jobs. Linux runs the full race suite and requires its native
 transport/confinement gates to pass. Windows runs builds, vet and MSI lifecycle
-validation on both architectures, with selected race tests on AMD64.
+validation on both architectures. Windows AMD64 runs the full race suite and
+requires passing results for the native scheduler, Desktop handoff, remote
+messaging, model picker, and release bundle checks.
 
 The shared setup action installs Go from `go.mod` and caches downloaded modules
 separately from compiler outputs. Keys include runner image, OS, architecture,

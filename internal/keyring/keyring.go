@@ -620,14 +620,8 @@ func BackfillCredentialsFile(acct *ClaudeOAuth) {
 		fmt.Fprintf(os.Stderr, "cq: backfill creds: marshal: %v\n", err)
 		return
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, serialised, 0o600); err != nil {
-		fmt.Fprintf(os.Stderr, "cq: write credentials tmp: %v\n", err)
-		return
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		fmt.Fprintf(os.Stderr, "cq: rename credentials: %v\n", err)
-		os.Remove(tmp)
+	if err := writeCredentialsFile(path, serialised); err != nil {
+		fmt.Fprintf(os.Stderr, "cq: backfill creds: write: %v\n", err)
 	}
 }
 
@@ -751,26 +745,9 @@ func WriteCredentialsFile(creds *ClaudeCredentials) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(home, ".claude")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create credential dir: %w", err)
-	}
-	// Enforce permissions even if directory pre-exists with wrong mode.
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return fmt.Errorf("chmod credential dir: %w", err)
-	}
-	path := filepath.Join(dir, ".credentials.json")
 	data, err := json.MarshalIndent(creds, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	return writeCredentialsFile(filepath.Join(home, ".claude", ".credentials.json"), data)
 }

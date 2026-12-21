@@ -5,13 +5,14 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestResetCreditDisplayTracksAvailableInventory(t *testing.T) {
 	now := time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)
 	first, later := now.Add(time.Minute), now.Add(time.Hour)
 	expired := now.Add(-time.Minute)
-	store := ResetCreditDisplayCache{FS: fsutil.OSFileSystem{}, Dir: t.TempDir()}
+	store := ResetCreditDisplayCache{FS: fsutil.OSFileSystem{}, Dir: testutil.PrivateRoot(t)}
 	inventory := ResetCreditInventory{Credits: []ResetCredit{
 		{ID: "held", Status: ResetCreditAvailable, ResetType: ResetTypeCodexRateLimits, ExpiresAt: &later},
 		{ID: "scheduled", Status: ResetCreditAvailable, ResetType: ResetTypeCodexRateLimits, ExpiresAt: &first},

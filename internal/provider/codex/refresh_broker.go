@@ -78,7 +78,8 @@ func RefreshEligible(record ManagedRecord) bool {
 // owner, before serving RPCs. Clients never open a second journal.
 type CredentialAuthorityOpener func(context.Context, CredentialOwnerCapability, fsutil.DurableFileSystem, string) (CredentialAuthorityCapabilities, func() error, error)
 
-func refreshOwnerInitializer(open CredentialAuthorityOpener) CredentialOwnerInitializer {
+// RefreshOwnerInitializer binds the journal and refresh authority to a newly elected owner.
+func RefreshOwnerInitializer(open CredentialAuthorityOpener) CredentialOwnerInitializer {
 	return func(ctx context.Context, c *CredentialCoordinator, owner CredentialOwnerCapability) error {
 		if err := initialiseCredentialOwner(ctx, c, owner); err != nil {
 			return err
@@ -118,7 +119,7 @@ func OpenDefaultCredentialRefreshControl(ctx context.Context, fs fsutil.DurableF
 	if err != nil {
 		return nil, err
 	}
-	return OpenCredentialControlPrepared(ctx, path, c, refreshOwnerInitializer(authority))
+	return OpenCredentialControlPrepared(ctx, path, c, RefreshOwnerInitializer(authority))
 }
 
 // OpenDefaultRecoveringCredentialRefreshControl is reserved for supervised
@@ -128,7 +129,7 @@ func OpenDefaultRecoveringCredentialRefreshControl(ctx context.Context, fs fsuti
 	if err != nil {
 		return nil, err
 	}
-	return OpenRecoveringCredentialControlPrepared(ctx, path, c, refreshOwnerInitializer(authority))
+	return OpenRecoveringCredentialControlPrepared(ctx, path, c, RefreshOwnerInitializer(authority))
 }
 
 // OpenDefaultRecoveringCredentialRefreshControlWithLegacyMaintenanceVerifier
@@ -140,7 +141,7 @@ func OpenDefaultRecoveringCredentialRefreshControlWithLegacyMaintenanceVerifier(
 	if err != nil {
 		return nil, err
 	}
-	return OpenRecoveringCredentialControlPreparedWithLegacyMaintenanceVerifier(ctx, path, c, refreshOwnerInitializer(authority), verifier)
+	return OpenRecoveringCredentialControlPreparedWithLegacyMaintenanceVerifier(ctx, path, c, RefreshOwnerInitializer(authority), verifier)
 }
 
 // OpenDefaultRecoveringCredentialRefreshControlWithLegacyMaintenanceVerifierAndRecoveryRecorder
@@ -151,7 +152,7 @@ func OpenDefaultRecoveringCredentialRefreshControlWithLegacyMaintenanceVerifierA
 	if err != nil {
 		return nil, err
 	}
-	return OpenRecoveringCredentialControlPreparedWithLegacyMaintenanceVerifierAndRecoveryRecorder(ctx, path, c, refreshOwnerInitializer(authority), verifier, recorder)
+	return OpenRecoveringCredentialControlPreparedWithLegacyMaintenanceVerifierAndRecoveryRecorder(ctx, path, c, RefreshOwnerInitializer(authority), verifier, recorder)
 }
 
 func (c *CredentialCoordinator) Refresh(ctx context.Context, ref CandidateRef, expected Revision) (RefreshResult, error) {

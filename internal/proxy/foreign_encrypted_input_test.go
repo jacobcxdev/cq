@@ -72,6 +72,42 @@ func TestStripForeignEncryptedHistory(t *testing.T) {
 	})
 }
 
+func TestStripForeignEncryptedHistoryAnnotations(t *testing.T) {
+	for kind, payload := range map[string]string{
+		"message":                 `"role":"user","content":"READABLE"`,
+		"agent_message":           `"content":[{"type":"input_text","text":"READABLE"}]`,
+		"function_call":           `"name":"read","call_id":"a","arguments":"READABLE"`,
+		"custom_tool_call":        `"name":"edit","call_id":"b","input":"READABLE"`,
+		"function_call_output":    `"call_id":"a","output":"READABLE"`,
+		"custom_tool_call_output": `"call_id":"b","output":[{"type":"input_image","image_url":"READABLE"}]`,
+	} {
+		t.Run(kind, func(t *testing.T) {
+			body := []byte(`{"input":[{"type":"` + kind + `","id":"PRIVATE_ID","encrypted_content":"OPAQUE","internal_chat_message_metadata_passthrough":"PRIVATE_META",` + payload + `}]}`)
+			owned, changed, err := stripForeignEncryptedHistory(body, func(value string) bool { return value == "OPAQUE" })
+			if err != nil || changed || !bytes.Equal(owned, body) {
+				t.Fatal("provider-owned state changed")
+			}
+			got, changed, err := stripForeignEncryptedHistory(body, nil)
+			if err != nil || !changed || bytes.Contains(got, []byte("PRIVATE")) || bytes.Contains(got, []byte("OPAQUE")) || bytes.Count(got, []byte("READABLE")) != 1 {
+				t.Fatal("failed to preserve only the readable payload")
+			}
+		})
+	}
+	for _, incomplete := range []string{
+		`"type":"message","content":[]`,
+		`"type":"agent_message","content":[{"type":"input_text","text":"header"},{"type":"encrypted_content","encrypted_content":"OPAQUE"}]`,
+		`"type":"function_call","call_id":"a","name":"read"`,
+		`"type":"function_call","call_id":"a","name":"read","arguments":"{}","encrypted_function_args":["OPAQUE"]`,
+		`"type":"custom_tool_call","call_id":"b","name":"edit","input":" "`,
+		`"type":"function_call_output","call_id":"a","output":[{"type":"encrypted_content","encrypted_content":"OPAQUE"}]`,
+	} {
+		body := []byte(`{"input":[{"encrypted_content":"OPAQUE",` + incomplete + `}]}`)
+		if got, _, err := stripForeignEncryptedHistory(body, nil); err == nil || got != nil || strings.Contains(err.Error(), "OPAQUE") {
+			t.Error("accepted or exposed an incomplete encrypted item")
+		}
+	}
+}
+
 func TestOpenCodeGoWebSocketAndCompactContinueAfterForeignCompaction(t *testing.T) {
 	var seenBodies []string
 	s := &Server{

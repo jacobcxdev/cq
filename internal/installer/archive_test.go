@@ -34,7 +34,8 @@ func TestExtractReleaseArchiveZIPAndTarGzip(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			staged, err := extractReleaseArchive(test.archive(t, []archiveTestEntry{{name: test.executable, body: []byte("cq"), mode: 0o755}}), test.assetName, secureInstallerTestRoot(t), test.executable)
+			fsys, destination := secureInstallerTestRoot(t)
+			staged, err := extractReleaseArchive(fsys, test.archive(t, []archiveTestEntry{{name: test.executable, body: []byte("cq"), mode: 0o755}}), test.assetName, destination, test.executable)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -46,7 +47,7 @@ func TestExtractReleaseArchiveZIPAndTarGzip(t *testing.T) {
 				t.Fatal(err)
 			}
 			if runtime.GOOS == "windows" {
-				if err := fsutil.ValidateSecureRegularFile(fsutil.OSFileSystem{}, staged.Path); err != nil {
+				if err := fsutil.ValidateSecureRegularFile(fsys, staged.Path); err != nil {
 					t.Fatalf("staged file is not private: %v", err)
 				}
 			} else if info.Mode().Perm()&0o700 != 0o700 {
@@ -71,8 +72,8 @@ func TestExtractReleaseArchiveRejectsUnsafeZIPEntries(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			destination := secureInstallerTestRoot(t)
-			if _, err := extractReleaseArchive(makeZIPArchive(t, test.entries), "cq.zip", destination, "cq.exe"); err == nil {
+			fsys, destination := secureInstallerTestRoot(t)
+			if _, err := extractReleaseArchive(fsys, makeZIPArchive(t, test.entries), "cq.zip", destination, "cq.exe"); err == nil {
 				t.Fatal("unsafe ZIP accepted")
 			}
 			if _, err := os.Stat(filepath.Join(destination, "cq.exe")); err == nil {
@@ -97,8 +98,8 @@ func TestExtractReleaseArchiveRejectsUnsafeTarEntries(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			destination := secureInstallerTestRoot(t)
-			if _, err := extractReleaseArchive(makeTarGzipArchive(t, test.entries), "cq.tar.gz", destination, "cq"); err == nil {
+			fsys, destination := secureInstallerTestRoot(t)
+			if _, err := extractReleaseArchive(fsys, makeTarGzipArchive(t, test.entries), "cq.tar.gz", destination, "cq"); err == nil {
 				t.Fatal("unsafe tar.gz accepted")
 			}
 			if _, err := os.Stat(filepath.Join(destination, "cq")); err == nil {
@@ -109,9 +110,9 @@ func TestExtractReleaseArchiveRejectsUnsafeTarEntries(t *testing.T) {
 }
 
 func TestExtractReleaseArchiveRejectsOversizedTarEntry(t *testing.T) {
-	destination := secureInstallerTestRoot(t)
+	fsys, destination := secureInstallerTestRoot(t)
 	archive := makeOversizedTarGzipArchive(t, "cq", maxExtractedExecutableBytes+1)
-	if _, err := extractReleaseArchive(archive, "cq.tar.gz", destination, "cq"); err == nil {
+	if _, err := extractReleaseArchive(fsys, archive, "cq.tar.gz", destination, "cq"); err == nil {
 		t.Fatal("oversized tar entry accepted")
 	}
 	if _, err := os.Stat(filepath.Join(destination, "cq")); err == nil {
@@ -120,14 +121,15 @@ func TestExtractReleaseArchiveRejectsOversizedTarEntry(t *testing.T) {
 }
 
 func TestExtractReleaseArchiveRejectsUnknownFormatAndInvalidDestination(t *testing.T) {
-	if _, err := extractReleaseArchive([]byte("cq"), "cq.exe", secureInstallerTestRoot(t), "cq"); err == nil {
+	fsys, destination := secureInstallerTestRoot(t)
+	if _, err := extractReleaseArchive(fsys, []byte("cq"), "cq.exe", destination, "cq"); err == nil {
 		t.Fatal("unknown archive format accepted")
 	}
-	notDirectory := filepath.Join(secureInstallerTestRoot(t), "file")
+	notDirectory := filepath.Join(destination, "file")
 	if err := os.WriteFile(notDirectory, []byte("cq"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := extractReleaseArchive(makeZIPArchive(t, []archiveTestEntry{{name: "cq.exe", body: []byte("cq"), mode: 0o700}}), "cq.zip", notDirectory, "cq.exe"); err == nil {
+	if _, err := extractReleaseArchive(fsys, makeZIPArchive(t, []archiveTestEntry{{name: "cq.exe", body: []byte("cq"), mode: 0o700}}), "cq.zip", notDirectory, "cq.exe"); err == nil {
 		t.Fatal("file destination accepted")
 	}
 }
@@ -135,8 +137,8 @@ func TestExtractReleaseArchiveRejectsUnknownFormatAndInvalidDestination(t *testi
 func TestExtractReleaseArchiveRejectsCorruptGzipAndCleansStagedFile(t *testing.T) {
 	archive := makeTarGzipArchive(t, []archiveTestEntry{{name: "cq", body: []byte("cq"), mode: 0o700}})
 	archive[len(archive)-1] ^= 0xff
-	destination := secureInstallerTestRoot(t)
-	if _, err := extractReleaseArchive(archive, "cq.tar.gz", destination, "cq"); err == nil {
+	fsys, destination := secureInstallerTestRoot(t)
+	if _, err := extractReleaseArchive(fsys, archive, "cq.tar.gz", destination, "cq"); err == nil {
 		t.Fatal("corrupt gzip accepted")
 	}
 	if _, err := os.Stat(filepath.Join(destination, "cq")); err == nil {

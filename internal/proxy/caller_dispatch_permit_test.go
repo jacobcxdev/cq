@@ -9,21 +9,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestCallerDispatchPermitIsDurableAndOneUse(t *testing.T) {
 	key := []byte("01234567890123456789012345678901")
 	now := func() time.Time { return time.Unix(100, 0).UTC() }
-	path := filepath.Join(t.TempDir(), "permits")
+	path := filepath.Join(testutil.PrivateRoot(t), "permits")
 	request := CallerDispatchPermitRequestV2{
 		CallerAdmissionDigest: string(bytes.Repeat([]byte{'a'}, 64)),
 		CallerDomain:          NormalCallerCodex, CallerSubjectID: "caller-safe-id",
 		SessionDigest: string(bytes.Repeat([]byte{'b'}, 64)), PoolID: testPoolIDA, RoutingGeneration: 7,
 		AllowedAccounts: []codex.AccountKey{"account-a"}, SelectedAccount: "account-a",
 	}
-	store, err := OpenCallerDispatchPermitStore(fsutil.OSFileSystem{}, path, key, now, bytes.NewReader(bytes.Repeat([]byte{0x41}, 16)))
+	store, err := OpenCallerDispatchPermitStore(testutil.PrivateFS(t, path), path, key, now, bytes.NewReader(bytes.Repeat([]byte{0x41}, 16)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +39,7 @@ func TestCallerDispatchPermitIsDurableAndOneUse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reopened, err := OpenCallerDispatchPermitStore(fsutil.OSFileSystem{}, path, key, now, bytes.NewReader(bytes.Repeat([]byte{0x41}, 16)))
+	reopened, err := OpenCallerDispatchPermitStore(testutil.PrivateFS(t, path), path, key, now, bytes.NewReader(bytes.Repeat([]byte{0x41}, 16)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,8 @@ func TestCallerDispatchPermitIsDurableAndOneUse(t *testing.T) {
 
 func TestCallerDispatchPermitRejectsAccountOutsideFrozenAuthority(t *testing.T) {
 	key := []byte("01234567890123456789012345678901")
-	store, err := OpenCallerDispatchPermitStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "permits"), key, func() time.Time { return time.Unix(100, 0).UTC() }, bytes.NewReader(bytes.Repeat([]byte{0x42}, 16)))
+	path := filepath.Join(testutil.PrivateRoot(t), "permits")
+	store, err := OpenCallerDispatchPermitStore(testutil.PrivateFS(t, path), path, key, func() time.Time { return time.Unix(100, 0).UTC() }, bytes.NewReader(bytes.Repeat([]byte{0x42}, 16)))
 	if err != nil {
 		t.Fatal(err)
 	}

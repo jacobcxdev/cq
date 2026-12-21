@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,8 +14,22 @@ import (
 	codexprov "github.com/jacobcxdev/cq/internal/provider/codex"
 )
 
+func codexMemStateDir(t testing.TB, fsys fsutil.FileSystem) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := fsys.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func codexCreditsFixture(t *testing.T, fsys *fsutil.MemFS) *codexprov.ExtraCreditsPolicy {
+	t.Helper()
+	return &codexprov.ExtraCreditsPolicy{FS: fsys, Path: filepath.Join(codexMemStateDir(t, fsys), "policy.json")}
+}
+
 func TestCodexCreditsChangesOnlyResolvedLogicalAccount(t *testing.T) {
-	policy := &codexprov.ExtraCreditsPolicy{FS: fsutil.NewMemFS(), Path: "/state/policy.json"}
+	policy := codexCreditsFixture(t, fsutil.NewMemFS())
 	var output bytes.Buffer
 	deps := codexCreditsDependencies{
 		Policy: policy, Out: &output,
@@ -56,7 +71,7 @@ func TestCodexCreditsChangesOnlyResolvedLogicalAccount(t *testing.T) {
 
 func TestCodexCreditsRejectsAmbiguousAndFailedInventory(t *testing.T) {
 	fs := fsutil.NewMemFS()
-	policy := &codexprov.ExtraCreditsPolicy{FS: fs, Path: "/state/policy.json"}
+	policy := codexCreditsFixture(t, fs)
 	deps := codexCreditsDependencies{Policy: policy, Out: new(bytes.Buffer),
 		Aliases: func() (codexprov.AccountAliasIndex, error) { return codexprov.AccountAliasIndex{}, nil },
 		Inventory: func(context.Context) (codexprov.Inventory, error) {
@@ -98,7 +113,7 @@ func TestCodexCreditsCommandHelpAndSelectors(t *testing.T) {
 }
 
 func TestCodexCreditsDisabledPermissionSurvivesLogicalKeyChange(t *testing.T) {
-	policy := &codexprov.ExtraCreditsPolicy{FS: fsutil.NewMemFS(), Path: "/state/policy.json"}
+	policy := codexCreditsFixture(t, fsutil.NewMemFS())
 	key := codexprov.AccountKey("gen:external")
 	identity := codexprov.AccountIdentity{AccountID: "workspace", UserID: "user", Email: "business@example.com"}
 	var output bytes.Buffer
@@ -157,7 +172,7 @@ func TestCodexCreditsSupportsCompleteSystemOnlyIdentity(t *testing.T) {
 	if _, err := codexprov.ResolveAccountReference(inventory, codexprov.AccountAliasIndex{}, identity.Email); err == nil {
 		t.Fatal("generic resolver unexpectedly accepts unstable inventory")
 	}
-	policy := &codexprov.ExtraCreditsPolicy{FS: fs, Path: "/state/policy.json"}
+	policy := codexCreditsFixture(t, fs)
 	canonical, err := codexprov.ExtraCreditsIdentityKey(identity)
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +209,7 @@ func TestCodexCreditsRejectsWeakAndAmbiguousSystemIdentity(t *testing.T) {
 		{{Key: "gen:weak", Unstable: true, Identity: codexprov.AccountIdentity{AccountID: "workspace", Email: "system@example.com"}}},
 		{{Key: "gen:first", Unstable: true, Identity: codexprov.AccountIdentity{AccountID: "first", UserID: "user", Email: "system@example.com"}}, {Key: "gen:second", Unstable: true, Identity: codexprov.AccountIdentity{AccountID: "second", UserID: "user", Email: "system@example.com"}}},
 	} {
-		policy := &codexprov.ExtraCreditsPolicy{FS: fsutil.NewMemFS(), Path: "/state/policy.json"}
+		policy := codexCreditsFixture(t, fsutil.NewMemFS())
 		deps := codexCreditsDependencies{Policy: policy, Out: new(bytes.Buffer),
 			Inventory: func(context.Context) (codexprov.Inventory, error) {
 				return codexprov.Inventory{Accounts: accounts}, nil

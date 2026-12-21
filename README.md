@@ -238,6 +238,7 @@ cq codex credits enable
 cq codex credits status
 cq codex desktop install
 cq codex desktop launch
+cq codex desktop recover
 cq codex desktop start
 cq codex desktop status
 cq codex desktop stop

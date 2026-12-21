@@ -1,5 +1,3 @@
-//go:build !windows
-
 package main
 
 import (
@@ -17,7 +15,7 @@ func TestNativeNetworkValidationRestoresReviewedCask(t *testing.T) {
 	if _, err := exec.LookPath("ruby"); err != nil {
 		t.Skip("native Cask validation requires Ruby")
 	}
-	helper, err := os.ReadFile("../../.github/scripts/install-native-network-validation.sh")
+	helper, err := readReleaseSource("../../.github/scripts/install-native-network-validation.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,17 +66,17 @@ end
 			write(archive, "verified archive fixture", 0o600)
 			// Keep the installation-ownership guard inside this fixture as well;
 			// all Homebrew operations and archive inputs are already synthetic.
-			fixtureHelper := strings.ReplaceAll(string(helper), "/Applications/CQNetwork.app", filepath.Join(root, "Applications", "CQNetwork.app"))
+			fixtureHelper := strings.ReplaceAll(string(helper), "/Applications/CQNetwork.app", `"$CQ_NATIVE_VALIDATION_FIXTURE_ROOT/Applications/CQNetwork.app"`)
 			script := filepath.Join(root, "install-native-network-validation.sh")
 			write(script, fixtureHelper, 0o700)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
-			command := exec.CommandContext(ctx, "/bin/bash", script, cask, archive)
+			command := exec.CommandContext(ctx, "bash", filepath.ToSlash(script), filepath.ToSlash(cask), filepath.ToSlash(archive))
 			fail := "false"
 			if failedInstall {
 				fail = "true"
 			}
-			command.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "CI=true", "CQ_NATIVE_VALIDATION_FIXTURE_ROOT="+root, "CQ_NATIVE_VALIDATION_FIXTURE_FAIL="+fail)
+			command.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "CI=true", "CQ_NATIVE_VALIDATION_FIXTURE_ROOT="+filepath.ToSlash(root), "CQ_NATIVE_VALIDATION_FIXTURE_FAIL="+fail)
 			output, err := command.CombinedOutput()
 			if failedInstall {
 				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 19 {
@@ -91,7 +89,7 @@ end
 			if err != nil {
 				t.Fatal(err)
 			}
-			localCask := strings.ReplaceAll(reviewedCask, `  url "https://github.com/jacobcxdev/cq/releases/download/cq-network-v#{version}/CQNetwork_#{version}_universal.zip"`, `  url "file://`+archive+`"`)
+			localCask := strings.ReplaceAll(reviewedCask, `  url "https://github.com/jacobcxdev/cq/releases/download/cq-network-v#{version}/CQNetwork_#{version}_universal.zip"`, `  url "file://`+filepath.ToSlash(archive)+`"`)
 			if !bytes.Equal(installed, []byte(localCask)) {
 				t.Fatalf("Homebrew did not install the exact local-archive Cask:\n%s", installed)
 			}

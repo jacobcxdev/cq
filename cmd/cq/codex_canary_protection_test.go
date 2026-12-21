@@ -18,13 +18,11 @@ import (
 )
 
 func TestCodexCanaryProtectionsCoverSixNamedSourcesWhenOptionalSourceAbsent(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "synthetic-home")
-	configDirectory := filepath.Join(t.TempDir(), "synthetic-config")
-	if err := os.MkdirAll(configDirectory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writePrivateCanaryFixture(t, filepath.Join(home, ".codex", "auth.json"), `{"fixture":"system"}`)
-	writePrivateCanaryFixture(t, filepath.Join(home, ".codex", "accounts", "registry.json"), `{"fixture":"registry"}`)
+	root := codexPrivateFixtureRoot(t)
+	home := filepath.Join(root, "synthetic-home")
+	configDirectory, fsys := privateCanaryConfig(t, root)
+	writeSecureCanaryFixture(t, fsys, filepath.Join(home, ".codex", "auth.json"), `{"fixture":"system"}`)
+	writeSecureCanaryFixture(t, fsys, filepath.Join(home, ".codex", "accounts", "registry.json"), `{"fixture":"registry"}`)
 
 	protected, err := codexCanaryProtections(home, configDirectory)
 	if err != nil {
@@ -53,10 +51,11 @@ func TestCodexCanaryProtectionsCoverSixNamedSourcesWhenOptionalSourceAbsent(t *t
 
 	statePath := filepath.Join(configDirectory, "canary-state.json")
 	now := time.Date(2026, 8, 10, 12, 0, 0, 0, time.UTC)
-	recorder, err := proxy.StartCodexCanary(fsutil.OSFileSystem{}, statePath, protected, protectionTestTuple(), now)
+	recorder, err := proxy.StartCodexCanary(fsys, statePath, protected, protectionTestTuple(), now)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer recorder.Close()
 	before := recorder.State().ProtectedDigests
 	if err := recorder.RecordAdmitted(now); err != nil {
 		t.Fatal(err)
@@ -82,26 +81,13 @@ func TestCodexCanaryProtectionsCoverSixNamedSourcesWhenOptionalSourceAbsent(t *t
 }
 
 func TestCodexCanaryProtectionsTrackOnlyDeclaredOwnedState(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "synthetic-home")
-	configDirectory := filepath.Join(t.TempDir(), "synthetic-config")
+	root := codexPrivateFixtureRoot(t)
+	home := filepath.Join(root, "synthetic-home")
+	configDirectory, fsys := privateCanaryConfig(t, root)
 	managedDirectory := filepath.Join(home, ".codex", "accounts")
 	codexBarRoot := codexprov.DefaultCodexBarRoot(home)
 	declaredHome := filepath.Join(codexBarRoot, "managed-codex-homes", "synthetic-record")
 	undeclaredHome := filepath.Join(codexBarRoot, "managed-codex-homes", "synthetic-decoy")
-	for _, directory := range []string{managedDirectory, configDirectory, declaredHome, undeclaredHome} {
-		if err := os.MkdirAll(directory, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(directory, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, directory := range []string{codexBarRoot, filepath.Join(codexBarRoot, "managed-codex-homes")} {
-		if err := os.Chmod(directory, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-
 	systemPath := filepath.Join(home, ".codex", "auth.json")
 	registryPath := filepath.Join(managedDirectory, "registry.json")
 	managedPath := filepath.Join(managedDirectory, "synthetic-record.auth.json")
@@ -121,11 +107,11 @@ func TestCodexCanaryProtectionsTrackOnlyDeclaredOwnedState(t *testing.T) {
 		undeclaredAuthPath: `{"fixture":"undeclared-before"}`,
 		configPath:         `{"codex_routing_default_account_key":"synthetic-default-before","codex_routing_account_keys":["account-a","account-b"],"codex_routing_pinned_account_key":"synthetic-pin-before","unrelated":"before"}`,
 	} {
-		writePrivateCanaryFixture(t, path, contents)
+		writeSecureCanaryFixture(t, fsys, path, contents)
 	}
 	manifestPath := filepath.Join(codexBarRoot, "managed-codex-accounts.json")
 	manifest := syntheticCodexBarManifestFixture(t, declaredHome, declaredAuth)
-	writePrivateCanaryFixture(t, manifestPath, string(manifest))
+	writeSecureCanaryFixture(t, fsys, manifestPath, string(manifest))
 
 	protected, err := codexCanaryProtections(home, configDirectory)
 	if err != nil {
@@ -133,24 +119,25 @@ func TestCodexCanaryProtectionsTrackOnlyDeclaredOwnedState(t *testing.T) {
 	}
 	now := time.Date(2026, 8, 10, 12, 0, 0, 0, time.UTC)
 	recorder, err := proxy.StartCodexCanary(
-		fsutil.OSFileSystem{}, filepath.Join(configDirectory, "canary-state.json"),
+		fsys, filepath.Join(configDirectory, "canary-state.json"),
 		protected, protectionTestTuple(), now,
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	writePrivateCanaryFixture(t, managedDecoyPath, `{"fixture":"managed-decoy-after"}`)
-	writePrivateCanaryFixture(t, managedNestedPath, `{"fixture":"managed-nested-after"}`)
-	writePrivateCanaryFixture(t, undeclaredAuthPath, `{"fixture":"undeclared-after"}`)
-	writePrivateCanaryFixture(t, configPath, `{"codex_routing_account_keys" : [ "account-a", "account-b" ], "codex_routing_default_account_key":"synthetic-default-before","codex_routing_pinned_account_key":"synthetic-pin-before","unrelated":"after"}`)
+	defer recorder.Close()
+	writeSecureCanaryFixture(t, fsys, managedDecoyPath, `{"fixture":"managed-decoy-after"}`)
+	writeSecureCanaryFixture(t, fsys, managedNestedPath, `{"fixture":"managed-nested-after"}`)
+	writeSecureCanaryFixture(t, fsys, undeclaredAuthPath, `{"fixture":"undeclared-after"}`)
+	writeSecureCanaryFixture(t, fsys, configPath, `{"codex_routing_account_keys" : [ "account-a", "account-b" ], "codex_routing_default_account_key":"synthetic-default-before","codex_routing_pinned_account_key":"synthetic-pin-before","unrelated":"after"}`)
 	if err := recorder.RecordAdmitted(now); err != nil {
 		t.Fatal(err)
 	}
 	if got := recorder.State().AutomaticHashChanges; got != 0 {
 		t.Fatalf("unowned or unrelated state changed protected evidence: count = %d", got)
 	}
-	writePrivateCanaryFixture(t, configPath, `{"codex_routing_account_keys":["account-b","account-a"],"codex_routing_default_account_key":"synthetic-default-before","codex_routing_pinned_account_key":"synthetic-pin-before","unrelated":"after"}`)
+	writeSecureCanaryFixture(t, fsys, configPath, `{"codex_routing_account_keys":["account-b","account-a"],"codex_routing_default_account_key":"synthetic-default-before","codex_routing_pinned_account_key":"synthetic-pin-before","unrelated":"after"}`)
 	if err := recorder.RecordAdmitted(now); err != nil {
 		t.Fatal(err)
 	}
@@ -173,9 +160,9 @@ func TestCodexCanaryProtectionsTrackOnlyDeclaredOwnedState(t *testing.T) {
 	}
 	for index, mutation := range mutations {
 		before := canaryDigestByKind(recorder.State())
-		writePrivateCanaryFixture(t, mutation.path, mutation.data)
+		writeSecureCanaryFixture(t, fsys, mutation.path, mutation.data)
 		if mutation.kind == proxy.CodexCanaryCodexBarAuth {
-			writePrivateCanaryFixture(t, manifestPath, string(syntheticCodexBarManifestFixture(t, declaredHome, []byte(mutation.data))))
+			writeSecureCanaryFixture(t, fsys, manifestPath, string(syntheticCodexBarManifestFixture(t, declaredHome, []byte(mutation.data))))
 		}
 		if err := recorder.RecordAdmitted(now); err != nil {
 			t.Fatal(err)
@@ -195,7 +182,7 @@ func TestCodexCanaryProtectionsTrackOnlyDeclaredOwnedState(t *testing.T) {
 	}
 
 	before := recorder.State().AutomaticHashChanges
-	writePrivateCanaryFixture(t, configPath, `{"codex_routing_default_account_key":"synthetic-default-after","codex_routing_account_keys":["account-a"],"codex_routing_pinned_account_key":"synthetic-pin-before","unrelated":"after"}`)
+	writeSecureCanaryFixture(t, fsys, configPath, `{"codex_routing_default_account_key":"synthetic-default-after","codex_routing_account_keys":["account-a"],"codex_routing_pinned_account_key":"synthetic-pin-before","unrelated":"after"}`)
 	if err := recorder.RecordAdmitted(now); err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +191,7 @@ func TestCodexCanaryProtectionsTrackOnlyDeclaredOwnedState(t *testing.T) {
 	}
 
 	before = recorder.State().AutomaticHashChanges
-	writePrivateCanaryFixture(t, configPath, `{"codex_routing_default_account_key":"synthetic-default-after","codex_routing_account_keys":["account-a"],"codex_routing_pinned_account_key":"synthetic-pin-after","unrelated":"after"}`)
+	writeSecureCanaryFixture(t, fsys, configPath, `{"codex_routing_default_account_key":"synthetic-default-after","codex_routing_account_keys":["account-a"],"codex_routing_pinned_account_key":"synthetic-pin-after","unrelated":"after"}`)
 	if err := recorder.RecordAdmitted(now); err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +201,8 @@ func TestCodexCanaryProtectionsTrackOnlyDeclaredOwnedState(t *testing.T) {
 }
 
 func TestCodexCanaryProtectionSnapshotRejectsUnsafeCodexBarManifest(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "synthetic-home")
+	root := codexPrivateFixtureRoot(t)
+	home := filepath.Join(root, "synthetic-home")
 	codexBarRoot := codexprov.DefaultCodexBarRoot(home)
 	if err := os.MkdirAll(codexBarRoot, 0o700); err != nil {
 		t.Fatal(err)
@@ -253,6 +241,29 @@ func protectionTestTuple() proxy.CodexCanaryTuple {
 		CQBuild: "synthetic-cq-build", ClientBuild: "synthetic-client-build",
 		ParserSchema: 1, LeaseSchema: 1, SemanticsRevision: "synthetic-semantics",
 		RetryBudget: 0, FixtureHash: strings.Repeat("a", 64), ReadinessFingerprint: strings.Repeat("b", 64),
+	}
+}
+
+func privateCanaryConfig(t *testing.T, root string) (string, fsutil.OSFileSystem) {
+	t.Helper()
+	dir := filepath.Join(root, "synthetic-config")
+	fsys, err := fsutil.NewPrivateDestinationFileSystem(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fsutil.EnsureSecureDirectory(fsys, dir); err != nil {
+		t.Fatal(err)
+	}
+	return dir, fsys
+}
+
+func writeSecureCanaryFixture(t *testing.T, fsys fsutil.OSFileSystem, path, contents string) {
+	t.Helper()
+	if err := fsutil.EnsureSecureDirectory(fsys, filepath.Dir(path)); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsutil.SecureAtomicWrite(fsys, path, []byte(contents)); err != nil {
+		t.Fatal(err)
 	}
 }
 

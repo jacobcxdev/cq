@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
@@ -133,7 +134,11 @@ func runCodexHTTPValidation(args []string) error {
 	if strings.TrimSpace(stateDir) == "" {
 		marker, err = proxy.LoadDefaultCodexReadinessMarker(proxy.CodexRoutingHTTP)
 	} else {
-		marker, err = proxy.LoadCodexReadinessMarker(stateDir, proxy.CodexRoutingHTTP)
+		var fsys fsutil.OSFileSystem
+		fsys, err = fsutil.NewPrivateDestinationFileSystem(stateDir)
+		if err == nil {
+			marker, err = proxy.LoadCodexReadinessMarkerWithFS(fsys, stateDir, proxy.CodexRoutingHTTP)
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("Codex HTTP readiness is unavailable; run the installed service in explicit startup validation mode: %w", err)

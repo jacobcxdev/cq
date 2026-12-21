@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -41,13 +42,13 @@ func testModelsDeps() (*fsutil.MemFS, *bytes.Buffer, *bytes.Buffer, modelsDeps) 
 
 func TestModelsDependenciesSeparateCQAndProviderRoots(t *testing.T) {
 	_, _, _, deps := testModelsDeps()
-	if got := modelregistry.OverlayPath(deps.Roots); got != "/cq/config/models.json" {
+	if got := modelregistry.OverlayPath(deps.Roots); got != filepath.FromSlash("/cq/config/models.json") {
 		t.Fatalf("CQ overlay = %q, want /cq/config/models.json", got)
 	}
-	if got := codexModelCachePath(deps); got != "/home/test/.codex/models_cache.json" {
+	if got := codexModelCachePath(deps); got != filepath.FromSlash("/home/test/.codex/models_cache.json") {
 		t.Fatalf("Codex cache = %q, want /home/test/.codex/models_cache.json", got)
 	}
-	if got := claudeModelCachePath(deps); got != "/home/test/.claude/cache/model-capabilities.json" {
+	if got := claudeModelCachePath(deps); got != filepath.FromSlash("/home/test/.claude/cache/model-capabilities.json") {
 		t.Fatalf("Claude cache = %q, want /home/test/.claude/cache/model-capabilities.json", got)
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/auth"
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func openRestartableAuthorityCoordinator(t *testing.T, filesystem *fsutil.MemFS, mutationBackend, ownerBackend CredentialAuthorityBackend, mutationHook, ownerHook func(string) error) *CredentialCoordinator {
@@ -74,7 +75,7 @@ func testRefreshRecord(t *testing.T) (*CredentialCoordinator, *durableFakeFS, Ca
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	coordinator.Now = func() time.Time { return time.Unix(1_000, 0).UTC() }
 	coordinator.RefreshMutations = &recoveringRefreshRecorder{}
@@ -233,7 +234,7 @@ func TestRefreshRetainsSelectionWhenOwnerCommitFails(t *testing.T) {
 }
 
 func TestRefreshRestartRecoversDurablePostSelectionContinuation(t *testing.T) {
-	filesystem := fsutil.NewMemFS()
+	filesystem := newCodexMemFS(t)
 	mutationBackend := newMemoryCredentialAuthorityBackend()
 	ownerBackend := newMemoryCredentialAuthorityBackendSharing(mutationBackend)
 	crash := errors.New("crash after selection")
@@ -266,7 +267,7 @@ func TestRefreshRestartRecoversDurablePostSelectionContinuation(t *testing.T) {
 func TestRefreshRestartAdoptsOwnerContinuationBeforeAnchor(t *testing.T) {
 	for _, crashPhase := range []string{"continuation_durable", "selected_object_durable"} {
 		t.Run(crashPhase, func(t *testing.T) {
-			filesystem := fsutil.NewMemFS()
+			filesystem := newCodexMemFS(t)
 			mutationBackend := newMemoryCredentialAuthorityBackend()
 			ownerBackend := newMemoryCredentialAuthorityBackendSharing(mutationBackend)
 			crash := errors.New("owner publication crash")
@@ -298,7 +299,7 @@ func TestRefreshRestartAdoptsOwnerContinuationBeforeAnchor(t *testing.T) {
 }
 
 func TestRefreshRestartDoesNotReplayAttemptWithoutDurableResult(t *testing.T) {
-	filesystem := fsutil.NewMemFS()
+	filesystem := newCodexMemFS(t)
 	mutationBackend := newMemoryCredentialAuthorityBackend()
 	ownerBackend := newMemoryCredentialAuthorityBackendSharing(mutationBackend)
 	crash := errors.New("crash after invocation attempt")
@@ -335,7 +336,7 @@ func TestRefreshRestartDoesNotReplayAttemptWithoutDurableResult(t *testing.T) {
 }
 
 func TestRefreshRestartDoesNotReplayDurablePostExchangeResult(t *testing.T) {
-	filesystem := fsutil.NewMemFS()
+	filesystem := newCodexMemFS(t)
 	mutationBackend := newMemoryCredentialAuthorityBackend()
 	ownerBackend := newMemoryCredentialAuthorityBackendSharing(mutationBackend)
 	crash := errors.New("crash after exchange completion")
@@ -476,8 +477,8 @@ func TestRefreshEqualSystemTokenPermanentlyExportsLineage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fs.files["/fake/home/.codex/auth.json"] = codexAuthWithRefresh(record.Credential.AccessToken, record.Credential.AccountID, record.Credential.IDToken, record.Credential.RefreshToken)
-	fs.modes["/fake/home/.codex/auth.json"] = 0o600
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = codexAuthWithRefresh(record.Credential.AccessToken, record.Credential.AccountID, record.Credential.IDToken, record.Credential.RefreshToken)
+	fs.modes[testutil.Abs("/fake/home/.codex/auth.json")] = 0o600
 	var exchanges atomic.Int32
 	coordinator.RefreshExchange = func(context.Context, string) (*auth.CodexTokenResponse, error) {
 		exchanges.Add(1)
@@ -496,7 +497,7 @@ func TestRefreshEqualSystemTokenPermanentlyExportsLineage(t *testing.T) {
 	if loaded.Metadata.RefreshOwnership != RefreshExportedToSystem {
 		t.Fatalf("ownership = %q", loaded.Metadata.RefreshOwnership)
 	}
-	fs.files["/fake/home/.codex/auth.json"] = codexAuthWithRefresh("other", "other", fakeCodexJWT("other@test.invalid", "other", "other", "plus"), "different")
+	fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = codexAuthWithRefresh("other", "other", fakeCodexJWT("other@test.invalid", "other", "other", "plus"), "different")
 	if _, err := coordinator.Refresh(context.Background(), ref, loaded.Metadata.Revision); !errors.Is(err, ErrRefreshIneligible) {
 		t.Fatalf("second Refresh error = %v, want permanently ineligible", err)
 	}
@@ -504,10 +505,10 @@ func TestRefreshEqualSystemTokenPermanentlyExportsLineage(t *testing.T) {
 
 func TestRefreshUnequalSystemTokenKeepsIndependentOwnership(t *testing.T) {
 	coordinator, fs, ref, revision := testRefreshRecord(t)
-	systemPath := "/fake/home/.codex/auth.json"
+	systemPath := testutil.Abs("/fake/home/.codex/auth.json")
 	systemBefore := codexAuthWithRefresh("other", "other", fakeCodexJWT("other@test.invalid", "other", "other", "plus"), "different")
 	fs.files[systemPath] = systemBefore
-	fs.modes["/fake/home/.codex/auth.json"] = 0o600
+	fs.modes[testutil.Abs("/fake/home/.codex/auth.json")] = 0o600
 	coordinator.RefreshExchange = successfulRefresh
 	if _, err := coordinator.Refresh(context.Background(), ref, revision); err != nil {
 		t.Fatal(err)
@@ -755,7 +756,7 @@ func TestNewLoginAfterActivationCreatesIndependentLineage(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs.dirEntries = map[string][]fakeDirEntry{
-		"/fake/home/.codex/accounts": {{name: string(ref.CandidateID) + ".auth.json"}},
+		testutil.Abs("/fake/home/.codex/accounts"): {{name: string(ref.CandidateID) + ".auth.json"}},
 	}
 	credential := testLoginCredential()
 	credential.Tokens.IDToken = fakeCodexJWT("refresh@test.invalid", "acct-refresh", "user-refresh", "plus")

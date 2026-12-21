@@ -5,7 +5,7 @@ import (
 	"errors"
 	"os"
 
-	"github.com/jacobcxdev/cq/internal/dots"
+	"github.com/jacobcxdev/cq/internal/codexdesktop"
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/installstate"
 	"github.com/jacobcxdev/cq/internal/proxy"
@@ -54,6 +54,6 @@ func reconcileDarwinDesktopUpgrade(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	controller := dots.Controller{Root: root, Executable: record.Executable}
+	controller := codexdesktop.Controller{Root: root, Executable: record.Executable}
 	return controller.ReconcileDarwinDesktopUpgrade(ctx, record.BinaryDigest)
 }

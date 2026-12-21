@@ -31,6 +31,7 @@ type codexInstalledHTTPClientOutcome struct {
 }
 
 type codexInstalledHTTPAuditAuthorityConfig struct {
+	filesystem     fsutil.OSFileSystem
 	routes         *codexInstalledHTTPRouteAudit
 	client         *codexInstalledHTTPClientOutcome
 	protectedPaths []codexInstalledProtectedPath
@@ -86,7 +87,7 @@ func (authority *codexInstalledHTTPProductionAuditAuthority) Begin(
 			authority.release()
 		}
 	}()
-	protected, err := captureCodexInstalledProtectedDigests(authority.config.protectedPaths)
+	protected, err := captureCodexInstalledProtectedDigests(authority.config.filesystem, authority.config.protectedPaths)
 	if err != nil {
 		return nil, errCodexInstalledListenerAcceptance
 	}
@@ -136,7 +137,7 @@ func (lease *codexInstalledHTTPProductionAuditLease) Complete(ctx context.Contex
 	}
 	lease.completed = true
 	config := lease.authority.config
-	protectedAfter, err := captureCodexInstalledProtectedDigests(config.protectedPaths)
+	protectedAfter, err := captureCodexInstalledProtectedDigests(config.filesystem, config.protectedPaths)
 	if err != nil {
 		return codexInstalledHTTPSealedAuditProof{}, errCodexInstalledListenerAcceptance
 	}
@@ -198,10 +199,10 @@ type codexInstalledProtectedDigest struct {
 	digest    [sha256.Size]byte
 }
 
-func captureCodexInstalledProtectedDigests(paths []codexInstalledProtectedPath) ([]codexInstalledProtectedDigest, error) {
+func captureCodexInstalledProtectedDigests(fsys fsutil.OSFileSystem, paths []codexInstalledProtectedPath) ([]codexInstalledProtectedDigest, error) {
 	result := make([]codexInstalledProtectedDigest, 0, len(paths))
 	for _, protected := range paths {
-		digest, err := captureCodexInstalledProtectedDigest(protected)
+		digest, err := captureCodexInstalledProtectedDigest(fsys, protected)
 		if err != nil {
 			return nil, err
 		}
@@ -213,13 +214,9 @@ func captureCodexInstalledProtectedDigests(paths []codexInstalledProtectedPath) 
 	return result, nil
 }
 
-func captureCodexInstalledProtectedDigest(protected codexInstalledProtectedPath) (codexInstalledProtectedDigest, error) {
+func captureCodexInstalledProtectedDigest(inspector fsutil.OSFileSystem, protected codexInstalledProtectedPath) (codexInstalledProtectedDigest, error) {
 	path := protected.path
 	result := codexInstalledProtectedDigest{path: path}
-	_, inspector, _, ok := codexInstalledSecureOSFileSystem()
-	if !ok {
-		return result, fsutil.ErrSecureCapabilityUnavailable
-	}
 	pathInfo, err := inspector.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		result.absent = true
@@ -246,14 +243,14 @@ func captureCodexInstalledProtectedDigest(protected codexInstalledProtectedPath)
 	return result, nil
 }
 
-func readCodexInstalledProtectedFile(inspector fsutil.SecurePathInspector, path string, ownerControlledDirectory bool) ([]byte, fsutil.SecureFileIdentity, error) {
+func readCodexInstalledProtectedFile(inspector fsutil.OSFileSystem, path string, ownerControlledDirectory bool) ([]byte, fsutil.SecureFileIdentity, error) {
 	directoryPath := filepath.Dir(path)
 	var directory fsutil.SecureDirectory
 	var err error
 	if ownerControlledDirectory {
-		directory, err = fsutil.OpenOwnerControlledDirectory(fsutil.OSFileSystem{}, directoryPath)
+		directory, err = fsutil.OpenOwnerControlledDirectory(inspector, directoryPath)
 	} else {
-		directory, err = (fsutil.OSFileSystem{}).OpenSecureDirectory(directoryPath)
+		directory, err = inspector.OpenSecureDirectory(directoryPath)
 	}
 	if err != nil {
 		return nil, fsutil.SecureFileIdentity{}, err
@@ -288,11 +285,11 @@ func readCodexInstalledProtectedFile(inspector fsutil.SecurePathInspector, path 
 }
 
 func captureCodexInstalledProtectedDirectoryDigest(
-	inspector fsutil.SecurePathInspector,
+	inspector fsutil.OSFileSystem,
 	path string,
 ) ([sha256.Size]byte, error) {
 	var result [sha256.Size]byte
-	directory, err := (fsutil.OSFileSystem{}).OpenSecureDirectory(path)
+	directory, err := inspector.OpenSecureDirectory(path)
 	if err != nil {
 		return result, err
 	}

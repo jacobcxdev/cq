@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -507,6 +509,33 @@ func mergeCodexInstalledAcceptanceResult(result *CodexHTTPAcceptanceResult, inst
 	result.PongVerified = installed.PongVerified
 }
 
+// An elevated Windows process can create directories owned by Administrators
+// even under a private TMP. Bind the isolation root and its children to the
+// current user at creation, before writing the isolated client's auth file.
+func newCodexAcceptanceTempRoot(parent, prefix string) (string, error) {
+	if runtime.GOOS != "windows" {
+		return os.MkdirTemp(parent, prefix)
+	}
+	root := filepath.Join(parent, prefix+rand.Text())
+	return root, mkdirCodexAcceptanceDirectory(root)
+}
+
+func mkdirCodexAcceptanceDirectory(path string) error {
+	if runtime.GOOS != "windows" {
+		return os.Mkdir(path, 0o700)
+	}
+	parent, err := fsutil.OpenOwnerControlledDirectory(fsutil.OSFileSystem{}, filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	durable, ok := parent.(fsutil.DurableDirectory)
+	if !ok {
+		return fsutil.ErrSecureCapabilityUnavailable
+	}
+	return durable.Mkdir(filepath.Base(path), 0o700)
+}
+
 func runCodexInstalledClientAcceptance(ctx context.Context, dependencies codexAcceptanceDependencies) (result CodexHTTPAcceptanceResult, returnErr error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -535,7 +564,7 @@ func runCodexInstalledClientAcceptance(ctx context.Context, dependencies codexAc
 	}
 	result.InstalledVersion = codexAcceptanceVersion
 
-	root, err := os.MkdirTemp("", "cq-codex-installed-acceptance-")
+	root, err := newCodexAcceptanceTempRoot(os.TempDir(), "cq-codex-installed-acceptance-")
 	if err != nil {
 		return result, errors.New("create installed Codex acceptance isolation")
 	}
@@ -552,7 +581,7 @@ func runCodexInstalledClientAcceptance(ctx context.Context, dependencies codexAc
 	config := filepath.Join(root, "config")
 	data := filepath.Join(root, "data")
 	for _, directory := range []string{home, codexHome, work, tmp, cache, config, data} {
-		if err := os.MkdirAll(directory, 0o700); err != nil {
+		if err := mkdirCodexAcceptanceDirectory(directory); err != nil {
 			return result, errors.New("prepare installed Codex acceptance isolation")
 		}
 	}
@@ -702,16 +731,20 @@ func startCodexAcceptanceHTTP(handler http.Handler) (net.Listener, *http.Server,
 }
 
 func codexAcceptanceBaseEnvironment(home, codexHome, tmp, cache, config string) []string {
-	environment := []string{
-		"PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin",
-		"LANG=C",
-		"LC_ALL=C",
-		"TERM=dumb",
-		"NO_COLOR=1",
-		"CI=1",
-		"SHELL=/bin/zsh",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_NOSYSTEM=1",
+	environment := []string{"LANG=C", "LC_ALL=C", "TERM=dumb", "NO_COLOR=1", "CI=1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull}
+	if runtime.GOOS == "windows" {
+		root := os.Getenv("SystemRoot")
+		system := filepath.Join(root, "System32")
+		environment = append(environment, "SystemRoot="+root, "WINDIR="+root, "COMSPEC="+filepath.Join(system, "cmd.exe"),
+			"PATH="+system+";"+filepath.Join(system, "WindowsPowerShell", "v1.0"), "PATHEXT=.COM;.EXE;.BAT;.CMD")
+		if home != "" {
+			environment = append(environment, "USERPROFILE="+home, "APPDATA="+filepath.Join(home, "AppData", "Roaming"), "LOCALAPPDATA="+filepath.Join(home, "AppData", "Local"))
+		}
+		if tmp != "" {
+			environment = append(environment, "TEMP="+tmp, "TMP="+tmp)
+		}
+	} else {
+		environment = append(environment, "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin", "SHELL=/bin/zsh")
 	}
 	for _, entry := range []struct{ key, value string }{
 		{"HOME", home},
@@ -793,6 +826,9 @@ func writeCodexAcceptanceAuthWithToken(path, accessToken string) error {
 	data, err := json.Marshal(auth)
 	if err != nil {
 		return err
+	}
+	if runtime.GOOS == "windows" {
+		return writeCodexPrivateFile(path, data)
 	}
 	return os.WriteFile(path, data, 0o600)
 }

@@ -417,7 +417,7 @@ func TestInstallerReadBinaryRejectsSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(target, link); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
+		t.Fatal(err)
 	}
 	installer := Installer{FS: fsutil.OSFileSystem{}}
 	if _, _, _, err := installer.readBinary(link); err == nil {

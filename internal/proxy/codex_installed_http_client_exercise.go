@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,11 +86,15 @@ func (exercise *codexInstalledHTTPClientExercise) Run(ctx context.Context) (retu
 		}
 	}()
 
-	shortTempRoot, err := filepath.EvalSymlinks("/tmp")
+	temp := "/tmp"
+	if runtime.GOOS == "windows" {
+		temp = os.TempDir()
+	}
+	shortTempRoot, err := filepath.EvalSymlinks(temp)
 	if err != nil {
 		return errCodexInstalledListenerAcceptance
 	}
-	root, err := os.MkdirTemp(shortTempRoot, codexInstalledHTTPClientTempPrefix)
+	root, err := newCodexAcceptanceTempRoot(shortTempRoot, codexInstalledHTTPClientTempPrefix)
 	if err != nil {
 		return errCodexInstalledListenerAcceptance
 	}
@@ -108,7 +113,7 @@ func (exercise *codexInstalledHTTPClientExercise) Run(ctx context.Context) (retu
 	config := filepath.Join(root, "config")
 	data := filepath.Join(root, "data")
 	for _, directory := range []string{home, codexHome, work, tmp, cache, config, data} {
-		if err := os.Mkdir(directory, 0o700); err != nil {
+		if err := mkdirCodexAcceptanceDirectory(directory); err != nil {
 			return errCodexInstalledListenerAcceptance
 		}
 	}

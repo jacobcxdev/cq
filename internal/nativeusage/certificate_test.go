@@ -17,12 +17,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 var usageTestRoot = filepath.Join(os.TempDir(), "cq-nativeusage", "usage")
@@ -422,11 +422,8 @@ func TestPrivateMaterialBoundaries(t *testing.T) {
 }
 
 func TestPrepareRejectsCertificateSymlink(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink fixture requires Unix file permissions")
-	}
-	root := filepath.Join(t.TempDir(), "usage")
-	fsys := fsutil.OSFileSystem{}
+	root := filepath.Join(testutil.PrivateRoot(t), "usage")
+	fsys := testutil.PrivateFS(t, root)
 	if _, err := Prepare(root, fsys); err != nil {
 		t.Fatal(err)
 	}

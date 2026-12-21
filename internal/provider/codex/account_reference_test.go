@@ -5,11 +5,13 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestRegistryAccountAliasIndexResolvesValidRowsReadOnly(t *testing.T) {
 	fs := newFakeFS()
-	registry := Registry{FS: fs, Home: "/fake/home"}
+	registry := Registry{FS: fs, Home: testutil.Abs("/fake/home")}
 	registryJSON := []byte(`{
   "schema_version": 3,
   "active_account_key": "acct-system",
@@ -60,7 +62,7 @@ func TestRegistryAccountAliasIndexResolvesValidRowsReadOnly(t *testing.T) {
 }
 
 func TestRegistryAccountAliasIndexMissingRegistryIsEmpty(t *testing.T) {
-	registry := Registry{FS: newFakeFS(), Home: "/fake/home"}
+	registry := Registry{FS: newFakeFS(), Home: testutil.Abs("/fake/home")}
 	aliases, err := registry.AccountAliasIndex()
 	if err != nil {
 		t.Fatalf("AccountAliasIndex() error = %v", err)
@@ -76,7 +78,7 @@ func TestRegistryAccountAliasIndexMissingRegistryIsEmpty(t *testing.T) {
 
 func TestRegistryAccountAliasIndexReturnsRegistryParseError(t *testing.T) {
 	fs := newFakeFS()
-	registry := Registry{FS: fs, Home: "/fake/home"}
+	registry := Registry{FS: fs, Home: testutil.Abs("/fake/home")}
 	fs.files[registry.path()] = []byte(`{"accounts":`)
 
 	_, err := registry.AccountAliasIndex()

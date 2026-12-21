@@ -7,12 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func receiptFixture() Receipt {
@@ -298,11 +298,9 @@ func TestReceiptLeaseIsPerChatAndReusableAfterClose(t *testing.T) {
 }
 
 func TestReceiptLeaseExcludesOtherProcesses(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("OS secure temporary roots are not enabled on Windows")
-	}
 	if os.Getenv("CQ_TEST_RECEIPT_LEASE_HELPER") != "" {
-		receipts := Receipts{FS: fsutil.OSFileSystem{}, Dir: os.Getenv("CQ_TEST_RECEIPT_LEASE_DIR")}
+		dir := os.Getenv("CQ_TEST_RECEIPT_LEASE_DIR")
+		receipts := Receipts{FS: testutil.PrivateFS(t, dir), Dir: dir}
 		lease, err := receipts.Acquire(testChat)
 		if errors.Is(err, fsutil.ErrExclusiveLockHeld) {
 			os.Exit(3)
@@ -315,7 +313,8 @@ func TestReceiptLeaseExcludesOtherProcesses(t *testing.T) {
 		}
 		os.Exit(0)
 	}
-	receipts := Receipts{FS: fsutil.OSFileSystem{}, Dir: filepath.Join(t.TempDir(), "receipts")}
+	dir := filepath.Join(testutil.PrivateRoot(t), "receipts")
+	receipts := Receipts{FS: testutil.PrivateFS(t, dir), Dir: dir}
 	lease, err := receipts.Acquire(testChat)
 	if err != nil {
 		t.Fatal(err)

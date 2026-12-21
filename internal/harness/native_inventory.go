@@ -766,11 +766,7 @@ func runNativeCurationInventory(ctx context.Context, executable, cwd string, out
 	if !filepath.IsAbs(executable) || filepath.Clean(executable) != executable {
 		return fmt.Errorf("native inventory executable must be absolute and clean")
 	}
-	command, validateConfig, err := nativeAppServerCommand(ctx, executable, cwd)
-	if err != nil {
-		return err
-	}
-	command.WaitDelay = time.Second
+	command := nativeAppServerCommand(ctx, executable, cwd)
 	var killed atomic.Bool
 	cancelProcess := command.Cancel
 	command.Cancel = func() error {
@@ -780,42 +776,18 @@ func runNativeCurationInventory(ctx context.Context, executable, cwd string, out
 		}
 		return err
 	}
-	stdin, err := command.StdinPipe()
+	peer, err := startNativeAppServer(ctx, command)
 	if err != nil {
 		return err
 	}
-	defer stdin.Close()
-	stdout, err := command.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	defer stdout.Close()
-	if err := command.Start(); err != nil {
-		return err
-	}
-	waited := false
+	stdin, stdout := peer.stdin, peer.stdout
 	var cached *nativeCachedPluginRecovery
 	defer func() {
-		if !waited {
-			_ = command.Process.Kill()
-			_ = command.Wait()
-		}
 		if cached != nil {
 			cached.close()
 		}
 	}()
-	cancellationDone := make(chan struct{})
-	stopCancellation := context.AfterFunc(ctx, func() {
-		defer close(cancellationDone)
-		defer func() { _ = recover() }()
-		_ = stdin.Close()
-		_ = stdout.Close()
-	})
-	defer func() {
-		if !stopCancellation() {
-			<-cancellationDone
-		}
-	}()
+	defer peer.close()
 	encoder := json.NewEncoder(stdin)
 	if err := encoder.Encode(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"clientInfo": map[string]any{"name": "cq_capability_inventory", "version": "0.0.0"}, "capabilities": map[string]any{"experimentalApi": true}}}); err != nil {
 		return err
@@ -866,13 +838,9 @@ func runNativeCurationInventory(ctx context.Context, executable, cwd string, out
 		if messages > 128 || totalBytes > nativeCurationLimit {
 			return fmt.Errorf("native inventory protocol exceeds limit")
 		}
-		var message struct {
-			ID     json.RawMessage `json:"id"`
-			Result json.RawMessage `json:"result"`
-			Error  json.RawMessage `json:"error"`
-		}
-		if json.Unmarshal(line, &message) != nil {
-			return fmt.Errorf("invalid native inventory protocol JSON")
+		var message nativeInventoryMessage
+		if err := message.decode(line); err != nil {
+			return err
 		}
 		if complete {
 			continue
@@ -965,19 +933,15 @@ func runNativeCurationInventory(ctx context.Context, executable, cwd string, out
 	detailBudget := !complete && phase == 5 && len(pendingDetails) > 0 &&
 		errors.Is(context.Cause(ctx), errNativeInventoryBudget) &&
 		(scanner.Err() == nil || errors.Is(scanner.Err(), os.ErrClosed))
-	if (scanner.Err() != nil || !complete) && !detailBudget {
+	if (!complete || !peer.drained(ctx, scanner.Err(), complete)) && !detailBudget {
 		return fmt.Errorf("incomplete native inventory protocol")
 	}
-	err = command.Wait()
-	waited = true
+	err = peer.wait()
 	if err != nil {
 		var exitError *exec.ExitError
 		if !detailBudget || !killed.Load() || (!errors.As(err, &exitError) && !errors.Is(err, ctx.Err())) {
 			return err
 		}
-	}
-	if err := validateConfig(); err != nil {
-		return err
 	}
 	responses["pluginDetails"], err = json.Marshal(details)
 	if err != nil {

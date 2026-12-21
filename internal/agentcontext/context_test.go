@@ -1,8 +1,10 @@
 package agentcontext
 
 import (
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -53,6 +55,34 @@ func TestInstructions(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing or out of order %q", rule)
 		}
+	}
+}
+
+func TestLoadInstructions(t *testing.T) {
+	home, repo := tempDir(t), tempDir(t)
+	cwd := filepath.Join(repo, "nested")
+	global := write(t, home, "AGENTS.override.md", "global\n")
+	write(t, home, "AGENTS.md", "ignored")
+	root := write(t, repo, "AGENTS.md", "root")
+	write(t, cwd, "AGENTS.override.md", " \n")
+	child := write(t, cwd, "AGENTS.md", "  nested\r\n")
+	want := []Document{{global, "global\n"}, {root, "root"}, {child, "  nested\r\n"}}
+	rules, err := LoadInstructions(home, repo, cwd)
+	if err != nil || !slices.Equal(rules.Documents, want) {
+		t.Fatalf("wrong selected documents or original text: %v", err)
+	}
+	const rendered = "Global instructions from \"AGENTS.override.md\"\nglobal\n\n\nProject instructions from \"AGENTS.md\"\nroot\n\nProject instructions from \"nested/AGENTS.md\"\n  nested\r\n"
+	if rules.Text != rendered {
+		t.Fatal("document selection changed the rendered rule set")
+	}
+	onlyHome, err := LoadInstructions(home, "", "")
+	if err != nil || !slices.Equal(onlyHome.Documents, want[:1]) {
+		t.Fatal("projectless scope did not select only the global override")
+	}
+	write(t, cwd, "AGENTS.md", "invalid\x00text")
+	partial, err := LoadInstructions(home, repo, cwd)
+	if err == nil || partial.Text != "" || len(partial.Documents) != 0 {
+		t.Fatal("invalid document exposed partial rules")
 	}
 }
 
@@ -186,5 +216,40 @@ func TestRejectSymlinks(t *testing.T) {
 	}
 	if got, err := Skill(skill, []string{skill}); err == nil || got != "" {
 		t.Fatalf("linked skill file = %q, %v", got, err)
+	}
+}
+
+func TestSelectedInstructionBudget(t *testing.T) {
+	root := tempDir(t)
+	child := filepath.Join(root, "src")
+	write(t, root, "AGENTS.md", "abcπ")
+	write(t, child, "AGENTS.md", "z")
+	include := func(string) bool { return true }
+	check := func(limit int, want string) {
+		t.Helper()
+		set, err := LoadSelectedInstructions("", root, child, include, &limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got string
+		for _, d := range set.Documents {
+			got += d.Text
+		}
+		if got != want {
+			t.Errorf("budget %d produced %d bytes, want %d", limit, len(got), len(want))
+		}
+	}
+	for limit, want := range map[int]string{0: "", 4: "abc", 5: "abcπ", 6: "abcπz"} {
+		check(limit, want)
+	}
+	large := strings.Repeat("a", 150<<10) + "π"
+	write(t, root, "AGENTS.md", large)
+	check(len(large), large)
+	check(len(large)+1, large+"z")
+	check(math.MaxInt, large+"z")
+	write(t, root, "AGENTS.md", "ab\xffcde")
+	limit := 4
+	if set, err := LoadSelectedInstructions("", root, child, include, &limit); err == nil || set.Text != "" {
+		t.Fatal("accepted malformed text inside the budget")
 	}
 }

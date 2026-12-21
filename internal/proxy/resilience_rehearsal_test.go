@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestProxyResilienceIsolatedRehearsal29280(t *testing.T) {
@@ -24,8 +24,8 @@ func TestProxyResilienceIsolatedRehearsal29280(t *testing.T) {
 	}
 	defer listener.Close()
 
-	root := filepath.Join(t.TempDir(), "resilience")
-	options := ProxyResilienceStateOptions{FS: fsutil.OSFileSystem{}, Root: root, Random: rand.Reader, Now: time.Now}
+	root := filepath.Join(testutil.PrivateRoot(t), "resilience")
+	options := ProxyResilienceStateOptions{FS: testutil.PrivateFS(t, root), Root: root, Random: rand.Reader, Now: time.Now}
 	if err := InitialiseProxyResilienceState(context.Background(), options); err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,8 @@ func TestProxyResilienceIsolatedRehearsal29280(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer state.Close()
-	admissions, err := OpenNormalCallerAdmissionStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "admissions"))
+	admissionRoot := filepath.Join(testutil.PrivateRoot(t), "admissions")
+	admissions, err := OpenNormalCallerAdmissionStore(testutil.PrivateFS(t, admissionRoot), admissionRoot)
 	if err != nil {
 		t.Fatal(err)
 	}

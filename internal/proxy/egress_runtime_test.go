@@ -9,12 +9,15 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type runtimeEgressFakeManager struct{ reloads, blocks, closes, dials atomic.Int32 }
@@ -24,7 +27,7 @@ func TestCodexEgressReloadIgnoresUnrelatedConfigErrors(t *testing.T) {
 	const path = "/private/proxy.json"
 	for _, document := range []string{
 		`{"port":"invalid-normal-setting","codex_egress_proxy":"direct"}`,
-		`{"codex_routing_http":"invalid-normal-setting","codex_wireguard_profile":"/private/vpn/us.conf"}`,
+		`{"codex_routing_http":"invalid-normal-setting","codex_wireguard_profile":` + strconv.Quote(testutil.Abs("/private/vpn/us.conf")) + `}`,
 		`{"codex_egress_proxy":"http://127.0.0.1:8080","codex_upstream":"https://custom.example/codex"}`,
 	} {
 		if err := fs.WriteFile(path, []byte(document), 0o600); err != nil {
@@ -82,6 +85,11 @@ func (m *runtimeEgressFakeManager) Block()                 { m.blocks.Add(1) }
 func (m *runtimeEgressFakeManager) Close() error           { m.closes.Add(1); return nil }
 func runtimeEgressTestDirectory(t *testing.T) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		dir := testutil.PrivateRoot(t)
+		testutil.SetPrivateDir(t, dir)
+		return dir
+	}
 	dir, err := os.MkdirTemp("/tmp", "cqeg-")
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +104,7 @@ func runtimeEgressTestDirectory(t *testing.T) string {
 
 func TestRuntimeEgressOwnerWorkerAndCleanup(t *testing.T) {
 	dir := runtimeEgressTestDirectory(t)
-	fs := fsutil.OSFileSystem{}
+	fs := testutil.PrivateFS(t, dir)
 	manager := &runtimeEgressFakeManager{}
 	var broken atomic.Bool
 	deps := runtimeEgressDependencies{newManager: func(*Config, fsutil.FileSystem) (runtimeEgressManager, error) { return manager, nil }, load: func() (*Config, error) {
@@ -111,8 +119,7 @@ func TestRuntimeEgressOwnerWorkerAndCleanup(t *testing.T) {
 	}
 	defer owner.Close()
 	path := runtimeEgressDescriptorPath(dir, 4567)
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err := fsutil.ValidateSecureRegularFile(fs, path); err != nil {
 		t.Fatal("descriptor is not private")
 	}
 	worker, err := openRuntimeEgressClient(4567, fs, dir)
@@ -160,7 +167,7 @@ func TestRuntimeEgressOwnerWorkerAndCleanup(t *testing.T) {
 
 func TestRuntimeEgressDescriptorValidation(t *testing.T) {
 	dir := runtimeEgressTestDirectory(t)
-	fs := fsutil.OSFileSystem{}
+	fs := testutil.PrivateFS(t, dir)
 	path := runtimeEgressDescriptorPath(dir, 4567)
 	for _, data := range []string{`{}`, `{"socket":"relative","token":"synthetic-secret"}`, `{"socket":"/tmp/elsewhere","token":"synthetic-secret"}`, strings.Repeat("x", 8193)} {
 		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
@@ -171,9 +178,7 @@ func TestRuntimeEgressDescriptorValidation(t *testing.T) {
 			t.Fatal("unsafe descriptor accepted or disclosed")
 		}
 	}
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	testutil.SetMode(t, path, 0o644)
 	if _, err := openRuntimeEgressClient(4567, fs, dir); err == nil {
 		t.Fatal("public descriptor accepted")
 	}
@@ -181,7 +186,7 @@ func TestRuntimeEgressDescriptorValidation(t *testing.T) {
 
 func TestRuntimeEgressWrongAuthorityAndSuccessorDescriptor(t *testing.T) {
 	dir := runtimeEgressTestDirectory(t)
-	fs := fsutil.OSFileSystem{}
+	fs := testutil.PrivateFS(t, dir)
 	manager := &runtimeEgressFakeManager{}
 	deps := runtimeEgressDependencies{newManager: func(*Config, fsutil.FileSystem) (runtimeEgressManager, error) { return manager, nil }, load: func() (*Config, error) { return &Config{Port: 4567}, nil }, interval: time.Hour}
 	owner, err := startRuntimeEgress(context.Background(), &Config{Port: 4567}, fs, dir, deps)
@@ -269,7 +274,7 @@ func (m *runtimeEgressHoldingManager) DialContext(context.Context, string, strin
 }
 func TestRuntimeEgressCloseJoinsHijackedConnections(t *testing.T) {
 	dir := runtimeEgressTestDirectory(t)
-	fs := fsutil.OSFileSystem{}
+	fs := testutil.PrivateFS(t, dir)
 	manager := &runtimeEgressHoldingManager{done: make(chan struct{})}
 	deps := runtimeEgressDependencies{newManager: func(*Config, fsutil.FileSystem) (runtimeEgressManager, error) { return manager, nil }, load: func() (*Config, error) { return &Config{}, nil }, interval: time.Hour}
 	owner, err := startRuntimeEgress(context.Background(), &Config{Port: 4567}, fs, dir, deps)

@@ -64,10 +64,11 @@ func hasModel(models []Model, id string) bool {
 	return slices.ContainsFunc(models, func(m Model) bool { return m.ID == id })
 }
 
-// Match the exact effort spellings recognised by the Desktop picker.
-func configEffort(level string) bool {
+// Legacy model IDs encode familiar levels as suffixes. The config API
+// supplies a separate list and can introduce levels unknown to CQ.
+func legacyEffort(level string) bool {
 	switch level {
-	case "minimal", "low", "medium", "high", "xhigh":
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent":
 		return true
 	}
 	return false
@@ -75,7 +76,7 @@ func configEffort(level string) bool {
 
 func (c *client) pickerModels() []Model {
 	thought := c.config["thought_level"]
-	if !configEffort(thought.current) {
+	if thought.current == "" {
 		return c.models
 	}
 	// Levels apply only to the selected model. Never invent a cross product
@@ -83,15 +84,15 @@ func (c *client) pickerModels() []Model {
 	var models []Model
 	for _, model := range c.models {
 		i := strings.LastIndexByte(model.ID, '-')
-		if model.ID != c.config["model"].current || configEffort(model.ID[i+1:]) {
+		if model.ID != c.config["model"].current || legacyEffort(model.ID[i+1:]) {
 			models = append(models, model)
 			continue
 		}
 		first := len(models)
 		add := func(level string) {
 			id := model.ID + "-" + level
-			if configEffort(level) && modelID.MatchString(id) && !hasModel(c.models, id) && !hasModel(models[first:], id) {
-				models = append(models, Model{ID: id, Name: model.Name})
+			if level != "" && modelID.MatchString(id) && !hasModel(c.models, id) && !hasModel(models[first:], id) {
+				models = append(models, Model{ID: id, Name: model.Name, Effort: level})
 			}
 		}
 		add(thought.current)
@@ -132,11 +133,18 @@ func (c *client) setConfig(key, value string) error {
 func (c *client) selectConfigModel(id string) error {
 	var effort string
 	if !hasModel(c.models, id) {
-		i := strings.LastIndexByte(id, '-')
-		if i <= 0 || !configEffort(id[i+1:]) || !hasModel(c.models, id[:i]) {
+		// A level may contain hyphens. Match the longest offered model
+		// prefix, then let setConfig verify the level for that model.
+		base := ""
+		for _, model := range c.models {
+			if len(model.ID) > len(base) && strings.HasPrefix(id, model.ID+"-") {
+				base = model.ID
+			}
+		}
+		if base == "" || len(base)+1 >= len(id) {
 			return ErrModelUnavailable
 		}
-		id, effort = id[:i], id[i+1:]
+		id, effort = base, id[len(base)+1:]
 	}
 	mode := c.config["mode"]
 	if mode.id != "" {

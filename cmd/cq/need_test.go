@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/history"
-	"github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/proxy"
 	"github.com/jacobcxdev/cq/internal/quota"
 )
@@ -61,7 +59,7 @@ func TestNeedCommandDispatchPersistsHintAndPreservesInvalidReplacement(t *testin
 	original, originalLocal := codexResetsDependenciesFactory, needLocalDependencies
 	t.Cleanup(func() { codexResetsDependenciesFactory, needLocalDependencies = original, originalLocal })
 	fixture := newCodexResetCLIFixture(nil)
-	fixture.deps.App.Schedule = codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "state", "schedule.json"))
+	fixture.deps.App.Schedule = newResetTestSchedule(t, "schedule.json")
 	rate := 6 / time.Hour.Seconds()
 	key := history.BurnRateKey{ProviderID: "codex", AccountKey: "acct-1", Window: "7d"}
 	fixture.deps.App.History = needTestHistory{staticCodexResetCLIHistory{estimates: history.RateEstimates{key: {Samples: 4, RecentRatePctPerS: &rate}}}}

@@ -10,12 +10,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/alecthomas/kong"
-	"github.com/jacobcxdev/cq/internal/dots"
+	"github.com/jacobcxdev/cq/internal/codexdesktop"
 	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
@@ -27,10 +28,13 @@ type CodexDesktopCmd struct {
 	Start   CodexDotsActionCmd  `cmd:"" help:"Start the desktop runtime"`
 	Stop    CodexDotsActionCmd  `cmd:"" help:"Stop the runtime after quitting ChatGPT"`
 	Status  CodexDotsActionCmd  `cmd:"" help:"Check desktop runtime and Dots readiness"`
+	Recover struct {
+		Thread string `arg:"" help:"Remote Codex thread link with hostId"`
+	} `cmd:"" help:"Refresh an unconfirmed submission in one idle remote chat without resending it"`
 }
 
 func (d CodexDesktopCmd) options() *CodexDotsCmd {
-	return &CodexDotsCmd{Root: d.Root, Install: d.Install}
+	return &CodexDotsCmd{Root: d.Root, Install: d.Install, recoverLink: d.Recover.Thread}
 }
 
 // CodexDotsCmd manages the Dots adapter and its private state.
@@ -47,6 +51,8 @@ type CodexDotsCmd struct {
 	Prime     CodexDotsPrimeCmd     `cmd:"" help:"Prime a Dot or all discovered Dots"`
 	Broadcast CodexDotsBroadcastCmd `cmd:"" help:"Send a user message to every discovered Dot"`
 	Board     CodexDotsBoardCmd     `cmd:"" help:"Show or assign one local chat as the shared Dot message board"`
+
+	recoverLink string // Only the desktop command accepts this argument.
 }
 
 type CodexDotsInstallCmd struct {
@@ -73,10 +79,10 @@ type CodexDotsBoardCmd struct {
 }
 
 func dotsExitCode(err error) int {
-	if errors.Is(err, dots.ErrDesktopPackageBusy) {
-		return dots.DesktopPackageBusyExitCode
+	if errors.Is(err, codexdesktop.ErrDesktopPackageBusy) {
+		return codexdesktop.DesktopPackageBusyExitCode
 	}
-	var child *dots.CloudStdioExitError
+	var child *codexdesktop.CloudStdioExitError
 	if errors.As(err, &child) && child.Code > 0 && child.Code <= 255 {
 		return child.Code
 	}
@@ -84,34 +90,42 @@ func dotsExitCode(err error) int {
 }
 
 var dotsBoardThread = regexp.MustCompile(`^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+var desktopRecoveryLink = regexp.MustCompile(`^codex://threads/([0-9a-f-]+)\?hostId=remote-control(?::|%3[Aa])(env_[A-Za-z0-9_-]+)$`)
+var errDesktopRecoveryLink = errors.New("expected one remote Codex thread link with a hostId")
 
 type dotsRunner struct {
 	home       func() (string, error)
 	executable func() (string, error)
 	baseURL    func() (string, error)
-	app        func() (dots.Settings, string, error)
+	app        func() (codexdesktop.Settings, string, error)
 	launch     func(context.Context, string, io.Writer, io.Writer) error
-	run        func(context.Context, dots.Controller, dots.Request) (map[string]any, error)
+	recover    func(codexdesktop.Controller, context.Context, string, string) (string, error)
+	run        func(context.Context, codexdesktop.Controller, codexdesktop.Request) (map[string]any, error)
 }
 
 func defaultDotsRunner() dotsRunner {
+	return dotsRunnerWithConfig(proxy.LoadExistingConfig)
+}
+
+func dotsRunnerWithConfig(loadConfig func() (*proxy.Config, error)) dotsRunner {
 	return dotsRunner{
 		home: os.UserHomeDir,
 		executable: func() (string, error) {
 			return dotsExecutable(os.Args[0])
 		},
 		baseURL: func() (string, error) {
-			cfg, err := proxy.LoadExistingConfig()
+			cfg, err := loadConfig()
 			if err != nil {
 				return "", fmt.Errorf("CQ proxy configuration unavailable: %w", err)
 			}
 			return "http://127.0.0.1:" + strconv.Itoa(cfg.Port), nil
 		},
-		app: resolveDotsInstallApp,
+		app:     resolveDotsInstallApp,
+		recover: codexdesktop.Controller.RecoverSubmission,
 		launch: func(ctx context.Context, root string, stdout, stderr io.Writer) error {
-			return dots.RunHelper(ctx, "desktop-launch", root, nil, os.Stdin, stdout, stderr)
+			return codexdesktop.RunHelper(ctx, "desktop-launch", root, nil, os.Stdin, stdout, stderr)
 		},
-		run: func(ctx context.Context, controller dots.Controller, request dots.Request) (map[string]any, error) {
+		run: func(ctx context.Context, controller codexdesktop.Controller, request codexdesktop.Request) (map[string]any, error) {
 			return controller.Execute(ctx, request)
 		},
 	}
@@ -130,7 +144,7 @@ func dotsNativeLaunch(command, root, mode string) (bool, error) {
 	case "install":
 		return mode == "native", nil
 	case "start", "sync":
-		data, err := dots.ReadOwned(filepath.Join(root, "settings.json"), "")
+		data, err := codexdesktop.ReadOwned(filepath.Join(root, "settings.json"), "")
 		if err != nil {
 			return false, err
 		}
@@ -151,7 +165,7 @@ func runCodexDotsEntry(args []string, stdout, stderr io.Writer) (bool, error) {
 		if len(args) < 3 {
 			return true, fmt.Errorf("Dots helper requires a role and installation root")
 		}
-		return true, dots.RunHelper(context.Background(), args[1], args[2], args[3:], os.Stdin, stdout, stderr)
+		return true, codexdesktop.RunHelper(context.Background(), args[1], args[2], args[3:], os.Stdin, stdout, stderr)
 	}
 	filtered := make([]string, 0, len(args))
 	jsonOutput := false
@@ -203,6 +217,10 @@ func runCodexDotsEntry(args []string, stdout, stderr io.Writer) (bool, error) {
 		}
 	}
 	if err != nil {
+		// Parser errors can echo an unexpected argument, including a private URL.
+		if filtered[1] == "desktop" && slices.Contains(filtered[2:], "recover") {
+			return true, errDesktopRecoveryLink
+		}
 		return true, err
 	}
 	if filtered[1] == "desktop" {
@@ -211,7 +229,7 @@ func runCodexDotsEntry(args []string, stdout, stderr io.Writer) (bool, error) {
 	return true, defaultDotsRunner().execute(context.Background(), &options, parsed.Command(), jsonOutput, stdout, stderr)
 }
 
-func (runner dotsRunner) execute(ctx context.Context, options *CodexDotsCmd, command string, _ bool, stdout, stderr io.Writer) error {
+func (runner dotsRunner) execute(ctx context.Context, options *CodexDotsCmd, command string, jsonOutput bool, stdout, stderr io.Writer) error {
 	home, err := runner.home()
 	if err != nil {
 		return err
@@ -229,7 +247,7 @@ func (runner dotsRunner) execute(ctx context.Context, options *CodexDotsCmd, com
 	if dotsContains(canonicalDotsPath(root), canonicalDotsPath(home)) {
 		return fmt.Errorf("Dots root must not contain the home directory")
 	}
-	protectedState, err := dots.ProtectedAppRoots(home)
+	protectedState, err := codexdesktop.ProtectedAppRoots(home)
 	if err != nil {
 		return err
 	}
@@ -264,7 +282,7 @@ func (runner dotsRunner) execute(ctx context.Context, options *CodexDotsCmd, com
 			return fmt.Errorf("board must be an exact local thread ID or codex://threads/ID link")
 		}
 	}
-	request := dots.Request{Operation: op}
+	request := codexdesktop.Request{Operation: op}
 	if op == "install" {
 		install := options.Install
 		if err := dotsInstallApp(&install, runner.app); err != nil {
@@ -298,7 +316,7 @@ func (runner dotsRunner) execute(ctx context.Context, options *CodexDotsCmd, com
 				return fmt.Errorf("Dots root overlaps an app or credential path")
 			}
 		}
-		request.Install = dots.InstallOptions{Root: root, App: install.App, SystemAuth: install.SystemAuth,
+		request.Install = codexdesktop.InstallOptions{Root: root, App: install.App, SystemAuth: install.SystemAuth,
 			CQAccounts: install.CQAccounts, AccountSource: install.AccountSource, Mode: install.Mode}
 	}
 	if op == "prime" {
@@ -337,7 +355,31 @@ func (runner dotsRunner) execute(ctx context.Context, options *CodexDotsCmd, com
 		return err
 	}
 	request.Install.Executable, request.Install.BaseURL = executable, baseURL
-	controller := dots.Controller{Root: root, Executable: executable, BaseURL: baseURL, Stdout: stdout, Stderr: stderr}
+	controller := codexdesktop.Controller{Root: root, Executable: executable, BaseURL: baseURL, Stdout: stdout, Stderr: stderr}
+	if op == "recover" {
+		target := desktopRecoveryLink.FindStringSubmatch(options.recoverLink)
+		if target == nil || !dotsBoardThread.MatchString(target[1]) {
+			return errDesktopRecoveryLink
+		}
+		status, err := runner.recover(controller, ctx, "remote-control:"+target[2], target[1])
+		if err != nil {
+			return err
+		}
+		var message string
+		switch status {
+		case "refreshed":
+			message = "Refreshed the remote chat."
+		case "clear":
+			message = "No unconfirmed submission found."
+		default:
+			return errors.New("unexpected desktop recovery status")
+		}
+		if jsonOutput {
+			return json.NewEncoder(stdout).Encode(map[string]string{"status": status})
+		}
+		_, err = fmt.Fprintln(stdout, message, "No message was resent.")
+		return err
+	}
 	result, runErr := runner.run(ctx, controller, request)
 	if result != nil {
 		encoder := json.NewEncoder(stdout)

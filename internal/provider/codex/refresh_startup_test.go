@@ -70,7 +70,7 @@ func TestManagedRefreshStartupRecovery(t *testing.T) {
 			open := func(context.Context, CredentialOwnerCapability, fsutil.DurableFileSystem, string) (CredentialAuthorityCapabilities, func() error, error) {
 				return CredentialAuthorityCapabilities{Role: CredentialAuthorityPrimary, LifecycleBound: true, RootKey: bytes.Repeat([]byte{0x73}, 32), RefreshMutationBackend: m, CredentialOwnerBackend: o}, func() error { return nil }, nil
 			}
-			if err := refreshOwnerInitializer(open)(ctx, restarted, control); err != nil {
+			if err := RefreshOwnerInitializer(open)(ctx, restarted, control); err != nil {
 				t.Fatal(err)
 			}
 			if restarted.refreshAuthorityErr != nil {

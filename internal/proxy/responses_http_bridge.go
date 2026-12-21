@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -218,7 +219,7 @@ func boundResponsesBridgeInput(input []json.RawMessage, currentItems, maxBytes i
 	}
 	// RawMessage content can expand when json.Marshal escapes HTML characters.
 	encodedSizes := make([]int, len(input))
-	size := 2
+	size := 1 // Opening bracket. The final item's separator counts the closing bracket.
 	for index, item := range input {
 		encoded, err := json.Marshal(item)
 		if err != nil {
@@ -235,8 +236,12 @@ func boundResponsesBridgeInput(input []json.RawMessage, currentItems, maxBytes i
 	}
 	// A cut cannot leave a tool result without its earlier call.
 	safeCut := make([]bool, len(input))
+	lastNotice := -1
 	pendingCalls := make(map[string]int)
 	for index := len(input) - 1; index >= 0; index-- {
+		if lastNotice < 0 && bytes.Equal(input[index], responsesHistoryOmittedMessage) {
+			lastNotice = index
+		}
 		var call struct {
 			Type   string `json:"type"`
 			CallID string `json:"call_id"`
@@ -258,49 +263,31 @@ func boundResponsesBridgeInput(input []json.RawMessage, currentItems, maxBytes i
 		}
 		safeCut[index] = len(pendingCalls) == 0
 	}
-	var preamble []json.RawMessage
-	if responsesBridgeMessageRole(input[0]) == "developer" {
-		preamble = input[:1]
-	}
-	reserved := 2 + len(responsesHistoryOmittedMessage) + 1
-	for index := range preamble {
-		reserved += encodedSizes[index]
-	}
-	currentStart := len(input) - currentItems
-	if currentItems == 0 {
-		currentStart = len(input) - 1
-	}
-	suffixSize := 0
-	start := -1
-	for index := len(input) - 1; index >= 1; index-- {
-		suffixSize += encodedSizes[index]
-		if reserved+suffixSize > maxBytes {
-			break
+	// Remove the smallest safe prefix, charging instructions in that prefix
+	// exactly once. Later developer messages can change earlier guidance.
+	currentStart := len(input) - max(currentItems, 1)
+	remaining := size + len(responsesHistoryOmittedMessage) + 1
+	var instructions []json.RawMessage
+	for start := 1; start <= currentStart; start++ {
+		item := input[start-1]
+		role := responsesBridgeMessageRole(item)
+		if (role == "developer" || role == "system") && !bytes.Equal(item, responsesHistoryOmittedMessage) {
+			instructions = append(instructions, item)
+		} else {
+			remaining -= encodedSizes[start-1]
 		}
-		if index <= currentStart {
-			role := responsesBridgeMessageRole(input[index])
-			if safeCut[index] && (role == "user" || role == "developer") {
-				start = index
-			}
+		// The current turn may exceed the replay budget. Never split it,
+		// grow a request or accumulate notices on repeated trims.
+		if start <= lastNotice || !safeCut[start] || remaining >= size || remaining > maxBytes && start < currentStart {
+			continue
+		}
+		switch responsesBridgeMessageRole(input[start]) {
+		case "user", "developer", "system":
+			instructions = append(instructions, responsesHistoryOmittedMessage)
+			return append(instructions, input[start:]...), true
 		}
 	}
-	if start < 0 {
-		// A single large current turn may be valid upstream. Only discard
-		// complete older history, never part of the current turn.
-		role := ""
-		if currentStart < len(input) {
-			role = responsesBridgeMessageRole(input[currentStart])
-		}
-		if currentStart == 0 || !safeCut[currentStart] || (role != "user" && role != "developer") {
-			return input, false
-		}
-		start = currentStart
-	}
-	bounded := make([]json.RawMessage, 0, len(preamble)+1+len(input)-start)
-	bounded = append(bounded, preamble...)
-	bounded = append(bounded, responsesHistoryOmittedMessage)
-	bounded = append(bounded, input[start:]...)
-	return bounded, true
+	return input, false
 }
 
 func responsesBridgeMessageRole(item json.RawMessage) string {

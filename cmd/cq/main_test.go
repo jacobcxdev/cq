@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -10,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -213,21 +213,12 @@ func TestDispatchUnknownCommandReturnsError(t *testing.T) {
 }
 
 func TestDispatchCodexAccountsJSON(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows CQ account roots use User Shell Folders; this environment fixture cannot isolate default credential control")
+	accounts := func(id provider.ID, jsonOutput bool) error {
+		if id != provider.Codex || !jsonOutput {
+			return fmt.Errorf("unexpected accounts command: provider=%q json=%t", id, jsonOutput)
+		}
+		return app.RunAccountsWithInventory(t.Context(), id, jsonOutput, &staticProxyCodexRoutingInventory{})
 	}
-	t.Setenv("HOME", t.TempDir())
-	tempRoot := os.TempDir()
-	if runtime.GOOS == "darwin" {
-		tempRoot = "/private/tmp"
-	}
-	shortConfigDir, err := os.MkdirTemp(tempRoot, "cq-accounts-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(shortConfigDir) })
-	t.Setenv("XDG_CONFIG_HOME", shortConfigDir)
-
 	for _, args := range [][]string{
 		{"codex", "accounts", "--json"},
 		{"--json", "codex", "accounts"},
@@ -251,11 +242,15 @@ func TestDispatchCodexAccountsJSON(t *testing.T) {
 		}
 		originalStdout := os.Stdout
 		os.Stdout = writer
-		dispatchErr := dispatch(parsed, &cli)
-		_ = writer.Close()
+		dispatchErr := dispatchWithAccounts(parsed, &cli, accounts)
 		os.Stdout = originalStdout
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
 		output, readErr := io.ReadAll(reader)
-		_ = reader.Close()
+		if err := reader.Close(); err != nil {
+			t.Fatal(err)
+		}
 		if dispatchErr != nil {
 			t.Fatalf("dispatch(%v): %v", args, dispatchErr)
 		}

@@ -66,7 +66,7 @@ func newAgreementPortfolio(t *testing.T, balances, dailyRates []int, untilFree, 
 		}
 	}
 	f.deps.App.History = staticCodexResetCLIHistory{estimates: f.estimates}
-	f.deps.App.Schedule = codex.NewResetAutomationStore(fsutil.OSFileSystem{}, filepath.Join(newCodexResetCLITempDir(t), "state", "schedule.json"))
+	f.deps.App.Schedule = newResetTestSchedule(t, "schedule.json")
 	return f
 }
 
@@ -100,7 +100,7 @@ func (f *agreementPortfolio) withWorker(t *testing.T, check func(*proxy.CodexRes
 		}
 		return err
 	}, func() time.Time { return now })
-	scheduler.LoadSchedule = codex.NewResetAutomationStore(fsutil.OSFileSystem{}, f.deps.App.Schedule.Path).Load
+	scheduler.LoadSchedule = codex.NewResetAutomationStore(f.deps.App.Schedule.FS, f.deps.App.Schedule.Path).Load
 	gate := proxy.NewRuntimeUpgradeAdmission()
 	if err := scheduler.Activate(t.Context(), gate); err != nil {
 		t.Fatal(err)
@@ -130,7 +130,7 @@ func (f *agreementPortfolio) routeLedger(t *testing.T, inventory codex.Inventory
 		ledger.ObserveQuotaSnapshot(codex.AccountKey(usage.AccountKey), proxy.QuotaSnapshot{FetchedAt: now(), Result: usage})
 	}
 	if f.reservePath != "" {
-		reserve, err := proxy.OpenCodexReserve(fsutil.OSFileSystem{}, f.reservePath, ledger, &staticProxyCodexStartupInventory{inventory: inventory}, now)
+		reserve, err := proxy.OpenCodexReserve(f.deps.App.Schedule.FS, f.reservePath, ledger, &staticProxyCodexStartupInventory{inventory: inventory}, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -165,7 +165,7 @@ func (f *agreementPortfolio) report(t *testing.T, worker *proxy.CodexResetSchedu
 	t.Helper()
 	// Reopen through the same adapter runCheck uses. The executor status is
 	// obtained from the active scheduler at its control-socket boundary.
-	store := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, f.deps.App.Schedule.Path)
+	store := codex.NewResetAutomationStore(f.deps.App.Schedule.FS, f.deps.App.Schedule.Path)
 	runner := app.Runner{
 		Clock: f.deps.App.Clock, History: f.deps.App.History,
 		CodexAnnouncedReset: f.deps.App.AnnouncedReset,
@@ -480,13 +480,16 @@ func testAgreementProtectedReserve(t *testing.T) {
 	f.backend.snapshot.Accounts[0].Active = true
 	f.backend.snapshot.Inventory.Accounts[0].Active = true
 	delete(f.backend.credits, f.backend.snapshot.Accounts[0].AccountKey)
-	f.reservePath = filepath.Join(t.TempDir(), "state", "reserve.json")
+	f.reservePath = filepath.Join(filepath.Dir(f.deps.App.Schedule.Path), "reserve.json")
+	if err := fsutil.EnsureSecureDirectory(f.deps.App.Schedule.FS, filepath.Dir(f.reservePath)); err != nil {
+		t.Fatal(err)
+	}
 	ledger := f.routeLedger(t, f.backend.snapshot.Inventory)
 	if _, err := ledger.Reserve.Control("set", quota.Window7Day, 5); err != nil {
 		t.Fatal(err)
 	}
 	f.deps.App.Reserve = func(_ context.Context, snapshot codex.ResetAccountSnapshot, usage []quota.Result, now time.Time) (quota.ReservePolicy, error) {
-		return readCodexResetReserve(fsutil.OSFileSystem{}, f.reservePath, snapshot, usage, now)
+		return readCodexResetReserve(f.deps.App.Schedule.FS, f.reservePath, snapshot, usage, now)
 	}
 	f.accept(t)
 	f.withWorker(t, func(worker *proxy.CodexResetScheduler) {

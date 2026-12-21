@@ -12,7 +12,22 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
+
+// Windows has no installed-process verifier. For the injected runner,
+// bind its fixture proof to the exact file contents on each capture.
+func captureTestCodexInstalledClient(path string) (codexInstalledExecutableProof, error) {
+	if runtime.GOOS != "windows" {
+		return captureCodexInstalledExecutable(path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return codexInstalledExecutableProof{}, err
+	}
+	return testCodexInstalledExecutableProof(path, string(data)), nil
+}
 
 type testCodexInstalledHTTPExerciseFunc func(context.Context) error
 
@@ -21,11 +36,12 @@ func (exercise testCodexInstalledHTTPExerciseFunc) Run(ctx context.Context) erro
 }
 
 func TestCodexInstalledHTTPClientExerciseUsesIsolatedExactClient(t *testing.T) {
+	t.Setenv("TMP", testutil.PrivateRoot(t))
 	executable := filepath.Join(t.TempDir(), "codex")
 	if err := os.WriteFile(executable, []byte("exact client"), 0o500); err != nil {
 		t.Fatalf("write exact client: %v", err)
 	}
-	proof, err := captureCodexInstalledExecutable(executable)
+	proof, err := captureTestCodexInstalledClient(executable)
 	if err != nil {
 		t.Fatalf("capture exact client: %v", err)
 	}
@@ -77,11 +93,12 @@ func TestCodexInstalledHTTPClientExerciseUsesIsolatedExactClient(t *testing.T) {
 }
 
 func TestCodexInstalledWebSocketClientExerciseUsesWebSocketProvider(t *testing.T) {
+	t.Setenv("TMP", testutil.PrivateRoot(t))
 	executable := filepath.Join(t.TempDir(), "codex")
 	if err := os.WriteFile(executable, []byte("exact client"), 0o500); err != nil {
 		t.Fatal(err)
 	}
-	proof, err := captureCodexInstalledExecutable(executable)
+	proof, err := captureTestCodexInstalledClient(executable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +129,7 @@ func TestCodexInstalledHTTPClientExerciseRequiresPerRunToken(t *testing.T) {
 	if err := os.WriteFile(executable, []byte("exact client"), 0o500); err != nil {
 		t.Fatal(err)
 	}
-	proof, err := captureCodexInstalledExecutable(executable)
+	proof, err := captureTestCodexInstalledClient(executable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,11 +298,12 @@ func TestRunCodexInstalledVersionCommandUsesInstalledCodexExecutable(t *testing.
 }
 
 func TestCodexInstalledHTTPClientExerciseRejectsNonExactPong(t *testing.T) {
+	t.Setenv("TMP", testutil.PrivateRoot(t))
 	executable := filepath.Join(t.TempDir(), "codex")
 	if err := os.WriteFile(executable, []byte("exact client"), 0o500); err != nil {
 		t.Fatalf("write exact client: %v", err)
 	}
-	proof, err := captureCodexInstalledExecutable(executable)
+	proof, err := captureTestCodexInstalledClient(executable)
 	if err != nil {
 		t.Fatalf("capture exact client: %v", err)
 	}
@@ -309,11 +327,12 @@ func TestCodexInstalledHTTPClientExerciseRejectsNonExactPong(t *testing.T) {
 }
 
 func TestCodexInstalledHTTPClientExerciseRejectsUnexpectedBootstrapRoute(t *testing.T) {
+	t.Setenv("TMP", testutil.PrivateRoot(t))
 	executable := filepath.Join(t.TempDir(), "codex")
 	if err := os.WriteFile(executable, []byte("exact client"), 0o500); err != nil {
 		t.Fatal(err)
 	}
-	proof, err := captureCodexInstalledExecutable(executable)
+	proof, err := captureTestCodexInstalledClient(executable)
 	if err != nil {
 		t.Fatal(err)
 	}

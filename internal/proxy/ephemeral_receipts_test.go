@@ -13,6 +13,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestEphemeralReceiptStoresPruneExpiredAndCorruptReceipts(t *testing.T) {
@@ -24,7 +25,7 @@ func TestEphemeralReceiptStoresPruneExpiredAndCorruptReceipts(t *testing.T) {
 		{
 			name: "admission", prefix: "consumed-",
 			open: func(path string, _ time.Time) (func() error, error) {
-				store, err := OpenNormalCallerAdmissionStore(fsutil.OSFileSystem{}, path)
+				store, err := OpenNormalCallerAdmissionStore(testutil.PrivateFS(t, path), path)
 				return store.Close, err
 			},
 		},
@@ -32,7 +33,7 @@ func TestEphemeralReceiptStoresPruneExpiredAndCorruptReceipts(t *testing.T) {
 			name: "dispatch", prefix: "dispatch-permit-",
 			open: func(path string, now time.Time) (func() error, error) {
 				store, err := OpenCallerDispatchPermitStore(
-					fsutil.OSFileSystem{}, path, bytes.Repeat([]byte{0x41}, 32),
+					testutil.PrivateFS(t, path), path, bytes.Repeat([]byte{0x41}, 32),
 					func() time.Time { return now }, bytes.NewReader(bytes.Repeat([]byte{0x42}, 16)),
 				)
 				return store.Close, err
@@ -42,10 +43,11 @@ func TestEphemeralReceiptStoresPruneExpiredAndCorruptReceipts(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			now := time.Now().UTC()
-			directory := filepath.Join(t.TempDir(), "receipts")
+			directory := filepath.Join(testutil.PrivateRoot(t), "receipts")
 			if err := os.MkdirAll(directory, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			testutil.SetPrivateDir(t, directory)
 			expiredID := strings.Repeat("a", 32)
 			liveID := strings.Repeat("b", 32)
 			corruptID := strings.Repeat("c", 32)
@@ -55,6 +57,7 @@ func TestEphemeralReceiptStoresPruneExpiredAndCorruptReceipts(t *testing.T) {
 			if err := os.WriteFile(corruptPath, []byte("not-json"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			testutil.SetMode(t, corruptPath, 0o600)
 			old := now.Add(-ephemeralReceiptCorruptMaxAge - time.Hour)
 			if err := os.Chtimes(corruptPath, old, old); err != nil {
 				t.Fatal(err)
@@ -114,15 +117,16 @@ func TestEphemeralReceiptHealthTracksCurrentPruneFailure(t *testing.T) {
 
 func TestEphemeralReceiptPruneDoesNotSkipDeletedDirectoryBatches(t *testing.T) {
 	now := time.Now().UTC()
-	directory := filepath.Join(t.TempDir(), "receipts")
+	directory := filepath.Join(testutil.PrivateRoot(t), "receipts")
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetPrivateDir(t, directory)
 	for index := 0; index < 2*ephemeralReceiptScanBatch+17; index++ {
 		id := fmt.Sprintf("%032x", index)
 		writeEphemeralReceiptFixture(t, directory, "consumed-", id, now.Add(-2*ephemeralReceiptExpiryGrace), "admission")
 	}
-	store, err := OpenNormalCallerAdmissionStore(fsutil.OSFileSystem{}, directory)
+	store, err := OpenNormalCallerAdmissionStore(testutil.PrivateFS(t, directory), directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,11 +183,12 @@ func TestEphemeralReceiptPruneDoesNotBlockStartupOrRequest(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "receipts")
+			path := filepath.Join(testutil.PrivateRoot(t), "receipts")
 			if err := os.MkdirAll(path, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			fsys := &blockingEphemeralReceiptFS{started: make(chan struct{}), release: make(chan struct{})}
+			testutil.SetPrivateDir(t, path)
+			fsys := &blockingEphemeralReceiptFS{OSFileSystem: testutil.PrivateFS(t, path), started: make(chan struct{}), release: make(chan struct{})}
 			type openResult struct {
 				close   func() error
 				operate func() error
@@ -290,7 +295,9 @@ func writeEphemeralReceiptFixture(t *testing.T, directory, prefix, id string, va
 	if kind == "dispatch" {
 		document = `{"permit_id":"` + id + `","valid_until":"` + validUntil.Format(time.RFC3339Nano) + `"}`
 	}
-	if err := os.WriteFile(filepath.Join(directory, prefix+id+".json"), []byte(document), 0o600); err != nil {
+	path := filepath.Join(directory, prefix+id+".json")
+	if err := os.WriteFile(path, []byte(document), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, path, 0o600)
 }

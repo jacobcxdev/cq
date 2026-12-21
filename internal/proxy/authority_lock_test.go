@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestLifecycleHolderProofJSONExcludesInMemoryFileID(t *testing.T) {
@@ -107,22 +109,24 @@ func TestAuthorityLockRejectsOrderInversion(t *testing.T) {
 }
 
 func TestAuthorityLockProductionBackendInitialisesFixedLifecycleFile(t *testing.T) {
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, root)
 	if err := os.Chmod(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	directory, err := (fsutil.OSFileSystem{}).OpenSecureDirectory(root)
+	filesystem := testutil.PrivateFS(t, root)
+	directory, err := filesystem.OpenSecureDirectory(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer directory.Close()
-	backend := NewProductionLifecycleBackend(fsutil.OSFileSystem{}, bytes.NewReader(bytes.Repeat([]byte{0x41}, 64)))
+	backend := NewProductionLifecycleBackend(filesystem, bytes.NewReader(bytes.Repeat([]byte{0x41}, 64)))
 	handle, err := InitialiseLifecycle(context.Background(), backend, directory, "candidate", NewAuthorityLockOrder())
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantPath := filepath.Join(root, ".cq-instance-candidate.lifecycle.lock")
-	info, err := os.Lstat(wantPath)
+	info, err := filesystem.Lstat(wantPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,17 +146,74 @@ func TestAuthorityLockProductionBackendInitialisesFixedLifecycleFile(t *testing.
 	}
 }
 
-func TestAuthorityLockProductionAcquireNeverCreatesMissingLifecycleFile(t *testing.T) {
-	root := t.TempDir()
-	if err := os.Chmod(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	directory, err := (fsutil.OSFileSystem{}).OpenSecureDirectory(root)
+func TestAuthorityLockProductionContention(t *testing.T) {
+	root := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, root)
+	fs := testutil.PrivateFS(t, root)
+	directory, err := fs.OpenSecureDirectory(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer directory.Close()
-	backend := NewProductionLifecycleBackend(fsutil.OSFileSystem{}, bytes.NewReader(bytes.Repeat([]byte{0x42}, 128)))
+	backend := NewProductionLifecycleBackend(fs, rand.Reader)
+	acquire := func(mode LifecycleLockMode) (*LifecycleLockHandle, error) {
+		return AcquireLifecycle(t.Context(), backend, directory, "instance", mode, NewAuthorityLockOrder())
+	}
+	held := func(mode LifecycleLockMode) {
+		t.Helper()
+		handle, err := acquire(mode)
+		if handle != nil {
+			_ = handle.Release()
+		}
+		if !errors.Is(err, ErrLifecycleLockHeld) {
+			t.Fatalf("competing %s lock: %v", mode, err)
+		}
+	}
+	first, err := InitialiseLifecycle(t.Context(), backend, directory, "instance", NewAuthorityLockOrder())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Release()
+	held(LifecycleShared)
+	held(LifecycleExclusive)
+	if err := first.DowngradeToShared(); err != nil {
+		t.Fatal(err)
+	}
+	held(LifecycleExclusive)
+	second, err := acquire(LifecycleShared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Release()
+	if err := first.Release(); err != nil {
+		t.Fatal(err)
+	}
+	held(LifecycleExclusive)
+	if err := second.Release(); err != nil {
+		t.Fatal(err)
+	}
+	last, err := acquire(LifecycleExclusive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := last.Release(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAuthorityLockProductionAcquireNeverCreatesMissingLifecycleFile(t *testing.T) {
+	root := testutil.PrivateRoot(t)
+	testutil.SetPrivateDir(t, root)
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	filesystem := testutil.PrivateFS(t, root)
+	directory, err := filesystem.OpenSecureDirectory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer directory.Close()
+	backend := NewProductionLifecycleBackend(filesystem, bytes.NewReader(bytes.Repeat([]byte{0x42}, 128)))
 	for _, mode := range []LifecycleLockMode{LifecycleShared, LifecycleExclusive} {
 		basename := string(mode)
 		if _, err := AcquireLifecycle(context.Background(), backend, directory, basename, mode, NewAuthorityLockOrder()); !errors.Is(err, os.ErrNotExist) {

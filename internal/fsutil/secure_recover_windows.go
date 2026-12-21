@@ -7,14 +7,52 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 // SealOwnedExternalCacheFileInDirectory repairs a user-owned, mutation-safe
 // file to the private ACL after its exact bytes and retained identity are proved.
-func SealOwnedExternalCacheFileInDirectory(fsys OSFileSystem, directory SecureDirectory, dirPath, name string, expectedIdentity SecureFileIdentity, expected []byte) (resultErr error) {
+func SealOwnedExternalCacheFileInDirectory(fsys OSFileSystem, directory SecureDirectory, dirPath, name string, expectedIdentity SecureFileIdentity, expected []byte) error {
+	return sealWindowsCacheFile(fsys, directory, dirPath, name, expectedIdentity, expected, nil)
+}
+
+// SealLegacyRoutingJournal handles the default group owner used by old
+// elevated Windows writers. Only this journal may migrate from that owner.
+func SealLegacyRoutingJournal(fsys OSFileSystem, directory SecureDirectory, dirPath string, info os.FileInfo, expected []byte) error {
+	const name = "codex-routing-mode.json"
+	id, ok := fsys.FileIdentity(info)
+	if !ok {
+		return ErrUnsafeSecurePath
+	}
+	if err := ValidateExternalCacheFile(fsys, info); err == nil {
+		return SealOwnedExternalCacheFileInDirectory(fsys, directory, dirPath, name, id, expected)
+	}
+	if err := ValidateRetainedExternalImportFile(fsys, info); err != nil {
+		return err
+	}
+	// TOKEN_OWNER contains a pointer into the SID storage that follows it.
+	var token struct {
+		Owner *windows.SID
+		Data  [len(SecurePrincipal{}.SID)]byte
+	}
+	var size uint32
+	if err := windows.GetTokenInformation(windows.GetCurrentProcessToken(), windows.TokenOwner,
+		(*byte)(unsafe.Pointer(&token)), uint32(unsafe.Sizeof(token)), &size); err != nil {
+		return err
+	}
+	owner, ok := windowsPrincipal(token.Owner)
+	fileOwner, known := fsys.FileOwnerPrincipal(info)
+	if !ok || !known || owner != fileOwner || !token.Owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
+		return ErrUnsafeSecurePath
+	}
+	return sealWindowsCacheFile(fsys, directory, dirPath, name, id, expected, &owner)
+}
+
+func sealWindowsCacheFile(fsys OSFileSystem, directory SecureDirectory, dirPath, name string, expectedIdentity SecureFileIdentity, expected []byte, legacyOwner *SecurePrincipal) (resultErr error) {
 	retained, ok := directory.(*windowsSecureDirectory)
 	if !ok {
 		return ErrSecureCapabilityUnavailable
@@ -25,9 +63,13 @@ func SealOwnedExternalCacheFileInDirectory(fsys OSFileSystem, directory SecureDi
 	if err := ValidateOwnerControlledDirectoryHandle(fsys, directory, dirPath); err != nil {
 		return err
 	}
+	access := uint32(windows.FILE_GENERIC_READ | windows.WRITE_DAC | windows.READ_CONTROL | windows.SYNCHRONIZE)
+	if legacyOwner != nil {
+		access |= windows.WRITE_OWNER
+	}
 	opened, err := openWindowsRelative(
 		windows.Handle(retained.file.Fd()), name,
-		windows.FILE_GENERIC_READ|windows.WRITE_DAC|windows.READ_CONTROL|windows.SYNCHRONIZE,
+		access,
 		windows.FILE_SHARE_READ, windows.FILE_OPEN, windows.FILE_NON_DIRECTORY_FILE, nil,
 	)
 	if err != nil {
@@ -42,7 +84,14 @@ func SealOwnedExternalCacheFileInDirectory(fsys OSFileSystem, directory SecureDi
 	if err != nil {
 		return err
 	}
-	if err := ValidateExternalCacheFile(fsys, info); err != nil {
+	if legacyOwner != nil {
+		if err := ValidateRetainedExternalImportFile(fsys, info); err != nil {
+			return err
+		}
+		if owner, known := fsys.FileOwnerPrincipal(info); !known || owner != *legacyOwner {
+			return ErrUnsafeSecurePath
+		}
+	} else if err := ValidateExternalCacheFile(fsys, info); err != nil {
 		return err
 	}
 	identity, ok := fsys.FileIdentity(info)
@@ -73,7 +122,16 @@ func SealOwnedExternalCacheFileInDirectory(fsys OSFileSystem, directory SecureDi
 	if err != nil {
 		return err
 	}
-	if err := windows.SetSecurityInfo(windows.Handle(file.Fd()), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+	flags := windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION)
+	var owner *windows.SID
+	if legacyOwner != nil {
+		owner, _, err = descriptor.Owner()
+		if err != nil {
+			return err
+		}
+		flags |= windows.OWNER_SECURITY_INFORMATION
+	}
+	if err := windows.SetSecurityInfo(windows.Handle(file.Fd()), windows.SE_FILE_OBJECT, flags, owner, nil, dacl, nil); err != nil {
 		return err
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {

@@ -30,7 +30,7 @@ func saveProxyTestConfig(t *testing.T, paths DefaultPaths, cfg *Config) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return saveConfigForPaths(cfg, paths, fsys)
+	return SaveConfigForPaths(cfg, paths, fsys)
 }
 
 func TestPathsForRootsSeparatesCQOwnedData(t *testing.T) {
@@ -79,7 +79,7 @@ func TestSaveConfigSeparatesNormalAndRescueRoots(t *testing.T) {
 
 func TestLoadExistingConfigDoesNotCreateMissingState(t *testing.T) {
 	paths := proxyConfigTestPaths(t)
-	if _, err := loadConfigFile(paths.ConfigFile); !errors.Is(err, os.ErrNotExist) {
+	if _, err := LoadConfigFile(paths.ConfigFile); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("error = %v", err)
 	}
 	if _, err := os.Stat(filepath.Dir(paths.ConfigFile)); !errors.Is(err, os.ErrNotExist) {
@@ -102,7 +102,7 @@ func TestRescueBootstrapSurvivesInvalidNormalConfig(t *testing.T) {
 	if err := os.WriteFile(paths.ConfigFile, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadConfigFile(paths.ConfigFile); err == nil {
+	if _, err := LoadConfigFile(paths.ConfigFile); err == nil {
 		t.Fatal("invalid normal config loaded")
 	}
 	bootstrap, err := loadProxyRescueBootstrapConfig(paths)
@@ -213,7 +213,7 @@ func TestConfigPreservesUnknownFieldsAcrossLoadSave(t *testing.T) {
 	if err := os.WriteFile(paths.ConfigFile, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := loadOrGenerateConfig(paths.ConfigFile)
+	cfg, err := LoadOrGenerateConfig(paths.ConfigFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestConfigPreservesUnknownFieldsAcrossLoadSave(t *testing.T) {
 
 func TestGeneratedConfigDefaultsCodexRoutingEnforce(t *testing.T) {
 	paths := proxyConfigTestPaths(t)
-	cfg, err := loadOrGenerateConfig(paths.ConfigFile)
+	cfg, err := LoadOrGenerateConfig(paths.ConfigFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestConfigCodexRoutingDefaultAccountKeySaveLoad(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
 	}
-	got, err := loadOrGenerateConfig(paths.ConfigFile)
+	got, err := LoadOrGenerateConfig(paths.ConfigFile)
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
@@ -389,7 +389,7 @@ func TestConfigRejectsInvalidCodexRoutingAccountKeys(t *testing.T) {
 
 func TestConfigCodexRoutingPinOverridesWithoutMutatingPolicy(t *testing.T) {
 	paths := proxyConfigTestPaths(t)
-	cfg, err := loadOrGenerateConfig(paths.ConfigFile)
+	cfg, err := LoadOrGenerateConfig(paths.ConfigFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +400,7 @@ func TestConfigCodexRoutingPinOverridesWithoutMutatingPolicy(t *testing.T) {
 	if err := saveProxyTestConfig(t, paths, cfg); err != nil {
 		t.Fatal(err)
 	}
-	got, err := loadOrGenerateConfig(paths.ConfigFile)
+	got, err := LoadOrGenerateConfig(paths.ConfigFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,7 +532,7 @@ func TestConfigDiagnosticsLogPersisted(t *testing.T) {
 		t.Fatalf("persisted diagnostics_log = %q, want %q in %s", persisted, path, data)
 	}
 
-	cfg, err := loadOrGenerateConfig(paths.ConfigFile)
+	cfg, err := LoadOrGenerateConfig(paths.ConfigFile)
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}

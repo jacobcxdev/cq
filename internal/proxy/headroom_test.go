@@ -9,11 +9,15 @@ import (
 	"io"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jacobcxdev/cq/internal/executil"
 	"github.com/jacobcxdev/cq/internal/modelregistry"
 )
 
@@ -1053,26 +1057,64 @@ func TestSpliceMessages(t *testing.T) {
 }
 
 func TestFindPython3_FallsBackToPath(t *testing.T) {
-	python, err := findPython3()
-	if err != nil {
-		t.Fatalf("findPython3: %v", err)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "python3")
+	if runtime.GOOS == "windows" {
+		path += ".exe"
 	}
-	if python == "" {
-		t.Fatal("empty python path")
+	if err := os.WriteFile(path, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if got, err := findPython3In([]string{filepath.Join(dir, "missing")}); err != nil || got != path {
+		t.Fatalf("findPython3In = %q, %v, want %q", got, err, path)
 	}
 }
 
 func TestFindPython3_EmptyPATH(t *testing.T) {
-	t.Skip("findPython3 probes well-known paths outside PATH")
+	t.Setenv("PATH", "")
+	path := filepath.Join(t.TempDir(), "python3")
+	if got, err := findPython3In([]string{path}); !errors.Is(err, exec.ErrNotFound) || got != "" {
+		t.Fatalf("findPython3In = %q, %v, want no interpreter", got, err)
+	}
+	if err := os.WriteFile(path, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := findPython3In([]string{path}); err != nil || got != path {
+		t.Fatalf("findPython3In = %q, %v, want known location %q", got, err, path)
+	}
 }
 
 func TestStartHeadroomBridge_Integration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")
 	}
+	python, err := findPython3()
+	if errors.Is(err, exec.ErrNotFound) {
+		t.Skip("Python 3 is not installed")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	probe := exec.CommandContext(ctx, python, "-c", `import importlib.util; print(importlib.util.find_spec("headroom") is not None)`)
+	executil.SuppressConsoleWindow(probe)
+	out, err := probe.Output()
+	if err != nil {
+		// The Windows Store alias can exist on PATH without an installed interpreter.
+		var exit *exec.ExitError
+		if runtime.GOOS == "windows" && isWindowsPythonAlias(python) && errors.As(err, &exit) && exit.ExitCode() == 9009 {
+			t.Skip("Windows Python alias has no installed interpreter")
+		}
+		t.Fatalf("probe headroom dependency: %v", err)
+	}
+	if strings.TrimSpace(string(out)) == "False" {
+		t.Skip("headroom-ai is not installed for the selected Python interpreter")
+	}
 	bridge, err := StartHeadroomBridge()
 	if err != nil {
-		t.Skipf("headroom bridge unavailable: %v", err)
+		t.Fatal(err)
 	}
 	defer bridge.Stop()
 	body := []byte(`{"model":"claude-sonnet-4-5-20250929","messages":[{"role":"user","content":"hello world hello world hello world hello world"}]}`)

@@ -4,9 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -372,185 +370,6 @@ func TestSecureAtomicWriteReportsIndeterminateAfterRenameDirectoryReplacement(t 
 	}
 }
 
-func TestSecurePathValidationRejectsUnsafeObjects(t *testing.T) {
-	requireUnixSecureFS(t)
-	t.Parallel()
-	root := t.TempDir()
-	privateDir := filepath.Join(root, "private")
-	if err := os.Mkdir(privateDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	privateFile := filepath.Join(privateDir, "state.json")
-	if err := os.WriteFile(privateFile, []byte("state"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Run("directory symlink", func(t *testing.T) {
-		path := filepath.Join(root, "directory-link")
-		if err := os.Symlink(privateDir, path); err != nil {
-			t.Fatal(err)
-		}
-		if err := ValidateSecureDirectory(OSFileSystem{}, path); err == nil {
-			t.Fatal("ValidateSecureDirectory error = nil")
-		}
-	})
-	t.Run("directory type", func(t *testing.T) {
-		if err := ValidateSecureDirectory(OSFileSystem{}, privateFile); err == nil {
-			t.Fatal("ValidateSecureDirectory error = nil")
-		}
-	})
-	t.Run("directory mode", func(t *testing.T) {
-		path := filepath.Join(root, "permissive-directory")
-		if err := os.Mkdir(path, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := ValidateSecureDirectory(OSFileSystem{}, path); err == nil {
-			t.Fatal("ValidateSecureDirectory error = nil")
-		}
-	})
-	t.Run("directory owner", func(t *testing.T) {
-		if err := ValidateSecureDirectory(foreignOwnerFS{OSFileSystem{}}, privateDir); err == nil {
-			t.Fatal("ValidateSecureDirectory error = nil")
-		}
-	})
-	t.Run("directory special mode", func(t *testing.T) {
-		path := filepath.Join(root, "sticky-directory")
-		if err := os.Mkdir(path, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(path, 0o700|os.ModeSticky); err != nil {
-			t.Fatal(err)
-		}
-		if err := ValidateSecureDirectory(OSFileSystem{}, path); err == nil {
-			t.Fatal("ValidateSecureDirectory error = nil")
-		}
-	})
-	t.Run("file symlink", func(t *testing.T) {
-		path := filepath.Join(privateDir, "file-link")
-		if err := os.Symlink(privateFile, path); err != nil {
-			t.Fatal(err)
-		}
-		if err := ValidateSecureRegularFile(OSFileSystem{}, path); err == nil {
-			t.Fatal("ValidateSecureRegularFile error = nil")
-		}
-	})
-	t.Run("file type", func(t *testing.T) {
-		if err := ValidateSecureRegularFile(OSFileSystem{}, privateDir); err == nil {
-			t.Fatal("ValidateSecureRegularFile error = nil")
-		}
-	})
-	t.Run("file mode", func(t *testing.T) {
-		path := filepath.Join(privateDir, "permissive-file")
-		if err := os.WriteFile(path, []byte("state"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := ValidateSecureRegularFile(OSFileSystem{}, path); err == nil {
-			t.Fatal("ValidateSecureRegularFile error = nil")
-		}
-	})
-	t.Run("file owner", func(t *testing.T) {
-		if err := ValidateSecureRegularFile(foreignOwnerFS{OSFileSystem{}}, privateFile); err == nil {
-			t.Fatal("ValidateSecureRegularFile error = nil")
-		}
-	})
-	t.Run("file special mode", func(t *testing.T) {
-		if err := ValidateSecureRegularFile(specialModeFS{OSFileSystem{}}, privateFile); err == nil {
-			t.Fatal("ValidateSecureRegularFile error = nil")
-		}
-	})
-}
-
-func TestReadSecureFileUsesNoFollowHandleInsteadOfReadFile(t *testing.T) {
-	requireUnixSecureFS(t)
-	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "state")
-	if err := EnsureSecureDirectory(OSFileSystem{}, dir); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "sidecar.json")
-	if err := os.WriteFile(path, []byte("trusted"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fsys := &readTrapFS{OSFileSystem: OSFileSystem{}}
-	got, err := ReadSecureFile(fsys, path, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "trusted" {
-		t.Fatalf("content = %q, want trusted", got)
-	}
-	if fsys.readFileCalled {
-		t.Fatal("ReadSecureFile called path-following ReadFile")
-	}
-}
-
-func TestReadSecureFileRejectsSymlinkAndOversizeContent(t *testing.T) {
-	requireUnixSecureFS(t)
-	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "state")
-	if err := EnsureSecureDirectory(OSFileSystem{}, dir); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "sidecar.json")
-	if err := os.WriteFile(path, []byte("12345"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ReadSecureFile(OSFileSystem{}, path, 4); !errors.Is(err, ErrSecureFileTooLarge) {
-		t.Fatalf("oversize error = %v, want ErrSecureFileTooLarge", err)
-	}
-	link := filepath.Join(dir, "sidecar-link.json")
-	if err := os.Symlink(path, link); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ReadSecureFile(OSFileSystem{}, link, 64); err == nil {
-		t.Fatal("symlink read error = nil")
-	}
-}
-
-func TestExclusiveLockHasOneCrossProcessOwner(t *testing.T) {
-	requireUnixSecureFS(t)
-	if os.Getenv("CQ_TEST_EXCLUSIVE_LOCK_HELPER") != "" {
-		lock, err := AcquireExclusiveLock(OSFileSystem{}, os.Getenv("CQ_TEST_EXCLUSIVE_LOCK_PATH"))
-		if errors.Is(err, ErrExclusiveLockHeld) {
-			os.Exit(3)
-		}
-		if err != nil {
-			os.Exit(4)
-		}
-		if err := lock.Close(); err != nil {
-			os.Exit(5)
-		}
-		os.Exit(0)
-	}
-
-	dir := filepath.Join(t.TempDir(), "state")
-	if err := EnsureSecureDirectory(OSFileSystem{}, dir); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "owner.lock")
-	first, err := AcquireExclusiveLock(OSFileSystem{}, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	command := exec.Command(os.Args[0], "-test.run=^TestExclusiveLockHasOneCrossProcessOwner$")
-	command.Env = append(os.Environ(), "CQ_TEST_EXCLUSIVE_LOCK_HELPER=1", "CQ_TEST_EXCLUSIVE_LOCK_PATH="+path)
-	if err := command.Run(); err == nil {
-		t.Fatal("second process acquired held lock")
-	} else if exitErr, ok := err.(*exec.ExitError); !ok || exitErr.ExitCode() != 3 {
-		t.Fatalf("second process error = %v, want held-lock exit 3", err)
-	}
-	if err := first.Close(); err != nil {
-		t.Fatal(err)
-	}
-	second, err := AcquireExclusiveLock(OSFileSystem{}, path)
-	if err != nil {
-		t.Fatalf("acquire after release: %v", err)
-	}
-	if err := second.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestMemFSExclusiveLockLifetime(t *testing.T) {
 	t.Parallel()
 	fsys := NewMemFS()
@@ -813,35 +632,6 @@ func TestEnsureSecureDirectoryRetrySealsEntryAfterParentSyncFailure(t *testing.T
 	}
 }
 
-func TestEnsureSecureDirectoryRejectsSymlinkParentAndAcceptsCanonicalPath(t *testing.T) {
-	requireUnixSecureFS(t)
-	t.Parallel()
-	root := t.TempDir()
-	actualParent := filepath.Join(root, "actual")
-	if err := os.Mkdir(actualParent, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	state := filepath.Join(actualParent, "state")
-	if err := os.Mkdir(state, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	parentLink := filepath.Join(root, "parent-link")
-	if err := os.Symlink(actualParent, parentLink); err != nil {
-		t.Fatal(err)
-	}
-	linkedState := filepath.Join(parentLink, "state")
-	if err := EnsureSecureDirectory(OSFileSystem{}, linkedState); !errors.Is(err, ErrUnsafeSecurePath) {
-		t.Fatalf("symlink-parent error = %v, want ErrUnsafeSecurePath", err)
-	}
-	canonicalParent, err := filepath.EvalSymlinks(parentLink)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := EnsureSecureDirectory(OSFileSystem{}, filepath.Join(canonicalParent, "state")); err != nil {
-		t.Fatalf("canonical secure directory: %v", err)
-	}
-}
-
 func TestReadSecureFileInDirectoryWithIdentityReturnsOpenedIdentity(t *testing.T) {
 	t.Parallel()
 	fsys := NewMemFS()
@@ -1038,70 +828,6 @@ func TestMemFSOpenSecureDirectoryRejectsPermissiveDescriptor(t *testing.T) {
 	}
 }
 
-func TestExclusiveLockRejectsMultiplyLinkedPath(t *testing.T) {
-	requireUnixSecureFS(t)
-	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "state")
-	if err := EnsureSecureDirectory(OSFileSystem{}, dir); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "owner.lock")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Link(path, filepath.Join(dir, "other-link")); err != nil {
-		t.Fatal(err)
-	}
-	lock, err := AcquireExclusiveLock(OSFileSystem{}, path)
-	if lock != nil {
-		_ = lock.Close()
-	}
-	if err == nil {
-		t.Fatal("AcquireExclusiveLock error = nil for multiply linked path")
-	}
-}
-
-func TestExclusiveLockRejectsPathReplacementAfterAcquisition(t *testing.T) {
-	requireUnixSecureFS(t)
-	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "state")
-	if err := EnsureSecureDirectory(OSFileSystem{}, dir); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "owner.lock")
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fsys := &replacingLockFS{OSFileSystem: OSFileSystem{}}
-	lock, err := AcquireExclusiveLock(fsys, path)
-	if lock != nil {
-		_ = lock.Close()
-	}
-	if err == nil {
-		t.Fatal("AcquireExclusiveLock error = nil after lock path replacement")
-	}
-}
-
-func TestExclusiveLockRejectsDirectoryReplacementDuringAcquisition(t *testing.T) {
-	requireUnixSecureFS(t)
-	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "state")
-	if err := EnsureSecureDirectory(OSFileSystem{}, dir); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "owner.lock")
-	fsys := &replacingLockDirectoryFS{OSFileSystem: OSFileSystem{}}
-	lock, err := AcquireExclusiveLock(fsys, path)
-	if lock != nil {
-		_ = lock.Close()
-	}
-	if err == nil {
-		t.Fatal("AcquireExclusiveLock error = nil after lock directory replacement")
-	}
-}
-
-type foreignOwnerFS struct{ OSFileSystem }
-
 type directoryCreationRecordingFS struct {
 	*MemFS
 	synced              []string
@@ -1159,57 +885,6 @@ func (directory *recordingDurableDirectory) Sync() error {
 		directory.fsys.replaceOnParentSync = ""
 	}
 	return nil
-}
-
-func requireUnixSecureFS(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix secure filesystem contract")
-	}
-	if _, ok := any(OSFileSystem{}).(SecurePathInspector); !ok {
-		t.Skip("secure path inspection is unavailable on this platform")
-	}
-}
-
-func (foreignOwnerFS) FileOwnerUID(os.FileInfo) (uint64, bool) {
-	return uint64(os.Geteuid() + 1), true
-}
-
-type specialModeFS struct{ OSFileSystem }
-
-func (fsys specialModeFS) Lstat(path string) (os.FileInfo, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	return specialModeFileInfo{FileInfo: info, mode: info.Mode() | os.ModeSetuid}, nil
-}
-
-type specialModeFileInfo struct {
-	os.FileInfo
-	mode os.FileMode
-}
-
-func (info specialModeFileInfo) Mode() os.FileMode { return info.mode }
-
-type readTrapFS struct {
-	OSFileSystem
-	readFileCalled bool
-}
-
-func (fsys *readTrapFS) ReadFile(string) ([]byte, error) {
-	fsys.readFileCalled = true
-	return []byte("untrusted"), nil
-}
-
-type replacingLockFS struct{ OSFileSystem }
-
-func (fsys *replacingLockFS) OpenSecureDirectory(path string) (SecureDirectory, error) {
-	directory, err := fsys.OSFileSystem.OpenSecureDirectory(path)
-	if err != nil {
-		return nil, err
-	}
-	return &replacingLockPathDirectory{SecureDirectory: directory}, nil
 }
 
 type replacingLockPathDirectory struct{ SecureDirectory }
@@ -1410,31 +1085,6 @@ func (directory *replaceAfterOpenDirectory) RenameNoReplaceChecked(oldName, newN
 
 func (directory *replaceAfterOpenDirectory) RemoveChecked(name string, expected SecureFileIdentity) error {
 	return directory.SecureDirectory.(IdentityBoundRemover).RemoveChecked(name, expected)
-}
-
-type replacingLockDirectoryFS struct{ OSFileSystem }
-
-func (fsys *replacingLockDirectoryFS) OpenSecureDirectory(path string) (SecureDirectory, error) {
-	directory, err := fsys.OSFileSystem.OpenSecureDirectory(path)
-	if err != nil {
-		return nil, err
-	}
-	return &replacingLockNamespaceDirectory{SecureDirectory: directory, path: path}, nil
-}
-
-type replacingLockNamespaceDirectory struct {
-	SecureDirectory
-	path string
-}
-
-func (directory *replacingLockNamespaceDirectory) OpenExclusiveLock(name string, mode os.FileMode) (ExclusiveLock, error) {
-	if err := os.Rename(directory.path, directory.path+".held"); err != nil {
-		return nil, err
-	}
-	if err := os.Mkdir(directory.path, 0o700); err != nil {
-		return nil, err
-	}
-	return directory.SecureDirectory.OpenExclusiveLock(name, mode)
 }
 
 type faultSecureFS struct {
@@ -1697,48 +1347,4 @@ func (file *faultDurableFile) Sync() error {
 		return fmt.Errorf("injected sync failure")
 	}
 	return file.DurableFile.Sync()
-}
-
-func TestOwnerControlledAtomicWritePreservesDirectoryAndFencesPublication(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		t.Skip("Unix owner directory permissions")
-	}
-	for _, mode := range []os.FileMode{0o700, 0o755} {
-		t.Run(mode.String(), func(t *testing.T) {
-			root, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(root, mode); err != nil {
-				t.Fatal(err)
-			}
-			fsys := OSFileSystem{}
-			opened, err := fsys.OpenDurableDirectory(root)
-			if err != nil {
-				t.Fatal(err)
-			}
-			directory := opened.(SecureDirectory)
-			defer directory.Close()
-			path := filepath.Join(root, "auth.json")
-			if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			blocked := errors.New("owner generation changed")
-			if err := SecureAtomicWriteInOwnerControlledDirectoryChecked(fsys, directory, root, "auth.json", []byte("new"), func() error { return blocked }); !errors.Is(err, blocked) {
-				t.Fatalf("precondition=%v", err)
-			}
-			data, _ := os.ReadFile(path)
-			if string(data) != "old" {
-				t.Fatal("failed fence published")
-			}
-			if err := SecureAtomicWriteInOwnerControlledDirectoryChecked(fsys, directory, root, "auth.json", []byte("new"), nil); err != nil {
-				t.Fatal(err)
-			}
-			dirInfo, _ := os.Stat(root)
-			fileInfo, _ := os.Stat(path)
-			if dirInfo.Mode().Perm() != mode || fileInfo.Mode().Perm() != 0o600 {
-				t.Fatal("owner permissions changed")
-			}
-		})
-	}
 }

@@ -12,27 +12,28 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/proxy"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestProxyPolicyInitialiseApplyAndStatus(t *testing.T) {
-	configHome := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", configHome)
-	root := filepath.Join(configHome, "state")
+	fixture := newProxyConfigFixture(t)
+	deps := proxyPolicyDependencies{FS: fixture.fsys, LoadConfig: fixture.load, SaveConfig: fixture.save}
+	configHome := filepath.Dir(fixture.paths.StateDir)
+	root := filepath.Join(configHome, "resilience")
 	var output bytes.Buffer
-	if err := runProxyPolicy([]string{"initialise", "--state-root", root}, &output); err != nil {
+	if err := runProxyPolicyWithDependencies(t.Context(), []string{"initialise", "--state-root", root}, &output, deps); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := proxy.LoadConfig()
+	cfg, err := proxy.LoadConfigFile(fixture.paths.ConfigFile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.ProxyResilienceStateDir != root {
 		t.Fatalf("configured state root = %q", cfg.ProxyResilienceStateDir)
 	}
-	state, err := proxy.OpenProxyResilienceState(context.Background(), proxy.ProxyResilienceStateOptions{FS: fsutil.OSFileSystem{}, Root: root, Random: bytes.NewReader(bytes.Repeat([]byte{0x61}, 1024)), Now: proxyPolicyNow})
+	state, err := proxy.OpenProxyResilienceState(context.Background(), proxy.ProxyResilienceStateOptions{FS: fixture.fsys, Root: root, Random: bytes.NewReader(bytes.Repeat([]byte{0x61}, 1024)), Now: proxyPolicyNow})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,11 +56,11 @@ func TestProxyPolicyInitialiseApplyAndStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	output.Reset()
-	if err := runProxyPolicy([]string{"apply", "--file", policyPath, "--state-root", root}, &output); err != nil {
+	if err := runProxyPolicyWithDependencies(t.Context(), []string{"apply", "--file", policyPath, "--state-root", root}, &output, deps); err != nil {
 		t.Fatal(err)
 	}
 	output.Reset()
-	if err := runProxyPolicy([]string{"status", "--state-root", root}, &output); err != nil {
+	if err := runProxyPolicyWithDependencies(t.Context(), []string{"status", "--state-root", root}, &output, deps); err != nil {
 		t.Fatal(err)
 	}
 	var got proxy.RoutingPolicyDocument
@@ -72,14 +73,15 @@ func TestProxyPolicyInitialiseApplyAndStatus(t *testing.T) {
 }
 
 func TestProxyPolicyLivePoolAndSessionLifecycle(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "state")
+	root := filepath.Join(testutil.PrivateRoot(t), "state")
+	fsys := testutil.PrivateFS(t, root)
 	if err := proxy.InitialiseProxyResilienceState(context.Background(), proxy.ProxyResilienceStateOptions{
-		FS: fsutil.OSFileSystem{}, Root: root, Random: bytes.NewReader(bytes.Repeat([]byte{0x61}, 4096)), Now: proxyPolicyNow,
+		FS: fsys, Root: root, Random: bytes.NewReader(bytes.Repeat([]byte{0x61}, 4096)), Now: proxyPolicyNow,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	state, err := proxy.OpenProxyResilienceState(context.Background(), proxy.ProxyResilienceStateOptions{
-		FS: fsutil.OSFileSystem{}, Root: root, Random: bytes.NewReader(bytes.Repeat([]byte{0x62}, 4096)), Now: proxyPolicyNow,
+		FS: fsys, Root: root, Random: bytes.NewReader(bytes.Repeat([]byte{0x62}, 4096)), Now: proxyPolicyNow,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +262,6 @@ func TestProxyPolicyPoolMutationErrorsNamePools(t *testing.T) {
 }
 
 func TestProxyPolicyRejectsUnknownAndOversizedInput(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if err := runProxyPolicy([]string{"apply", "--unknown", "x"}, &bytes.Buffer{}); err == nil {
 		t.Fatal("accepted unknown option")
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/jacobcxdev/cq/internal/aggregate"
 	"github.com/jacobcxdev/cq/internal/provider"
 	"github.com/jacobcxdev/cq/internal/quota"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestFetchLogicalAccountRetainsKnownPlanBeforeDispatch(t *testing.T) {
@@ -165,7 +166,7 @@ func TestAccountsDiscoverPlanLabels(t *testing.T) {
 	} {
 		t.Run(tt.plan, func(t *testing.T) {
 			fs := newFakeFS()
-			fs.files["/fake/home/.codex/auth.json"] = codexAuthJSON("access", "account", fakeCodexJWT("member@example.com", "account", "user", tt.plan))
+			fs.files[testutil.Abs("/fake/home/.codex/auth.json")] = codexAuthJSON("access", "account", fakeCodexJWT("member@example.com", "account", "user", tt.plan))
 			manager := &Accounts{FS: fs, Now: func() time.Time {
 				return time.Date(2026, time.November, 6, 0, 0, 0, 0, time.UTC)
 			}}

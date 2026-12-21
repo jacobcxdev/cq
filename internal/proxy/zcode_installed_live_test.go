@@ -57,7 +57,7 @@ func TestZCodeInstalledLive(t *testing.T) {
 	var history []json.RawMessage
 	if historyPath != "" {
 		var err error
-		history, err = zcodeInstalledHistoryFixture(historyPath)
+		history, err = zcodeInstalledHistoryFixture(fsutil.OSFileSystem{}, historyPath)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -307,73 +307,6 @@ func TestZCodeInstalledLive(t *testing.T) {
 
 // The optional file is a normalised Responses input array. Its content is never
 // logged, and only the parent process opens the private source file.
-func zcodeInstalledHistoryFixture(path string) ([]json.RawMessage, error) {
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Dir(path) == path {
-		return nil, errors.New("saved-history fixture must be an absolute private file")
-	}
-	data, err := fsutil.ReadSecureFile(fsutil.OSFileSystem{}, path, maxRequestBody)
-	if err != nil {
-		return nil, errors.New("saved-history fixture requires private ownership and permissions")
-	}
-	var history []json.RawMessage
-	if json.Unmarshal(data, &history) != nil || len(history) == 0 {
-		return nil, errors.New("saved-history fixture must contain a non-empty Responses input array")
-	}
-	for _, item := range history {
-		var object map[string]json.RawMessage
-		if json.Unmarshal(item, &object) != nil || object == nil {
-			return nil, errors.New("saved-history fixture contains an invalid input item")
-		}
-	}
-	return history, nil
-}
-
-func TestZCodeInstalledHistoryFixture(t *testing.T) {
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "history.json")
-	valid := `[{"type":"function_call","call_id":"synthetic-call","name":"synthetic_tool","arguments":"{bad"},{"type":"function_call_output","call_id":"synthetic-call","output":"synthetic-result"},{"type":"function_call_output","output":"synthetic-idless"}]`
-	for _, test := range []struct {
-		name, content string
-		mode          os.FileMode
-		valid         bool
-	}{
-		{"preserved-malformed-and-identityless", valid, 0o600, true},
-		{"public-file", valid, 0o644, false},
-		{"empty", `[]`, 0o600, false},
-		{"object", `{}`, 0o600, false},
-		{"non-object-item", `["synthetic"]`, 0o600, false},
-		{"invalid-json", `[{`, 0o600, false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if err := os.WriteFile(path, []byte(test.content), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chmod(path, test.mode); err != nil {
-				t.Fatal(err)
-			}
-			history, err := zcodeInstalledHistoryFixture(path)
-			if (err == nil) != test.valid {
-				t.Fatal("private fixture validation did not match its contract")
-			}
-			if test.valid {
-				var call struct{ Arguments string }
-				if len(history) != 3 || json.Unmarshal(history[0], &call) != nil || call.Arguments != "{bad" {
-					t.Fatal("fixture loader changed malformed historical arguments")
-				}
-			}
-		})
-	}
-	if _, err := zcodeInstalledHistoryFixture("relative-history.json"); err == nil {
-		t.Fatal("relative history fixture accepted")
-	}
-}
-
 func zcodeInstalledLiveCatalogue(t *testing.T, model, effort string) (*modelregistry.Catalog, []byte) {
 	t.Helper()
 	base, _ := zaiInstalledCompactionCatalogue(t)

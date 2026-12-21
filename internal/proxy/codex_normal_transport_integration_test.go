@@ -1,5 +1,3 @@
-//go:build !windows
-
 package proxy
 
 import (
@@ -30,6 +28,7 @@ import (
 	"github.com/jacobcxdev/cq/internal/modelregistry"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/quota"
+	"github.com/jacobcxdev/cq/internal/testutil"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -1119,14 +1118,18 @@ func normalTransportGateAccessExpiryFixture(t *testing.T) (codex.Inventory, code
 		t.Fatal(err)
 	}
 
-	root := t.TempDir()
+	root := testutil.PrivateRoot(t)
 	managedHome := filepath.Join(root, "managed-codex-homes", "validation-record")
 	if err := os.MkdirAll(managedHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(managedHome, "auth.json"), authData, 0o600); err != nil {
+	testutil.SetMode(t, filepath.Dir(managedHome), 0o700)
+	testutil.SetMode(t, managedHome, 0o700)
+	authPath := filepath.Join(managedHome, "auth.json")
+	if err := os.WriteFile(authPath, authData, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, authPath, 0o600)
 	fingerprint := sha256.Sum256(authData)
 	manifest, err := json.Marshal(map[string]any{
 		"version": 3,
@@ -1141,9 +1144,11 @@ func normalTransportGateAccessExpiryFixture(t *testing.T) (codex.Inventory, code
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "managed-codex-accounts.json"), manifest, 0o600); err != nil {
+	manifestPath := filepath.Join(root, "managed-codex-accounts.json")
+	if err := os.WriteFile(manifestPath, manifest, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	testutil.SetMode(t, manifestPath, 0o600)
 
 	inventory := codex.DiscoverInventoryWithSources(context.Background(), fsutil.NewMemFS(), codex.NewCodexBarSource(root))
 	if len(inventory.Accounts) != 1 || len(inventory.Accounts[0].Candidates) != 1 {
@@ -1179,7 +1184,7 @@ func newNormalTransportGateCodexCallerHarness(t *testing.T, scenario normalTrans
 
 func newNormalTransportGateHarnessWithCaller(t *testing.T, scenario normalTransportGateScenario, authenticatedCodexCaller bool, configure ...func(*Server)) *normalTransportGateHarness {
 	t.Helper()
-	core, err := newCodexInstalledHTTPValidationRuntimeCore(context.Background())
+	core, err := testCodexInstalledWorkspace(t).open(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1282,7 +1287,7 @@ func newNormalTransportGateHarnessWithCaller(t *testing.T, scenario normalTransp
 	httpTransport := newCodexInstalledHTTPValidationRoundTripper(providerURL.Host)
 	t.Cleanup(httpTransport.transport.CloseIdleConnections)
 
-	reserve, err := OpenCodexReserve(fsutil.NewMemFS(), "/state/reserve.json", core.capacity, normalTransportReserveInventory{}, time.Now)
+	reserve, err := OpenCodexReserve(testutil.MemFS(), testutil.Abs("/state/reserve.json"), core.capacity, normalTransportReserveInventory{}, time.Now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3148,6 +3153,30 @@ func TestNormalProxyTransportWebSocketReconnectsPortableSuccessorAfterCompletedI
 	frames := normalTransportGateReceipts(receipts, "websocket_frame")
 	if len(handshakes) != 2 || len(frames) != 2 || frames[0].connection == frames[1].connection || frames[1].payload != string(secondFrame) {
 		t.Fatalf("idle reconnect receipts = handshakes %#v frames %#v", handshakes, frames)
+	}
+	harness.backend.assertNoFailure(t)
+}
+
+func TestDesktopDelegationNativeWebSocket(t *testing.T) {
+	harness := newNormalTransportGateHarness(t, normalTransportGateWSIdleHeldOpen)
+	connection := normalTransportGateWebSocket(t, harness)
+	defer connection.Close()
+	delivery := strings.Replace(desktopDelivery("codex_app", "send_message_to_thread"), `"output"`, `"call_id":"","output"`, 1)
+	for i, anchor := range []string{"", `,"previous_response_id":"normal-transport-idle-held-one"`} {
+		frame := normalTransportGateWSFrame(fmt.Sprintf("delivery-%d", i), anchor)
+		frame = bytes.Replace(frame, []byte(`"input":[]`), []byte(`"input":[`+delivery+`]`), 1)
+		if err := connection.WriteMessage(websocket.TextMessage, frame); err != nil {
+			t.Fatal(err)
+		}
+		normalTransportGateReadWSCompletion(t, connection)
+	}
+	frames := normalTransportGateReceipts(harness.backend.snapshot(), "websocket_frame")
+	if len(frames) != 2 || frames[0].connection != frames[1].connection ||
+		!strings.Contains(frames[1].payload, `"previous_response_id":"normal-transport-idle-held-one"`) {
+		t.Fatal("lost the anchored continuation")
+	}
+	for _, frame := range frames {
+		checkDesktopDelivery(t, []byte(frame.payload), 0, "")
 	}
 	harness.backend.assertNoFailure(t)
 }

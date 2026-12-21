@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -16,13 +17,19 @@ import (
 	"github.com/jacobcxdev/cq/internal/nativeusage"
 )
 
-func nativeUsageTestRunner() (nativeUsageRunner, *fsutil.MemFS) {
+func nativeUsageTestRunner(t *testing.T) (nativeUsageRunner, *fsutil.MemFS, string) {
+	t.Helper()
 	fsys := fsutil.NewMemFS()
+	root := t.TempDir()
+	if err := fsys.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "usage")
 	return nativeUsageRunner{
-		directory: func() (string, error) { return "/usage", nil },
+		directory: func() (string, error) { return dir, nil },
 		fs:        fsys, platform: "darwin",
 		verifyTrust: func(context.Context, nativeusage.CertificateInfo) error { return nil },
-	}, fsys
+	}, fsys, dir
 }
 
 func TestNativeUsageCommandParsingAndHelp(t *testing.T) {
@@ -50,7 +57,7 @@ func TestNativeUsageCommandParsingAndHelp(t *testing.T) {
 }
 
 func TestNativeUsagePrepareDoesNotTrustOrEnable(t *testing.T) {
-	runner, fsys := nativeUsageTestRunner()
+	runner, fsys, dir := nativeUsageTestRunner(t)
 	runner.verifyTrust = func(context.Context, nativeusage.CertificateInfo) error {
 		t.Fatal("preparation checked operating-system trust")
 		return nil
@@ -66,13 +73,13 @@ func TestNativeUsagePrepareDoesNotTrustOrEnable(t *testing.T) {
 	if !status.Prepared || status.Enabled || status.Certificate == nil || status.Certificate.FingerprintSHA256 == "" {
 		t.Fatalf("preparation status = %#v", status)
 	}
-	if config, err := nativeusage.LoadTLS("/usage", fsys); err != nil || config != nil {
+	if config, err := nativeusage.LoadTLS(dir, fsys); err != nil || config != nil {
 		t.Fatalf("preparation enabled response handling: %v, %v", config, err)
 	}
 }
 
 func TestNativeUsageEnableRequiresPreparation(t *testing.T) {
-	runner, fsys := nativeUsageTestRunner()
+	runner, fsys, dir := nativeUsageTestRunner(t)
 	runner.verifyTrust = func(context.Context, nativeusage.CertificateInfo) error {
 		t.Fatal("unprepared certificate reached trust check")
 		return nil
@@ -80,7 +87,7 @@ func TestNativeUsageEnableRequiresPreparation(t *testing.T) {
 	if err := runner.execute(context.Background(), "enable", false, io.Discard); err == nil || !strings.Contains(err.Error(), "prepare") {
 		t.Fatalf("unprepared enable = %v", err)
 	}
-	if _, err := fsys.Stat("/usage"); !errors.Is(err, os.ErrNotExist) {
+	if _, err := fsys.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("enable created files: %v", err)
 	}
 }
@@ -92,8 +99,8 @@ func TestNativeUsageEnableChecksBothHostsBeforeMutation(t *testing.T) {
 	}{{"trusted", 0}, {"first host rejected", 1}, {"second host rejected", 2}} {
 		t.Run(test.name, func(t *testing.T) {
 			failAt := test.failAt
-			runner, fsys := nativeUsageTestRunner()
-			info, err := nativeusage.Prepare("/usage", fsys)
+			runner, fsys, dir := nativeUsageTestRunner(t)
+			info, err := nativeusage.Prepare(dir, fsys)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,7 +109,7 @@ func TestNativeUsageEnableChecksBothHostsBeforeMutation(t *testing.T) {
 			runner.verifyTrust = func(ctx context.Context, info nativeusage.CertificateInfo) error {
 				return verifyNativeUsageTrustWithCommand(ctx, info, func(_ context.Context, executable string, args ...string) error {
 					commands = append(commands, append([]string{executable}, args...))
-					_, enabled, err := nativeusage.Inspect("/usage", fsys)
+					_, enabled, err := nativeusage.Inspect(dir, fsys)
 					if err != nil || enabled {
 						t.Fatalf("activation changed before trust checks finished: %t, %v", enabled, err)
 					}
@@ -127,7 +134,7 @@ func TestNativeUsageEnableChecksBothHostsBeforeMutation(t *testing.T) {
 			if !reflect.DeepEqual(commands, want) {
 				t.Fatalf("trust commands = %v, want %v", commands, want)
 			}
-			_, enabled, inspectErr := nativeusage.Inspect("/usage", fsys)
+			_, enabled, inspectErr := nativeusage.Inspect(dir, fsys)
 			if inspectErr != nil || enabled != (failAt == 0) {
 				t.Fatalf("enabled = %t, %v", enabled, inspectErr)
 			}
@@ -136,7 +143,7 @@ func TestNativeUsageEnableChecksBothHostsBeforeMutation(t *testing.T) {
 }
 
 func TestNativeUsageStatusDoesNotCreateFiles(t *testing.T) {
-	runner, fsys := nativeUsageTestRunner()
+	runner, fsys, dir := nativeUsageTestRunner(t)
 	runner.verifyTrust = func(context.Context, nativeusage.CertificateInfo) error {
 		t.Fatal("status checked operating-system trust")
 		return nil
@@ -148,18 +155,18 @@ func TestNativeUsageStatusDoesNotCreateFiles(t *testing.T) {
 	if output.String() != "{\"prepared\":false,\"enabled\":false}\n" {
 		t.Fatalf("status = %s", output.String())
 	}
-	if _, err := fsys.Stat("/usage"); !errors.Is(err, os.ErrNotExist) {
+	if _, err := fsys.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("status created files: %v", err)
 	}
 }
 
 func TestNativeUsageDisablePreservesCertificateTrust(t *testing.T) {
-	runner, fsys := nativeUsageTestRunner()
-	info, err := nativeusage.Prepare("/usage", fsys)
+	runner, fsys, dir := nativeUsageTestRunner(t)
+	info, err := nativeusage.Prepare(dir, fsys)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := nativeusage.SetEnabled("/usage", fsys, true); err != nil {
+	if err := nativeusage.SetEnabled(dir, fsys, true); err != nil {
 		t.Fatal(err)
 	}
 	runner.verifyTrust = func(context.Context, nativeusage.CertificateInfo) error {
@@ -184,12 +191,12 @@ func TestNativeUsageDisablePreservesCertificateTrust(t *testing.T) {
 }
 
 func TestNativeUsageEnableIsMacOSOnly(t *testing.T) {
-	runner, fsys := nativeUsageTestRunner()
+	runner, fsys, dir := nativeUsageTestRunner(t)
 	runner.platform = "linux"
 	if err := runner.execute(context.Background(), "enable", false, io.Discard); err == nil || !strings.Contains(err.Error(), "macOS") {
 		t.Fatalf("unsupported enable = %v", err)
 	}
-	if _, err := fsys.Stat("/usage"); !errors.Is(err, os.ErrNotExist) {
+	if _, err := fsys.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unsupported enable created files: %v", err)
 	}
 }
@@ -208,7 +215,7 @@ func TestNativeUsageRejectsUnexpectedCertificateScope(t *testing.T) {
 }
 
 func TestNativeUsageUnknownOperationDoesNotResolveDirectory(t *testing.T) {
-	runner, _ := nativeUsageTestRunner()
+	runner, _, _ := nativeUsageTestRunner(t)
 	runner.directory = func() (string, error) {
 		t.Fatal("unknown operation resolved the certificate directory")
 		return "", nil

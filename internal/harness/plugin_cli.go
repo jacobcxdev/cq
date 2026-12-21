@@ -76,44 +76,13 @@ func (client PluginCLI) Installed(ctx context.Context, cwd string) ([]string, er
 // catalogue-facing plugin CLI command or creating any thread. Child output is
 // never forwarded until the correlated response and clean teardown are proven.
 func runNativePluginInventory(ctx context.Context, executable, cwd string, output io.Writer) error {
-	command, validateConfig, err := nativeAppServerCommand(ctx, executable, cwd)
+	command := nativeAppServerCommand(ctx, executable, cwd)
+	peer, err := startNativeAppServer(ctx, command)
 	if err != nil {
 		return err
 	}
-	command.WaitDelay = time.Second
-	stdin, err := command.StdinPipe()
-	if err != nil {
-		return err
-	}
-	defer stdin.Close()
-	stdout, err := command.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	if err := command.Start(); err != nil {
-		return err
-	}
-	waited := false
-	defer func() {
-		if !waited {
-			_ = command.Process.Kill()
-			_ = command.Wait()
-		}
-	}()
-	// A descendant can retain stdout after CommandContext kills its parent.
-	// Close the manually-read pipes on cancellation instead of waiting for EOF.
-	cancellationDone := make(chan struct{})
-	stopCancellation := context.AfterFunc(ctx, func() {
-		defer close(cancellationDone)
-		defer func() { _ = recover() }()
-		_ = stdin.Close()
-		_ = stdout.Close()
-	})
-	defer func() {
-		if !stopCancellation() {
-			<-cancellationDone
-		}
-	}()
+	defer peer.close()
+	stdin, stdout := peer.stdin, peer.stdout
 	encoder := json.NewEncoder(stdin)
 	if err := encoder.Encode(map[string]any{"id": 1, "method": "initialize", "params": map[string]any{"clientInfo": map[string]any{"name": "cq_harness_plugin_inventory", "version": "0.0.0"}, "capabilities": map[string]any{"experimentalApi": true}}}); err != nil {
 		return err
@@ -129,13 +98,9 @@ func runNativePluginInventory(ctx context.Context, executable, cwd string, outpu
 		if messages > 128 || totalBytes > 4<<20 {
 			return fmt.Errorf("native inventory protocol exceeds limit")
 		}
-		var message struct {
-			ID     json.RawMessage `json:"id"`
-			Result json.RawMessage `json:"result"`
-			Error  json.RawMessage `json:"error"`
-		}
-		if json.Unmarshal(line, &message) != nil {
-			return fmt.Errorf("invalid native inventory protocol JSON")
+		var message nativeInventoryMessage
+		if err := message.decode(line); err != nil {
+			return err
 		}
 		if phase == 3 || string(message.ID) != fmt.Sprint(phase) {
 			continue
@@ -163,18 +128,14 @@ func runNativePluginInventory(ctx context.Context, executable, cwd string, outpu
 			}
 		}
 	}
-	if err := scanner.Err(); err != nil {
+	if !peer.drained(ctx, scanner.Err(), phase == 3) {
 		return fmt.Errorf("incomplete native inventory protocol")
 	}
 	if phase != 3 {
 		return fmt.Errorf("native inventory response missing")
 	}
-	err = command.Wait()
-	waited = true
+	err = peer.wait()
 	if err != nil {
-		return err
-	}
-	if err := validateConfig(); err != nil {
 		return err
 	}
 	_, err = output.Write(inventory)

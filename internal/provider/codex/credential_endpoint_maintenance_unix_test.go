@@ -72,29 +72,8 @@ func TestInspectLegacyCredentialEndpointRejectsLiveOwner(t *testing.T) {
 	}
 }
 
-func TestParseLegacyCredentialEndpointSnapshotRejectsDuplicateAndUnknownFields(t *testing.T) {
-	t.Parallel()
-	path := createRefusedLegacyCredentialSocket(t)
-	snapshot, err := InspectLegacyCredentialEndpoint(context.Background(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := json.Marshal(snapshot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	duplicate := append([]byte(`{"version":1,`), data[1:]...)
-	if _, err := ParseLegacyCredentialEndpointSnapshot(duplicate); err == nil {
-		t.Fatal("duplicate version error = nil")
-	}
-	unknown := append(data[:len(data)-1], []byte(`,"unknown":true}`)...)
-	if _, err := ParseLegacyCredentialEndpointSnapshot(unknown); err == nil {
-		t.Fatal("unknown field error = nil")
-	}
-}
-
-func TestParseLegacyCredentialEndpointTransitionTicketRejectsNonCanonicalProofs(t *testing.T) {
-	t.Parallel()
+func testCredentialMaintenanceProof(t *testing.T) (LegacyCredentialEndpointSnapshot, LegacyCredentialEndpointTransitionTicket, []byte) {
+	t.Helper()
 	path := createRefusedLegacyCredentialSocket(t)
 	snapshot, err := InspectLegacyCredentialEndpoint(context.Background(), path)
 	if err != nil {
@@ -104,30 +83,25 @@ func TestParseLegacyCredentialEndpointTransitionTicketRejectsNonCanonicalProofs(
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer transition.Close()
-	data, err := json.Marshal(transition.Ticket())
+	t.Cleanup(func() { _ = transition.Close() })
+
+	data, err := os.ReadFile(credentialEndpointMaintenanceJournalPath(path))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ParseLegacyCredentialEndpointTransitionTicket(data); err != nil {
-		t.Fatalf("parse valid ticket: %v", err)
-	}
-	invalid := [][]byte{
-		append([]byte(`{"version":1,`), data[1:]...),
-		append(data[:len(data)-1], []byte(`,"unknown":true}`)...),
-		append(append([]byte(nil), data...), []byte(` {}`)...),
-	}
-	wrongOwner := transition.Ticket()
+	return snapshot, transition.Ticket(), data
+}
+
+func TestParseLegacyCredentialEndpointTransitionTicketRejectsDifferentOwner(t *testing.T) {
+	t.Parallel()
+	_, wrongOwner, _ := testCredentialMaintenanceProof(t)
 	wrongOwner.Lock.UID++
 	wrongOwnerData, err := json.Marshal(wrongOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	invalid = append(invalid, wrongOwnerData)
-	for index, candidate := range invalid {
-		if _, err := ParseLegacyCredentialEndpointTransitionTicket(candidate); err == nil {
-			t.Fatalf("invalid ticket %d parsed successfully", index)
-		}
+	if _, err := ParseLegacyCredentialEndpointTransitionTicket(wrongOwnerData); err == nil {
+		t.Fatal("ticket with a different lock owner was accepted")
 	}
 }
 

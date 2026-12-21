@@ -32,17 +32,17 @@ func (c *client) activity(msg message) {
 	}
 	switch u.SessionUpdate {
 	case "notice":
-		if (u.Severity == "warning" || u.Severity == "error") && u.Title != "" && len(u.Title) <= 512 {
+		if (u.Severity == "warning" || u.Severity == "error") && u.Title != "" {
 			c.onActivity(Activity{Kind: "notice", Notice: u.Title})
 		}
 	case "plan":
 		var entries []PlanEntry
-		if len(u.Entries) <= 32<<10 && json.Unmarshal(u.Entries, &entries) == nil && entries != nil && len(entries) <= 100 {
+		if json.Unmarshal(u.Entries, &entries) == nil && entries != nil {
 			c.onActivity(Activity{Kind: "plan", Plan: entries})
 		}
 	case "compaction_update":
 		id := u.CompactionID
-		if id == "" || len(id) > 256 {
+		if id == "" {
 			return
 		}
 		old := c.compactions[id]
@@ -93,6 +93,8 @@ func (c *client) drainActivity() {
 	}
 }
 
+const errUsageLimit = ToolError("Gemini reported a usage or rate limit. Check agy usage before retrying.")
+
 // Never reflect arbitrary provider error text or arguments into Desktop.
 func rpcFailure(raw json.RawMessage) error {
 	var info struct {
@@ -103,10 +105,10 @@ func rpcFailure(raw json.RawMessage) error {
 		return errTurn
 	}
 	switch {
+	case info.Code == 429 || info.Data.Status == "RESOURCE_EXHAUSTED":
+		return errUsageLimit
 	case info.Code == -32000 || info.Code == 401 || info.Data.Status == "UNAUTHENTICATED":
 		return ToolError("Antigravity sign-in required. Run agy login and try again.")
-	case info.Code == 429 || info.Data.Status == "RESOURCE_EXHAUSTED":
-		return ToolError("Gemini reported a usage or rate limit. Check agy usage before retrying.")
 	}
 	return errTurn
 }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jacobcxdev/cq/internal/codexdesktop"
 	"github.com/jacobcxdev/cq/internal/dots"
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
@@ -40,10 +41,10 @@ func TestWindowsDotsInstallForwardsRegisteredPackageWithoutLaunch(t *testing.T) 
 		home:       func() (string, error) { return home, nil },
 		executable: func() (string, error) { return filepath.Join(home, "cq.exe"), nil },
 		baseURL:    func() (string, error) { return "http://127.0.0.1:19280", nil },
-		app: func() (dots.Settings, string, error) {
-			return dots.Settings{AppPath: packageRoot}, filepath.Join(packageRoot, "app", "ChatGPT.exe"), nil
+		app: func() (codexdesktop.Settings, string, error) {
+			return codexdesktop.Settings{AppPath: packageRoot}, filepath.Join(packageRoot, "app", "ChatGPT.exe"), nil
 		},
-		run: func(_ context.Context, controller dots.Controller, request dots.Request) (map[string]any, error) {
+		run: func(_ context.Context, controller codexdesktop.Controller, request codexdesktop.Request) (map[string]any, error) {
 			if request.Operation != "install" || request.Install.App != packageRoot || request.Install.Mode != "native" || controller.Root != wantRoot {
 				t.Fatalf("Windows install request: %#v %#v", controller, request)
 			}
@@ -87,8 +88,8 @@ func TestWindowsDotsLaunchForwardsOnlyTheSelectedRoot(t *testing.T) {
 
 func TestWindowsDotsInstallRejectsIsolatedAndForeignPackage(t *testing.T) {
 	qualified := filepath.Join(t.TempDir(), "OpenAI.Codex_26.1120.5083.0_x64__2p2nqsd0c76g0")
-	resolve := func() (dots.Settings, string, error) {
-		return dots.Settings{AppPath: qualified}, filepath.Join(qualified, "app", "ChatGPT.exe"), nil
+	resolve := func() (codexdesktop.Settings, string, error) {
+		return codexdesktop.Settings{AppPath: qualified}, filepath.Join(qualified, "app", "ChatGPT.exe"), nil
 	}
 	for _, options := range []CodexDotsInstallCmd{
 		{Mode: "isolated"},
@@ -102,7 +103,7 @@ func TestWindowsDotsInstallRejectsIsolatedAndForeignPackage(t *testing.T) {
 
 func TestWindowsDotsRootRejectsRegisteredPackageData(t *testing.T) {
 	home := t.TempDir()
-	protected, err := dots.ProtectedAppRoots(home)
+	protected, err := codexdesktop.ProtectedAppRoots(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +119,7 @@ func TestWindowsDotsRootRejectsRegisteredPackageData(t *testing.T) {
 	}
 	runner := dotsRunner{
 		home: func() (string, error) { return home, nil },
-		run: func(context.Context, dots.Controller, dots.Request) (map[string]any, error) {
+		run: func(context.Context, codexdesktop.Controller, codexdesktop.Request) (map[string]any, error) {
 			t.Fatal("protected root reached Dots controller")
 			return nil, nil
 		},
@@ -139,7 +140,7 @@ func TestRegisteredWindowsDotsPackageReadOnly(t *testing.T) {
 	if filepath.Base(executable) != "ChatGPT.exe" || pin.NativeBindings == nil {
 		t.Fatal("registered package did not resolve the Dots renderer")
 	}
-	if err := dots.CheckWindowsApp(&pin); err != nil {
+	if err := codexdesktop.CheckWindowsApp(&pin); err != nil {
 		t.Fatal(err)
 	}
 	home, err := os.UserHomeDir()
@@ -150,12 +151,12 @@ func TestRegisteredWindowsDotsPackageReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	options := dots.InstallOptions{
+	options := codexdesktop.InstallOptions{
 		Root: root, App: pin.AppPath,
 		SystemAuth: filepath.Join(home, ".codex", "auth.json"),
 		CQAccounts: filepath.Join(home, ".codex", "accounts"),
 	}
-	if _, err := dots.ValidateInstallLocation(options); err != nil {
+	if _, err := codexdesktop.ValidateInstallLocation(options); err != nil {
 		t.Fatalf("registered package failed first-install path validation: %v", err)
 	}
 	pin.RuntimeRoot = filepath.Join(root, "runtime")

@@ -24,6 +24,7 @@ import (
 	"github.com/jacobcxdev/cq/internal/proxy"
 	"github.com/jacobcxdev/cq/internal/quota"
 	"github.com/jacobcxdev/cq/internal/resetcoord"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestSharedResetAgreementPCTakesOverAndArchivesReceipt(t *testing.T) {
@@ -73,7 +74,7 @@ func TestSharedResetAgreementPCTakesOverAndArchivesReceipt(t *testing.T) {
 	}
 	for _, device := range []*agreementPortfolio{mac, pc} {
 		key := device.backend.snapshot.Accounts[0].AccountKey
-		schedule, err := codex.NewResetAutomationStore(fsutil.OSFileSystem{}, device.deps.App.Schedule.Path).Load()
+		schedule, err := codex.NewResetAutomationStore(device.deps.App.Schedule.FS, device.deps.App.Schedule.Path).Load()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -248,7 +249,7 @@ func (s *sharedResetAgreement) devices(t *testing.T, remaining, burn int) (*agre
 			t.Fatal(err)
 		}
 		service := f.deps.App
-		service.Attempts, err = codex.NewResetAttemptStore(fsutil.OSFileSystem{}, filepath.Join(t.TempDir(), "cache"))
+		service.Attempts, err = codex.NewResetAttemptStore(fsutil.OSFileSystem{}, filepath.Join(testutil.PrivateRoot(t), "cache"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -310,7 +311,7 @@ func (s *sharedResetAgreement) views(t *testing.T, f *agreementPortfolio, owner 
 	t.Helper()
 	f.out.Reset()
 	deps := f.deps
-	deps.App = &app.CodexResetApp{Clock: f.deps.App.Clock, Backend: f.backend, Schedule: codex.NewResetAutomationStore(fsutil.OSFileSystem{}, f.deps.App.Schedule.Path)}
+	deps.App = &app.CodexResetApp{Clock: f.deps.App.Clock, Backend: f.backend, Schedule: codex.NewResetAutomationStore(f.deps.App.Schedule.FS, f.deps.App.Schedule.Path)}
 	if err := runCodexResetScheduleStatus(t.Context(), true, deps); err != nil {
 		t.Fatal(err)
 	}

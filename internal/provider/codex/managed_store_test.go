@@ -13,6 +13,7 @@ import (
 	"github.com/jacobcxdev/cq/internal/auth"
 	"github.com/jacobcxdev/cq/internal/compat"
 	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 type durableFakeFS struct {
@@ -35,7 +36,7 @@ func newDurableFakeFS() *durableFakeFS {
 	return &durableFakeFS{
 		fakeFS: newFakeFS(),
 		modes:  make(map[string]os.FileMode),
-		dirs:   map[string]os.FileMode{string(filepath.Separator): 0o755},
+		dirs:   map[string]os.FileMode{testutil.Abs("/"): 0o755},
 	}
 }
 
@@ -189,7 +190,7 @@ func (f *durableFakeFS) Lstat(name string) (os.FileInfo, error) {
 	if mode, ok := f.dirs[filepath.Clean(name)]; ok {
 		return durableDirectoryInfo{name: filepath.Clean(name), mode: mode}, nil
 	}
-	if name == "/fake/home/.codex" || name == "/fake/home/.codex/accounts" {
+	if name == testutil.Abs("/fake/home/.codex") || name == testutil.Abs("/fake/home/.codex/accounts") {
 		mode := os.FileMode(0o700)
 		if configured, ok := f.modes[name]; ok {
 			mode = configured
@@ -411,7 +412,7 @@ func TestManagedStoreUnknownEnumSuspendsRefresh(t *testing.T) {
 func TestManagedStoreRejectsCorruptMetadata(t *testing.T) {
 	fs := newDurableFakeFS()
 	store := testManagedStore(t, fs)
-	path := "/fake/home/.codex/accounts/corrupt.auth.json"
+	path := testutil.Abs("/fake/home/.codex/accounts/corrupt.auth.json")
 	fs.files[path] = []byte(`{"tokens":{"access_token":"synthetic"},"_cq":"broken"}`)
 	fs.modes[path] = 0o600
 	if _, err := store.Load(path); err == nil {
@@ -422,7 +423,7 @@ func TestManagedStoreRejectsCorruptMetadata(t *testing.T) {
 func TestManagedStoreLoadsLegacyWithoutRewrite(t *testing.T) {
 	fs := newDurableFakeFS()
 	store := testManagedStore(t, fs)
-	path := "/fake/home/.codex/accounts/legacy.auth.json"
+	path := testutil.Abs("/fake/home/.codex/accounts/legacy.auth.json")
 	before := []byte(`{"tokens":{"access_token":"synthetic"},"unknown":true}`)
 	fs.files[path] = before
 	fs.modes[path] = 0o600
@@ -440,7 +441,7 @@ func TestManagedStoreLoadsLegacyWithoutRewrite(t *testing.T) {
 
 func TestManagedStoreAdvancesCompatibilityEpochBeforeCommit(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
-	fs := &managedStoreSecureFS{MemFS: fsutil.NewMemFS(), home: "/fake/home"}
+	fs := &managedStoreSecureFS{MemFS: newCodexMemFS(t), home: testutil.Abs("/fake/home")}
 	store, err := NewManagedStore(fs)
 	if err != nil {
 		t.Fatal(err)
@@ -453,7 +454,11 @@ func TestManagedStoreAdvancesCompatibilityEpochBeforeCommit(t *testing.T) {
 	if _, err := store.SaveNew(testLoginCredential()); err != nil {
 		t.Fatal(err)
 	}
-	data, err := fs.ReadFile("/fake/home/.config/cq/state/compatibility_epoch")
+	epoch, err := compat.DefaultEpochPath(fs, os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := fs.ReadFile(epoch)
 	if err != nil {
 		t.Fatal(err)
 	}

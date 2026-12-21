@@ -202,7 +202,7 @@ func TestServerCodexHTTPStartupValidationCancellationDoesNotWaitForStuckCallback
 
 func TestServerCodexHTTPStartupValidationForcesDripBodyClosedWithoutMarker(t *testing.T) {
 	listener := listenServingAttestorTestTCP4(t)
-	core, err := newCodexInstalledHTTPValidationRuntimeCore(context.Background())
+	core, err := testCodexInstalledWorkspace(t).open(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -154,7 +154,8 @@ func TestAdoptClassifiesMatchingInstallStateAsOwned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := installstate.Store{FS: fsutil.OSFileSystem{}, Roots: userdirs.Roots{State: filepath.Join(secureInstallerTestRoot(t), "state")}}
+	fsys, stateRoot := secureInstallerTestRoot(t)
+	store := installstate.Store{FS: fsys, Roots: userdirs.Roots{State: filepath.Join(stateRoot, "state")}}
 	if err := store.Save(installstate.Record{
 		SchemaVersion: installstate.CurrentSchemaVersion,
 		Owner:         installstate.OwnerGo,

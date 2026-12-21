@@ -22,6 +22,7 @@ import (
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/installer"
 	"github.com/jacobcxdev/cq/internal/installstate"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
 func TestRuntimeUpgradePreparationExcludesArtifactPruning(t *testing.T) {
@@ -150,7 +151,7 @@ func upgradeControllerFixture(t *testing.T) (*RuntimeUpgradeController, *Runtime
 	candidate.Path = strings.Replace(candidate.Path, strings.Repeat("a", 64), candidate.SHA256, 1)
 	candidate.Version = "0.34.1"
 	controller, err := NewRuntimeUpgradeController(supervisor, RuntimeUpgradeControllerOptions{
-		Store: store, Artifacts: upgradeTestArtifacts{}, Ownership: upgradeTestOwnership{installstate.Record{SchemaVersion: 1, Owner: installstate.OwnerHomebrew, Version: receipt.Previous.Version, Executable: "/package/cq", BinaryDigest: receipt.Previous.SHA256, Services: []string{"proxy", "refresh"}}}, Previous: receipt.Previous,
+		Store: store, Artifacts: upgradeTestArtifacts{}, Ownership: upgradeTestOwnership{installstate.Record{SchemaVersion: 1, Owner: installstate.OwnerHomebrew, Version: receipt.Previous.Version, Executable: testutil.Abs("/package/cq"), BinaryDigest: receipt.Previous.SHA256, Services: []string{"proxy", "refresh"}}}, Previous: receipt.Previous,
 		Handoff: func(ctx context.Context, next RuntimeUpgradeReceiptV1, release RuntimeWorkerReleaseV1) error {
 			owners.add(1)
 			if !release.valid() {

@@ -26,7 +26,23 @@ const (
 type resultPages struct {
 	tool   string
 	failed bool
-	pages  map[string]string
+	pages  map[string]resultPage
+}
+
+type resultPage struct {
+	text   string
+	images []Image
+}
+
+func (p resultPage) content() []fields {
+	var blocks []fields
+	if p.text != "" || len(p.images) == 0 {
+		blocks = append(blocks, fields{"type": "text", "text": p.text})
+	}
+	for _, image := range p.images {
+		blocks = append(blocks, fields{"type": "image", "data": image.Data, "mimeType": image.MIMEType})
+	}
+	return blocks
 }
 
 func (s *toolServer) readResultTool() Tool {
@@ -34,7 +50,7 @@ func (s *toolServer) readResultTool() Tool {
 		Name:        ReadToolResult,
 		Description: "Read more of an earlier tool result with the original tool name and cursor from its continuation. Never repeat the original action to get more output.",
 		InputSchema: fields{"type": "object", "properties": fields{"tool": fields{"type": "string"}, "cursor": fields{"type": "string"}}, "required": []string{"tool", "cursor"}, "additionalProperties": false},
-		Call: func(_ context.Context, raw json.RawMessage) (string, error) {
+		Call: func(ctx context.Context, raw json.RawMessage) (string, error) {
 			var args map[string]string
 			if len(raw) > 1024 || !jsontext.Value(raw).IsValid() || json.Unmarshal(raw, &args) != nil || len(args) != 2 {
 				return "", ToolError("Provide the original tool and cursor.")
@@ -42,11 +58,14 @@ func (s *toolServer) readResultTool() Tool {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			for _, result := range s.pages {
-				if text, ok := result.pages[args["cursor"]]; ok && result.tool == args["tool"] {
+				if page, ok := result.pages[args["cursor"]]; ok && result.tool == args["tool"] {
 					if result.failed {
-						return "", ToolError(text)
+						return "", ToolError(page.text)
 					}
-					return text, nil
+					if len(page.images) > 0 && !AttachToolImages(ctx, page.images) {
+						return "", ToolError("Cannot deliver images from this page.")
+					}
+					return page.text, nil
 				}
 			}
 			return "", ToolError("This cursor is unavailable for that tool in this turn.")
@@ -66,38 +85,81 @@ func (s *toolServer) pageResult(tool string, out fields) {
 	hint := func() string {
 		return "\n\n[More output: read_tool_result {\"tool\":\"" + tool + "\",\"cursor\":\"" + cursor + "\"}]"
 	}
-	// Keep all images intact alongside the first text page if possible.
-	// A single image cannot be split across MCP responses.
-	first := fields{"type": "text", "text": hint()}
-	result["content"] = append([]fields{first}, images...)
+	// Reserve the exact envelope and continuation hint before packing whole
+	// MCP image blocks. Never expose image bytes as text or split a block.
+	result["content"] = []fields{{"type": "text", "text": hint()}}
 	envelope, _ := json.Marshal(out)
 	budget := toolWireLimit - len(envelope)
-	if budget < 0 || text == "" {
-		result["content"] = []fields{first}
-		text = imagesOmitted + text
-		budget = pageBudget
+	type attachment struct {
+		image Image
+		size  int
 	}
-	n := pagePrefix(text, budget)
-	first["text"] = text[:n]
-	if n == len(text) {
-		return
-	}
-	first["text"] = text[:n] + hint()
-	remaining := text[n:]
-	record := resultPages{tool: tool, failed: result["isError"].(bool), pages: make(map[string]string)}
-	for remaining != "" {
-		key := cursor
-		n := pagePrefix(remaining, pageBudget)
-		part := remaining[:n]
-		remaining = remaining[n:]
-		if remaining != "" {
-			cursor = rand.Text()
-			part += hint()
-		} else {
-			// Do not retain the full original result behind the final slice.
-			part = strings.Clone(part)
+	var pending []attachment
+	var terminal []Image
+	omitted := false
+	for i, block := range images {
+		image := Image{Data: block["data"].(string), MIMEType: block["mimeType"].(string)}
+		data, _ := json.Marshal(block)
+		size := len(data) + 1 // separator following the text block
+		if size > budget {
+			// The last image can occupy an entire page without a hint.
+			if i == len(images)-1 && len(data) < toolWireLimit {
+				result["content"] = []fields{block}
+				if wire, _ := json.Marshal(out); len(wire) <= toolWireLimit {
+					terminal = []Image{image}
+					continue
+				}
+			}
+			omitted = true
+			continue
 		}
-		record.pages[key] = part
+		pending = append(pending, attachment{image, size})
+	}
+	if omitted {
+		text = imagesOmitted + text
+	}
+	record := resultPages{tool: tool, failed: result["isError"].(bool), pages: make(map[string]resultPage)}
+	key := ""
+	for {
+		var page resultPage
+		free := budget
+		if key != "" {
+			// Reserve the largest permitted continuation ID before packing
+			// images and text together. Larger indivisible images go alone.
+			free = pageBudget
+			if len(pending) > 0 {
+				free = max(free, pending[0].size)
+			}
+		}
+		for len(pending) > 0 && pending[0].size <= free {
+			page.images = append(page.images, pending[0].image)
+			free -= pending[0].size
+			pending = pending[1:]
+		}
+		n := pagePrefix(text, free)
+		page.text, text = text[:n], text[n:]
+		more := text != "" || len(pending) != 0
+		if more || len(terminal) > 0 {
+			cursor = rand.Text()
+			page.text += hint()
+			if !more {
+				record.pages[cursor] = resultPage{images: terminal}
+			}
+		} else {
+			page.text = strings.Clone(page.text)
+		}
+		if key == "" {
+			result["content"] = page.content()
+		} else {
+			record.pages[key] = page
+		}
+		if !more {
+			break
+		}
+		key = cursor
+	}
+	if len(record.pages) == 0 {
+		return
 	}
 	s.mu.Lock()
 	s.pages[s.nextPageSlot] = record

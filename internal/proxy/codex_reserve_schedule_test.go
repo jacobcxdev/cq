@@ -4,13 +4,30 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/quota"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
+
+func TestCodexReserveCreatesPrivateStateDirectory(t *testing.T) {
+	dir := filepath.Join(testutil.PrivateRoot(t), "state")
+	fs := testutil.PrivateFS(t, dir)
+	reserve := CodexReserve{fs: fs, path: filepath.Join(dir, "reserve.json")}
+	if err := reserve.saveLocked(codexReserveDocument{Window: "7d", Percent: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsutil.ValidateSecureDirectory(fs, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsutil.ValidateSecureRegularFile(fs, reserve.path); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestReadCodexReservePolicyDoesNotMutateState(t *testing.T) {
 	now := time.Unix(1800000000, 0)
