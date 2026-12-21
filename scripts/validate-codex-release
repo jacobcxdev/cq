@@ -11,6 +11,17 @@ fail() {
 	exit 1
 }
 
+read_auth_account() {
+	# MSYS can open files that native jq cannot. Let the reader report
+	# open errors (status 2) and keep its auth diagnostics private.
+	jq -r '.tokens.account_id // .account_id // empty' "$1" 2>/dev/null || {
+		case $? in
+		2) fail "$2 must be readable" ;;
+		*) fail "cannot decode $3 account" ;;
+		esac
+	}
+}
+
 [ "$(uname -s)" = Darwin ] || fail "macOS is required"
 
 for command in cq gh git go lsof jq; do
@@ -48,7 +59,7 @@ case "$auth_file" in
 *) fail "auth file must be absolute" ;;
 esac
 [ -f "$auth_file" ] || fail "auth file must be a regular file"
-( : <"$auth_file" ) 2>/dev/null || fail "auth file must be readable"
+routing_account_id=$(read_auth_account "$auth_file" "auth file" routing)
 codexbar_root=${CQ_CODEXBAR_LIVE_ROOT:-$HOME/Library/Application Support/CodexBar}
 [ "${codexbar_root#/}" != "$codexbar_root" ] || fail "CodexBar root must be absolute"
 normal_client_auth_file=${CQ_CODEX_RELEASE_NORMAL_CLIENT_AUTH_FILE:-}
@@ -63,10 +74,8 @@ case "$normal_client_auth_file" in
 esac
 if [ "$normal_client_auth_explicit" = true ]; then
 	[ -f "$normal_client_auth_file" ] || fail "normal client auth file must be a regular file"
-	( : <"$normal_client_auth_file" ) 2>/dev/null || fail "normal client auth file must be readable"
+	caller_account_id=$(read_auth_account "$normal_client_auth_file" "normal client auth file" "normal client")
 fi
-routing_account_id=$(jq -r '.tokens.account_id // .account_id // empty' "$auth_file") ||
-	fail "cannot decode routing account"
 [ -n "$routing_account_id" ] || fail "routing account is missing"
 if [ -n "${CQ_CODEX_LIVE_ROUTING_ACCOUNT_ID:-}" ] && [ "$CQ_CODEX_LIVE_ROUTING_ACCOUNT_ID" != "$routing_account_id" ]; then
 	fail "routing account does not match live auth file"
@@ -105,9 +114,8 @@ if [ "$normal_client_auth_explicit" != true ]; then
 		normal_client_auth_file=$candidate
 	done
 	[ -n "$normal_client_auth_file" ] || fail "cannot find managed auth for normal client account"
+	caller_account_id=$(read_auth_account "$normal_client_auth_file" "normal client auth file" "normal client")
 fi
-caller_account_id=$(jq -r '.tokens.account_id // .account_id // empty' "$normal_client_auth_file") ||
-	fail "cannot decode normal client account"
 [ -n "$caller_account_id" ] || fail "normal client account is missing"
 [ "$caller_account_id" != "$routing_account_id" ] || fail "normal client and routing accounts must be distinct"
 sha=$(git rev-parse HEAD)

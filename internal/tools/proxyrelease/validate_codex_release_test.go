@@ -282,8 +282,13 @@ func TestCodexValidationWorkflowsRunHardLimitFailoverGate(t *testing.T) {
 func TestValidateCodexReleaseRejectsInvalidSystemAuthBeforeStatusOrBuild(t *testing.T) {
 	repositoryRoot := validateCodexReleaseRepositoryRoot(t)
 	home := t.TempDir()
+	writeValidateCodexReleaseAuth(t, filepath.Join(home, ".codex", "auth.json"), 0o600)
 	decoy := filepath.Join(t.TempDir(), "decoy-codex-home")
 
+	malformed := filepath.Join(t.TempDir(), "malformed-auth.json")
+	if err := os.WriteFile(malformed, []byte(`{"account_id":"fixture-private-value",`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	unreadable := filepath.Join(t.TempDir(), "unreadable-auth.json")
 	writeValidateCodexReleaseAuth(t, unreadable, 0o600)
 	denyFixtureRead(t, unreadable)
@@ -299,6 +304,7 @@ func TestValidateCodexReleaseRejectsInvalidSystemAuthBeforeStatusOrBuild(t *test
 	}{
 		{name: "relative", path: "relative-auth.json", want: "auth file must be absolute"},
 		{name: "directory", path: t.TempDir(), want: "auth file must be a regular file"},
+		{name: "malformed", path: malformed, want: "cannot decode routing account"},
 	}
 	if unreadable != "" {
 		fixtures = append(fixtures, struct {
@@ -308,15 +314,29 @@ func TestValidateCodexReleaseRejectsInvalidSystemAuthBeforeStatusOrBuild(t *test
 		}{name: "unreadable", path: unreadable, want: "auth file must be readable"})
 	}
 
+	check := func(t *testing.T, route, client, want string) {
+		t.Helper()
+		_, events, err := runValidateCodexReleaseShellWithNormalAuth(t, repositoryRoot, home, decoy, route, client)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("validate-codex-release = %v, want %q", err, want)
+		}
+		if strings.Contains(err.Error(), "jq:") || strings.Contains(err.Error(), "fixture-private-value") {
+			t.Fatal("auth failure exposed reader diagnostics or file content")
+		}
+		if events != "" {
+			t.Fatalf("invalid auth performed status or build work:\n%s", events)
+		}
+	}
 	for _, fixture := range fixtures {
 		t.Run(fixture.name, func(t *testing.T) {
-			_, events, err := runValidateCodexReleaseShell(t, repositoryRoot, home, decoy, fixture.path)
-			if err == nil || !strings.Contains(err.Error(), fixture.want) {
-				t.Fatalf("validate-codex-release = %v, want %q", err, fixture.want)
+			check(t, fixture.path, "", fixture.want)
+		})
+		t.Run("normal_client_"+fixture.name, func(t *testing.T) {
+			want := "normal client " + fixture.want
+			if fixture.name == "malformed" {
+				want = "cannot decode normal client account"
 			}
-			if events != "" {
-				t.Fatalf("invalid auth performed status or build work:\n%s", events)
-			}
+			check(t, "", fixture.path, want)
 		})
 	}
 }

@@ -694,7 +694,38 @@ func TestNativeInventoryDetailBudgetKeptCompletedMetadata(t *testing.T) {
 				timer := time.AfterFunc(peerDeadline, cancel)
 				defer timer.Stop()
 			}
+			started := time.Now()
 			client := NativeInventory{Executable: executable, Run: func(ctx context.Context, executable, cwd string, output io.Writer) error {
+				if test.partial {
+					// Start the detail budget only after the peer has sent the core
+					// replies and the first detail. Snapshot still bounds startup.
+					ctx, expire := context.WithCancelCause(ctx)
+					defer expire(nil)
+					done := make(chan error, 1)
+					go func() {
+						defer func() {
+							if recover() != nil {
+								done <- errors.New("native inventory runner panicked")
+							}
+						}()
+						done <- runNativeCurationInventory(ctx, executable, cwd, output)
+					}()
+					tick := time.NewTicker(10 * time.Millisecond)
+					defer tick.Stop()
+					for {
+						select {
+						case err := <-done:
+							return err
+						case <-tick.C:
+							if _, err := os.Stat(filepath.Join(dir, "detail-pending")); err == nil {
+								started = time.Now()
+								timer := time.AfterFunc(peerDeadline, func() { expire(errNativeInventoryBudget) })
+								defer timer.Stop()
+								return <-done
+							}
+						}
+					}
+				}
 				if test.budget {
 					var cancel context.CancelFunc
 					ctx, cancel = context.WithTimeoutCause(ctx, peerDeadline, errNativeInventoryBudget)
@@ -702,7 +733,6 @@ func TestNativeInventoryDetailBudgetKeptCompletedMetadata(t *testing.T) {
 				}
 				return runNativeCurationInventory(ctx, executable, cwd, output)
 			}}
-			started := time.Now()
 			inventory, err := client.Snapshot(ctx, dir)
 			if time.Since(started) > 2*time.Second {
 				t.Fatal("native metadata deadline did not bound child cleanup")
@@ -1050,6 +1080,9 @@ func nativeInventoryPeer(scenario string) {
 				os.Exit(95)
 			}
 			if name == "one" && (scenario == "detail-hang" || scenario == "invalid-core-detail-hang") {
+				if err := os.WriteFile(filepath.Join(dir, "detail-pending"), nil, 0o600); err != nil {
+					os.Exit(104)
+				}
 				_, _ = io.Copy(io.Discard, reader)
 				os.Exit(0)
 			}
