@@ -197,7 +197,7 @@ jobs:
         env:
           CQ_HARNESS_WINDOWS_NATIVE_ACCEPTANCE: '1'
         run: |
-          go test -race -count=1 ./internal/harness -run '^(TestNativeAppManagedConfigWarningRequiresOnlyKnownField|TestNativeInventoryWindows.*|TestNativePluginInventoryWindowsAppManagedConfig|TestWindowsPortableWorkspace.*)$'
+          go test -race -count=1 ./internal/harness -run '^(TestNativeInventoryConfigWarnings|TestNativeInventoryKeepsRecognisedSettingsWithUnknownFields|TestNativeInventoryWindows.*|TestNativePluginInventoryWindowsAppManagedConfig|TestWindowsPortableWorkspace.*)$'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test -race -count=1 ./internal/codexdesktop -run '^TestHarnessWindowsNativeProfileContract$'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
