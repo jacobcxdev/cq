@@ -2,7 +2,6 @@ package codexdesktop
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"path/filepath"
 	"time"
@@ -142,52 +141,4 @@ func (t geminiTurn) nativeShell(ctx context.Context, s geminiScope) string {
 		return name
 	}
 	return "unknown"
-}
-
-// Derive progress from the host operations we really execute. Avoid copying
-// private file contents, commands or tool outputs into the sidebar.
-func (t geminiTurn) observeTool(tool antigravity.Tool) antigravity.Tool {
-	call := tool.Call
-	tool.Call = func(ctx context.Context, input json.RawMessage) (result string, err error) {
-		if t.turn == "" {
-			return call(ctx, input)
-		}
-		id := "cq_" + rand.Text()
-		notify := func(method, status, timestamp string) {
-			item := map[string]any{"id": id, "type": "mcpToolCall", "tool": tool.Name, "server": "cq", "arguments": map[string]any{}, "status": status}
-			t.b.emit(map[string]any{"method": method, "params": map[string]any{"threadId": t.thread, "turnId": t.turn, "item": item, timestamp: time.Now().UnixMilli()}})
-		}
-		notify("item/started", "inProgress", "startedAtMs")
-		status := "failed"
-		defer func() { notify("item/completed", status, "completedAtMs") }()
-		// Native calls already have their own progress stream. Keep CQ's
-		// local tools visible while waiting for a single long operation.
-		done, stopped := make(chan struct{}), make(chan struct{})
-		go func() {
-			defer func() { _ = recover(); close(stopped) }()
-			start := time.Now()
-			tick := time.NewTicker(time.Minute)
-			defer tick.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-done:
-					return
-				case now := <-tick.C:
-					t.b.emit(map[string]any{"method": "item/mcpToolCall/progress", "params": map[string]any{
-						"threadId": t.thread, "turnId": t.turn, "itemId": id,
-						"message": now.Sub(start).Round(time.Second).String(),
-					}})
-				}
-			}
-		}()
-		defer func() { close(done); <-stopped }()
-		result, err = call(ctx, input)
-		if err == nil {
-			status = "completed"
-		}
-		return result, err
-	}
-	return tool
 }

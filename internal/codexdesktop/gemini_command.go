@@ -18,6 +18,7 @@ import (
 type geminiAction struct {
 	id, kind, namespace, name, args string
 	recipient                       string
+	receipt                         *geminiReceipt
 	failure                         antigravity.ToolError // protected by geminiDisplay.mu
 	result                          chan geminiToolOutput
 }

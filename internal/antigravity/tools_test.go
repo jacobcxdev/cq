@@ -146,12 +146,20 @@ func TestServeToolsRedactionAndLimits(t *testing.T) {
 		{func() (string, error) { return strings.Repeat("x", httputil.MaxResponseBody+1), nil }, "Tool response too large"},
 		{func() (string, error) { return strings.Repeat("\n", httputil.MaxResponseBody/2), nil }, "Tool response too large"},
 	} {
-		cfg, closer, err := ServeTools(t.Context(), []Tool{toolFixture(func(context.Context, json.RawMessage) (string, error) { return tc.call() })})
+		observed := make(chan json.RawMessage, 1)
+		cfg, closer, err := ServeObservedTools(t.Context(), []Tool{toolFixture(func(context.Context, json.RawMessage) (string, error) { return tc.call() })},
+			func(context.Context, string, json.RawMessage) func(json.RawMessage) {
+				return func(result json.RawMessage) { observed <- result }
+			})
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := toolRequest(t, cfg["url"].(string), callFixture, nil, http.StatusOK)
 		closer()
+		var wire struct{ Result json.RawMessage }
+		if json.Unmarshal([]byte(got), &wire) != nil || len(observed) != 1 || string(<-observed) != string(wire.Result) {
+			t.Errorf("display differed from safe MCP response for %s", tc.want)
+		}
 		if strings.Contains(got, "private") || !strings.Contains(got, `"isError":true`) || !strings.Contains(got, tc.want) {
 			t.Errorf("incorrect handling of %s", tc.want)
 		}
@@ -164,12 +172,15 @@ func TestServeToolsCancellation(t *testing.T) {
 			turn, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			entered, stopped := make(chan struct{}), make(chan struct{})
-			cfg, closer, err := ServeTools(turn, []Tool{toolFixture(func(ctx context.Context, _ json.RawMessage) (string, error) {
+			observed := make(chan json.RawMessage, 2)
+			cfg, closer, err := ServeObservedTools(turn, []Tool{toolFixture(func(ctx context.Context, _ json.RawMessage) (string, error) {
 				close(entered)
 				<-ctx.Done()
 				close(stopped)
 				return "", ctx.Err()
-			})})
+			})}, func(context.Context, string, json.RawMessage) func(json.RawMessage) {
+				return func(result json.RawMessage) { observed <- result }
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -215,6 +226,14 @@ func TestServeToolsCancellation(t *testing.T) {
 				t.Fatal("tool did not stop")
 			}
 			<-done
+			select {
+			case raw := <-observed:
+				if string(raw) != `{"content":[{"text":"Tool cancelled","type":"text"}],"isError":true}` {
+					t.Error("incorrect cancellation or duplicate call was observed")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("missing cancellation receipt")
+			}
 			if mode == "notification" {
 				toolRequest(t, url, `{"jsonrpc":"2.0","id":4,"method":"ping"}`, nil, http.StatusOK)
 			}

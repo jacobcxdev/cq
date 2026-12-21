@@ -100,17 +100,16 @@ func TestGeminiCancellationPreservesQueuedInput(t *testing.T) {
 func TestGeminiSlowLocalToolProgress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var buf bytes.Buffer
-		turn := geminiTurn{b: &cloudBridge{ctx: t.Context(), output: &buf}, thread: "test", turn: "turn"}
-		tool := turn.observeTool(antigravity.Tool{Name: "read_file", Call: func(context.Context, json.RawMessage) (string, error) {
-			time.Sleep(135 * time.Second)
-			return "private", nil
-		}})
-		if _, err := tool.Call(t.Context(), json.RawMessage(`{"path":"private"}`)); err != nil {
-			t.Fatal(err)
-		}
+		task := &geminiDisplayTask{ctx: t.Context(), actions: make(chan *geminiAction, 1)}
+		turn := geminiTurn{b: &cloudBridge{ctx: t.Context(), output: &buf}, thread: "test", turn: "turn", display: task}
+		finish := turn.observeTool(t.Context(), "read_file", json.RawMessage(`{"path":"private"}`))
+		action := <-task.actions
+		time.Sleep(135 * time.Second)
+		action.result <- geminiToolOutput{}
+		finish(json.RawMessage(`{"content":[{"type":"text","text":"private"}]}`))
 		time.Sleep(2 * time.Minute)
 		s := buf.String()
-		if strings.Count(s, "item/mcpToolCall/progress") != 2 || strings.LastIndex(s, "item/mcpToolCall/progress") > strings.Index(s, "item/completed") || strings.Contains(s, "private") ||
+		if strings.Count(s, "item/mcpToolCall/progress") != 2 || strings.Count(s, action.id) != 2 || strings.Contains(s, "private") ||
 			!strings.Contains(s, `"message":"1m0s"`) || !strings.Contains(s, `"message":"2m0s"`) || strings.Contains(s, "agentMessage") {
 			t.Fatalf("incorrect progress %s", s)
 		}
