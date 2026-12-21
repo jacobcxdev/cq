@@ -18,6 +18,7 @@ import (
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/quota"
 	"github.com/jacobcxdev/cq/internal/testutil"
+	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
 // fakeJWT builds a JWT with the given payload (no signature verification needed).
@@ -233,10 +234,15 @@ func TestFetchMissingAuthFile(t *testing.T) {
 }
 
 func TestFetchStaleDefaultCredentialCoordinatorReturnsFetchErrorWithoutDispatch(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", "")
 	home := t.TempDir()
 	configBase := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", configBase)
+	// Windows derives its pipe name from the real user state directory,
+	// regardless of HOME or XDG. Never connect this fixture to a live owner.
+	state := filepath.Join(configBase, "cq", "state")
+	previous := credentialControlRoots
+	t.Cleanup(func() { credentialControlRoots = previous })
+	credentialControlRoots = func() (userdirs.Roots, error) { return userdirs.Roots{State: state}, nil }
 	fs := fixedHomeDurableFS{home: home}
 	authDir := filepath.Join(home, ".codex")
 	if err := os.MkdirAll(authDir, 0o700); err != nil {
@@ -247,7 +253,7 @@ func TestFetchStaleDefaultCredentialCoordinatorReturnsFetchErrorWithoutDispatch(
 	if err := os.WriteFile(authPath, original, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	controlPath := DefaultCredentialControlPath(filepath.Join(configBase, "cq", "state"))
+	controlPath := DefaultCredentialControlPath(state)
 	if err := os.MkdirAll(filepath.Dir(controlPath), 0o700); err != nil {
 		t.Fatal(err)
 	}

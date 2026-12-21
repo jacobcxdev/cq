@@ -142,8 +142,10 @@ func OpenDefaultRecoveringCredentialControlWithLegacyMaintenanceVerifierAndRecov
 	return OpenRecoveringCredentialControlPreparedWithLegacyMaintenanceVerifierAndRecoveryRecorder(ctx, path, coordinator, initialiseCredentialOwner, verifier, recorder)
 }
 
+var credentialControlRoots = userdirs.Default
+
 func newDefaultCredentialCoordinator(fs fsutil.DurableFileSystem, exchanges ...RefreshExchange) (*CredentialCoordinator, string, error) {
-	roots, err := userdirs.Default()
+	roots, err := credentialControlRoots()
 	if err != nil {
 		return nil, "", err
 	}
