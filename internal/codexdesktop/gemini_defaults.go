@@ -23,6 +23,12 @@ type geminiInstruction struct{ text, kind string }
 
 type codexDefaults map[[sha256.Size]byte]bool
 
+// Codex can embed a CRLF template inside an LF-only switch wrapper.
+// Compare line endings consistently without changing any forwarded text.
+func codexDefaultKey(text string) [sha256.Size]byte {
+	return sha256.Sum256([]byte(strings.ReplaceAll(text, "\r\n", "\n")))
+}
+
 func codexModelDefaults(models []json.RawMessage) codexDefaults {
 	defaults := make(codexDefaults)
 	for _, raw := range models {
@@ -38,7 +44,7 @@ func codexModelDefaults(models []json.RawMessage) codexDefaults {
 		}
 		for _, text := range []string{m.Base, m.Messages.Template} {
 			if text != "" {
-				defaults[sha256.Sum256([]byte(text))] = true
+				defaults[codexDefaultKey(text)] = true
 			}
 		}
 	}
@@ -109,7 +115,7 @@ func (g *geminiDesktop) stockInstruction(p geminiInstruction, cached codexDefaul
 	default:
 		return false
 	}
-	key := sha256.Sum256([]byte(text))
+	key := codexDefaultKey(text)
 	if cached[key] {
 		return true
 	}

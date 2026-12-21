@@ -100,7 +100,8 @@ Codex can replay previous model defaults as developer messages after a switch.
 For Gemini, CQ omits a default only when Codex identifies the part as a model
 base or switch and the entire template matches a known GPT default. CQ checks
 the current model cache, the installed client's offline catalogue, and two
-verified fallback templates from Codex 0.179.0-alpha.5.1. Unknown or unmarked
+verified fallback templates from Codex 0.179.0-alpha.5.1. It treats CRLF
+and LF alike only for the template comparison. Unknown or unmarked
 text stays in order. An explicit override identical to a stock template in
 the same slot is indistinguishable from that default.
 

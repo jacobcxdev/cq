@@ -46,3 +46,24 @@ func TestGeminiModelDefaults(t *testing.T) {
 		t.Fatal("changed another provider's instructions")
 	}
 }
+
+// The Windows app server uses LF around a switch but can embed a CRLF
+// template in its body. Match the default without rewriting the input.
+func TestGeminiWindowsSwitchDefault(t *testing.T) {
+	const header = "<model_switch>\nThe user was previously using a different model. Please continue the conversation according to the following instructions:\n\n"
+	const end = "\n</model_switch>"
+	const stock = "first\r\nsecond\r\n"
+	const custom = header + stock + "override\r\n" + end
+	g := testGemini(t)
+	g.cachedDefaults = codexModelDefaults([]json.RawMessage{json.RawMessage(`{"slug":"gpt-1","base_instructions":"first\nsecond\n"}`), json.RawMessage(`{"slug":"gpt-2","base_instructions":"third\r\nfourth"}`)})
+	parts := []geminiInstruction{
+		{text: header + stock + end, kind: "model_switch.instructions"},
+		{text: "third\nfourth", kind: "model.base_instructions"},
+		{text: custom, kind: "model_switch.instructions"},
+		{text: stock, kind: "application"},
+		{text: "first\rsecond\r", kind: "model.base_instructions"},
+	}
+	if got := g.instructionsFor("gemini-helium-low", parts); !slices.Equal(got, []string{custom, stock, "first\rsecond\r"}) {
+		t.Fatalf("unexpected Windows projection: %q", got)
+	}
+}
