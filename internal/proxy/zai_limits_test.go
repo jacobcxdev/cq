@@ -263,7 +263,7 @@ func TestZCodeCompactedDeveloperToolCatalogue(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&projected); err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(projected.Tools), "retired") || !strings.Contains(string(projected.Tools), "current") || !strings.Contains(string(projected.Messages), "continue here") {
+		if strings.Contains(string(projected.Tools), "retired") || !strings.Contains(string(projected.Tools), "current") || !strings.Contains(string(projected.Messages), "continue here") || strings.Count(string(projected.Messages), "lookup receipt") != 1 {
 			t.Fatal("incorrect compacted replay")
 		}
 		response := makeResponse(http.StatusOK, `{"id":"answer","type":"message","role":"assistant","model":"glm-5.3-flash","content":[{"type":"text","text":"continued"}],"stop_reason":"end_turn","usage":{"input_tokens":8,"output_tokens":1}}`)
@@ -273,7 +273,7 @@ func TestZCodeCompactedDeveloperToolCatalogue(t *testing.T) {
 	s := &Server{Config: &Config{}, Catalog: zaiTestCatalog(), ZAIGateway: gateway, ZAIAccounts: func() ([]zaiprov.Account, error) {
 		return []zaiprov.Account{{Transport: "zcode-start", OAuth: &zcode.LoginSession{ID: "fixture", ZCodeJWT: "fake"}}}, nil
 	}}
-	const body = `{"model":"glm-5.3-flash","tools":[{"type":"function","name":"current"}],"input":[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"retired","tools":[]}]},{"type":"function_call_output","output":"previous result"},{"type":"compaction","encrypted_content":"opaque"},{"type":"message","role":"user","content":"continue here"}]}`
+	const body = `{"model":"glm-5.3-flash","tools":[{"type":"function","name":"current"}],"input":[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"retired","tools":[]}]},{"type":"function_call_output","output":"previous result"},{"type":"compaction","encrypted_content":"opaque"},{"type":"tool_search_call","execution":"client","status":"completed","call_id":"lookup","arguments":{"query":"read thread","limit":20}},{"type":"tool_search_output","execution":"client","status":"completed","call_id":"lookup","tools":[{"type":"namespace","name":"retired","tools":[]}]},{"type":"function_call","name":"read_thread","namespace":"mcp__codex_app","arguments":"{}","call_id":"read"},{"type":"function_call_output","call_id":"read","output":"lookup receipt"},{"type":"message","role":"user","content":"continue here"}]}`
 	for _, tc := range []struct {
 		input  string
 		status int

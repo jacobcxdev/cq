@@ -378,6 +378,27 @@ func (c *Codec) projectInput(raw json.RawMessage, history *[]message, system *[]
 	for index, item := range input {
 		kind, _ := stringField(item, "type")
 		switch kind {
+		case "tool_search_call", "tool_search_output":
+			// Codex records deferred tool discovery in the conversation.
+			// ZCode receives the current catalogue directly. The subsequent
+			// function calls and their results remain ordinary history.
+			execution, _ := stringField(item, "execution")
+			status, _ := stringField(item, "status")
+			id, _ := stringField(item, "call_id")
+			if execution != "client" || status != "completed" || id == "" {
+				return errors.New("invalid Responses tool search history")
+			}
+			if kind == "tool_search_call" {
+				var args object
+				if json.Unmarshal(item["arguments"], &args) != nil || args == nil {
+					return errors.New("invalid Responses tool search arguments")
+				}
+			} else {
+				var tools []object
+				if json.Unmarshal(item["tools"], &tools) != nil || tools == nil {
+					return errors.New("invalid Responses tool search results")
+				}
+			}
 		case "additional_tools":
 			// Compacted Codex history can contain an earlier tool catalogue.
 			// Only advertise tools supplied for the current request.

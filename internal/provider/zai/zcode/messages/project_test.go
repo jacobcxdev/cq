@@ -525,3 +525,32 @@ func TestProjectDesktopChatTools(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectClientToolSearchHistory(t *testing.T) {
+	const start = `{"model":"glm-5.4","tools":[{"type":"function","name":"current"}],"input":[{"role":"user","content":"before"},`
+	const call = `{"type":"tool_search_call","call_id":"lookup","status":"completed","execution":"client","arguments":{"query":"find a chat","limit":20}}`
+	const result = `{"type":"tool_search_output","call_id":"lookup","status":"completed","execution":"client","tools":[]}`
+	const end = `,{"type":"function_call","call_id":"read","namespace":"mcp__codex_app","name":"read_thread","arguments":"{}"},{"type":"function_call_output","call_id":"read","output":[{"type":"input_text","text":"RECEIPT"}]},{"role":"user","content":"after"}]}`
+	for _, pair := range []string{call + "," + result, call + "," + strings.Replace(result, "[]", `[{"type":"namespace","name":"old","tools":[{"type":"function","name":"retired"}]}]`, 1)} {
+		out, _, err := Project([]byte(start + pair + end))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := string(out)
+		if strings.Contains(body, "retired") || strings.Contains(body, "lookup") || !strings.Contains(body, "current") ||
+			strings.Count(body, "RECEIPT") != 1 || strings.Count(body, "tool_use_id") != 1 ||
+			!strings.Contains(body, "before") || !strings.Contains(body, "after") {
+			t.Fatalf("unexpected replay: %s", body)
+		}
+	}
+	for _, invalid := range []string{
+		strings.Replace(call, "client", "server", 1),
+		strings.Replace(call, `"arguments":`, `"other":`, 1),
+		strings.Replace(result, `"tools":`, `"other":`, 1),
+		strings.Replace(result, `"lookup"`, `""`, 1),
+	} {
+		if _, _, err := Project([]byte(start + invalid + end)); err == nil {
+			t.Errorf("accepted invalid discovery metadata %s", invalid)
+		}
+	}
+}
