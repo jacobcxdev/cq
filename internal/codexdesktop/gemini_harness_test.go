@@ -140,7 +140,34 @@ func TestGeminiHarnessProfiles(t *testing.T) {
 			body := `{"tools":[` + first + "," + second + "," + geminiFixtureHostOffer + "]}"
 			req.Body = io.NopCloser(strings.NewReader(body))
 			req.ContentLength = int64(len(body))
-			if body := geminiDisplayResponse(t, req, 200); !strings.Contains(body, "profile verified") {
+			reply := geminiDisplayResponse(t, req, 200)
+			// Complete each native history item before expecting the final answer.
+			if !tc.minimal {
+				for _, name := range []string{"codex_skills", "find_codex_tools"} {
+					var call string
+					for line := range strings.SplitSeq(reply, "\n") {
+						data, ok := strings.CutPrefix(line, "data: ")
+						if !ok {
+							continue
+						}
+						event := cloudHarnessObject([]byte(data))
+						item := cloudHarnessObject(event["item"])
+						if cloudHarnessString(event, "type") == "response.output_item.done" &&
+							cloudHarnessString(item, "namespace") == receiptNamespace && cloudHarnessString(item, "name") == name {
+							call = cloudHarnessString(item, "call_id")
+						}
+					}
+					if call == "" {
+						t.Fatalf("missing %s receipt", name)
+					}
+					next := geminiDisplayRequest(t, g.display.baseURL(), id, ticket)
+					output := `{"input":[{"type":"function_call_output","call_id":"` + call + `","output":"recorded"}]}`
+					next.Body = io.NopCloser(strings.NewReader(output))
+					next.ContentLength = int64(len(output))
+					reply = geminiDisplayResponse(t, next, 200)
+				}
+			}
+			if !strings.Contains(reply, "profile verified") {
 				t.Fatal("Gemini did not finish the profiled turn")
 			}
 		})
