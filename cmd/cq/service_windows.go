@@ -73,8 +73,8 @@ func windowsServiceLifecycleForExecutable(executable string) (*serviceLifecycle,
 		executable,
 		sid,
 		roots,
-		runWindowsSchtasks,
-		queryWindowsTaskState,
+		installedWindowsTasks.run,
+		installedWindowsTasks.queryTask,
 		inspectWindowsProxyRuntime,
 	), nil
 }
@@ -147,9 +147,9 @@ func newWindowsServiceLifecycle(
 		refreshInterval: 1800,
 		run:             run,
 		queryState:      queryState,
-		queryFolder:     queryWindowsTaskFolderState,
-		createFolder:    createWindowsTaskFolder,
-		removeFolder:    removeWindowsTaskFolderIfEmpty,
+		queryFolder:     installedWindowsTasks.query,
+		createFolder:    installedWindowsTasks.create,
+		removeFolder:    installedWindowsTasks.removeIfEmpty,
 		inspectProxy:    inspectProxy,
 	}
 	return &serviceLifecycle{
@@ -189,11 +189,21 @@ func windowsServiceCommand(ctx context.Context, name string, args ...string) *ex
 	return command
 }
 
-func runWindowsSchtasks(ctx context.Context, args ...string) ([]byte, error) {
+// Production binds the installed folder. Native tests bind a disposable sibling
+// so their lifecycle never stops or replaces a running service.
+type windowsTaskFolder string
+
+const installedWindowsTasks windowsTaskFolder = windowsTaskFolderName
+
+func (folder windowsTaskFolder) path() string {
+	return `\` + string(folder)
+}
+
+func (folder windowsTaskFolder) run(ctx context.Context, args ...string) ([]byte, error) {
 	if len(args) >= 3 && strings.EqualFold(args[1], "/TN") {
 		switch strings.ToLower(args[0]) {
 		case "/run", "/end", "/delete":
-			return runWindowsTaskMutation(ctx, strings.ToLower(args[0]), args[2])
+			return folder.mutate(ctx, strings.ToLower(args[0]), args[2])
 		}
 	}
 	output, err := windowsServiceCommand(ctx, "schtasks.exe", args...).CombinedOutput()
@@ -209,8 +219,8 @@ func runWindowsSchtasks(ctx context.Context, args ...string) ([]byte, error) {
 	return output, windowsTaskCommandError{Code: code, Output: message}
 }
 
-func runWindowsTaskMutation(ctx context.Context, action, taskPath string) ([]byte, error) {
-	taskFolder, taskName, err := splitWindowsTaskPath(taskPath)
+func (folder windowsTaskFolder) mutate(ctx context.Context, action, taskPath string) ([]byte, error) {
+	taskFolder, taskName, err := folder.splitPath(taskPath)
 	if err != nil {
 		return nil, err
 	}
@@ -252,8 +262,8 @@ func runWindowsTaskMutation(ctx context.Context, action, taskPath string) ([]byt
 	return nil, nil
 }
 
-func queryWindowsTaskState(ctx context.Context, taskPath string) (windowsTaskRuntimeState, error) {
-	taskFolder, taskName, err := splitWindowsTaskPath(taskPath)
+func (folder windowsTaskFolder) queryTask(ctx context.Context, taskPath string) (windowsTaskRuntimeState, error) {
+	taskFolder, taskName, err := folder.splitPath(taskPath)
 	if err != nil {
 		return windowsTaskRuntimeState{}, err
 	}
@@ -313,8 +323,8 @@ func normaliseWindowsHRESULT(value int64) (uint32, error) {
 	return uint32(value), nil
 }
 
-func queryWindowsTaskFolderState(ctx context.Context) (windowsTaskFolderState, error) {
-	script := `$ErrorActionPreference='Stop'; $service=New-Object -ComObject 'Schedule.Service'; $service.Connect(); try { $folder=$service.GetFolder('\cq'); [pscustomobject]@{Exists=$true;SecurityDescriptor=[string]$folder.GetSecurityDescriptor(4)} | ConvertTo-Json -Compress } catch { if ($_.Exception.HResult -eq -2147024894) { [pscustomobject]@{Exists=$false;SecurityDescriptor=''} | ConvertTo-Json -Compress } else { throw } }`
+func (folder windowsTaskFolder) query(ctx context.Context) (windowsTaskFolderState, error) {
+	script := fmt.Sprintf(`$ErrorActionPreference='Stop'; $service=New-Object -ComObject 'Schedule.Service'; $service.Connect(); try { $folder=$service.GetFolder('%s'); [pscustomobject]@{Exists=$true;SecurityDescriptor=[string]$folder.GetSecurityDescriptor(4)} | ConvertTo-Json -Compress } catch { if ($_.Exception.HResult -eq -2147024894) { [pscustomobject]@{Exists=$false;SecurityDescriptor=''} | ConvertTo-Json -Compress } else { throw } }`, folder.path())
 	output, err := runWindowsTaskPowerShell(ctx, script)
 	if err != nil {
 		return windowsTaskFolderState{}, fmt.Errorf("query Windows task folder: %w", err)
@@ -328,10 +338,10 @@ func queryWindowsTaskFolderState(ctx context.Context) (windowsTaskFolderState, e
 	return state, nil
 }
 
-func createWindowsTaskFolder(ctx context.Context, securityDescriptor string) error {
+func (folder windowsTaskFolder) create(ctx context.Context, securityDescriptor string) error {
 	script := fmt.Sprintf(
-		`$ErrorActionPreference='Stop'; $service=New-Object -ComObject 'Schedule.Service'; $service.Connect(); $root=$service.GetFolder('\'); try { $null=$service.GetFolder('\cq') } catch { if ($_.Exception.HResult -ne -2147024894) { throw }; $null=$root.CreateFolder('cq','%s') }`,
-		securityDescriptor,
+		`$ErrorActionPreference='Stop'; $service=New-Object -ComObject 'Schedule.Service'; $service.Connect(); $root=$service.GetFolder('\'); try { $null=$service.GetFolder('%s') } catch { if ($_.Exception.HResult -ne -2147024894) { throw }; $null=$root.CreateFolder('%s','%s') }`,
+		folder.path(), folder, securityDescriptor,
 	)
 	_, err := runWindowsTaskPowerShell(ctx, script)
 	if err != nil {
@@ -340,8 +350,8 @@ func createWindowsTaskFolder(ctx context.Context, securityDescriptor string) err
 	return nil
 }
 
-func removeWindowsTaskFolderIfEmpty(ctx context.Context) error {
-	script := `$ErrorActionPreference='Stop'; $service=New-Object -ComObject 'Schedule.Service'; $service.Connect(); $root=$service.GetFolder('\'); $folder=$null; try { $folder=$service.GetFolder('\cq') } catch { if ($_.Exception.HResult -ne -2147024894) { throw } }; if ($null -ne $folder -and $folder.GetTasks(0).Count -eq 0 -and $folder.GetFolders(0).Count -eq 0) { $root.DeleteFolder('cq',0) }; exit 0`
+func (folder windowsTaskFolder) removeIfEmpty(ctx context.Context) error {
+	script := fmt.Sprintf(`$ErrorActionPreference='Stop'; $service=New-Object -ComObject 'Schedule.Service'; $service.Connect(); $root=$service.GetFolder('\'); $folder=$null; try { $folder=$service.GetFolder('%s') } catch { if ($_.Exception.HResult -ne -2147024894) { throw } }; if ($null -ne $folder -and $folder.GetTasks(0).Count -eq 0 -and $folder.GetFolders(0).Count -eq 0) { $root.DeleteFolder('%s',0) }; exit 0`, folder.path(), folder)
 	_, err := runWindowsTaskPowerShell(ctx, script)
 	if err != nil {
 		return fmt.Errorf("remove empty Windows task folder: %w", err)
@@ -360,15 +370,16 @@ func runWindowsTaskPowerShell(ctx context.Context, script string) ([]byte, error
 	return output, nil
 }
 
-func splitWindowsTaskPath(taskPath string) (string, string, error) {
-	if !strings.HasPrefix(taskPath, `\cq\`) {
+func (folder windowsTaskFolder) splitPath(taskPath string) (string, string, error) {
+	prefix := folder.path() + `\`
+	if !strings.HasPrefix(taskPath, prefix) {
 		return "", "", fmt.Errorf("unexpected Windows task path %q", taskPath)
 	}
-	name := strings.TrimPrefix(taskPath, `\cq\`)
+	name := strings.TrimPrefix(taskPath, prefix)
 	if name == "" || strings.Contains(name, `\`) {
 		return "", "", fmt.Errorf("unexpected Windows task path %q", taskPath)
 	}
-	return `\cq\`, name, nil
+	return prefix, name, nil
 }
 
 func inspectWindowsProxyRuntime(ctx context.Context, executable string) componentStatus {

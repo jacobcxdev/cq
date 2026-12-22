@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/xml"
 	"errors"
 	"os"
@@ -51,39 +52,40 @@ func TestWindowsServiceLifecycleBindsTaskContract(t *testing.T) {
 
 func TestWindowsTaskFolderSecurityLifecycleNative(t *testing.T) {
 	if os.Getenv("CQ_NATIVE_WINDOWS_SCHEDULER_TEST") != "1" {
-		t.Skip("set CQ_NATIVE_WINDOWS_SCHEDULER_TEST=1 on an isolated Windows host")
+		t.Skip("set CQ_NATIVE_WINDOWS_SCHEDULER_TEST=1 to exercise the native scheduler")
 	}
 	ctx := context.Background()
-	before, err := queryWindowsTaskFolderState(ctx)
+	folder := windowsTaskFolder("cq-test-" + rand.Text())
+	before, err := folder.query(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if before.Exists {
-		t.Fatal("refusing to replace existing CQ task folder")
+		t.Fatal("refusing to replace existing test folder")
 	}
 	sid, err := currentWindowsServiceSID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := createWindowsTaskFolder(ctx, windowsTaskSecurityDescriptor(sid)); err != nil {
+	if err := folder.create(ctx, windowsTaskSecurityDescriptor(sid)); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := removeWindowsTaskFolderIfEmpty(context.Background()); err != nil {
+		if err := folder.removeIfEmpty(context.Background()); err != nil {
 			t.Errorf("cleanup task folder: %v", err)
 		}
 	})
-	created, err := queryWindowsTaskFolderState(ctx)
+	created, err := folder.query(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !created.Exists || !validWindowsTaskSecurityDescriptor(created.SecurityDescriptor, sid, true) {
 		t.Fatalf("created folder state = %#v", created)
 	}
-	if err := removeWindowsTaskFolderIfEmpty(ctx); err != nil {
+	if err := folder.removeIfEmpty(ctx); err != nil {
 		t.Fatal(err)
 	}
-	after, err := queryWindowsTaskFolderState(ctx)
+	after, err := folder.query(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,14 +96,14 @@ func TestWindowsTaskFolderSecurityLifecycleNative(t *testing.T) {
 
 func TestWindowsTaskAbsenceUsesStructuredCodesNative(t *testing.T) {
 	if os.Getenv("CQ_NATIVE_WINDOWS_SCHEDULER_TEST") != "1" {
-		t.Skip("set CQ_NATIVE_WINDOWS_SCHEDULER_TEST=1 on an isolated Windows host")
+		t.Skip("set CQ_NATIVE_WINDOWS_SCHEDULER_TEST=1 to exercise the native scheduler")
 	}
 	const missingTask = `\cq\CQ-ReadOnly-Absence-Probe`
-	_, err := runWindowsSchtasks(context.Background(), "/Query", "/TN", missingTask, "/XML", "/HResult")
+	_, err := installedWindowsTasks.run(context.Background(), "/Query", "/TN", missingTask, "/XML", "/HResult")
 	if !isWindowsTaskNotFound(err) {
 		t.Fatalf("query missing task error = %v", err)
 	}
-	_, err = queryWindowsTaskState(context.Background(), missingTask)
+	_, err = installedWindowsTasks.queryTask(context.Background(), missingTask)
 	if !isWindowsTaskNotFound(err) {
 		t.Fatalf("inspect missing task error = %v", err)
 	}
@@ -135,27 +137,29 @@ func TestNormaliseWindowsHRESULT(t *testing.T) {
 
 func TestWindowsTaskRuntimeStateNative(t *testing.T) {
 	if os.Getenv("CQ_NATIVE_WINDOWS_SCHEDULER_TEST") != "1" {
-		t.Skip("set CQ_NATIVE_WINDOWS_SCHEDULER_TEST=1 on an isolated Windows host")
+		t.Skip("set CQ_NATIVE_WINDOWS_SCHEDULER_TEST=1 to exercise the native scheduler")
 	}
 	ctx := context.Background()
-	before, err := queryWindowsTaskFolderState(ctx)
+	folder := windowsTaskFolder("cq-test-" + rand.Text())
+	before, err := folder.query(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if before.Exists {
-		t.Fatal("refusing to replace existing CQ task folder")
+		t.Fatal("refusing to replace existing test folder")
 	}
 	sid, err := currentWindowsServiceSID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := createWindowsTaskFolder(ctx, windowsTaskSecurityDescriptor(sid)); err != nil {
+	if err := folder.create(ctx, windowsTaskSecurityDescriptor(sid)); err != nil {
 		t.Fatal(err)
 	}
+	taskPath := folder.path() + `\Proxy`
 	t.Cleanup(func() {
-		_, _ = runWindowsSchtasks(context.Background(), "/End", "/TN", windowsProxyTaskPath)
-		_, _ = runWindowsSchtasks(context.Background(), "/Delete", "/TN", windowsProxyTaskPath, "/F")
-		if err := removeWindowsTaskFolderIfEmpty(context.Background()); err != nil {
+		_, _ = folder.run(context.Background(), "/End", "/TN", taskPath)
+		_, _ = folder.run(context.Background(), "/Delete", "/TN", taskPath, "/F")
+		if err := folder.removeIfEmpty(context.Background()); err != nil {
 			t.Errorf("cleanup task folder: %v", err)
 		}
 	})
@@ -167,7 +171,9 @@ func TestWindowsTaskRuntimeStateNative(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	definition.Actions.Exec.Arguments = "-NoProfile -NonInteractive -Command Start-Sleep -Seconds 60"
+	definition.RegistrationInfo.URI = taskPath
+	definition.Triggers.LogonTrigger.Enabled = new(bool)
+	definition.Actions.Exec.Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -Command Start-Sleep -Seconds 60"
 	definition.Actions.Exec.WorkingDirectory = `C:\Windows\System32\WindowsPowerShell\v1.0`
 	data, err = xml.MarshalIndent(definition, "", "  ")
 	if err != nil {
@@ -179,15 +185,15 @@ func TestWindowsTaskRuntimeStateNative(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	if _, err := runWindowsSchtasks(ctx, "/Create", "/TN", windowsProxyTaskPath, "/XML", path, "/F"); err != nil {
+	if _, err := folder.run(ctx, "/Create", "/TN", taskPath, "/XML", path, "/F"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runWindowsSchtasks(ctx, "/Run", "/TN", windowsProxyTaskPath); err != nil {
+	if _, err := folder.run(ctx, "/Run", "/TN", taskPath); err != nil {
 		t.Fatal(err)
 	}
 	var state windowsTaskRuntimeState
 	for attempt := 0; attempt < 20; attempt++ {
-		state, err = queryWindowsTaskState(ctx, windowsProxyTaskPath)
+		state, err = folder.queryTask(ctx, taskPath)
 		if err == nil && state.Running && len(state.EnginePIDs) == 1 && state.EnginePIDs[0] != 0 {
 			break
 		}
