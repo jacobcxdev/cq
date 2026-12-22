@@ -64,6 +64,21 @@ func (store Store) Path() string {
 	return filepath.Join(store.Roots.State, "install.json")
 }
 
+// LoadForStatus reads only installation metadata. Pin the owner-controlled
+// CQ directory instead of relying on AppData permissions inherited by the
+// calling terminal. The state directory and manifest must still be private.
+// Lifecycle decisions must use Load with the original installation boundary.
+func (store Store) LoadForStatus() (Record, error) {
+	if fsys, ok := store.FS.(fsutil.OSFileSystem); ok {
+		scoped, err := fsys.WithPrivateDestination(store.Roots.State)
+		if err != nil {
+			return Record{}, err
+		}
+		store.FS = scoped
+	}
+	return store.Load()
+}
+
 func (store Store) Load() (Record, error) {
 	if err := store.validate(); err != nil {
 		return Record{}, err

@@ -64,6 +64,7 @@ type cloudHarnessThread struct {
 	minimal              bool
 	active, owned        bool
 	subscriptions        map[string]bool
+	desktopRefresh       chan struct{}
 	sourceEpoch          uint64
 	lastAttemptEpoch     uint64
 	pendingTurns         int
@@ -2209,6 +2210,9 @@ func (h *cloudHarness) observeFrom(source string, raw []byte) bool {
 	gatewayEvent := false
 	if thread := h.threads[threadID]; thread != nil {
 		gatewayEvent = source != "stdio" && cloudHarnessActivitySource(thread, source)
+		if gatewayEvent && len(message["id"]) == 0 && (message.method() == "turn/started" || message.method() == "turn/completed") {
+			h.refreshDesktopTurn(thread, threadID, cloudHarnessString(cloudHarnessObject(params["turn"]), "id"), message.method() == "turn/started")
+		}
 		switch message.method() {
 		case "mcpServer/startupStatus/updated":
 			if source == "stdio" && thread.subscriptions[source] && cloudHarnessString(params, "name") == "codex_app" {
