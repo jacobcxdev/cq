@@ -294,6 +294,7 @@ func (t geminiTurn) serveTools(ctx context.Context, req *antigravity.Request, to
 		return nil, err
 	}
 	req.MCPServers = []map[string]any{server}
+	req.ToolNames = names
 	req.Permission = func(call context.Context, p antigravity.Permission) bool {
 		var input struct{ ServerName, ToolName string }
 		return ctx.Err() == nil && call.Err() == nil && p.Kind == "execute" &&

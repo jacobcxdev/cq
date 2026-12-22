@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/alecthomas/kong"
+	"github.com/jacobcxdev/cq/internal/antigravity"
 	"github.com/jacobcxdev/cq/internal/app"
 	"github.com/jacobcxdev/cq/internal/cache"
 	"github.com/jacobcxdev/cq/internal/compat"
@@ -296,6 +297,9 @@ func cliKongOptions() []kong.Option {
 var windowsMSIProxyHook func([]string) error
 
 func main() {
+	if antigravity.RunOrchestratorHook(os.Args[1:], os.Stdin, os.Stdout) {
+		return
+	}
 	if handled, err := runWindowsDotsCloudEntry(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); handled {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "cq: %v\n", err)
