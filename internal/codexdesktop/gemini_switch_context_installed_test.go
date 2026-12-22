@@ -510,6 +510,7 @@ func observeDeveloperMarkers(t *testing.T, ctx context.Context, g *geminiDesktop
 		d.serve(w, r)
 	}))
 	d.host, d.server = server.Listener.Addr().String(), server.Config
+	d.receipts = antigravity.ReceiptHandler(d.host, d.path+receiptPath, receiptTools, d.lookupReceipt)
 	g.display = d
 	server.Start()
 	t.Cleanup(server.Close)

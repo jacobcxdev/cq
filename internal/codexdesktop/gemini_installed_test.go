@@ -70,7 +70,7 @@ func TestGeminiInstalledDesktopTurn(t *testing.T) {
 				params = map[string]any{"threadId": thread}
 			}
 			result := cloudHarnessObject(rpc.call(method, params))
-			if cloudHarnessString(result, "modelProvider") != geminiProvider {
+			if cloudHarnessString(result, "modelProvider") != "openai" {
 				t.Fatal("wrong provider")
 			}
 			thread = cloudThreadID(cloudHarnessRaw(result))
@@ -245,7 +245,7 @@ func TestGeminiInstalledCodingAgent(t *testing.T) {
 	result := cloudHarnessObject(rpc.call("thread/start", map[string]any{"model": model, "cwd": cwd, "sandbox": "workspace-write", "approvalPolicy": "on-request"}))
 	thread := cloudThreadID(cloudHarnessRaw(result))
 	t.Logf("thread provider %s sandbox %s", cloudHarnessString(result, "modelProvider"), cloudHarnessString(cloudHarnessObject(result["sandbox"]), "type"))
-	if thread == "" || cloudHarnessString(result, "modelProvider") != geminiProvider {
+	if thread == "" || cloudHarnessString(result, "modelProvider") != "openai" {
 		t.Fatal("wrong provider")
 	}
 	task := "Use the cq MCP tools. Read src/add.sh with read_file. Use spawn_agent once (default Gemini) and wait for the result with wait_agent. Delegate the fix to the child: have it read src/add.sh, replace subtraction with addition using apply_patch, test with exec_command using /bin/sh check.sh, and then read review.txt via read_file and return its exact contents. Do not edit or run tests yourself. Use find_codex_tools with query read_test_marker, then call_codex_tool for cq_fixture.read_test_marker with arguments {}. Report all five proof strings verbatim (global, project, nested, skill, child) and the host tool marker. No other actions."

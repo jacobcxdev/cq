@@ -49,7 +49,7 @@ func (h *cloudHarness) directDesktopTools(params cloudMessage) bool {
 		return false
 	}
 	switch cloudHarnessString(params, "modelProvider") {
-	case "", "openai", geminiProvider:
+	case "", "openai":
 	default:
 		return false
 	}

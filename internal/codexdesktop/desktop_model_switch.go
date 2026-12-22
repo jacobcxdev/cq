@@ -20,7 +20,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 	switch method {
 	case "config/value/write", "config/batchWrite":
 		return geminiConfigWrite(msg, raw), false, nil
-	case "model/list", "thread/list", "thread/start", "thread/resume", "thread/settings/update", "thread/fork", "turn/start", "turn/steer", "thread/queue/add", "thread/queue/start", "thread/compact/start":
+	case "model/list", "thread/start", "thread/resume", "thread/settings/update", "thread/fork", "turn/start", "turn/steer", "thread/queue/add", "thread/queue/start", "thread/compact/start":
 	default:
 		return raw, false, nil
 	}
@@ -32,7 +32,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 		return nil, true, errDesktopSwitch
 	}
 	if g == nil {
-		if selected || provider == geminiProvider {
+		if selected {
 			return nil, true, antigravity.ErrUnavailable
 		}
 		return raw, false, nil
@@ -40,7 +40,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 	id := cloudThreadID(msg["params"])
 	key := cloudHarnessID(msg["id"])
 	rpc := geminiRPC{method: method, thread: id, model: model, effort: geminiEffort(params)}
-	if method == "model/list" || method == "thread/list" {
+	if method == "model/list" {
 		return g.preparePicker(b, msg, params, raw)
 	}
 	thread, known, err := g.desktopThread(method, id)
@@ -86,7 +86,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 		return geminiMessage(msg, params), true, nil
 	}
 	if method == "thread/fork" {
-		if !acp && !desktopUsesACP(bound) && provider != geminiProvider {
+		if !acp && !desktopUsesACP(bound) {
 			return raw, false, nil
 		}
 		// A rollout path overrides threadId. Only fork the selected, local
@@ -105,7 +105,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 			return nil, true, errDesktopSwitch
 		}
 	}
-	tracked := known || acp || provider == geminiProvider
+	tracked := known || acp
 	if !tracked {
 		if method == "turn/start" && key != "" && key != "null" && (bound == "" || rpc.model == bound) {
 			g.mu.Lock()
@@ -126,21 +126,17 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 	if key == "" || key == "null" || rpc.model == "" {
 		return nil, true, errDesktopSwitch
 	}
-	rpc.provider = thread.provider
-	if rpc.provider == "" {
-		rpc.provider = origin
-		if method == "thread/start" && acp || known && origin == "" {
-			rpc.provider = geminiProvider
-		}
-	}
-	if rpc.provider != geminiProvider && rpc.provider != "openai" {
+	// Codex pins the provider. Only the local Responses endpoint
+	// changes when switching between ACP and native models.
+	if !known && method != "thread/start" && (origin == "" || method == "thread/resume") {
 		return nil, true, errDesktopSwitch
 	}
-	if !known && (method == "thread/resume" || !acp && provider == geminiProvider) {
+	if provider != "" && provider != "openai" || origin != "" && origin != "openai" {
 		return nil, true, errDesktopSwitch
 	}
+	rpc.provider = "openai"
 	if thread.parent != "" && (rpc.model != thread.model || bound != "" && bound != rpc.model) {
-		if provider != "" && provider != rpc.provider || !acp && !g.nativeChildModel(rpc.model) ||
+		if !acp && !g.nativeChildModel(rpc.model) ||
 			!b.harness.confirmIdleChild(rpc, thread, params) {
 			return nil, true, errDesktopSwitch
 		}
@@ -321,7 +317,7 @@ type desktopRoute struct {
 
 func (g *geminiDesktop) modelRoute(b *cloudBridge, provider, model string) (desktopRoute, error) {
 	acp := desktopUsesACP(model)
-	if !acp && (provider == "openai" || provider == geminiProvider) {
+	if !acp && provider == "openai" {
 		if route, ok := g.nativeParentRoute(b, model); ok {
 			route.provider = provider
 			return route, nil
@@ -332,7 +328,7 @@ func (g *geminiDesktop) modelRoute(b *cloudBridge, provider, model string) (desk
 
 func (g *geminiDesktop) route(b *cloudBridge, provider string, acp bool) (desktopRoute, error) {
 	route := desktopRoute{provider: provider, acp: acp, catalogue: filepath.Join(g.root, "models.json")}
-	if provider != "openai" && provider != geminiProvider {
+	if provider != "openai" {
 		return route, errDesktopSwitch
 	}
 	if acp {
@@ -364,18 +360,7 @@ func (route desktopRoute) apply(params cloudMessage) {
 	params["modelProvider"] = cloudHarnessRaw(route.provider)
 	config := cloudHarnessObject(params["config"])
 	config["thread_unload_delay_secs"] = cloudHarnessRaw(desktopUnloadSeconds)
-	if route.provider == "openai" {
-		config["openai_base_url"] = cloudHarnessRaw(route.base)
-	} else {
-		servers := cloudHarnessObject(config["model_providers"])
-		// A chat started on Gemini keeps its provider ID even on the
-		// authenticated CQ route. Only the local ACP display is anonymous.
-		servers[geminiProvider] = cloudHarnessRaw(map[string]any{
-			"name": "CQ Antigravity", "base_url": route.base, "wire_api": "responses", "requires_openai_auth": !route.acp,
-			"request_max_retries": 0, "stream_max_retries": 0, "stream_idle_timeout_ms": 60000,
-		})
-		config["model_providers"] = cloudHarnessRaw(servers)
-	}
+	config["openai_base_url"] = cloudHarnessRaw(route.base)
 	// A native parent can also start an ACP child on the same display.
 	if route.acp || route.children {
 		config[receiptConfig] = cloudHarnessRaw(strings.TrimSuffix(route.base, "/native") + receiptPath)

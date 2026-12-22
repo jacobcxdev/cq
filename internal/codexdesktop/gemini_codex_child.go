@@ -387,7 +387,8 @@ func (d *geminiDisplay) claimChild(r *http.Request) string {
 
 // Codex keeps the parent's provider even when a child selects another model.
 // Relay only confirmed catalogue children to the existing local CQ route.
-// No credentials, browser cookies, or Google requests cross this boundary.
+// Preserve Codex's caller authentication for the validated loopback
+// proxy. Neither this request nor its credentials go to Antigravity.
 func (d *geminiDisplay) serveNativeChild(w http.ResponseWriter, r *http.Request) bool {
 	model := cloudHarnessString(cloudHarnessObject([]byte(r.Header.Get("X-Codex-Turn-Metadata"))), "model")
 	if r.Header.Get("X-Codex-Parent-Thread-Id") == "" || model == "" || desktopUsesACP(model) {
@@ -420,7 +421,6 @@ func (d *geminiDisplay) serveNativeChild(w http.ResponseWriter, r *http.Request)
 	proxy := httputil.ReverseProxy{Rewrite: func(p *httputil.ProxyRequest) {
 		p.Out.URL = target
 		p.Out.Host = target.Host
-		p.Out.Header.Del("Authorization")
 		p.Out.Header.Del("Cookie")
 	}, FlushInterval: -1, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { http.Error(w, "Codex child unavailable", 502) }}
 	proxy.ServeHTTP(w, r)

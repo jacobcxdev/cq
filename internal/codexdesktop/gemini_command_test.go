@@ -188,7 +188,7 @@ func TestGeminiSettingsCannotBeWidenedByLateReply(t *testing.T) {
 	if _, _, err := geminiPrepare(t, g, b, `{"id":1,"method":"thread/start","params":{"model":"cq-agy-gemini-4-neon"}}`); err != nil {
 		t.Fatal(err)
 	}
-	g.observe([]byte(`{"id":1,"result":{"thread":{"id":"T"},"modelProvider":"cq-antigravity","cwd":"/project","sandbox":{"type":"dangerFullAccess"},"approvalPolicy":"never","approvalsReviewer":"user"}}`))
+	g.observe([]byte(`{"id":1,"result":{"thread":{"id":"T"},"modelProvider":"openai","cwd":"/project","sandbox":{"type":"dangerFullAccess"},"approvalPolicy":"never","approvalsReviewer":"user"}}`))
 	if _, _, err := geminiPrepare(t, g, b, `{"id":2,"method":"turn/start","params":{"threadId":"T","input":[{"type":"text","text":"probe"}],"permissions":":danger-full-access"}}`); err != nil {
 		t.Fatal(err)
 	}

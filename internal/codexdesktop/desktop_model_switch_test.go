@@ -234,6 +234,9 @@ func TestDesktopModelSwitchInstalled(t *testing.T) {
 			result := cloudHarnessObject(rpc.call("thread/start", map[string]any{"model": models[0], "cwd": cwd, "sandbox": "read-only", "approvalPolicy": "never", "developerInstructions": "private-instruction", "dynamicTools": desktopMessagingFixture()}))
 			id := cloudThreadID(cloudHarnessRaw(result))
 			provider := cloudHarnessString(result, "modelProvider")
+			if provider != "openai" {
+				t.Fatalf("new thread used provider %q", provider)
+			}
 			for i, model := range models {
 				direct := i > 5 && i%2 == 0
 				if i > 0 && !direct {

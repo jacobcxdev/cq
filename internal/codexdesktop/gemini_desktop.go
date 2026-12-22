@@ -21,7 +21,6 @@ import (
 	"github.com/jacobcxdev/cq/internal/userdirs"
 )
 
-const geminiProvider = "cq-antigravity"
 const geminiPrefix = "cq-agy-"
 const geminiDescription = "Google Antigravity · project tools and subagents"
 
@@ -376,8 +375,7 @@ func (g *geminiDesktop) threadDir(id string) string {
 // resume, a model change, or an effort change.
 const geminiFirstUse = "@new"
 
-// Only chats that select the agent need a model selection. Older selections
-// predate in-thread switching and always belong to the ACP provider.
+// Only chats that select the agent need a model selection.
 type desktopSelection struct {
 	Usage        *geminiUsage `json:"usage,omitempty"`
 	Model        string       `json:"model"`
@@ -388,7 +386,7 @@ type desktopSelection struct {
 }
 
 func (g *geminiDesktop) saveSelection(id, model, effort string) error {
-	return g.saveDesktopSelection(id, desktopSelection{Model: model, Effort: effort, Provider: geminiProvider})
+	return g.saveDesktopSelection(id, desktopSelection{Model: model, Effort: effort, Provider: "openai"})
 }
 
 func (t geminiThread) selection() desktopSelection {

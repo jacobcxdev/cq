@@ -91,9 +91,10 @@ turn’s `orchestrator.json` records the native turn ID, model IDs, and matched
 call counts. A planner-only answer has zero executor calls. After completion,
 CQ reads the session’s ACP usage update without issuing another prompt.
 
-A new Gemini thread selects a dedicated local provider. An expiring ticket
-binds each ACP task to its native thread and turn. CQ passes the user's
-task, local attachments, project instructions, and selected skills to
+Gemini and Orchestrator threads use Codex’s built-in `openai` provider.
+CQ sets the thread’s `openai_base_url` to its local display for ACP turns.
+An expiring ticket binds each ACP task to its native thread and turn.
+CQ passes the user's task, local attachments, project instructions, and selected skills to
 Antigravity. When the user switches to Gemini, CQ reads visible messages
 from the same local thread via `thread/turns/list`. It follows the pages in
 reverse chronological order, then quotes user and assistant text, public summaries, plan steps, and eligible
@@ -207,9 +208,13 @@ the client cache with the available ACP models. It preserves native effort
 choices and leaves overrides to Codex. On a native chat with this catalogue,
 the local bridge forwards native traffic to the configured CQ proxy and
 directs an ACP child to the local display over HTTP. The parent keeps its
-WebSocket. In the opposite direction, the display relays a confirmed native
-child to the configured proxy without the ACP parent’s credentials or chat
-history. A missing catalogue cannot authorise a model.
+WebSocket. In the opposite direction, Codex authenticates to the local
+display because native children inherit the provider of their ACP parent.
+The display forwards the Codex authorisation header of a confirmed native
+child only to the configured loopback CQ proxy. It drops cookies and does
+not send Codex credentials to Antigravity. ACP collaboration calls declare
+an empty `encrypted_function_args` list so Codex delivers ordinary text
+assignments as text. A missing catalogue cannot authorise a model.
 
 A steer uses the recorded user input and a per-request marker. CQ waits for
 both the app-server acknowledgement and the matching continuation before

@@ -3,6 +3,7 @@ package codexdesktop
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/antigravity"
 	"github.com/jacobcxdev/cq/internal/httputil"
+	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
 func TestGeminiCheckpointValidation(t *testing.T) {
@@ -51,6 +53,7 @@ func TestGeminiCompactFailurePreservesSession(t *testing.T) {
 	} {
 		t.Run(test.phase, func(t *testing.T) {
 			g := testGemini(t)
+			g.seal = (&proxy.Config{LocalToken: rand.Text()}).SealDesktopCompaction
 			g.display = testGeminiDisplay(t)
 			if err := g.saveSelection("chat", model, "low"); err != nil {
 				t.Fatal(err)
@@ -58,13 +61,13 @@ func TestGeminiCompactFailurePreservesSession(t *testing.T) {
 			if err := SaveJSON(filepath.Join(g.threadDir("chat"), "session.json"), "original"); err != nil {
 				t.Fatal(err)
 			}
-			thread := geminiThread{provider: geminiProvider, model: model, effort: "low", lastTurn: "last", usage: &geminiUsage{Window: 1000, Last: geminiTokenCounts{Tokens: 900}}}
+			thread := geminiThread{provider: "openai", model: model, effort: "low", lastTurn: "last", usage: &geminiUsage{Window: 1000, Last: geminiTokenCounts{Tokens: 900}}}
 			if test.phase == "child" {
 				thread.parent = "parent"
 			}
 			g.threads = map[string]geminiThread{"chat": thread}
 			b := &cloudBridge{ctx: t.Context(), output: &bytes.Buffer{}}
-			rpc := geminiRPC{thread: "chat", method: "thread/compact/start", provider: geminiProvider, model: model}
+			rpc := geminiRPC{thread: "chat", method: "thread/compact/start", provider: "openai", model: model}
 			if test.phase == "import" || test.phase == "supplement" {
 				thread.needsHistory, rpc.needsHistory = true, true
 				if test.phase == "import" {
@@ -133,8 +136,8 @@ func TestGeminiCompactFailurePreservesSession(t *testing.T) {
 				}
 				return response.StatusCode, string(result)
 			}
-			const input = `{"model":"cq-agy-gemini-helium","input":[{"type":"message","role":"user","content":"UNTRUSTED"}]}`
-			for _, bad := range [][3]string{{"old", "chat", input}, {"compact", "other", input}, {"compact", "chat", "{}"}, {"compact", "chat", strings.Replace(input, "helium", "other", 1)}} {
+			const input = `{"model":"cq-agy-gemini-helium","input":[{"type":"message","role":"user","content":"UNTRUSTED"},{"type":"compaction_trigger"}]}`
+			for _, bad := range [][3]string{{"old", "chat", input}, {"compact", "other", input}, {"compact", "chat", "{}"}, {"compact", "chat", strings.Replace(input, "compaction_trigger", "other", 1)}, {"compact", "chat", strings.Replace(input, "helium", "other", 1)}} {
 				if code, _ := send(bad[0], bad[1], bad[2]); code != 404 {
 					t.Fatal("accepted invalid request")
 				}
@@ -223,9 +226,9 @@ func TestGeminiCompactExpiryAndLateResume(t *testing.T) {
 	g := testGemini(t)
 	g.display = testGeminiDisplay(t)
 	const model = "cq-agy-gemini-helium"
-	thread := geminiThread{provider: geminiProvider, model: model, lastTurn: "old"}
+	thread := geminiThread{provider: "openai", model: model, lastTurn: "old"}
 	g.threads = map[string]geminiThread{"chat": thread}
-	rpc := geminiRPC{thread: "chat", method: "thread/compact/start", provider: geminiProvider, model: model}
+	rpc := geminiRPC{thread: "chat", method: "thread/compact/start", provider: "openai", model: model}
 	if _, _, err := g.prepareCompact(&cloudBridge{ctx: t.Context()}, "1", nil, thread, rpc, "gemini-helium-low"); err != nil {
 		t.Fatal(err)
 	}
@@ -247,13 +250,13 @@ func TestGeminiCompactExpiryAndLateResume(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	g.track("2", geminiRPC{thread: "chat", method: "thread/resume", provider: geminiProvider, model: model, lastTurn: "old"})
+	g.track("2", geminiRPC{thread: "chat", method: "thread/resume", provider: "openai", model: model, lastTurn: "old"})
 	thread.lastTurn = "new"
 	thread.usage = &geminiUsage{Window: 1000, Last: geminiTokenCounts{Tokens: 70}}
 	g.mu.Lock()
 	g.threads["chat"] = thread
 	g.mu.Unlock()
-	g.observe([]byte(`{"id":2,"result":{"thread":{"id":"chat"},"modelProvider":"cq-antigravity"}}`))
+	g.observe([]byte(`{"id":2,"result":{"thread":{"id":"chat"},"modelProvider":"openai"}}`))
 	if updated := g.threads["chat"]; updated.lastTurn != "new" || updated.usage == nil {
 		t.Error("stale resume replaced checkpoint")
 	}
@@ -290,7 +293,7 @@ func testGeminiCompactRetry(t *testing.T, parent string) {
 		t.Fatal(err)
 	}
 	prior := &geminiUsage{Window: 1000, Last: geminiTokenCounts{Tokens: 900}}
-	g.threads = map[string]geminiThread{"chat": {parent: parent, model: model, provider: geminiProvider, lastTurn: "first", turn: "second", ticket: "second-ticket", usage: prior}}
+	g.threads = map[string]geminiThread{"chat": {parent: parent, model: model, provider: "openai", lastTurn: "first", turn: "second", ticket: "second-ticket", usage: prior}}
 	var out bytes.Buffer
 	turn := geminiTurn{g: g, b: &cloudBridge{output: &out}, thread: "chat", turn: "second"}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -357,7 +360,7 @@ func TestGeminiAutomaticCompactHandoff(t *testing.T) {
 		t.Run(test, func(t *testing.T) {
 			g := testGemini(t)
 			prior := &geminiUsage{Window: 1000, Last: geminiTokenCounts{Tokens: 900}, Total: geminiTokenCounts{Tokens: 2000}}
-			thread := geminiThread{model: model, effort: "low", provider: geminiProvider, lastTurn: "first", turn: "second", ticket: "ticket", usage: prior}
+			thread := geminiThread{model: model, effort: "low", provider: "openai", lastTurn: "first", turn: "second", ticket: "ticket", usage: prior}
 			g.threads = map[string]geminiThread{"chat": thread}
 			if err := g.saveDesktopSelection("chat", thread.selection()); err != nil {
 				t.Fatal(err)
@@ -381,10 +384,10 @@ func TestGeminiAutomaticCompactHandoff(t *testing.T) {
 					case "save_failure":
 						blockGeminiSelection(t, g)
 					case "next_effort":
-						g.track("1", geminiRPC{thread: "chat", method: "thread/settings/update", provider: geminiProvider, model: model, effort: "high"})
+						g.track("1", geminiRPC{thread: "chat", method: "thread/settings/update", provider: "openai", model: model, effort: "high"})
 						g.observe([]byte(`{"id":1,"result":{}}`))
 					case "next_model":
-						g.track("1", geminiRPC{thread: "chat", method: "thread/settings/update", provider: geminiProvider, model: "gpt-6.3-astra"})
+						g.track("1", geminiRPC{thread: "chat", method: "thread/settings/update", provider: "openai", model: "gpt-6.3-astra"})
 						g.observe([]byte(`{"id":1,"result":{}}`))
 					case "superseded":
 						thread.ticket = "replacement"

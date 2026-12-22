@@ -93,6 +93,11 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
 	home := t.TempDir()
+	auth := catalogueTestDocument("child-fixture", time.Now().Add(time.Hour).Unix())
+	auth["auth_mode"] = "chatgpt"
+	auth["last_refresh"] = time.Now().UTC().Format(time.RFC3339)
+	catalogueTestWrite(t, filepath.Join(home, "auth.json"), auth)
+	wantAuth := "Bearer " + auth["tokens"].(map[string]any)["access_token"].(string)
 	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(fmt.Sprintf("[features]\nmulti_agent_v2=%t\n", collaboration)), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +133,9 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 			http.NotFound(w, r)
 			return
 		}
+		if r.Header.Get("Authorization") != wantAuth {
+			t.Error("native child missing the signed-in caller at the local CQ proxy")
+		}
 		data, err := httputil.ReadBody(r.Body)
 		req := cloudHarnessObject(data)
 		model := cloudHarnessString(req, "model")
@@ -138,6 +146,35 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 			return
 		}
 		n := calls.Add(1)
+		if collaboration {
+			var items []struct {
+				Type    string
+				Content json.RawMessage
+			}
+			if json.Unmarshal(req["input"], &items) != nil {
+				t.Error("invalid child input")
+			}
+			var messages []string
+			for _, item := range items {
+				if item.Type != "agent_message" {
+					continue
+				}
+				var parts []struct{ Type, Text string }
+				if json.Unmarshal(item.Content, &parts) != nil {
+					t.Error("invalid agent message")
+				}
+				for _, part := range parts {
+					if part.Type != "input_text" {
+						t.Errorf("plain ACP assignment was labelled %q", part.Type)
+					}
+					messages = append(messages, part.Text)
+				}
+			}
+			delivered := strings.Join(messages, "\n")
+			if strings.Count(delivered, question) != 1 || n == 3 && strings.Count(delivered, follow) != 1 {
+				t.Error("missing clear initial assignment or follow-up")
+			}
+		}
 		reply := proof
 		if n == 3 {
 			if !bytes.Contains(data, []byte(follow)) || !bytes.Contains(data, []byte(proof)) {
@@ -161,10 +198,24 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 	}))
 	defer upstream.Close()
 	g := testGemini(t)
+	model, parentEffort := geminiPrefix+"gemini-helium", "low"
+	orchestrator := collaboration && child == geminiAstra
+	if orchestrator {
+		model, parentEffort = geminiPrefix+"gemini-pro-orchestrator-neon", "xhigh"
+	}
 	g.models = func(context.Context, string, string) ([]antigravity.Model, error) {
-		return []antigravity.Model{{ID: "gemini-helium-low", Name: "Gemini Helium (Low)"}}, nil
+		return []antigravity.Model{
+			{ID: "gemini-helium-low", Name: "Gemini Helium (Low)"},
+			{ID: "gemini-pro-orchestrator", Name: "Orchestrator (Carbon)"},
+			{ID: "gemini-pro-orchestrator-neon", Name: "Orchestrator (Neon)"},
+			{ID: "gemini-4-neon-xhigh", Name: "Gemini Neon (XHigh)"},
+			{ID: "gemini-4-hydrogen-high", Name: "Gemini Hydrogen (High)"},
+		}, nil
 	}
 	g.run = func(ctx context.Context, _ string, req antigravity.Request, emit func(string) error) (string, error) {
+		if orchestrator && (req.Orchestrator.Planner != "gemini-4-neon-xhigh" || req.Orchestrator.Executor != "gemini-4-hydrogen-high") {
+			return "", errors.New("wrong Orchestrator parent")
+		}
 		call := func(name string, args map[string]any) string {
 			output, err := geminiFixtureCall(ctx, req, name, args)
 			if err != nil {
@@ -217,13 +268,12 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 	}
 	rpc, finish := geminiInstalledBridgeWithAgent(t, ctx, home, exe, upstream.URL, g)
 	defer finish()
-	model := geminiPrefix + "gemini-helium"
 	start := rpc.call("thread/start", map[string]any{"model": model, "cwd": cwd, "permissions": ":workspace", "approvalPolicy": "on-request", "approvalsReviewer": "user", "dynamicTools": geminiMailboxSpec()})
 	thread := cloudThreadID(start)
-	if thread == "" || cloudHarnessString(cloudHarnessObject(start), "modelProvider") != geminiProvider {
+	if thread == "" || cloudHarnessString(cloudHarnessObject(start), "modelProvider") != "openai" {
 		t.Fatal("wrong provider")
 	}
-	rpc.call("turn/start", map[string]any{"threadId": thread, "model": model, "effort": "low", "input": []map[string]string{{"type": "text", "text": "Run fixture"}}})
+	rpc.call("turn/start", map[string]any{"threadId": thread, "model": model, "effort": parentEffort, "input": []map[string]string{{"type": "text", "text": "Run fixture"}}})
 	var output strings.Builder
 	var mailed, spawned, approved bool
 	for {
@@ -304,15 +354,15 @@ func TestGeminiInstalledThreadPicker(t *testing.T) {
 		Model     string
 		IsDefault bool
 	}
-	list := func(provider string) []row {
+	list := func(params map[string]any) []row {
 		t.Helper()
 		var models struct{ Data []row }
-		if json.Unmarshal(rpc.call("model/list", map[string]any{"modelProvider": provider}), &models) != nil || len(models.Data) == 0 {
+		if json.Unmarshal(rpc.call("model/list", params), &models) != nil || len(models.Data) == 0 {
 			t.Fatal("thread picker has no models")
 		}
 		return models.Data
 	}
-	native, scoped := list("openai"), list(geminiProvider)
+	native, scoped := list(map[string]any{}), list(map[string]any{"modelProvider": "openai"})
 	if !slices.Equal(scoped, native) || !slices.Contains(scoped, row{Model: model}) ||
 		!slices.ContainsFunc(scoped, func(m row) bool { return strings.HasPrefix(m.Model, "gpt-") }) {
 		t.Fatalf("Gemini thread cannot switch across the native catalogue: scoped=%v native=%v", scoped, native)
@@ -514,7 +564,7 @@ func TestGeminiAstraBoundary(t *testing.T) {
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" || r.URL.Path != "/responses" {
+		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "Bearer synthetic" || r.URL.Path != "/responses" {
 			t.Error("unexpected request")
 		}
 		w.WriteHeader(200)
@@ -532,7 +582,7 @@ func TestGeminiAstraBoundary(t *testing.T) {
 		r := httptest.NewRequest("POST", d.path+"/responses", strings.NewReader(fmt.Sprintf(`{"model":%q}`, tc.model)))
 		r.Host = d.host
 		r.Header.Set("Cookie", "synthetic")
-		r.Header.Set("Authorization", "synthetic")
+		r.Header.Set("Authorization", "Bearer synthetic")
 		r.Header.Set("Thread-Id", "child")
 		r.Header.Set("X-Codex-Parent-Thread-Id", tc.parent)
 		r.Header.Set("X-Codex-Turn-Metadata", fmt.Sprintf(`{"model":"gpt-6.3-astra","thread_id":"child","turn_id":%q,"subagent_kind":"thread_spawn"}`, tc.turn))
