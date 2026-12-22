@@ -18,6 +18,10 @@ import (
 	"time"
 )
 
+// The CONNECT client needs the failure class even without WebSocket tracing.
+// Never forward resolver output or the destination in this private response.
+const egressBrokerFailureHeader = "X-Cq-Egress-Error"
+
 // EgressDialer opens an origin connection without choosing an ambient route.
 type EgressDialer interface {
 	DialContext(context.Context, string, string) (net.Conn, error)
@@ -72,6 +76,9 @@ func newEgressBrokerWithIdle(dialer EgressDialer, token string, allowed func(str
 			}
 			if dialTrace != "" {
 				w.Header().Set(codexWSEgressTraceHeader, dialTrace)
+			}
+			if classifyCodexHTTPTransportFailure(err, codexHTTPTransportFacts{}) == codexHTTPTransportFailureDNS {
+				w.Header().Set(egressBrokerFailureHeader, "dns")
 			}
 			http.Error(w, "egress connection failed", http.StatusBadGateway)
 			return
@@ -321,6 +328,10 @@ func (c *egressBrokerClient) DialContext(ctx context.Context, network, target st
 	response, err := http.ReadResponse(buffered, request)
 	if err == nil {
 		trace.recordBrokerSetup(response.Header)
+		failure := response.Header.Values(egressBrokerFailureHeader)
+		if response.StatusCode == http.StatusBadGateway && len(failure) == 1 && failure[0] == "dns" && handshake.Err() == nil {
+			return nil, errEgressDNS
+		}
 	}
 	if err != nil || response.StatusCode != http.StatusOK {
 		return nil, egressBrokerClientError(handshake)

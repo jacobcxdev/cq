@@ -275,11 +275,16 @@ WireGuard userspace stack on the first selected request. HTTP/SSE, WebSocket,
 registry and CQ-owned managed refresh traffic share that stack. It creates no
 host TUN interface, route, DNS setting, privileged helper, or child process.
 Destination DNS runs through the profile's DNS servers inside the tunnel, and
-both DNS servers and destination IPs must be covered by `AllowedIPs`. DNS lookups
-try profile servers in order, with at most five seconds per server inside the
-overall connection budget. Addresses outside those routes fail; there is no
-direct fallback. Inner connection/DNS setup is bounded to 30 seconds and honors cancellation; established streams
-retain their existing request/session lifetimes. Shutdown closes the stack.
+both DNS servers and destination IPs must be covered by `AllowedIPs`. CQ looks
+up only address families the connection and tunnel can use. It tries profile
+servers in order and retries a timed-out lookup within the same five-second
+budget per server. Addresses outside those routes fail without direct fallback.
+Inner connection and DNS setup share a 30-second limit and honour cancellation.
+Established TCP connections probe the peer after 30 seconds of network silence.
+Three unanswered probes 10 seconds apart, or a minute of unacknowledged writes,
+let CQ detect a lost connection. An idle model can keep working while its peer
+acknowledges TCP traffic. Application deadlines and the rules for an uncertain
+submission still apply. Shutdown closes the stack.
 Profile and configuration edits use the live reload behavior above.
 
 By default encrypted outer UDP packets follow host routing. On macOS,

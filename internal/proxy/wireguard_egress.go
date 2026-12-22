@@ -188,7 +188,7 @@ func (r *wireGuardRuntime) dialContext(parent context.Context, network, address 
 		ips = []netip.Addr{ip.Unmap()}
 	} else {
 		trace.begin("dns", "", "")
-		ips, err = r.lookupHost(ctx, stack, host)
+		ips, err = r.lookupHost(ctx, stack, network, host)
 		trace.complete("dns", "", err)
 		if err != nil {
 			return nil, r.dialError(parent, err)
@@ -277,12 +277,49 @@ var nativeExcludedIPv6 = [...]netip.Prefix{
 	netip.MustParsePrefix("3fff::/20"),
 }
 
-func (r *wireGuardRuntime) lookupHost(ctx context.Context, stack *wireGuardNetstack, host string) ([]netip.Addr, error) {
+var errEgressDNS = errors.New("egress DNS lookup failed; no direct fallback")
+
+// A lost reply for an unusable family must not invalidate a valid answer
+// for the other family. Keep strict dual-stack lookups when both are routed.
+func (r *wireGuardRuntime) lookupNetwork(network string) string {
+	var local4, local6, route4, route6 bool
+	for _, ip := range r.profile.addresses {
+		if wireGuardNetworkFamily(network, ip) {
+			local4 = local4 || ip.Is4()
+			local6 = local6 || ip.Is6()
+		}
+	}
+	for _, peer := range r.profile.peers {
+		for _, prefix := range peer.allowedIPs {
+			route4 = route4 || prefix.Addr().Is4()
+			route6 = route6 || prefix.Addr().Is6()
+		}
+	}
+	switch {
+	case local4 && route4 && local6 && route6:
+		return "ip"
+	case local4 && route4:
+		return "ip4"
+	case local6 && route6:
+		return "ip6"
+	default:
+		return ""
+	}
+}
+
+func (r *wireGuardRuntime) lookupHost(ctx context.Context, stack *wireGuardNetstack, network, host string) ([]netip.Addr, error) {
+	family := r.lookupNetwork(network)
+	if family == "" {
+		return nil, errors.New("WireGuard destination has no matching address family")
+	}
 	// A successful UDP dial proves nothing about DNS reachability. Fail over
 	// whole lookups, with a bounded budget per configured server and the outer
 	// 30-second dial deadline bounding the complete sequence.
+	const serverBudget = 5 * time.Second
+	// Absolute names prevent host search-domain suffixes changing queries.
+	name := strings.TrimSuffix(host, ".") + "."
 	for _, dns := range r.profile.dnsServers {
-		attemptCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		serverCtx, cancel := context.WithTimeout(ctx, serverBudget)
 		resolver := &net.Resolver{PreferGo: true, StrictErrors: true, Dial: func(queryCtx context.Context, protocol, _ string) (net.Conn, error) {
 			// Never use the system resolver's supplied server address. TCP retry
 			// after a truncated UDP answer also stays inside this same tunnel.
@@ -292,8 +329,14 @@ func (r *wireGuardRuntime) lookupHost(ctx context.Context, stack *wireGuardNetst
 			}
 			return newWireGuardDNSConn(queryCtx, c), nil
 		}}
-		// Absolute names prevent host search-domain suffixes changing queries.
-		ips, err := resolver.LookupNetIP(attemptCtx, "ip", strings.TrimSuffix(host, ".")+".")
+		// The resolver's default first UDP timeout can consume the entire
+		// server budget. Leave room to repeat a lost query inside that budget.
+		first, stop := context.WithTimeout(serverCtx, serverBudget/2)
+		ips, err := resolver.LookupNetIP(first, family, name)
+		stop()
+		if errors.Is(err, context.DeadlineExceeded) && serverCtx.Err() == nil {
+			ips, err = resolver.LookupNetIP(serverCtx, family, name)
+		}
 		cancel()
 		if err == nil && len(ips) != 0 {
 			return ips, nil
@@ -302,7 +345,7 @@ func (r *wireGuardRuntime) lookupHost(ctx context.Context, stack *wireGuardNetst
 			return nil, ctx.Err()
 		}
 	}
-	return nil, errors.New("WireGuard DNS unavailable")
+	return nil, errEgressDNS
 }
 
 func (r *wireGuardRuntime) dialError(parent context.Context, err error) error {
@@ -314,6 +357,9 @@ func (r *wireGuardRuntime) dialError(parent context.Context, err error) error {
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return context.DeadlineExceeded
+	}
+	if errors.Is(err, errEgressDNS) {
+		return errEgressDNS
 	}
 	return errors.New("WireGuard egress unavailable; no direct fallback")
 }

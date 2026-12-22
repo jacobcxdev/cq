@@ -210,6 +210,8 @@ func TestCodexWSActualHandshakeTrace(t *testing.T) {
 					}
 				} else if broker.Stage != "dns" || broker.Phases[0].Outcome != "error" {
 					t.Fatalf("broker DNS failure lost: %+v", broker)
+				} else if record.Reason != "dns" || codexTraceErrorReason(codexWSDialResultError(response, err, nil)) != "dns" {
+					t.Fatalf("broker DNS failure lost in handshake or terminal reason: %q, %v", record.Reason, err)
 				}
 			}
 			data, err := os.ReadFile(path)
