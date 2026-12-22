@@ -114,6 +114,8 @@ func privateNativeTestHome(t *testing.T) string {
 	t.Helper()
 	t.Setenv("LOG_FORMAT", "")
 	t.Setenv("RUST_LOG", "")
+	// A fresh app-server can start a marketplace clone that outlives the fixture.
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
 	home := testutil.PrivateRoot(t)
 	if runtime.GOOS == "windows" {
 		t.Cleanup(func() {

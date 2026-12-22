@@ -155,6 +155,9 @@ jobs:
           "CQ_TEST_NATIVE_INVENTORY_CLI=$cli" >> $env:GITHUB_ENV
           "CQ_HARNESS_WINDOWS_CODEX=$cli" >> $env:GITHUB_ENV
       - name: Exercise native CQ commands with a fresh Codex home
+        # Keep background marketplace fetches from holding the temporary profile open.
+        env:
+          GIT_ALLOW_PROTOCOL: file
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'cq-pinned-codex'
           $profile = Join-Path $env:CQ_HARNESS_WINDOWS_STATE_ROOT 'profile'
