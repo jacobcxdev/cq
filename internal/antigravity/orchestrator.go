@@ -1,13 +1,15 @@
 package antigravity
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/executil"
@@ -89,53 +91,97 @@ const orchestratorTextOnly = ToolError("Antigravity Orchestrator accepts text on
 // ACP currently exposes neither role selector. Use the official CLI's
 // session-only settings with the same signed-in account and CQ MCP bridge.
 func runOrchestrator(ctx context.Context, binary string, req Request, emit func(string) error) (string, error) {
+	p, err := startOrchestrator(ctx, binary, req)
+	if err != nil {
+		return "", err
+	}
+	defer p.close()
+	id, totals, err := p.prompt(ctx, req, emit, true)
+	if err == nil && req.OnUsage != nil {
+		readOrchestratorUsage(ctx, p.binary, req.Dir, id, totals, req.OnUsage)
+	}
+	return id, err
+}
+
+var errStreamUnsent = errors.New("Orchestrator exited before accepting input")
+
+type orchestratorProcess struct {
+	binary, dir, session string
+	cmd                  *exec.Cmd
+	in                   io.WriteCloser
+	stream               *orchestratorStream
+	state                orchestratorState
+	cancel               context.CancelFunc
+	closeServer          func()
+	wait                 func() error
+}
+
+func (p *orchestratorProcess) close() {
+	p.cancel()
+	if p.in != nil {
+		_ = p.in.Close()
+	}
+	if p.wait != nil {
+		_ = p.wait()
+	}
+	if p.closeServer != nil {
+		p.closeServer()
+	}
+	if p.dir != "" {
+		_ = os.RemoveAll(p.dir)
+	}
+}
+
+func startOrchestrator(ctx context.Context, binary string, req Request) (*orchestratorProcess, error) {
 	id, label := planner(req.Orchestrator.Planner)
 	if label == "" || req.Model != id || req.Orchestrator.Executor != hydrogenHigh {
-		return "", ErrModelUnavailable
+		return nil, ErrModelUnavailable
 	}
 	if !req.CodexProfile || !filepath.IsAbs(req.Dir) {
-		return "", ErrPermissionDenied
+		return nil, ErrPermissionDenied
 	}
 	if len(req.Images) > 0 {
-		return "", orchestratorTextOnly
+		return nil, orchestratorTextOnly
 	}
 	if req.SessionID != "" && !sessionID.MatchString(req.SessionID) {
-		return "", ErrSessionUnavailable
+		return nil, ErrSessionUnavailable
 	}
 	if binary == "" {
 		var err error
 		binary, err = gemini.Executable()
 		if err != nil {
-			return "", ErrUnavailable
+			return nil, ErrUnavailable
 		}
 	}
 	if !filepath.IsAbs(binary) {
-		return "", ErrUnavailable
+		return nil, ErrUnavailable
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := ensureCodexProfile(req.Dir); err != nil {
-		return "", ErrPermissionDenied
+		return nil, ErrPermissionDenied
 	}
-	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	state := &orchestratorState{req: req}
-	endpoint, closeServer, err := serveTurn(ctx, state.handler)
+	p := &orchestratorProcess{binary: binary, session: req.SessionID, cancel: cancel}
+	started := false
+	defer func() {
+		if !started {
+			p.close()
+		}
+	}()
+	endpoint, closeServer, err := serveTurn(ctx, p.state.handler)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer closeServer()
-	// Scope the hook and ephemeral MCP address to this invocation only.
-	// Resuming via --conversation restores agy's own state, not old endpoints.
+	p.closeServer = closeServer
 	dir, err := os.MkdirTemp(req.Dir, "orchestrator-")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	defer os.RemoveAll(dir)
+	p.dir = dir
 	if err := prepareOrchestrator(dir, endpoint, req); err != nil {
-		return "", err
+		return nil, err
 	}
 	settings := fields{
 		"model":        "Orchestrator (Carbon)",
@@ -145,7 +191,7 @@ func runOrchestrator(ctx context.Context, binary string, req Request, emit func(
 	}
 	encoded, err := json.Marshal(settings)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	args := []string{"--no-server", "--sandbox", "--disable-slash-commands", "--settings", string(encoded), "--input-format", "stream-json", "--output-format", "stream-json"}
 	if req.SessionID != "" {
@@ -156,6 +202,37 @@ func runOrchestrator(ctx context.Context, binary string, req Request, emit func(
 	// On Windows, also give the CLI's hook processes a hidden console
 	// to inherit. Detaching the parent alone lets child consoles appear.
 	executil.UseHiddenConsole(cmd)
+	cmd.WaitDelay = 3 * time.Second
+	p.cmd = cmd
+	p.in, err = cmd.StdinPipe()
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	if err = cmd.Start(); err != nil {
+		out.Close()
+		return nil, ErrUnavailable
+	}
+	// A descendant can retain stdout after the CLI exits. Stop must release
+	// the reader even if the child never closes its copy of the pipe.
+	context.AfterFunc(ctx, func() { _ = out.Close() })
+	p.wait = sync.OnceValue(cmd.Wait)
+	p.stream = newOrchestratorStream(out)
+	started = true
+	return p, nil
+}
+
+func (p *orchestratorProcess) prompt(ctx context.Context, req Request, emit func(string) error, once bool) (string, TurnUsage, error) {
+	var totals TurnUsage
+	if len(req.Images) > 0 {
+		return "", totals, orchestratorTextOnly
+	}
+	if len(req.MCPServers) > 0 && req.Permission == nil {
+		return "", totals, ErrPermissionDenied
+	}
 	// Keep inputs off argv, the environment and the private hook files.
 	var blocks []fields
 	for _, text := range req.UserContext {
@@ -164,57 +241,53 @@ func runOrchestrator(ctx context.Context, binary string, req Request, emit func(
 	blocks = append(blocks, fields{"type": "text", "text": req.Prompt})
 	data, err := json.Marshal(fields{"event": "user", "message": fields{"content": blocks}})
 	if err != nil {
-		return "", err
+		return "", totals, err
 	}
-	cmd.Stdin = bytes.NewReader(append(data, '\n'))
-	cmd.WaitDelay = 3 * time.Second
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return "", ErrUnavailable
+
+	h := &p.state
+	h.mu.Lock()
+	h.req, h.session, h.active, h.receipt, h.err = req, "", "", OrchestratorReceipt{}, nil
+	h.mu.Unlock()
+	defer func() { h.mu.Lock(); h.req = Request{}; h.mu.Unlock() }()
+	if n, err := p.in.Write(append(data, '\n')); err != nil {
+		if ctx.Err() != nil {
+			return "", totals, ctx.Err()
+		}
+		if n == 0 && !once {
+			return "", totals, errStreamUnsent
+		}
+		return "", totals, ErrDisconnected
 	}
-	if err = cmd.Start(); err != nil {
-		stdout.Close()
-		return "", ErrUnavailable
+	if once {
+		_ = p.in.Close()
 	}
-	// A child can inherit stdout and outlive the CLI. Stop must also
-	// unblock the scanner in that case.
-	defer context.AfterFunc(ctx, func() { _ = stdout.Close() })()
-	// Read only this invocation's stream. A missing or incorrect role
-	// must never put an unverified response in the user's chat.
-	var totals TurnUsage
-	result, readErr := readOrchestrator(stdout, req, &totals, func(text string) error {
-		if err := state.verified(); err != nil {
+	result, readErr := p.stream.read(req, &totals, func(text string) error {
+		if err := h.verified(); err != nil {
 			return err
 		}
 		return emit(text)
 	})
-	if readErr != nil {
-		cancel()
-	}
-	waitErr := cmd.Wait()
-	receipt, roleErr := state.result(result)
-	if err := parent.Err(); err != nil {
-		return "", err
+	receipt, roleErr := h.result(result)
+	if ctx.Err() != nil {
+		return "", totals, ctx.Err()
 	}
 	if roleErr != nil && roleErr != errProtocol {
-		return "", roleErr
+		return "", totals, roleErr
 	}
 	if readErr != nil {
-		return "", readErr
+		return "", totals, readErr
 	}
-	if waitErr != nil {
-		return "", ErrDisconnected
+	if once && p.wait() != nil {
+		return "", totals, ErrDisconnected
 	}
 	if roleErr != nil {
-		return "", roleErr
+		return "", totals, roleErr
 	}
+	p.session = result
 	if req.OnOrchestrator != nil {
 		req.OnOrchestrator(receipt)
 	}
-	if req.OnUsage != nil {
-		readOrchestratorUsage(ctx, binary, req.Dir, result, totals, req.OnUsage)
-	}
-	return result, nil
+	return result, totals, nil
 }
 
 // Per-turn totals come from print mode. The current window and occupancy

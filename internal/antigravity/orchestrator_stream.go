@@ -11,8 +11,21 @@ import (
 // Print-mode events also carry user text, tool data, and thought metadata.
 // Only public agent_response deltas and the terminal response are displayable.
 func readOrchestrator(r io.Reader, req Request, totals *TurnUsage, emit func(string) error) (string, error) {
+	return newOrchestratorStream(r).read(req, totals, emit)
+}
+
+type orchestratorStream struct {
+	*bufio.Scanner
+	initialised bool
+}
+
+func newOrchestratorStream(r io.Reader) *orchestratorStream {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(nil, 16<<20)
+	return &orchestratorStream{Scanner: scanner}
+}
+
+func (scanner *orchestratorStream) read(req Request, totals *TurnUsage, emit func(string) error) (string, error) {
 	id := ""
 	step := -1
 	// The terminal usage covers the whole conversation. On resume the
@@ -31,7 +44,7 @@ func readOrchestrator(r io.Reader, req Request, totals *TurnUsage, emit func(str
 		pending, sent = "", true
 		return emit(text)
 	}
-	initialised := false
+	initialised := scanner.initialised
 	for scanner.Scan() {
 		var event struct {
 			Event string
@@ -58,7 +71,7 @@ func readOrchestrator(r io.Reader, req Request, totals *TurnUsage, emit func(str
 			if initialised {
 				return "", errProtocol
 			}
-			initialised = true
+			initialised, scanner.initialised = true, true
 		case "step_update":
 			s := event.Step
 			if !initialised || !sessionID.MatchString(s.ID) || id != "" && id != s.ID || req.SessionID != "" && s.ID != req.SessionID {

@@ -177,6 +177,7 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 			// ACP cannot undo a prompt. Drop the old session and replay only
 			// the retained, visible native history on the next Gemini turn.
 			t.lastTurn, t.turn, t.usage, t.needsHistory = "", "", nil, true
+			g.retire(id)
 			g.threads[id] = t
 			// Write the replay requirement first. If either write fails the
 			// other still prevents reusing the discarded session on resume.
@@ -288,6 +289,7 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 				g.threads[id] = current
 			}
 			if method == "thread/closed" {
+				g.retire(id)
 				delete(g.threads, id)
 			}
 		}
@@ -404,6 +406,9 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 			}
 			return cloudHarnessRaw(map[string]any{"id": msg["id"], "error": map[string]any{"code": -32000, "message": "Could not save model selection"}})
 		}
+	}
+	if t.ticket == "" || rpc.method == "turn/start" {
+		g.prepareSession(id, t)
 	}
 	// Restore the last measured window even before the next ACP request.
 	if rpc.method == "thread/resume" && desktopUsesACP(t.model) && t.lastTurn != "" && t.usage != nil && t.usage.Window > 0 && t.usage.Last.Tokens >= 0 && t.usage.Last.Tokens <= t.usage.Window {

@@ -66,8 +66,10 @@ type Request struct {
 	Permission func(context.Context, Permission) bool
 	OnTool     func(ToolUpdate)
 	OnUsage    func(Usage)
-	OnActivity func(Activity)
-	ToolActive func() bool
+	// OnDeferredUsage accepts one late Orchestrator meter for the completed turn.
+	OnDeferredUsage func(Usage)
+	OnActivity      func(Activity)
+	ToolActive      func() bool
 	// Called before the first public chunk with a different message ID.
 	OnMessageBoundary func()
 	// Steer accepts additional user input during this prompt only.
@@ -124,14 +126,24 @@ func Models(ctx context.Context, binary, dir string) ([]Model, error) {
 	return c.pickerModels(), nil
 }
 
+func validateTurn(req Request, emit func(string) error) error {
+	if !modelID.MatchString(req.Model) {
+		return ErrModelUnavailable
+	}
+	if emit == nil || (strings.TrimSpace(req.Prompt) == "" && len(req.Images) == 0) || !validImages(req.Images) {
+		return errTurn
+	}
+	if req.SessionID != "" && !sessionID.MatchString(req.SessionID) {
+		return ErrSessionUnavailable
+	}
+	return nil
+}
+
 // Run forwards one user task and emits only new assistant text. SessionID is
 // an opaque ID returned by a previous successful turn in the same workspace.
 func Run(ctx context.Context, binary string, req Request, emit func(string) error) (string, error) {
-	if !modelID.MatchString(req.Model) {
-		return "", ErrModelUnavailable
-	}
-	if emit == nil || (strings.TrimSpace(req.Prompt) == "" && len(req.Images) == 0) || !validImages(req.Images) {
-		return "", errTurn
+	if err := validateTurn(req, emit); err != nil {
+		return "", err
 	}
 	if req.Orchestrator != (OrchestratorVariant{}) {
 		return runOrchestrator(ctx, binary, req, emit)
@@ -144,6 +156,14 @@ func Run(ctx context.Context, binary string, req Request, emit func(string) erro
 	if err := c.selectModel(req.Model); err != nil {
 		return "", err
 	}
+	id, err := c.prompt(req, emit)
+	if err == nil {
+		c.drainActivity()
+	}
+	return id, err
+}
+
+func (c *client) prompt(req Request, emit func(string) error) (string, error) {
 	c.onUsage, c.onActivity, c.toolActive = req.OnUsage, req.OnActivity, req.ToolActive
 	c.onMessageBoundary = req.OnMessageBoundary
 	c.emit, c.onTool, c.permission, c.steer = emit, req.OnTool, req.Permission, req.Steer
@@ -155,7 +175,6 @@ func Run(ctx context.Context, binary string, req Request, emit func(string) erro
 	if !c.text {
 		return "", ToolError("Gemini ended the turn without a final message.")
 	}
-	c.drainActivity()
 	return c.id, nil
 }
 
@@ -210,6 +229,7 @@ type client struct {
 	closed      chan struct{}
 	steer       <-chan Steer
 	images      bool
+	caps        agentCapabilities
 	seq         int
 	id          string
 	mode        string
@@ -252,19 +272,28 @@ func open(ctx context.Context, binary string, req Request) (*client, error) {
 	return c, nil
 }
 
+type agentCapabilities struct {
+	LoadSession        bool
+	PromptCapabilities struct{ Image bool }
+	MCPCapabilities    struct{ HTTP bool }
+	Meta               struct {
+		Antigravity struct{ SystemPrompt struct{ Append bool } }
+	} `json:"_meta"`
+}
+
 func (c *client) initialise(req Request) error {
+	if err := c.handshake(req.clientCapabilities()); err != nil {
+		return err
+	}
+	return c.load(req)
+}
+
+func (c *client) handshake(capabilities fields) error {
 	var init struct {
 		ProtocolVersion   int
-		AgentCapabilities struct {
-			LoadSession        bool
-			PromptCapabilities struct{ Image bool }
-			MCPCapabilities    struct{ HTTP bool }
-			Meta               struct {
-				Antigravity struct{ SystemPrompt struct{ Append bool } }
-			} `json:"_meta"`
-		}
+		AgentCapabilities agentCapabilities
 	}
-	err := c.call("initialize", fields{"protocolVersion": 1, "clientCapabilities": req.clientCapabilities(), "clientInfo": fields{"name": "cq", "version": "1"}}, &init)
+	err := c.call("initialize", fields{"protocolVersion": 1, "clientCapabilities": capabilities, "clientInfo": fields{"name": "cq", "version": "1"}}, &init)
 	if err != nil {
 		return err
 	}
@@ -272,7 +301,12 @@ func (c *client) initialise(req Request) error {
 		return ErrIncompatible
 	}
 
-	caps := init.AgentCapabilities
+	c.caps = init.AgentCapabilities
+	return nil
+}
+
+func (c *client) load(req Request) error {
+	caps := c.caps
 	c.images = caps.PromptCapabilities.Image
 	if len(req.Images) > 0 && !caps.PromptCapabilities.Image || len(req.MCPServers) > 0 && !caps.MCPCapabilities.HTTP {
 		return ErrIncompatible
@@ -297,7 +331,7 @@ func (c *client) initialise(req Request) error {
 		params["_meta"] = fields{"antigravity": fields{"systemPrompt": fields{"append": req.Instructions}}}
 	}
 	if id != "" {
-		if !init.AgentCapabilities.LoadSession {
+		if !caps.LoadSession {
 			return ErrSessionUnavailable
 		}
 		params["sessionId"] = id
@@ -328,11 +362,12 @@ func (c *client) initialise(req Request) error {
 	models := session.Models.AvailableModels
 	// Prefer agy's established exact variants when both APIs are present.
 	if len(models) == 0 && len(session.ConfigOptions) > 0 {
-		c.config, err = parseConfig(session.ConfigOptions)
+		config, err := parseConfig(session.ConfigOptions)
 		if err != nil {
 			return err
 		}
-		models = c.config["model"].values
+		c.config = config
+		models = config["model"].values
 	}
 	seen := map[string]bool{}
 	for _, m := range models {

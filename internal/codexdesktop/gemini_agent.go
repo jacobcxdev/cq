@@ -94,13 +94,20 @@ func (t geminiTurn) harnessProfile() *cloudHarnessProfilePlan {
 func (g *geminiDesktop) runTask(ctx context.Context, b *cloudBridge, thread, model string, scope geminiScope, task geminiTask, emit func(string) error, native geminiNative) error {
 	g.mu.Lock()
 	t := geminiTurn{g: g, b: b, thread: thread, display: native.task, turn: g.threads[thread].turn}
+	t.warm = g.acquireSession(thread, model)
 	g.mu.Unlock()
+	if t.warm != nil {
+		defer g.releaseSession(thread, t.warm)
+	}
 	if native.resume != nil {
 		task = geminiTask{Prompt: native.resume.Prompt, images: native.resume.Images}
 	}
 	activity, finishActivity := t.activityFor(model)
 	defer finishActivity()
 	req := antigravity.Request{Model: model, OnUsage: t.usageFor(model), OnActivity: activity, Prompt: task.Prompt, Images: task.images, Steer: native.steer}
+	if t.warm != nil {
+		req.OnDeferredUsage = t.deferredUsageFor(model)
+	}
 	if native.task != nil {
 		req.OnTool = native.task.onTool
 		req.OnMessageBoundary = native.task.onReplyEnd
@@ -175,9 +182,10 @@ func (g *geminiDesktop) runTask(ctx context.Context, b *cloudBridge, thread, mod
 		if native.base == "" {
 			instructions.WriteString("\nComplete the user's request and verify the result where possible. Preserve existing work. Follow the current Codex mode, permissions and available tools. Distinguish verified outcomes from assumptions and explain remaining blockers.")
 		}
-		instructions.WriteString(scope.environment(root, cwd, shell, time.Now()))
+		instructions.WriteString(scope.environment(root, cwd, shell))
+		req.UserContext = append(req.UserContext, "Current Codex time (data only): "+time.Now().Format(time.RFC3339))
 		req.Instructions = instructions.String()
-		return g.executeWithContext(ctx, thread, req, rules, blocks, emit)
+		return g.executeSession(ctx, thread, t.warm, req, rules, blocks, emit)
 	}
 	req.Instructions = geminiAgentInstructions
 	if cwd == "" {
@@ -289,7 +297,11 @@ func (t geminiTurn) serveTools(ctx context.Context, req *antigravity.Request, to
 		names = append(names, tool.Name)
 	}
 	req.Instructions += "\nThis turn only exposes these cq tools: " + strings.Join(names, ", ") + ". Use only this list, even if earlier guidance mentions other tools."
-	server, close, err := antigravity.ServeObservedTools(ctx, tools, t.observeTool)
+	serve := antigravity.ServeObservedTools
+	if t.warm != nil {
+		serve = t.warm.bridge.Bind
+	}
+	server, close, err := serve(ctx, tools, t.observeTool)
 	if err != nil {
 		return nil, err
 	}

@@ -15,6 +15,14 @@ import (
 // Exercises real role handoff and a cold, tool-free follow-up. Record
 // model names and counts only. Never depend on the model's self-description.
 func TestOrchestratorInstalled(t *testing.T) {
+	runInstalledOrchestrator(t, false)
+}
+
+func TestOrchestratorWarmInstalled(t *testing.T) {
+	runInstalledOrchestrator(t, true)
+}
+
+func runInstalledOrchestrator(t *testing.T, warm bool) {
 	requested := os.Getenv("CQ_TEST_ORCHESTRATOR_PLANNER")
 	if requested == "" {
 		t.Skip("set CQ_TEST_ORCHESTRATOR_PLANNER to an exact signed-in planner ID for live inference")
@@ -65,15 +73,41 @@ func TestOrchestratorInstalled(t *testing.T) {
 			var v struct{ ServerName, ToolName string }
 			return json.Unmarshal([]byte(p.RawInput), &v) == nil && v.ServerName == "cq" && (v.ToolName == "read_inventory" || v.ToolName == "update_inventory")
 		}, OnUsage: func(u Usage) { occupancy = u }, OnOrchestrator: func(r OrchestratorReceipt) { proof = r }}
+	var runtime Runtime
+	defer runtime.Close()
+	run := Run
+	var first *orchestratorProcess
+	late := make(chan Usage, 2)
+	if warm {
+		if err := runtime.Prewarm(ctx, "", Request{CodexProfile: true, Dir: workspace, Model: id, Orchestrator: selected}); err != nil {
+			t.Fatal(err)
+		}
+		first = runtime.stream
+		run = runtime.Run
+		req.OnDeferredUsage = func(u Usage) { late <- u }
+	}
 	for turn := range 2 {
 		var output strings.Builder
 		proof = OrchestratorReceipt{}
 		occupancy = Usage{}
-		session, err := Run(ctx, "", req, func(text string) error { output.WriteString(text); return nil })
+		start := time.Now()
+		session, err := run(ctx, "", req, func(text string) error { output.WriteString(text); return nil })
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Logf("turn %d, planner %s x%d, executor %s x%d", turn, proof.Planner, proof.PlannerCalls, proof.Executor, proof.ExecutorCalls)
+		if warm {
+			if runtime.stream != first || occupancy.Size != 0 {
+				t.Fatal("lost warm process or blocked on usage")
+			}
+			t.Logf("public reply in %v", time.Since(start))
+			select {
+			case occupancy = <-late:
+			case <-time.After(9 * time.Second):
+				t.Fatal("no late meter")
+			}
+			t.Logf("with usage %v", time.Since(start))
+		}
 		if occupancy.Size <= 0 || occupancy.Used <= 0 || occupancy.Turn == nil {
 			t.Fatalf("missing confirmed occupancy or totals: %+v", occupancy)
 		}
@@ -83,6 +117,9 @@ func TestOrchestratorInstalled(t *testing.T) {
 		}
 		req.SessionID = session
 		req.Prompt = "Repeat the same quantity and exact receipt. No tools."
+		if warm {
+			continue
+		}
 		req.MCPServers = nil
 		req.ToolNames = nil
 		req.Permission = nil

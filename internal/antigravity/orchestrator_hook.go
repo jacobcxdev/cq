@@ -30,6 +30,21 @@ func prepareOrchestrator(dir, endpoint string, req Request) error {
 	command += " " + hookCommand + " " + endpoint
 	action := fields{"type": "command", "command": command}
 	hooks := fields{"PreInvocation": []fields{action}, "PostInvocation": []fields{action}, "PreToolUse": []fields{{"matcher": "*", "hooks": []fields{action}}}}
+	agents := filepath.Join(dir, ".agents")
+	if err := os.Mkdir(agents, 0o700); err != nil {
+		return err
+	}
+	data, err := json.Marshal(fields{"cq-orchestrator": hooks})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(agents, "hooks.json"), data, 0o600); err != nil {
+		return err
+	}
+	return writeOrchestratorTools(dir, req)
+}
+
+func writeOrchestratorTools(dir string, req Request) error {
 	servers := fields{}
 	if len(req.MCPServers) > 0 {
 		s := req.MCPServers[0]
@@ -46,20 +61,11 @@ func prepareOrchestrator(dir, endpoint string, req Request) error {
 		}
 		servers["cq"] = fields{"serverUrl": addr, "tools": tools}
 	}
-	agents := filepath.Join(dir, ".agents")
-	if err := os.Mkdir(agents, 0o700); err != nil {
+	data, err := json.Marshal(fields{"mcpServers": servers})
+	if err != nil {
 		return err
 	}
-	for name, value := range map[string]fields{"hooks.json": {"cq-orchestrator": hooks}, "mcp_config.json": {"mcpServers": servers}} {
-		data, err := json.Marshal(value)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(agents, name), data, 0o600); err != nil {
-			return err
-		}
-	}
-	return nil
+	return os.WriteFile(filepath.Join(dir, ".agents", "mcp_config.json"), data, 0o600)
 }
 
 // Only invocation metadata crosses the hook boundary. Hooks also receive

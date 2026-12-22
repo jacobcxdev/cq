@@ -135,6 +135,10 @@ type geminiDesktop struct {
 	seal                        func(string) (json.RawMessage, error)
 	models                      func(context.Context, string, string) ([]antigravity.Model, error)
 	run                         func(context.Context, string, antigravity.Request, func(string) error) (string, error)
+	newRuntime                  func() geminiRuntime
+	warm                        map[string]*geminiSession
+	stopping                    sync.WaitGroup
+	closed                      bool
 	catalogue                   sync.Mutex
 	entries                     []*geminiEntry
 	connection                  os.FileInfo
@@ -183,13 +187,15 @@ func newGeminiDesktop() *geminiDesktop {
 	if err != nil {
 		binary = ""
 	}
-	return &geminiDesktop{config: roots.Config, cache: roots.Cache, root: filepath.Join(roots.State, "gemini-acp"), binary: binary, models: antigravity.Models, run: antigravity.Run, seal: func(text string) (json.RawMessage, error) {
-		cfg, err := proxy.LoadExistingConfig()
-		if err != nil {
-			return nil, err
-		}
-		return cfg.SealDesktopCompaction(text)
-	}}
+	return &geminiDesktop{config: roots.Config, cache: roots.Cache, root: filepath.Join(roots.State, "gemini-acp"), binary: binary, models: antigravity.Models, run: antigravity.Run,
+		newRuntime: func() geminiRuntime { return &antigravity.Runtime{} },
+		seal: func(text string) (json.RawMessage, error) {
+			cfg, err := proxy.LoadExistingConfig()
+			if err != nil {
+				return nil, err
+			}
+			return cfg.SealDesktopCompaction(text)
+		}}
 }
 
 func (g *geminiDesktop) enabled() bool {
@@ -201,9 +207,19 @@ func (g *geminiDesktop) enabled() bool {
 }
 
 func (g *geminiDesktop) close() {
-	if g != nil && g.display != nil {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.closed = true
+	for id := range g.warm {
+		g.retire(id)
+	}
+	g.mu.Unlock()
+	if g.display != nil {
 		g.display.close()
 	}
+	g.stopping.Wait()
 }
 
 // CQ replaces the connection setting atomically, including on reconnect.
@@ -427,6 +443,10 @@ func (g *geminiDesktop) session(id string) (string, error) {
 // Refresh on the next discovery only. Never replay a prompt or invalidate
 // a newer catalogue because an older request finished late.
 func (g *geminiDesktop) runPrompt(ctx context.Context, req antigravity.Request, emit func(string) error) (string, error) {
+	return g.runSession(ctx, nil, req, emit)
+}
+
+func (g *geminiDesktop) runSession(ctx context.Context, session *geminiSession, req antigravity.Request, emit func(string) error) (string, error) {
 	g.catalogue.Lock()
 	revision := g.revision
 	for _, entry := range g.entries {
@@ -436,7 +456,21 @@ func (g *geminiDesktop) runPrompt(ctx context.Context, req antigravity.Request, 
 		}
 	}
 	g.catalogue.Unlock()
-	next, err := g.run(ctx, g.binary, req, emit)
+	run := g.run
+	if session != nil {
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-session.ready:
+		}
+		run = session.runtime.Run
+	}
+	next, err := run(ctx, g.binary, req, emit)
+	if err != nil && session != nil {
+		// A disconnected client may still hold the old endpoint. Never bind
+		// a subsequent turn to it after an unsuccessful prompt.
+		session.bridge.Close()
+	}
 	if errors.Is(err, antigravity.ErrModelUnavailable) {
 		g.catalogue.Lock()
 		if g.revision == revision {
@@ -452,6 +486,10 @@ func (g *geminiDesktop) execute(ctx context.Context, id string, req antigravity.
 }
 
 func (g *geminiDesktop) executeWithContext(ctx context.Context, id string, req antigravity.Request, rules string, blocks geminiUserBlocks, emit func(string) error) error {
+	return g.executeSession(ctx, id, nil, req, rules, blocks, emit)
+}
+
+func (g *geminiDesktop) executeSession(ctx context.Context, id string, warm *geminiSession, req antigravity.Request, rules string, blocks geminiUserBlocks, emit func(string) error) error {
 	if !g.enabled() {
 		return antigravity.ErrUnavailable
 	}
@@ -506,7 +544,7 @@ func (g *geminiDesktop) executeWithContext(ctx context.Context, id string, req a
 	req.UserContext = append(req.UserContext, blocks.text...)
 	var receipt *antigravity.OrchestratorReceipt
 	req.OnOrchestrator = func(r antigravity.OrchestratorReceipt) { receipt = &r }
-	next, err := g.runPrompt(ctx, req, emit)
+	next, err := g.runSession(ctx, warm, req, emit)
 	if err != nil {
 		return err
 	}

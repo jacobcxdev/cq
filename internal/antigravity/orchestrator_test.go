@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,9 +17,7 @@ func fakeOrchestrator() bool {
 	var msg struct {
 		Message struct{ Content []struct{ Text string } }
 	}
-	if json.NewDecoder(os.Stdin).Decode(&msg) != nil || len(msg.Message.Content) != 2 || msg.Message.Content[0].Text != "rule-probe" {
-		return false
-	}
+	dec := json.NewDecoder(os.Stdin)
 	args := strings.Join(os.Args[1:], " ")
 	if !strings.Contains(args, "--conversation existing") || !strings.Contains(args, "Claude Opus 5.5 (Low)") || !strings.Contains(args, "Gemini Hydrogen (High)") || strings.Contains(args, "--agent") || strings.Contains(args, "instruction-probe") {
 		return false
@@ -40,38 +39,53 @@ func fakeOrchestrator() bool {
 		return v
 	}
 	fmt.Println(`{"event":"init","init":{"model":"gemini-pro-orchestrator"}}`)
-	name := msg.Message.Content[1].Text
-	const p = "claude-opus-5-5-low"
-	if name == "fallback" {
-		if emit("PreInvocation", "gemini-4-neon-high", 0)["terminationBehavior"] != "terminate" {
+	for {
+		if err := dec.Decode(&msg); err != nil {
+			return errors.Is(err, io.EOF)
+		}
+		if len(msg.Message.Content) != 2 || msg.Message.Content[0].Text != "rule-probe" {
 			return false
 		}
-		return true
-	}
-	if name != "no-hooks" {
-		if !strings.Contains(fmt.Sprint(emit("PreInvocation", p, 0)), "instruction-probe") {
+		name := msg.Message.Content[1].Text
+		if name == "dropped" {
+			f, e := os.OpenFile("../dispatch", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+			if e == nil {
+				_, _ = f.WriteString("1")
+				_ = f.Close()
+			}
 			return false
 		}
-		switch name {
-		case "missing":
-		case "mismatched":
-			emit("PostInvocation", hydrogenHigh, 0)
-		default:
-			emit("PostInvocation", p, 0)
+		const p = "claude-opus-5-5-low"
+		if name == "fallback" {
+			if emit("PreInvocation", "gemini-4-neon-high", 0)["terminationBehavior"] != "terminate" {
+				return false
+			}
+			return true
 		}
-		if name == "both" {
-			emit("PreInvocation", hydrogenHigh, 1)
-			emit("PostInvocation", hydrogenHigh, 1)
+		if name != "no-hooks" {
+			if !strings.Contains(fmt.Sprint(emit("PreInvocation", p, 0)), "instruction-probe") {
+				return false
+			}
+			switch name {
+			case "missing":
+			case "mismatched":
+				emit("PostInvocation", hydrogenHigh, 0)
+			default:
+				emit("PostInvocation", p, 0)
+			}
+			if name == "both" {
+				emit("PreInvocation", hydrogenHigh, 1)
+				emit("PostInvocation", hydrogenHigh, 1)
+			}
 		}
+		if name == "quota" {
+			fmt.Println(`{"event":"result","result":{"status":"ERROR","error":"RESOURCE_EXHAUSTED"}}`)
+			return true
+		}
+		fmt.Println(`{"event":"step_update","step_update":{"conversation_id":"existing","step_type":"thinking","text_delta":"private"}}`)
+		fmt.Println(`{"event":"step_update","step_update":{"conversation_id":"existing","step_type":"agent_response","text_delta":"answer"}}`)
+		fmt.Println(`{"event":"result","result":{"conversation_id":"existing","status":"SUCCESS","response":"answer"}}`)
 	}
-	if name == "quota" {
-		fmt.Println(`{"event":"result","result":{"status":"ERROR","error":"RESOURCE_EXHAUSTED"}}`)
-		return true
-	}
-	fmt.Println(`{"event":"step_update","step_update":{"conversation_id":"existing","step_type":"thinking","text_delta":"private"}}`)
-	fmt.Println(`{"event":"step_update","step_update":{"conversation_id":"existing","step_type":"agent_response","text_delta":"answer"}}`)
-	fmt.Println(`{"event":"result","result":{"conversation_id":"existing","status":"SUCCESS","response":"answer"}}`)
-	return true
 }
 
 func TestOrchestratorRoles(t *testing.T) {
