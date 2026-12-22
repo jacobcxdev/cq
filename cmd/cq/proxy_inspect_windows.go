@@ -146,7 +146,11 @@ func inspectRegisteredWindowsProxy(ctx context.Context, executable string) (comp
 		return componentStatus{}, windowsTaskRuntimeState{}, err
 	}
 	platform := lifecycle.Platform.(*windowsTaskServicePlatform)
-	record, err := lifecycle.Store.Load()
+	return platform.inspectRegisteredProxy(ctx, lifecycle.Store)
+}
+
+func (platform *windowsTaskServicePlatform) inspectRegisteredProxy(ctx context.Context, store serviceStateStore) (componentStatus, windowsTaskRuntimeState, error) {
+	record, err := store.LoadForStatus()
 	if err == nil {
 		platform.executable = record.Executable
 	} else if !errors.Is(err, installstate.ErrNotInstalled) {
