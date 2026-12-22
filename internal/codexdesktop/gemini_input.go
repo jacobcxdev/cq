@@ -21,6 +21,7 @@ import (
 // app-server's hidden instructions and prior Responses body never enter ACP.
 type geminiTask struct {
 	Prompt  string
+	resume  bool
 	history string
 	images  []antigravity.Image
 	skills  []string
@@ -202,6 +203,14 @@ func (t geminiTurn) skillTool(cwd string) antigravity.Tool {
 func geminiTurnInput(params cloudMessage) (geminiTask, error) {
 	raw := params["toolOutput"]
 	if len(raw) == 0 || string(raw) == "null" {
+		// Desktop's Resume button starts a turn with an empty input list.
+		// Keep the native request intact. Only ACP needs a textual prompt.
+		if cloudHarnessString(params, "turnTrigger") == "resume_interrupted_task" {
+			var input []json.RawMessage
+			if json.Unmarshal(params["input"], &input) == nil && input != nil && len(input) == 0 {
+				return geminiTask{resume: true, Prompt: "Resume the interrupted task from where it stopped. Check what already succeeded before repeating any action."}, nil
+			}
+		}
 		return geminiInput(params["input"])
 	}
 	var in []json.RawMessage
