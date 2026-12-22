@@ -1,27 +1,27 @@
 package main
 
-import (
-	"testing"
+import "testing"
 
-	"github.com/jacobcxdev/cq/internal/proxy"
-)
+func (f proxyConfigFixture) runPrime(args []string) error {
+	return runProxyPrime(args, f.load, f.save)
+}
 
 func TestProxyPrimeEnableDisable(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	if err := runProxyPrime([]string{"enable"}); err != nil {
+	f := newProxyConfigFixture(t)
+	if err := f.runPrime([]string{"enable"}); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := proxy.LoadConfig()
+	cfg, err := f.load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.CodexWindowPriming.Enabled {
 		t.Fatal("priming not enabled")
 	}
-	if err := runProxyPrime([]string{"disable"}); err != nil {
+	if err := f.runPrime([]string{"disable"}); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err = proxy.LoadConfig()
+	cfg, err = f.load()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,19 +31,19 @@ func TestProxyPrimeEnableDisable(t *testing.T) {
 }
 
 func TestProxyPrimeStatusDoesNotChangeConfig(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	cfg, err := proxy.LoadConfig()
+	f := newProxyConfigFixture(t)
+	cfg, err := f.load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.CodexWindowPriming.ModelOverrides = map[string]string{"codex_spark": "gpt-5.3-codex-spark"}
-	if err := proxy.SaveConfig(cfg); err != nil {
+	if err := f.save(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := runProxyPrime([]string{"status"}); err != nil {
+	if err := f.runPrime([]string{"status"}); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := proxy.LoadConfig()
+	loaded, err := f.load()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,15 +53,16 @@ func TestProxyPrimeStatusDoesNotChangeConfig(t *testing.T) {
 }
 
 func TestProxyPrimeRejectsUnknownCommand(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	if err := runProxyPrime([]string{"now"}); err == nil {
+	f := newProxyConfigFixture(t)
+	if err := f.runPrime([]string{"now"}); err == nil {
 		t.Fatal("unknown prime command accepted")
 	}
 }
 
 func TestProxyPrimeSubcommandHelp(t *testing.T) {
+	f := newProxyConfigFixture(t)
 	for _, command := range []string{"status", "enable", "disable"} {
-		if err := runProxyPrime([]string{command, "--help"}); err != nil {
+		if err := f.runPrime([]string{command, "--help"}); err != nil {
 			t.Fatalf("%s help: %v", command, err)
 		}
 	}

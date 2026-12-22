@@ -11,9 +11,34 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/installstate"
 	"github.com/jacobcxdev/cq/internal/proxy"
 )
+
+func TestWindowsProxyInspectionUsesPrivateStatusRoot(t *testing.T) {
+	ctx := t.Context()
+	lifecycle, _, store := newServiceHarness(t)
+	if err := lifecycle.Install(ctx, installstate.OwnerGo); err != nil {
+		t.Fatal(err)
+	}
+	platform, _ := newWindowsTaskServiceHarness(t)
+	platform.executable = lifecycle.Executable
+	if err := platform.InstallProxy(ctx, lifecycle.Executable); err != nil {
+		t.Fatal(err)
+	}
+	// The private state directory is outside the normal AppData hierarchy.
+	// Inspection must still verify the task against the recorded executable.
+	store.FS = fsutil.OSFileSystem{}
+	platform.executable = os.Args[0]
+	status, _, err := platform.inspectRegisteredProxy(ctx, store)
+	if err != nil || !status.Running || status.ConfiguredExecutable != lifecycle.Executable {
+		t.Fatalf("proxy status = %#v, err = %v", status, err)
+	}
+	if _, err := store.Load(); !errors.Is(err, fsutil.ErrUnsafeSecurePath) {
+		t.Fatalf("installation authority changed: %v", err)
+	}
+}
 
 func TestWindowsProxyInspection(t *testing.T) {
 	const executable = `C:\Users\me\cq.exe`

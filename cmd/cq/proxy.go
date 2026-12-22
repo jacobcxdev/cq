@@ -303,7 +303,7 @@ func runProxy(args []string) error {
 	case "default":
 		return runProxyDefault(args[1:])
 	case "prime":
-		return runProxyPrime(args[1:])
+		return runProxyPrime(args[1:], proxy.LoadConfig, proxy.SaveConfig)
 	case "endpoint":
 		return runProxyEndpoint(args[1:])
 	case "policy":
@@ -377,7 +377,7 @@ func runProxyDefault(args []string) error {
 	return runProxyCodexDefault(args[1:])
 }
 
-func runProxyPrime(args []string) error {
+func runProxyPrime(args []string, load func() (*proxy.Config, error), save func(*proxy.Config) error) error {
 	if len(args) > 0 && isHelpToken(args[0]) {
 		path := []string{"proxy", "prime"}
 		if len(args) > 1 && args[0] == "help" {
@@ -391,7 +391,7 @@ func runProxyPrime(args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: cq proxy prime <status|enable|disable>")
 	}
-	cfg, err := proxy.LoadConfig()
+	cfg, err := load()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -411,7 +411,7 @@ func runProxyPrime(args []string) error {
 	default:
 		return fmt.Errorf("unknown proxy prime command: %s", args[0])
 	}
-	if err := proxy.SaveConfig(cfg); err != nil {
+	if err := save(cfg); err != nil {
 		return fmt.Errorf("save config: %w", err)
 	}
 	fmt.Printf("Codex window priming %s.\n", args[0]+"d")
