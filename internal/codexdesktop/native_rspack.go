@@ -375,7 +375,9 @@ func resolveRspackSelection(runtime string, modules map[string]rspackModule) (st
 	if err != nil {
 		return fail("API export", err)
 	}
-	cache, v, err := rspackMatch(modules, `(?:function (`+id+`)|(?:[,{])(`+id+`):function)\((`+id+`)\)\{let (`+id+`)=(`+id+`)\.get\(`+id+`,void 0\),(`+id+`)=(`+id+`)\.get\((`+id+`)\.(`+id+`)\),(`+id+`)=(`+id+`)\.get\((`+id+`)\.(`+id+`)\);`, func(s string) bool { return strings.Contains(s, ".cache?.accountId") })
+	// The compiler can annotate unary functions before the first statement.
+	const unaryDirective = `(?:"use owl ic1:1";)?`
+	cache, v, err := rspackMatch(modules, `(?:function (`+id+`)|(?:[,{])(`+id+`):function)\((`+id+`)\)\{`+unaryDirective+`let (`+id+`)=(`+id+`)\.get\(`+id+`,void 0\),(`+id+`)=(`+id+`)\.get\((`+id+`)\.(`+id+`)\),(`+id+`)=(`+id+`)\.get\((`+id+`)\.(`+id+`)\);`, func(s string) bool { return strings.Contains(s, ".cache?.accountId") })
 	if err != nil {
 		return fail("cache", err)
 	}
@@ -466,7 +468,7 @@ func resolveRspackSelection(runtime string, modules map[string]rspackModule) (st
 	if err != nil {
 		return fail("profile export", err)
 	}
-	recovery, key, err := rspackMatch(modules, `function (`+id+`)\((`+id+`)\)\{let (`+id+`)=(`+id+`)\((`+id+`)\.(`+id+`)\),(`+id+`)=(`+id+`)\((`+id+`)\.(`+id+`)\);return`, func(s string) bool { return strings.Contains(s, "cloud-aeon-profiles-v1:") })
+	recovery, key, err := rspackMatch(modules, `function (`+id+`)\((`+id+`)\)\{`+unaryDirective+`let (`+id+`)=(`+id+`)\((`+id+`)\.(`+id+`)\),(`+id+`)=(`+id+`)\((`+id+`)\.(`+id+`)\);return`, func(s string) bool { return strings.Contains(s, "cloud-aeon-profiles-v1:") })
 	if err != nil {
 		return fail("profile recovery", err)
 	}
@@ -501,8 +503,23 @@ func resolveRspackSelection(runtime string, modules map[string]rspackModule) (st
 	if !ok || !strings.Contains(readerModule.source, "Persisted atom store accessed before initialization") {
 		return fail("recovery reader", errors.New("reader ownership changed"))
 	}
-	readerPattern := regexp.MustCompile(regexp.QuoteMeta(snapshot[7]) + `:function\((` + id + `),(` + id + `)\)\{return"u"<typeof window\?(` + id + `):\(` + id + `\(\),(` + id + `)\.has\((` + id + `)\)\?(` + id + `)\.get\((` + id + `)\):(` + id + `)\)\}`)
-	readers := readerPattern.FindAllStringSubmatch(strings.Join(rspackTables(readerModule), ";"), -1)
+	// Rspack can export the reader inline or via a getter for a named
+	// function. Resolve the exact key used by the snapshot in either form.
+	readerSource := strings.Join(rspackTables(readerModule), ";")
+	readerKey := `[,{]` + regexp.QuoteMeta(snapshot[7]) + `:`
+	if len(regexp.MustCompile(readerKey).FindAllStringIndex(readerSource, 2)) != 1 {
+		return fail("recovery reader", errors.New("reader export missing or ambiguous"))
+	}
+	readerPrefix := readerKey + "function"
+	if getter := regexp.MustCompile(readerKey + `\(\)=>(` + id + `)[,}]`).FindStringSubmatch(readerSource); getter != nil {
+		readerPrefix = "function " + regexp.QuoteMeta(getter[1])
+		readerSource = readerModule.source
+		if len(regexp.MustCompile(readerPrefix+`\(`).FindAllStringIndex(readerSource, 2)) != 1 {
+			return fail("recovery reader", errors.New("reader declaration missing or ambiguous"))
+		}
+	}
+	readerPattern := regexp.MustCompile(readerPrefix + `\((` + id + `),(` + id + `)\)\{return"u"<typeof window\?(` + id + `):\(` + id + `\(\),(` + id + `)\.has\((` + id + `)\)\?(` + id + `)\.get\((` + id + `)\):(` + id + `)\)\}`)
+	readers := readerPattern.FindAllStringSubmatch(readerSource, -1)
 	if len(readers) != 1 {
 		return fail("recovery reader", errors.New("reader contract changed"))
 	}
@@ -527,7 +544,7 @@ func resolveRspackSelection(runtime string, modules map[string]rspackModule) (st
 	if err != nil {
 		return fail("message bus export", err)
 	}
-	b.TeamHub = discoverTeamHub(modules, b)
+	b.TeamHub = discoverTeamHub(modules, b, recovery)
 	if err := b.validate(); err != nil {
 		return fail("references", err)
 	}
@@ -576,6 +593,9 @@ func rspackCacheClass(modules map[string]rspackModule, factory rspackModule, nam
 }
 
 func rspackRelevant(source string) bool {
+	if strings.Contains(source, "chatGptAuthenticatedAccountId$") && strings.Contains(source, `,"first-page"]`) {
+		return true
+	}
 	if strings.Contains(source, "{mine:") && strings.Contains(source, ",shared:") {
 		return true
 	}
@@ -612,8 +632,11 @@ func rspackChunkReference(runtime, name, source string) error {
 	if len(ids) != 1 || ids[0][1] != parts[1] {
 		return errors.New("native Rspack chunk identity changed")
 	}
-	loader := regexp.MustCompile(`\.u=(`+jsIdentifier+`)=>(?:[0-9]+===`+jsIdentifier+`\?(?:"assets/"\+`+jsIdentifier+`\+"\.[a-f0-9]{1,64}\.js"|`+"`"+`assets/\$\{`+jsIdentifier+`\}\.[a-f0-9]{1,64}\.js`+"`"+`):)*(?:"assets/async/"\+(`+jsIdentifier+`)\+"\."\+\(\{|`+
-		"`"+`assets/async/\$\{(`+jsIdentifier+`)\}\.\$\{\(\{)`).FindAllStringSubmatchIndex(runtime, -1)
+	const branch = `[0-9]+===` + jsIdentifier + `\?(?:"assets/"\+` + jsIdentifier + `\+"\.[a-f0-9]{1,64}\.js"|` +
+		"`" + `assets/\$\{` + jsIdentifier + `\}\.[a-f0-9]{1,64}\.js` + "`" + `):`
+	const path = `(?:"assets/async/"\+(` + jsIdentifier + `)\+"\."\+|` + "`" + `assets/async/\$\{(` + jsIdentifier + `)\}\.\$\{)`
+	const chunkMap = `\((?:\((__codex_chunks_[0-9]+)\s*\?\?=\s*)?\{`
+	loader := regexp.MustCompile(`\.u=(`+jsIdentifier+`)=>(?:`+branch+`)*`+path+chunkMap).FindAllStringSubmatchIndex(runtime, 2)
 	if len(loader) != 1 {
 		return errors.New("native Rspack chunk loader changed")
 	}
@@ -627,6 +650,15 @@ func rspackChunkReference(runtime, name, source string) error {
 	}
 	if index != runtime[pathIndex[0]:pathIndex[1]] {
 		return errors.New("native Rspack chunk loader identity changed")
+	}
+	// Build 47485 caches the map with ((cache ??= {...}))[id].
+	// Only accept the generated, otherwise unused uninitialised binding.
+	if m[8] >= 0 {
+		cache := runtime[m[8]:m[9]]
+		if !regexp.MustCompile(`\bvar `+cache+`;`).MatchString(runtime) || len(regexp.MustCompile(`\b`+cache+`\b`).FindAllStringIndex(runtime, 3)) != 2 {
+			return errors.New("native Rspack chunk cache binding changed")
+		}
+		suffix = ")" + suffix
 	}
 	body, ok := rspackBody(runtime, m[1]-1)
 	if !ok {
