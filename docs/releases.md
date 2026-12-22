@@ -278,16 +278,21 @@ MSI service actions in place before the next MSI removes that version. Windows
 qualification checks the original MSI, patch, rollback, and upgrade in that
 order. Later release checks use the same published patch assets.
 
-The Windows MSI keeps file-in-use detection enabled and lets CQ stop its own
-proxy. This prevents Restart Manager from attempting a console shutdown during
-`InstallValidate`, before Windows Installer has registered recovery. CQ checks
+The Windows MSI keeps Restart Manager detection enabled. CQ records recovery
+and stops its own proxy before `InstallValidate` can flag the running image.
+Error and cancellation actions handle failures before the rollback script
+starts. Both use the same recovery record as the rollback action. CQ checks
 the installed image, user, and session before stopping a standalone listener.
 For a scheduled listener, CQ verifies the task and listener PID again and waits
-for the task to stop before replacing the executable. Windows Installer runs
+for the task to stop. CQ then checks that Windows will allow exclusive write
+access without modifying the file. A locked image aborts the upgrade while
+the previous registration and recovery action are still available. Windows Installer runs
 the new file and service actions before it removes the previous product.
 This preserves the previous registration if a service fails, even when the
 user cannot recreate protected Installer keys. The published 0.53.5 patch
-requires the original executable during removal and keeps its own rollback.
+requires the original executable during removal. Only this migration uses
+the Windows Installer JScript host to run the standard removal action at the
+earlier execution boundary. It keeps the patch's own rollback.
 Earlier uninstall hooks that run the new executable leave its tasks in place
 while the replacement owns the shared component and awaits registration.
 On rollback, CQ checks the restored executable's digest before restarting

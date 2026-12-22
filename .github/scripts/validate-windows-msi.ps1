@@ -80,24 +80,24 @@ function Invoke-MSI {
     if ($ExpectedExitCodes.Count -gt 0 -and $process.ExitCode -notin $ExpectedExitCodes) {
         if (Test-Path -LiteralPath $Log -PathType Leaf) {
             # The tail usually describes rollback, long after the original error.
-            Select-String -LiteralPath $Log -Pattern 'CustomAction \S+ returned actual error code [1-9]|Action ended .*Return value 3|WixQuietExec:.*(cq:|failed)|RESTART MANAGER:|File in use|Reboot required' |
-                Select-Object -First 20 | ForEach-Object { Write-Host $_.Line }
+            Select-String -LiteralPath $Log -Pattern 'CustomAction \S+ returned actual error code [1-9]|Action ended .*Return value 3|WixQuietExec:.*(cq:|failed)|RESTART MANAGER:|File in use|Reboot required|ScheduleReboot|ReplacedInUseFiles|Info 19[0-9][0-9]\.|FilesInUse|Executing op: (FileCopy|FileRemove)|Error 2613' |
+                Select-Object -Last 30 | ForEach-Object { Write-Host $_.Line }
         }
         throw "msiexec $Action failed with exit code $($process.ExitCode)"
     }
 }
 
 function New-RollbackFixture {
-    param([string]$Source, [string]$Destination)
+    param([string]$Source, [string]$Destination, [switch]$BeforeTransaction)
     Copy-Item -LiteralPath $Source -Destination $Destination
     $installer = New-Object -ComObject "WindowsInstaller.Installer"
     try {
         $database = $installer.OpenDatabase($Destination, 1)
         try {
-            if ($legacyMigration) {
-                # Exercise the published patch's rollback after its nested uninstall.
+            if ($legacyMigration -or $BeforeTransaction) {
+                # Exercise pre-transaction recovery or the published patch's rollback after its nested uninstall.
                 $action = 'INSERT INTO `CustomAction` (`Action`, `Type`, `Target`) VALUES (''CQValidationForceRollback'', 19, ''CQ validation requested installer rollback'')'
-                $sequence = 6599
+                $sequence = if ($BeforeTransaction) { 1450 } else { 6599 }
             } else {
                 # Fail in the execution script after the real services have started.
                 # The helper rejects this unknown operation without changing state.
@@ -533,6 +533,20 @@ try {
             }
         }
         $priorDigest = (Get-FileHash -LiteralPath $installedCQ -Algorithm SHA256).Hash
+        if ($VerifyScheduledRollback) {
+            $earlyMSI = Join-Path $temporaryRoot "early-failure.msi"
+            $earlyLog = Join-Path $temporaryRoot "early-failure.log"
+            New-RollbackFixture -Source $CurrentMSI -Destination $earlyMSI -BeforeTransaction
+            Invoke-MSI -Action install -Path $earlyMSI -Log $earlyLog -ExpectedExitCodes 1603
+            $recovered = Assert-Installed -Version $PreviousVersion
+            if (-not (Select-String -LiteralPath $earlyLog -Pattern 'CQ validation requested installer rollback' -SimpleMatch -Quiet) -or
+                -not (Select-String -LiteralPath $earlyLog -Pattern 'Doing action: RestoreCQOnError' -SimpleMatch -Quiet) -or
+                $recovered.proxy.pid -eq $previous.proxy.pid -or
+                (Get-FileHash -LiteralPath $installedCQ -Algorithm SHA256).Hash -ne $priorDigest) {
+                throw "failure before InstallInitialize did not restore the scheduled predecessor"
+            }
+            $previous = $recovered
+        }
         $rollbackMSI = Join-Path $temporaryRoot "rollback-fixture.msi"
         $rollbackLog = Join-Path $temporaryRoot "forced-rollback.log"
         New-RollbackFixture -Source $CurrentMSI -Destination $rollbackMSI

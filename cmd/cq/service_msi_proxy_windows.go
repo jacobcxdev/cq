@@ -70,7 +70,10 @@ func runWindowsMSIProxyHook(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	if args[0] == "prepare" {
-		return prepareWindowsMSIProxy(ctx, executable, recordPath)
+		if err := prepareWindowsMSIProxy(ctx, executable, recordPath); err != nil {
+			return err
+		}
+		return waitWindowsMSIExecutable(ctx, executable)
 	}
 	if args[0] != "restore" && args[0] != "commit" {
 		return errors.New("unknown MSI proxy action")
@@ -101,6 +104,33 @@ func runWindowsMSIProxyHook(args []string) error {
 		}
 	}
 	return directory.Remove(name)
+}
+
+// Task Scheduler can report a stopped task before the image is unmapped.
+// Open without truncating or writing. A busy image must fail in the rollback
+// window, before InstallFiles can queue a replacement at the next boot.
+func waitWindowsMSIExecutable(ctx context.Context, executable string) error {
+	name, err := windows.UTF16PtrFromString(executable)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	for {
+		handle, err := windows.CreateFile(name, windows.FILE_WRITE_DATA, 0, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+		switch err {
+		case nil:
+			return windows.CloseHandle(handle)
+		case windows.ERROR_FILE_NOT_FOUND, windows.ERROR_PATH_NOT_FOUND:
+			return nil
+		case windows.ERROR_SHARING_VIOLATION, windows.ERROR_ACCESS_DENIED, windows.ERROR_USER_MAPPED_FILE:
+			if waitErr := waitForServicePoll(ctx, 100*time.Millisecond); waitErr != nil {
+				return fmt.Errorf("CQ executable is still in use: %w", errors.Join(err, waitErr))
+			}
+		default:
+			return fmt.Errorf("check CQ executable before replacement: %w", err)
+		}
+	}
 }
 
 func prepareWindowsMSIProxy(ctx context.Context, executable, recordPath string) error {

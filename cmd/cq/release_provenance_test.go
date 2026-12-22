@@ -171,7 +171,7 @@ func TestWindowsMSIPackageOwnsCompleteLifecycle(t *testing.T) {
 		`Condition="NOT Installed"`,
 		`Condition="Installed AND REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"`,
 		`Value="&quot;[#CQExe]&quot; service __package-rollback"`,
-		`Condition="NOT Installed AND WIX_UPGRADE_DETECTED"`,
+		`Condition="NOT Installed AND (WIX_UPGRADE_DETECTED OR CQLegacyRemoved)"`,
 	} {
 		if !strings.Contains(text, required) {
 			t.Fatalf("Windows MSI missing %q", required)
@@ -194,13 +194,16 @@ func TestWindowsMSIRecoversUnmanagedProxyBeforeReplacingFiles(t *testing.T) {
 	}
 	for _, required := range []string{
 		`Action="RestoreCQProxy" Sequence="1501" Condition="NOT Installed"`,
-		`Action="StopCQProxy" Sequence="1502" Condition="NOT Installed"`,
+		`Action="StopCQProxy" Before="InstallValidate" Condition="NOT Installed"`,
+		`Action="RestoreCQOnError" OnExit="error"`,
+		`Action="RestoreCQOnCancel" OnExit="cancel"`,
 		`<InstallExecute Sequence="1503" Condition="NOT Installed"`,
-		`<InstallExecuteAgain Sequence="4400"`,
+		`Action="RemovePatchedLegacyCQ" Sequence="1504"`,
+		`<InstallExecuteAgain Sequence="4400" Condition="NOT Installed"`,
 		`Schedule="afterInstallExecuteAgain"`,
 		`Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown"`,
 		`Id="RestoreCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy restore [ProductCode]" Execute="rollback"`,
-		`Id="StopCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy prepare [ProductCode]" Execute="deferred"`,
+		`Id="StopCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy prepare [ProductCode]" Execute="immediate"`,
 		`Id="CommitCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy commit [ProductCode]" Execute="commit"`,
 	} {
 		if !strings.Contains(string(source), required) {

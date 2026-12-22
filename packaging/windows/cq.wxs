@@ -9,8 +9,7 @@
       Compressed="yes">
     <SummaryInformation Description="CQ command-line quota and proxy services" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
-    <!-- Keep file-in-use detection. Let CQ stop its proxy after InstallValidate,
-         once ownership has been verified and rollback has been registered. -->
+    <!-- Keep Restart Manager detection. CQ verifies and stops its own listener. -->
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
     <MajorUpgrade
         Schedule="afterInstallExecuteAgain"
@@ -74,10 +73,14 @@
     <Binary Id="CQMSIService" SourceFile="$(var.CQMSIService)" />
     <CustomAction Id="RestoreCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy restore [ProductCode]" Execute="rollback"
         Impersonate="yes" Return="ignore" />
-    <CustomAction Id="StopCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy prepare [ProductCode]" Execute="deferred"
+    <CustomAction Id="StopCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy prepare [ProductCode]" Execute="immediate"
         Impersonate="yes" Return="check" />
+    <CustomAction Id="RestoreCQOnError" BinaryRef="CQMSIService" ExeCommand="__msi-proxy restore [ProductCode]" Return="ignore" />
+    <CustomAction Id="RestoreCQOnCancel" BinaryRef="CQMSIService" ExeCommand="__msi-proxy restore [ProductCode]" Return="ignore" />
     <CustomAction Id="CommitCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy commit [ProductCode]" Execute="commit"
         Impersonate="yes" Return="ignore" />
+    <CustomAction Id="RemovePatchedLegacyCQ" Script="jscript" ScriptSourceFile="$(sys.SOURCEFILEDIR)remove-legacy.js"
+        Execute="immediate" Return="check" />
 
     <SetProperty Id="RollbackCQServices" Before="RollbackCQServices" Sequence="execute"
         Condition="NOT Installed" Value="&quot;[#CQExe]&quot; service __package-rollback" />
@@ -86,7 +89,7 @@
     <SetProperty Id="UninstallCQServices" Before="UninstallCQServices" Sequence="execute"
         Condition="Installed AND REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" Value="&quot;[#CQExe]&quot; service uninstall --owner=winget" />
     <SetProperty Id="RefreshCQDesktop" Before="RefreshCQDesktop" Sequence="execute"
-        Condition="NOT Installed AND WIX_UPGRADE_DETECTED" Value="&quot;[#CQExe]&quot; service __package-committed" />
+        Condition="NOT Installed AND (WIX_UPGRADE_DETECTED OR CQLegacyRemoved)" Value="&quot;[#CQExe]&quot; service __package-committed" />
 
     <CustomAction
         Id="RollbackCQServices"
@@ -118,15 +121,22 @@
         Return="ignore" />
 
     <InstallExecuteSequence>
-      <!-- Stop the verified listener before writing any files. -->
+      <!-- InstallValidate can request a reboot before a deferred action runs.
+           Cover both exits before InstallInitialize. The rollback action
+           consumes the same recovery record once the transaction starts. -->
+      <Custom Action="StopCQProxy" Before="InstallValidate" Condition="NOT Installed" />
+      <Custom Action="RestoreCQOnError" OnExit="error" Condition="NOT Installed" />
+      <Custom Action="RestoreCQOnCancel" OnExit="cancel" Condition="NOT Installed" />
       <Custom Action="RestoreCQProxy" Sequence="1501" Condition="NOT Installed" />
-      <Custom Action="StopCQProxy" Sequence="1502" Condition="NOT Installed" />
       <InstallExecute Sequence="1503" Condition="NOT Installed" />
+      <!-- Only the pinned 0.53.5 patch must run before InstallFiles. Invoke
+           the standard action at this first valid execution boundary. -->
+      <Custom Action="RemovePatchedLegacyCQ" Sequence="1504"
+          Condition="NOT Installed AND (WIX_UPGRADE_DETECTED ~&gt;&lt; &quot;{35BC2A8A-8B84-4E6D-9AF2-78B5485354EC}&quot; OR WIX_UPGRADE_DETECTED ~&gt;&lt; &quot;{845594B7-7E46-4694-8671-8D688B9F747B}&quot;)" />
       <!-- Run the file and service actions before removing the old product.
            A per-user rollback cannot reliably recreate its Installer keys.
-           The patched 0.53.5 uninstaller needs the original file in place. -->
-      <InstallExecuteAgain Sequence="4400"
-          Condition="NOT Installed AND NOT (WIX_UPGRADE_DETECTED ~&gt;&lt; &quot;{35BC2A8A-8B84-4E6D-9AF2-78B5485354EC}&quot; OR WIX_UPGRADE_DETECTED ~&gt;&lt; &quot;{845594B7-7E46-4694-8671-8D688B9F747B}&quot;)" />
+           Skipping the flush leaves an open script and causes MSI 2613. -->
+      <InstallExecuteAgain Sequence="4400" Condition="NOT Installed" />
       <Custom Action="CommitCQProxy" After="InstallCQServices" Condition="NOT Installed" />
       <Custom
           Action="UninstallCQServices"
@@ -143,7 +153,7 @@
       <Custom
           Action="RefreshCQDesktop"
           After="CommitCQProxy"
-          Condition="NOT Installed AND WIX_UPGRADE_DETECTED" />
+          Condition="NOT Installed AND (WIX_UPGRADE_DETECTED OR CQLegacyRemoved)" />
     </InstallExecuteSequence>
   </Package>
 </Wix>
