@@ -390,12 +390,12 @@ jobs:
           }
 
   windows-msi:
-    # Exercise both upgrade paths concurrently in separate, clean profiles.
+    # Exercise each upgrade path in a separate, clean profile.
     strategy:
       fail-fast: false
       matrix:
         architecture: [amd64, arm64]
-        predecessor: [standalone, legacy]
+        predecessor: [scheduled, standalone, legacy]
         include:
           - architecture: amd64
             runner: windows-latest
@@ -449,13 +449,13 @@ jobs:
           Write-Host "Packaging the candidate MSI ($architecture)."
           .\.github\scripts\build-windows-msi.ps1 -Executable $currentExecutable -Version $version -Architecture $architecture -Output $currentMSI -Wix $wix
 
-          if ($env:CQ_PREDECESSOR -eq "standalone") {
+          if ($env:CQ_PREDECESSOR -in @("scheduled", "standalone")) {
               Write-Host "Building the predecessor CLI ($architecture)."
               go build -ldflags "-X main.version=0.0.1" -o (Join-Path $previousRoot "cq.exe") ./cmd/cq
               if ($LASTEXITCODE -ne 0) { throw "failed to build previous MSI fixture" }
               Write-Host "Packaging the predecessor MSI ($architecture)."
               .\.github\scripts\build-windows-msi.ps1 -Executable (Join-Path $previousRoot "cq.exe") -Version 0.0.1 -Architecture $architecture -Output $previousMSI -Wix $wix
-              .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.0.1 -CurrentVersion $version -VerifyDesktopCommit
+              .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.0.1 -CurrentVersion $version -VerifyDesktopCommit -VerifyScheduledRollback:($env:CQ_PREDECESSOR -eq "scheduled")
               return
           }
           if ($env:CQ_PREDECESSOR -ne "legacy") { throw "unexpected MSI predecessor" }

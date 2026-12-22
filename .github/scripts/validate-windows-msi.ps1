@@ -17,6 +17,8 @@ param(
 
     [switch]$VerifyDesktopCommit,
 
+    [switch]$VerifyScheduledRollback,
+
     [ValidateRange(1024, 65535)]
     [int]$Port = 19280
 )
@@ -52,7 +54,7 @@ function Invoke-MSI {
         [string]$Action,
         [string]$Path,
         [string]$Log,
-        [int[]]$ExpectedExitCodes = @(0, 3010)
+        [int[]]$ExpectedExitCodes = @(0)
     )
     $verb = switch ($Action) {
         "install" { "/i" }
@@ -66,7 +68,7 @@ function Invoke-MSI {
     }
     $stage = Split-Path -Leaf $Log
     Write-Host "Starting MSI $Action ($stage)."
-    $process = Start-Process -FilePath "msiexec.exe" -ArgumentList $arguments -PassThru
+    $process = Start-Process -FilePath "msiexec.exe" -ArgumentList $arguments -WindowStyle Hidden -PassThru
     if (-not $process.WaitForExit(180000)) {
         $script:installerTimedOut = $true
         if (Test-Path -LiteralPath $Log -PathType Leaf) {
@@ -78,7 +80,7 @@ function Invoke-MSI {
     if ($ExpectedExitCodes.Count -gt 0 -and $process.ExitCode -notin $ExpectedExitCodes) {
         if (Test-Path -LiteralPath $Log -PathType Leaf) {
             # The tail usually describes rollback, long after the original error.
-            Select-String -LiteralPath $Log -Pattern 'CustomAction \S+ returned actual error code [1-9]|Action ended .*Return value 3|WixQuietExec:.*(cq:|failed)' |
+            Select-String -LiteralPath $Log -Pattern 'CustomAction \S+ returned actual error code [1-9]|Action ended .*Return value 3|WixQuietExec:.*(cq:|failed)|RESTART MANAGER:|File in use|Reboot required' |
                 Select-Object -First 20 | ForEach-Object { Write-Host $_.Line }
         }
         throw "msiexec $Action failed with exit code $($process.ExitCode)"
@@ -512,29 +514,39 @@ try {
     }
 
     if (-not $legacyMigration -and $VerifyDesktopCommit) {
-        # Simulate a recovery launch of the installed CLI outside Task Scheduler.
-        Stop-ScheduledTask -TaskPath $taskPath -TaskName "Proxy"
-        Wait-Process -Id $previous.proxy.pid -Timeout 15 -ErrorAction SilentlyContinue
-        $foregroundProxy = Start-Process -FilePath $installedCQ -ArgumentList @("proxy", "start") -WindowStyle Hidden -PassThru
-        $standalonePID = Wait-StandaloneProxy -PreviousPID $previous.proxy.pid
-        if ($standalonePID -ne $foregroundProxy.Id) {
-            throw "fixture did not start the standalone predecessor"
+        if (-not $VerifyScheduledRollback) {
+            # Simulate a recovery launch of the installed CLI outside Task Scheduler.
+            Stop-ScheduledTask -TaskPath $taskPath -TaskName "Proxy"
+            Wait-Process -Id $previous.proxy.pid -Timeout 15 -ErrorAction SilentlyContinue
+            $foregroundProxy = Start-Process -FilePath $installedCQ -ArgumentList @("proxy", "start") -WindowStyle Hidden -PassThru
+            $standalonePID = Wait-StandaloneProxy -PreviousPID $previous.proxy.pid
+            if ($standalonePID -ne $foregroundProxy.Id) {
+                throw "fixture did not start the standalone predecessor"
+            }
         }
         $priorDigest = (Get-FileHash -LiteralPath $installedCQ -Algorithm SHA256).Hash
-        $rollbackMSI = Join-Path $temporaryRoot "standalone-rollback.msi"
-        $rollbackLog = Join-Path $temporaryRoot "standalone-rollback.log"
+        $rollbackMSI = Join-Path $temporaryRoot "rollback-fixture.msi"
+        $rollbackLog = Join-Path $temporaryRoot "forced-rollback.log"
         New-RollbackFixture -Source $CurrentMSI -Destination $rollbackMSI
         Invoke-MSI -Action install -Path $rollbackMSI -Log $rollbackLog -ExpectedExitCodes 1603
         if (-not (Select-String -LiteralPath $rollbackLog -Pattern "CQ validation requested installer rollback" -SimpleMatch -Quiet)) {
-            throw "standalone fixture failed before reaching the intentional rollback"
+            throw "fixture failed before reaching the intentional rollback"
         }
-        $restoredPID = Wait-StandaloneProxy -PreviousPID $standalonePID
+        if ($VerifyScheduledRollback) {
+            $restored = Assert-Installed -Version $PreviousVersion
+            if ($restored.proxy.pid -eq $previous.proxy.pid) {
+                throw "rollback did not replace the scheduled proxy"
+            }
+        }
+        else {
+            $restoredPID = Wait-StandaloneProxy -PreviousPID $standalonePID
+            $foregroundProxy = Get-Process -Id $restoredPID
+            Write-Host "MSI rollback restored the standalone CQ predecessor (PID $standalonePID to $restoredPID)."
+        }
         if ((Get-FileHash -LiteralPath $installedCQ -Algorithm SHA256).Hash -ne $priorDigest -or
             (Get-CQMSIRegistrationCount -Version $CurrentVersion) -ne 0) {
             throw "rollback did not restore the previous MSI payload"
         }
-        $foregroundProxy = Get-Process -Id $restoredPID
-        Write-Host "MSI rollback restored the standalone CQ predecessor (PID $standalonePID to $restoredPID)."
     }
 
     $upgradeLog = Join-Path $temporaryRoot "upgrade-current.log"

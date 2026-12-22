@@ -9,6 +9,9 @@
       Compressed="yes">
     <SummaryInformation Description="CQ command-line quota and proxy services" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <!-- Keep file-in-use detection. Let CQ stop its proxy after InstallValidate,
+         once ownership has been verified and rollback has been registered. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
     <MajorUpgrade
         Schedule="afterInstallExecute"
         DowngradeErrorMessage="A later version of CQ is already installed." />

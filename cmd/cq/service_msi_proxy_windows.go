@@ -138,8 +138,13 @@ func prepareWindowsMSIProxy(ctx context.Context, executable, recordPath string) 
 		return err
 	}
 	if !record.Standalone {
-		// The predecessor MSI still removes the registered services itself.
-		return nil
+		if !status.Proxy.Running {
+			return nil
+		}
+		// The predecessor's nested uninstall has its own InstallValidate.
+		// Stop the verified instance before that check, leaving the task
+		// registered for the predecessor to remove or rollback to restore.
+		return lifecycle.Platform.(*windowsTaskServicePlatform).stopMSIProxy(ctx, runtime.PID)
 	}
 	if err := windows.TerminateProcess(process, 0); err != nil {
 		wait, waitErr := windows.WaitForSingleObject(process, 0)
@@ -156,6 +161,17 @@ func prepareWindowsMSIProxy(ctx context.Context, executable, recordPath string) 
 		return errors.New("standalone CQ proxy did not exit")
 	}
 	return nil
+}
+
+func (platform *windowsTaskServicePlatform) stopMSIProxy(ctx context.Context, pid int) error {
+	proxy, err := platform.inspect(ctx, windowsProxyTask)
+	if err != nil {
+		return err
+	}
+	if !proxy.Healthy || proxy.PID != pid {
+		return errors.New("scheduled CQ proxy changed during MSI handoff")
+	}
+	return platform.endAndWait(ctx, windowsProxyTaskPath)
 }
 
 func digestWindowsMSIPredecessor(executable string) (string, error) {
