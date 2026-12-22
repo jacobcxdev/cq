@@ -224,7 +224,23 @@ jobs:
       - name: Clean up native harness state
         if: always() && env.CQ_HARNESS_WINDOWS_STATE_ROOT != ''
         run: |
-          Remove-Item -LiteralPath $env:CQ_HARNESS_WINDOWS_STATE_ROOT -Recurse -ErrorAction Stop
+          $root = (Resolve-Path -LiteralPath $env:CQ_HARNESS_WINDOWS_STATE_ROOT -ErrorAction Stop).Path
+          $temp = [IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA 'Temp'))
+          if ([IO.Path]::GetDirectoryName($root) -ne $temp -or
+              [IO.Path]::GetFileName($root) -notmatch '^cq-native-harness-[0-9a-f-]{36}$') {
+            throw 'Unexpected native harness cleanup path'
+          }
+          # A helper may briefly keep the profile directory open after the CLI exits.
+          $elapsed = [Diagnostics.Stopwatch]::StartNew()
+          while ($true) {
+            try {
+              Remove-Item -LiteralPath $root -Recurse -ErrorAction Stop
+              break
+            } catch [IO.IOException] {
+              if (($_.Exception.HResult -band 0xffff) -ne 32 -or $elapsed.Elapsed.TotalSeconds -ge 10) { throw }
+              Start-Sleep -Milliseconds 100
+            }
+          }
 
   windows-desktop-preflight:
     name: Official Desktop preflight (Windows ${{ matrix.arch }})
