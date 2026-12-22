@@ -29,7 +29,7 @@ func TestGeminiThreadPickerUsesNativeCatalogue(t *testing.T) {
 			var output bytes.Buffer
 			b := &cloudBridge{ctx: t.Context(), output: &output}
 			t.Cleanup(b.workers.Wait)
-			forward, _, err := geminiPrepare(t, g, b, `{"id":1,"method":"model/list","params":{"modelProvider":"cq-antigravity"}}`)
+			forward, _, err := geminiPrepare(t, g, b, `{"id":1,"method":"model/list","params":{"modelProvider":"openai"}}`)
 			if err != nil || cloudHarnessString(cloudHarnessObject(cloudHarnessObject(forward)["params"]), "modelProvider") != "openai" {
 				t.Fatalf("wrong catalogue request: %s %v", forward, err)
 			}
@@ -61,7 +61,7 @@ func TestGeminiThreadPickerContinuation(t *testing.T) {
 	g := testGemini(t)
 	b := &cloudBridge{ctx: t.Context(), output: &bytes.Buffer{}}
 	t.Cleanup(b.workers.Wait)
-	forward, _, err := geminiPrepare(t, g, b, `{"id":2,"method":"model/list","params":{"modelProvider":"cq-antigravity","cursor":"next","limit":2,"includeHidden":true}}`)
+	forward, _, err := geminiPrepare(t, g, b, `{"id":2,"method":"model/list","params":{"modelProvider":"openai","cursor":"next","limit":2,"includeHidden":true}}`)
 	params := cloudHarnessObject(cloudHarnessObject(forward)["params"])
 	if err != nil || cloudHarnessString(params, "modelProvider") != "openai" || cloudHarnessString(params, "cursor") != "next" ||
 		string(params["limit"]) != "2" || !cloudHarnessBool(params, "includeHidden", false) {

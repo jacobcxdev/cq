@@ -9,8 +9,7 @@ func (t *cloudHarnessThread) canRecoverAppTools() bool {
 		t.boundModel == "" || t.selectedModel != t.boundModel || t.activeTurnID != "" {
 		return false
 	}
-	provider := cloudHarnessString(t.settings, "modelProvider")
-	return (provider == "openai" || provider == geminiProvider) && t.canSwitchDesktopRoute(provider)
+	return t.canSwitchDesktopRoute("openai")
 }
 
 // A timed-out codex_app stays failed across a warm resume. Check only the

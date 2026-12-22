@@ -13,7 +13,7 @@ func TestGeminiWindowIsScopedAndRestored(t *testing.T) {
 	var out bytes.Buffer
 	b := &cloudBridge{ctx: t.Context(), output: &out}
 	const model = geminiPrefix + "gemini-4-neon"
-	g.threads = map[string]geminiThread{"A": {model: model, turn: "current", provider: geminiProvider, ticket: "ticket"}}
+	g.threads = map[string]geminiThread{"A": {model: model, turn: "current", provider: "openai", ticket: "ticket"}}
 	turn := geminiTurn{g: g, b: b, thread: "A", turn: "old"}
 	u := antigravity.Usage{Used: 970, Size: 1000}
 	turn.usage(model, "low", u)
@@ -34,12 +34,12 @@ func TestGeminiWindowIsScopedAndRestored(t *testing.T) {
 	if _, _, err := geminiPrepare(t, g, b, `{"id":2,"method":"thread/resume","params":{"threadId":"A"}}`); err != nil {
 		t.Fatal(err)
 	}
-	reply := g.observe([]byte(`{"id":2,"result":{"thread":{"id":"A"},"modelProvider":"cq-antigravity"}}`))
+	reply := g.observe([]byte(`{"id":2,"result":{"thread":{"id":"A"},"modelProvider":"openai"}}`))
 	lines := bytes.Split(bytes.TrimSpace(reply), []byte("\n"))
 	if len(lines) != 2 || !json.Valid(lines[0]) || !bytes.Equal(lines[1], cloudHarnessRaw(got.notification("A", "current"))) {
 		t.Fatalf("missing restored window: %s", reply)
 	}
-	g.track("3", geminiRPC{thread: "A", method: "thread/settings/update", model: "gpt-test", provider: geminiProvider})
+	g.track("3", geminiRPC{thread: "A", method: "thread/settings/update", model: "gpt-test", provider: "openai"})
 	g.observe([]byte(`{"id":3,"result":{}}`))
 	if g.threads["A"].usage != nil {
 		t.Fatal("another model inherited Gemini usage")
@@ -50,7 +50,7 @@ func TestGeminiWindowIgnoresPreviousModelWhileTurnFinishes(t *testing.T) {
 	g := testGemini(t)
 	var out bytes.Buffer
 	const model = geminiPrefix + "gemini-4-neon"
-	g.threads = map[string]geminiThread{"A": {model: model, turn: "current", provider: geminiProvider, ticket: "ticket"}}
+	g.threads = map[string]geminiThread{"A": {model: model, turn: "current", provider: "openai", ticket: "ticket"}}
 	turn := geminiTurn{g: g, b: &cloudBridge{ctx: t.Context(), output: &out}, thread: "A", turn: "current"}
 	report := turn.usageFor("gemini-4-neon-low")
 	snapshot := antigravity.Usage{Used: 970, Size: 1000}
@@ -58,7 +58,7 @@ func TestGeminiWindowIgnoresPreviousModelWhileTurnFinishes(t *testing.T) {
 	if out.Len() == 0 {
 		t.Fatal("missing initial measurement")
 	}
-	g.track("1", geminiRPC{method: "thread/settings/update", thread: "A", model: geminiPrefix + "gemini-4-carbon", provider: geminiProvider})
+	g.track("1", geminiRPC{method: "thread/settings/update", thread: "A", model: geminiPrefix + "gemini-4-carbon", provider: "openai"})
 	g.observe([]byte(`{"id":1,"result":{}}`))
 	out.Reset()
 	snapshot.Turn = &antigravity.TurnUsage{InputTokens: 960, OutputTokens: 10, TotalTokens: 970}
@@ -75,7 +75,7 @@ func TestGeminiMeterInterruptionAndEffortChange(t *testing.T) {
 			g.display = testGeminiDisplay(t)
 			var out bytes.Buffer
 			const model = geminiPrefix + "gemini-4-neon"
-			thread := geminiThread{model: model, effort: "low", turn: "pending", lastTurn: "known", provider: geminiProvider, ticket: "ticket"}
+			thread := geminiThread{model: model, effort: "low", turn: "pending", lastTurn: "known", provider: "openai", ticket: "ticket"}
 			g.threads = map[string]geminiThread{"chat": thread}
 			if err := g.saveDesktopSelection("chat", thread.selection()); err != nil {
 				t.Fatal(err)
@@ -85,7 +85,7 @@ func TestGeminiMeterInterruptionAndEffortChange(t *testing.T) {
 			report(antigravity.Usage{Used: 1, Size: 1000, Turn: &antigravity.TurnUsage{TotalTokens: 1210}})
 			report(antigravity.Usage{Used: 920, Size: 1000})
 			if change == "effort" {
-				g.track("1", geminiRPC{method: "thread/settings/update", thread: "chat", model: model, effort: "high", provider: geminiProvider})
+				g.track("1", geminiRPC{method: "thread/settings/update", thread: "chat", model: model, effort: "high", provider: "openai"})
 				g.observe([]byte(`{"id":1,"result":{}}`))
 			} else {
 				g.observe([]byte(`{"method":"turn/completed","params":{"threadId":"chat","turn":{"id":"pending","status":"interrupted"}}}`))
@@ -113,10 +113,10 @@ func TestGeminiResumedChildAncestry(t *testing.T) {
 	}{{"", "owner", false}, {"/root/worker", "owner", false}, {"", "child", true}, {"", "", true}} {
 		g := testGemini(t)
 		reply := func(parent string) []byte {
-			g.track("1", geminiRPC{method: "thread/resume", thread: "child", model: model, provider: geminiProvider, lastTurn: "previous"})
+			g.track("1", geminiRPC{method: "thread/resume", thread: "child", model: model, provider: "openai", lastTurn: "previous"})
 			spawn := map[string]string{"parent_thread_id": parent, "agent_path": tc.path}
 			thread := map[string]any{"id": "child", "source": map[string]any{"subAgent": map[string]any{"thread_spawn": spawn}}}
-			return g.observe(cloudHarnessRaw(map[string]any{"id": 1, "result": map[string]any{"thread": thread, "modelProvider": geminiProvider, "model": model}}))
+			return g.observe(cloudHarnessRaw(map[string]any{"id": 1, "result": map[string]any{"thread": thread, "modelProvider": "openai", "model": model}}))
 		}
 		if rejected := len(cloudHarnessObject(reply(tc.parent))["error"]) > 0; rejected != tc.invalid {
 			t.Fatalf("unexpected rejection=%t on parent %q", rejected, tc.parent)

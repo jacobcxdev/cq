@@ -108,7 +108,7 @@ func TestGeminiLostSessionStopsResumedChat(t *testing.T) {
 	if _, _, err := geminiPrepare(t, g, b, `{"id":1,"method":"thread/start","params":{"model":"cq-agy-gemini-4-neon"}}`); err != nil {
 		t.Fatal(err)
 	}
-	g.observe([]byte(`{"id":1,"result":{"thread":{"id":"chat"},"modelProvider":"cq-antigravity"}}`))
+	g.observe([]byte(`{"id":1,"result":{"thread":{"id":"chat"},"modelProvider":"openai"}}`))
 	calls := 0
 	g.run = func(_ context.Context, _ string, req antigravity.Request, emit func(string) error) (string, error) {
 		calls++
@@ -127,7 +127,7 @@ func TestGeminiLostSessionStopsResumedChat(t *testing.T) {
 	if _, _, err := geminiPrepare(t, g, b, `{"id":2,"method":"thread/resume","params":{"threadId":"chat"}}`); err != nil {
 		t.Fatal(err)
 	}
-	g.observe([]byte(`{"id":2,"result":{"thread":{"id":"chat"},"modelProvider":"cq-antigravity"}}`))
+	g.observe([]byte(`{"id":2,"result":{"thread":{"id":"chat"},"modelProvider":"openai"}}`))
 	if err := run(); !errors.Is(err, antigravity.ErrSessionUnavailable) || calls != 1 {
 		t.Fatalf("resumed without saved session: %v, calls=%d", err, calls)
 	}

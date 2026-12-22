@@ -49,7 +49,7 @@ func TestGeminiCatalogueRefreshAfterRejection(t *testing.T) {
 			if _, err := g.entry(t.Context(), "cq-agy-gemini-carbon"); err != nil {
 				t.Errorf("replacement model unavailable: %v", err)
 			}
-			reply := g.pickerReply([]byte(`{"result":{"data":[]}}`), "", true)
+			reply := g.pickerReply([]byte(`{"result":{"data":[]}}`), true)
 			if strings.Contains(string(reply), "Gemini Neon") || !strings.Contains(string(reply), "Gemini Carbon") {
 				t.Error("stale picker")
 			}

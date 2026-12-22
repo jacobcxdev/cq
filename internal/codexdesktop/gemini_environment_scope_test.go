@@ -53,7 +53,7 @@ func TestGeminiEnvironmentRevokedBeforeTurnAck(t *testing.T) {
 	cwd := t.TempDir()
 	env := []any{map[string]any{"environmentId": "local", "cwd": cwd}}
 	g.observe(cloudHarnessRaw(map[string]any{"id": 1, "result": map[string]any{
-		"modelProvider": "cq-antigravity", "cwd": cwd, "sandbox": map[string]string{"type": "workspaceWrite"},
+		"modelProvider": "openai", "cwd": cwd, "sandbox": map[string]string{"type": "workspaceWrite"},
 		"thread": map[string]any{"id": "T", "environments": env},
 	}}))
 	if !g.threads["T"].scope.directReads() {

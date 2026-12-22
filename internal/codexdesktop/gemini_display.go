@@ -429,6 +429,9 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 				action.recipient = "/root"
 			}
 			if action.namespace == "collaboration" && (action.name == "spawn_agent" || action.name == "send_message" || action.name == "followup_task") {
+				// ACP supplies ordinary text. Without an explicit empty list,
+				// Codex treats the message argument as an encrypted payload.
+				call["encrypted_function_args"] = []string{}
 				if task.assignments == nil {
 					task.assignments = make(map[string]*geminiAction)
 				}
@@ -508,7 +511,7 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 			continued = finish(action, false)
 			return
 		case err := <-task.done:
-			if c := task.compact; err == nil && c != nil && c.remote && len(c.sealed) > 0 {
+			if c := task.compact; err == nil && c != nil && len(c.sealed) > 0 {
 				fields := map[string]any{"item": c.sealed, "output_index": 0}
 				if event("response.output_item.added", fields) && event("response.output_item.done", fields) {
 					output = append(output, c.sealed)

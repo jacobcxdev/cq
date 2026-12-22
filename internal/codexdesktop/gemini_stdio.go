@@ -32,13 +32,10 @@ func (g *geminiDesktop) desktopThread(method, id string) (geminiThread, bool, er
 			var saved desktopSelection
 			if json.Unmarshal(data, &saved) != nil || saved.Model == "" ||
 				saved.Provider == "" && !desktopUsesACP(saved.Model) ||
-				saved.Provider != "" && saved.Provider != geminiProvider && saved.Provider != "openai" {
+				saved.Provider != "" && saved.Provider != "openai" {
 				return geminiThread{}, false, antigravity.ErrSessionUnavailable
 			}
-			if saved.Provider == "" {
-				saved.Provider = geminiProvider
-			}
-			thread = geminiThread{usage: saved.Usage, model: saved.Model, effort: saved.Effort, provider: saved.Provider, lastTurn: saved.LastTurn, needsHistory: saved.NeedsHistory}
+			thread = geminiThread{usage: saved.Usage, model: saved.Model, effort: saved.Effort, provider: "openai", lastTurn: saved.LastTurn, needsHistory: saved.NeedsHistory}
 			known = true
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return geminiThread{}, false, antigravity.ErrSessionUnavailable
@@ -50,59 +47,29 @@ func (g *geminiDesktop) desktopThread(method, id string) (geminiThread, bool, er
 func (g *geminiDesktop) preparePicker(b *cloudBridge, msg, params cloudMessage, raw []byte) ([]byte, bool, error) {
 	key := cloudHarnessID(msg["id"])
 	provider := cloudHarnessString(params, "modelProvider")
-	switch msg.method() {
-	case "model/list":
-		if key == "" || provider != "" && provider != "openai" && provider != geminiProvider {
-			return raw, false, nil
-		}
-		// Desktop asks for the current thread's provider. Antigravity only
-		// exists inside the thread, so fetch the same native catalogue and
-		// continuation pages as an OpenAI chat, even when agy is offline.
-		if provider == geminiProvider {
-			params["modelProvider"] = cloudHarnessRaw("openai")
-			raw = geminiMessage(msg, params)
-		}
-		if cloudHarnessString(params, "cursor") != "" {
-			return raw, false, nil
-		}
-		// Discover alongside the native list. Only this reply waits for agy.
-		// Other threads, including interrupts, continue in both directions.
-		rpc := geminiRPC{method: msg.method(), model: provider}
-		rpc.catalogueReply = make(chan []byte, 1)
-		g.track(key, rpc)
-		b.workers.Add(1)
-		go func() {
-			defer b.workers.Done()
-			var available bool
-			b.guard("gemini_models", func() { available = g.discover(b.ctx) == nil })
-			select {
-			case <-b.ctx.Done():
-			case reply := <-rpc.catalogueReply:
-				b.guard("model_picker", func() {
-					reply = g.pickerReply(reply, provider, available && g.enabled())
-				})
-				b.emitRaw(reply)
-			}
-		}()
+	if key == "" || provider != "" && provider != "openai" || cloudHarnessString(params, "cursor") != "" {
 		return raw, false, nil
-	default:
-		if !g.enabled() {
-			return raw, false, nil
-		}
-		var providers []string
-		if rawProviders := params["modelProviders"]; len(rawProviders) > 0 && json.Unmarshal(rawProviders, &providers) != nil {
-			return raw, false, nil
-		}
-		if providers == nil {
-			providers = []string{"openai"}
-		}
-		if !slices.Contains(providers, "openai") || slices.Contains(providers, geminiProvider) {
-			return raw, false, nil
-		}
-		params["modelProviders"] = cloudHarnessRaw(append(providers, geminiProvider))
-		return geminiMessage(msg, params), false, nil
 	}
-
+	// Discover alongside the native list. Only this reply waits for agy.
+	// Other threads, including interrupts, continue in both directions.
+	rpc := geminiRPC{method: msg.method()}
+	rpc.catalogueReply = make(chan []byte, 1)
+	g.track(key, rpc)
+	b.workers.Add(1)
+	go func() {
+		defer b.workers.Done()
+		var available bool
+		b.guard("gemini_models", func() { available = g.discover(b.ctx) == nil })
+		select {
+		case <-b.ctx.Done():
+		case reply := <-rpc.catalogueReply:
+			b.guard("model_picker", func() {
+				reply = g.pickerReply(reply, available && g.enabled())
+			})
+			b.emitRaw(reply)
+		}
+	}()
+	return raw, false, nil
 }
 
 func (g *geminiDesktop) prepareAgentTurn(msg, params cloudMessage, thread geminiThread, rpc geminiRPC, variant string, task geminiTask, b *cloudBridge) ([]byte, bool, error) {
@@ -447,7 +414,7 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 
 // If the stock catalogue itself is rate-limited the signed-in Google agent
 // can still handle tasks. Preserve other errors, including policy failures.
-func (g *geminiDesktop) pickerReply(raw []byte, provider string, available bool) []byte {
+func (g *geminiDesktop) pickerReply(raw []byte, available bool) []byte {
 	var msg cloudMessage
 	if json.Unmarshal(raw, &msg) != nil {
 		return raw
@@ -458,18 +425,8 @@ func (g *geminiDesktop) pickerReply(raw []byte, provider string, available bool)
 		if !available {
 			return raw
 		}
-		// Desktop refreshes the active provider separately. Codex only
-		// knows our provider inside this thread, not in global config.
-		var rpcErr struct {
-			Code int
-			Data struct{ Type, ModelProvider string }
-		}
-		if json.Unmarshal(failure, &rpcErr) != nil {
-			return raw
-		}
-		localOnly := provider == geminiProvider && rpcErr.Code == -32600 &&
-			rpcErr.Data.Type == "modelProviderNotConfigured" && rpcErr.Data.ModelProvider == geminiProvider
-		if rpcErr.Code != 429 && !localOnly {
+		var rpcErr struct{ Code int }
+		if json.Unmarshal(failure, &rpcErr) != nil || rpcErr.Code != 429 {
 			return raw
 		}
 		delete(msg, "error")

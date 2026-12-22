@@ -16,7 +16,7 @@ func TestGeminiScopeFollowsNativeSettings(t *testing.T) {
 	if _, _, err := geminiPrepare(t, g, b, `{"id":1,"method":"thread/start","params":{"model":"cq-agy-gemini-4-neon","sandbox":"danger-full-access"}}`); err != nil {
 		t.Fatal(err)
 	}
-	g.observe([]byte(`{"id":1,"result":{"modelProvider":"cq-antigravity","cwd":"/project","sandbox":{"type":"readOnly"},"approvalPolicy":"on-request","thread":{"id":"T"}}}`))
+	g.observe([]byte(`{"id":1,"result":{"modelProvider":"openai","cwd":"/project","sandbox":{"type":"readOnly"},"approvalPolicy":"on-request","thread":{"id":"T"}}}`))
 	s := g.threads["T"].scope
 	if s.sandbox != "readOnly" || !s.directReads() || s.cwd != "/project" {
 		t.Fatal("ignored effective native policy")

@@ -120,9 +120,8 @@ func TestGeminiHarnessProfiles(t *testing.T) {
 			requests := f.messages(tc.method)
 			p := cloudHarnessObject(requests[len(requests)-1]["params"])
 			config := cloudHarnessObject(p["config"])
-			server := cloudHarnessObject(cloudHarnessObject(config["model_providers"])[geminiProvider])
-			if cloudHarnessString(p, "modelProvider") != geminiProvider || cloudHarnessString(server, "base_url") != g.display.baseURL() {
-				t.Fatal("profile assembly lost the Gemini provider")
+			if cloudHarnessString(p, "modelProvider") != "openai" || cloudHarnessString(config, "openai_base_url") != g.display.baseURL() || len(config["model_providers"]) != 0 {
+				t.Fatal("Gemini chat did not use the built-in provider and local display")
 			}
 			for _, key := range []string{"features.plugins", "skills.include_instructions", "mcp_servers.first.enabled", "mcp_servers.second.enabled"} {
 				want := !tc.minimal && key != "mcp_servers.second.enabled"

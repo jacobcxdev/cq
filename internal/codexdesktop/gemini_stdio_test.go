@@ -82,16 +82,15 @@ func TestGeminiThreadPickerPreservesOtherErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		provider, missing, kind string
-		code                    int
+		kind string
+		code int
 	}{
-		{"openai", geminiProvider, "modelProviderNotConfigured", -32600},
-		{geminiProvider, "other", "modelProviderNotConfigured", -32600},
-		{geminiProvider, geminiProvider, "accessDenied", -32600},
-		{geminiProvider, geminiProvider, "modelProviderNotConfigured", 403},
+		{"modelProviderNotConfigured", -32600},
+		{"accessDenied", -32600},
+		{"modelProviderNotConfigured", 403},
 	} {
-		raw := cloudHarnessRaw(map[string]any{"id": 2, "error": map[string]any{"code": tc.code, "data": map[string]string{"type": tc.kind, "modelProvider": tc.missing}}})
-		if !bytes.Equal(g.pickerReply(raw, tc.provider, true), raw) {
+		raw := cloudHarnessRaw(map[string]any{"id": 2, "error": map[string]any{"code": tc.code, "data": map[string]string{"type": tc.kind, "modelProvider": "openai"}}})
+		if !bytes.Equal(g.pickerReply(raw, true), raw) {
 			t.Fatalf("hid unrelated provider failure: %+v", tc)
 		}
 	}
@@ -149,6 +148,7 @@ func TestGeminiExplicitSelectionAndIsolation(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{
+		`{"id":1,"method":"thread/list","params":{"modelProviders":["openai"]}}`,
 		`{"id":1,"method":"thread/list","params":{"modelProviders":["third-party"]}}`,
 		`{"id":1,"method":"thread/list","params":{"modelProviders":[]}}`,
 		`{"id":1,"method":"model/list","params":{"modelProvider":"third-party"}}`,
@@ -165,13 +165,13 @@ func TestGeminiExplicitSelectionAndIsolation(t *testing.T) {
 	if _, handled, err := geminiPrepare(t, g, b, request); !handled || err != nil {
 		t.Fatal(err)
 	}
-	if reply := g.observe([]byte(`{"id":2,"result":{"modelProvider":"openai","thread":{"id":"wrong"}}}`)); !bytes.Contains(reply, []byte("error")) || len(g.threads) != 0 {
+	if reply := g.observe([]byte(`{"id":2,"result":{"modelProvider":"other","thread":{"id":"wrong"}}}`)); !bytes.Contains(reply, []byte("error")) || len(g.threads) != 0 {
 		t.Fatal("accepted wrong provider")
 	}
 	if _, _, err := geminiPrepare(t, g, b, request); err != nil {
 		t.Fatal(err)
 	}
-	g.observe([]byte(`{"id":2,"result":{"modelProvider":"cq-antigravity","thread":{"id":"A"}}}`))
+	g.observe([]byte(`{"id":2,"result":{"modelProvider":"openai","thread":{"id":"A"}}}`))
 	turn := `{"id":3,"method":"turn/start","params":{"threadId":"A","input":[{"type":"text","text":"hi"}],"collaborationMode":{"settings":{"model":"cq-agy-gemini-4-neon","reasoning_effort":"low"}}}}`
 	if got, handled, err := geminiPrepare(t, g, b, turn); err != nil || !handled || !bytes.Contains(got, []byte("cq_acp_task")) {
 		t.Fatalf("lost metadata %s %v", got, err)
@@ -211,7 +211,7 @@ func TestGeminiResponsesRetainRequestIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reply := g.observe([]byte(`{"id":3,"result":{"thread":{"id":"x"},"modelProvider":"cq-antigravity","model":"other"}}`))
+	reply := g.observe([]byte(`{"id":3,"result":{"thread":{"id":"x"},"modelProvider":"openai","model":"other"}}`))
 	if !bytes.Contains(reply, []byte("error")) || len(g.threads) != 0 {
 		t.Fatal("accepted unrequested model")
 	}

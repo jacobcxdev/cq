@@ -2,6 +2,7 @@ package codexdesktop
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/antigravity"
 	"github.com/jacobcxdev/cq/internal/httputil"
+	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
 func TestGeminiChildLargeEarlyAssignment(t *testing.T) {
@@ -55,8 +57,8 @@ func TestGeminiDirectChildTicket(t *testing.T) {
 	g.display = d
 	b := &cloudBridge{ctx: t.Context()}
 	d.bindBridge(b)
-	child := geminiThread{model: model, provider: geminiProvider, parent: "parent"}
-	rpc := geminiRPC{method: "turn/start", thread: "child", model: model, provider: geminiProvider, effort: "low"}
+	child := geminiThread{model: model, provider: "openai", parent: "parent"}
+	rpc := geminiRPC{method: "turn/start", thread: "child", model: model, provider: "openai", effort: "low"}
 	msg := cloudHarnessObject([]byte(`{"id":1,"method":"turn/start"}`))
 	if _, _, err := g.prepareAgentTurn(msg, cloudMessage{}, child, rpc, "gemini-4-neon-low", geminiTask{Prompt: "direct"}, b); err != nil {
 		t.Fatal(err)
@@ -200,6 +202,7 @@ func geminiInstalledChildModelSwitch(t *testing.T, exe string, v2, nativeFirst b
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	g := testGemini(t)
+	g.seal = (&proxy.Config{LocalToken: rand.Text()}).SealDesktopCompaction
 	g.run = func(ctx context.Context, _ string, req antigravity.Request, emit func(string) error) (string, error) {
 		switch {
 		case strings.HasSuffix(req.Prompt, "start parent"):

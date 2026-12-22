@@ -27,8 +27,7 @@ type geminiCompact struct {
 	effort  string
 	ready   chan struct{}
 	expire  func(string)
-	turn    string // published by closing ready
-	remote  bool
+	turn    string          // published by closing ready
 	sealed  json.RawMessage // read after the task finishes
 	usage   *geminiUsage
 	next    string // guarded by geminiDesktop.mu
@@ -38,7 +37,7 @@ func (g *geminiDesktop) prepareCompact(b *cloudBridge, key string, raw []byte, t
 	if g.display == nil || t.ticket != "" || t.lastTurn == "" && !rpc.needsHistory {
 		return nil, true, errors.New("finish a Gemini turn before compacting this chat")
 	}
-	c := &geminiCompact{parent: t.parent, model: rpc.model, effort: t.effort, ready: make(chan struct{}), remote: rpc.provider == "openai"}
+	c := &geminiCompact{parent: t.parent, model: rpc.model, effort: t.effort, ready: make(chan struct{})}
 	if rpc.needsHistory {
 		history, err := geminiHistory(b.ctx, b.harness, rpc.thread, t.lastTurn)
 		if err != nil {
@@ -61,9 +60,9 @@ func (g *geminiDesktop) prepareCompact(b *cloudBridge, key string, raw []byte, t
 			delete(g.pending, key)
 		}
 	}
-	ticket, err := g.display.registerTask(rpc.thread, c, func(ctx context.Context, emit func(string) error, _ geminiNative) error {
+	ticket, err := g.display.registerTask(rpc.thread, c, func(ctx context.Context, _ func(string) error, _ geminiNative) error {
 		turn := geminiTurn{g: g, b: b, thread: rpc.thread, turn: c.turn}
-		return turn.compact(ctx, c, variant, emit)
+		return turn.compact(ctx, c, variant)
 	})
 	if err != nil {
 		return nil, true, err
@@ -117,16 +116,12 @@ func (d *geminiDisplay) claimCompact(r *http.Request, id, turn, parent string) (
 		return "", nil
 	}
 	data, err := httputil.ReadBodyLimit(r.Body, 64<<20)
-	var request struct {
-		Model string
-		Input []struct{ Type, Role string }
-	}
-	if err != nil || json.Unmarshal(data, &request) != nil || request.Model != c.model || len(request.Input) == 0 {
+	var request struct{ Model string }
+	if err != nil || json.Unmarshal(data, &request) != nil || request.Model != c.model {
 		return "", nil
 	}
 	trigger, err := proxy.DesktopCompactionTrigger(data)
-	last := request.Input[len(request.Input)-1]
-	if err != nil || trigger != c.remote || !trigger && (last.Type != "message" || last.Role != "user") {
+	if err != nil || !trigger {
 		return "", nil
 	}
 	d.mu.Lock()
@@ -246,20 +241,18 @@ func (t geminiTurn) checkpoint(ctx context.Context, variant string, manual *gemi
 	return text, next, nil
 }
 
-func (t geminiTurn) compact(ctx context.Context, c *geminiCompact, variant string, emit func(string) error) error {
+func (t geminiTurn) compact(ctx context.Context, c *geminiCompact, variant string) error {
 	g := t.g
 	text, next, err := t.checkpoint(ctx, variant, c, t.usageFor(variant))
 	if err != nil {
 		return err
 	}
-	if c.remote {
-		if g.seal == nil {
-			return antigravity.ErrUnavailable
-		}
-		c.sealed, err = g.seal(text)
-		if err != nil {
-			return err
-		}
+	if g.seal == nil {
+		return antigravity.ErrUnavailable
+	}
+	c.sealed, err = g.seal(text)
+	if err != nil {
+		return err
 	}
 	g.mu.Lock()
 	current := g.threads[t.thread]
@@ -269,10 +262,7 @@ func (t geminiTurn) compact(ctx context.Context, c *geminiCompact, variant strin
 	}
 	c.next = next
 	g.mu.Unlock()
-	if c.remote {
-		return nil
-	}
-	return emit(text)
+	return nil
 }
 
 // Use the session's occupied tokens, never accumulated prompt usage or

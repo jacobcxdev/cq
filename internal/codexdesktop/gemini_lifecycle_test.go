@@ -16,7 +16,7 @@ func TestGeminiActivityRequiresLiveSelection(t *testing.T) {
 	g := testGemini(t)
 	var out bytes.Buffer
 	const model = geminiPrefix + "gemini-helium"
-	g.threads = map[string]geminiThread{"A": {model: model, turn: "current", ticket: "ticket", provider: geminiProvider}}
+	g.threads = map[string]geminiThread{"A": {model: model, turn: "current", ticket: "ticket", provider: "openai"}}
 	turn := geminiTurn{g: g, b: &cloudBridge{ctx: t.Context(), output: &out}, thread: "A", turn: "current"}
 	turn.usageFor("gemini-helium-low")(antigravity.Usage{Used: 997, Size: 1000, Turn: &antigravity.TurnUsage{TotalTokens: 1050}})
 	out.Reset()
