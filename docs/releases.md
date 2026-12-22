@@ -283,9 +283,15 @@ proxy. This prevents Restart Manager from attempting a console shutdown during
 `InstallValidate`, before Windows Installer has registered recovery. CQ checks
 the installed image, user, and session before stopping a standalone listener.
 For a scheduled listener, CQ verifies the task and listener PID again and waits
-for the task to stop before the predecessor's nested uninstall. The predecessor
-still removes the task registration. On rollback, CQ
-checks the restored executable's digest before restarting the prior listener.
+for the task to stop before replacing the executable. Windows Installer runs
+the new file and service actions before it removes the previous product.
+This preserves the previous registration if a service fails, even when the
+user cannot recreate protected Installer keys. The published 0.53.5 patch
+requires the original executable during removal and keeps its own rollback.
+Earlier uninstall hooks that run the new executable leave its tasks in place
+while the replacement owns the shared component and awaits registration.
+On rollback, CQ checks the restored executable's digest before restarting
+the prior listener.
 An invalid configuration authority aborts the upgrade before CQ stops the
 listener.
 

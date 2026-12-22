@@ -38,6 +38,7 @@ var legacyMSIServiceLifecycleFactory = func(string) (*serviceLifecycle, error) {
 }
 
 var windowsMSICommitHook func() error
+var windowsMSIPendingReplacement func() (bool, error)
 
 func isWindowsMSICommitCommand(args []string) bool {
 	return windowsMSICommitHook != nil && len(args) == 1 && args[0] == "__package-committed"
@@ -46,6 +47,13 @@ func isWindowsMSICommitCommand(args []string) bool {
 func runService(args []string) error {
 	if isWindowsMSICommitCommand(args) {
 		return windowsMSICommitHook()
+	}
+	// Earlier packages call the replacement executable during their nested
+	// uninstall. The replacement's own rollback must still remove its tasks.
+	if windowsMSIPendingReplacement != nil && len(args) == 2 && args[0] == "uninstall" && args[1] == "--owner=winget" {
+		if pending, err := windowsMSIPendingReplacement(); err != nil || pending {
+			return err
+		}
 	}
 	command, err := parseServiceCommand(args)
 	if err != nil {
@@ -174,6 +182,9 @@ func runServiceWithLifecycleInput(args []string, lifecycle *serviceLifecycle, ou
 }
 
 func parseServiceCommand(args []string) (serviceCommand, error) {
+	if windowsMSIPendingReplacement != nil && len(args) == 1 && args[0] == "__package-rollback" {
+		args = []string{"uninstall", "--owner=winget"}
+	}
 	if len(args) == 0 {
 		return serviceCommand{}, fmt.Errorf("missing service subcommand")
 	}

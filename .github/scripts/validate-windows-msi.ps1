@@ -94,11 +94,19 @@ function New-RollbackFixture {
     try {
         $database = $installer.OpenDatabase($Destination, 1)
         try {
-            # RemoveExistingProducts has run by this point. Fail before the
-            # upgrade can commit so the predecessor's rollback action must run.
+            if ($legacyMigration) {
+                # Exercise the published patch's rollback after its nested uninstall.
+                $action = 'INSERT INTO `CustomAction` (`Action`, `Type`, `Target`) VALUES (''CQValidationForceRollback'', 19, ''CQ validation requested installer rollback'')'
+                $sequence = 6599
+            } else {
+                # Fail in the execution script after the real services have started.
+                # The helper rejects this unknown operation without changing state.
+                $action = 'INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES (''CQValidationForceRollback'', 1026, ''CQMSIService'', ''__msi-proxy force-rollback [ProductCode]'')'
+                $sequence = 4499
+            }
             foreach ($statement in @(
-                'INSERT INTO `CustomAction` (`Action`, `Type`, `Target`) VALUES (''CQValidationForceRollback'', 19, ''CQ validation requested installer rollback'')',
-                'INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES (''CQValidationForceRollback'', ''NOT Installed'', 6599)'
+                $action,
+                ('INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES (''CQValidationForceRollback'', ''NOT Installed'', {0})' -f $sequence)
             )) {
                 $view = $database.OpenView($statement)
                 try { [void]$view.Execute() }
@@ -529,8 +537,10 @@ try {
         $rollbackLog = Join-Path $temporaryRoot "forced-rollback.log"
         New-RollbackFixture -Source $CurrentMSI -Destination $rollbackMSI
         Invoke-MSI -Action install -Path $rollbackMSI -Log $rollbackLog -ExpectedExitCodes 1603
-        if (-not (Select-String -LiteralPath $rollbackLog -Pattern "CQ validation requested installer rollback" -SimpleMatch -Quiet)) {
-            throw "fixture failed before reaching the intentional rollback"
+        if (-not (Select-String -LiteralPath $rollbackLog -Pattern 'CustomActionSchedule(Action=CQValidationForceRollback,' -SimpleMatch -Quiet) -or
+            -not (Select-String -LiteralPath $rollbackLog -Pattern 'CustomActionRollback(Action=RollbackCQServices,' -SimpleMatch -Quiet) -or
+            (Select-String -LiteralPath $rollbackLog -Pattern 'Executing op: ProductUnregister\(|Info 14[0-9][0-9]\..*Installer\\' -Quiet)) {
+            throw "expected service rollback before predecessor removal without Installer registry failures"
         }
         if ($VerifyScheduledRollback) {
             $restored = Assert-Installed -Version $PreviousVersion
@@ -544,6 +554,7 @@ try {
             Write-Host "MSI rollback restored the standalone CQ predecessor (PID $standalonePID to $restoredPID)."
         }
         if ((Get-FileHash -LiteralPath $installedCQ -Algorithm SHA256).Hash -ne $priorDigest -or
+            (Get-CQMSIRegistrationCount -Version $PreviousVersion) -ne 1 -or
             (Get-CQMSIRegistrationCount -Version $CurrentVersion) -ne 0) {
             throw "rollback did not restore the previous MSI payload"
         }
