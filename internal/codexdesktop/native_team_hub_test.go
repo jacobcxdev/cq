@@ -15,7 +15,7 @@ func TestDiscoveredTeamHub(t *testing.T) {
 		valid    bool
 	}{{"J:E", "Reach:E", true}, {"U:m", "U:f", false}, {"u.T", "u.X", false}, {"t(h)", "t(f)", false}, {"shared", "private", false}} {
 		modules["hub"] = rspackModule{id: "hub", source: strings.ReplaceAll(factory, tc.from, tc.to), require: "n", exports: "t"}
-		got := discoverTeamHub(modules, b)
+		got := discoverTeamHub(modules, b, modules["recovery"])
 		if (got != nil) != tc.valid || got != nil && (got.Reachable.Export != "Reach" || got.validate() != nil) {
 			t.Errorf("%s = %+v", tc.from, got)
 		}
@@ -23,7 +23,32 @@ func TestDiscoveredTeamHub(t *testing.T) {
 
 	wrapped := strings.NewReplacer("a.u(", "(0,a.un)(", "a.i(", "(0,a.i1)(").Replace(factory)
 	modules["hub"] = rspackModule{id: "hub", source: wrapped, require: "n", exports: "t"}
-	if got := discoverTeamHub(modules, b); got == nil || got.Groups.Export != "U" {
+	if got := discoverTeamHub(modules, b, modules["recovery"]); got == nil || got.Groups.Export != "U" {
 		t.Fatal("wrapped selectors unavailable")
+	}
+
+	const profiles = `profiles(e,t,n){var d=n("auth"),r=n("recovery");let k=({get:g})=>{let x=g(d.chatGptAuthenticatedAccountId$),y=g(d.chatGptAuthenticatedUserId$);return{queryKey:[...r.V({accountId:x,userId:y}),"first-page"]}};n.d(t,{},{T:k})}`
+	const recovery = `recovery(e,t,n){n.d(t,{},{V:function({accountId:a,userId:u}){return["cloud-aeon-profiles",a,u]}})}`
+	for _, tc := range []struct {
+		name, old, replacement string
+		valid                  bool
+	}{
+		{"shared key", "r.V", "r.V", true},
+		{"wrong key module", `n("recovery")`, `n("other")`, false},
+		{"wrong key export", "r.V", "r.M", false},
+		{"swapped key", "profiles\",a,u", "profiles\",u,a", false},
+		{"wrong user", "userId:y", "userId:x", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			catalogue := strings.Replace(profiles, tc.old, tc.replacement, 1)
+			if !rspackRelevant(catalogue) {
+				t.Fatal("catalogue omitted from module discovery")
+			}
+			modules["profiles"] = rspackModule{id: "profiles", require: "n", exports: "t", source: catalogue}
+			modules["recovery"] = rspackModule{id: "recovery", require: "n", exports: "t", source: strings.Replace(recovery, tc.old, tc.replacement, 1)}
+			if got := discoverTeamHub(modules, b, modules["recovery"]); (got != nil) != tc.valid {
+				t.Fatalf("unexpected selectors: %+v", got)
+			}
+		})
 	}
 }

@@ -123,6 +123,34 @@ func TestNativeRspackTemplateChunkLoader(t *testing.T) {
 	}
 }
 
+func TestNativeRspackCachedChunkMap(t *testing.T) {
+	const runtime = "12345.abcdef0123.js"
+	const chunk = "async/67890.abcdef0123.js"
+	const loader = "u.u=e=>542424===e?`assets/${e}.688a397e46.js`:`assets/async/${e}.${((__codex_chunks_21148 ??= {67890:\"abcdef0123\"}))[e]}.js`"
+	assets := rspackFixture()
+	assets[runtime] = strings.Replace(assets[runtime], `u.u=e=>"assets/async/"+e+"."+({67890:"abcdef0123"})[e]+".js"`, loader, 1) + "\nvar __codex_chunks_21148;\nvar __codex_chunks_206958;"
+	if _, _, err := resolveNativeRspack(assets); err != nil {
+		t.Fatalf("cached chunk map: %v", err)
+	}
+	for _, tc := range []struct{ name, old, replacement string }{
+		{"unbound cache", "var __codex_chunks_21148;", ""},
+		{"initialised cache", "var __codex_chunks_21148;", "var __codex_chunks_21148={};"},
+		{"reassigned cache", loader, "__codex_chunks_21148={};" + loader},
+		{"wrong operator", "??=", "||="},
+		{"missing parenthesis", "))[e]", ")[e]"},
+		{"wrong index", "))[e]", "))[x]"},
+		{"wrong hash", `67890:"abcdef0123"`, `67890:"bbbbbbbbbb"`},
+		{"duplicate loader", loader, loader + ";" + loader},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := strings.Replace(assets[runtime], tc.old, tc.replacement, 1)
+			if err := rspackChunkReference(changed, chunk, assets[chunk]); err == nil {
+				t.Fatal("accepted invalid cached chunk map")
+			}
+		})
+	}
+}
+
 func TestNativeRspackModuleScanExcludedNestedMethods(t *testing.T) {
 	assets := map[string]string{"12345.abcdef0123.js": `var e,t,n,u={actual(e,t,n){let x={fake(e,t,n){return /[{}]/.test(` + "`nested${{x:`inner${1}`}}`" + `)}};n.d(t,{},{account:f(x.authenticatedAccountId)})}};u.u=e=>"assets/async/"+e+"."+({67890:"abcdef0123"})[e]+".js";export{u as __webpack_require__};`}
 	modules, err := rspackModules(assets)
@@ -194,6 +222,37 @@ func TestNativeRspackDiscoveredExportedCacheFactory(t *testing.T) {
 	assets[core] = strings.Replace(source, "new factory.RoomCache(", "new factory.Unproven(", 1)
 	if _, _, err := resolveNativeRspack(assets); err == nil {
 		t.Fatal("accepted a cache constructor without a matching registered export")
+	}
+}
+
+func TestNativeRspackCompilerDirectivesAndNamedReader(t *testing.T) {
+	const core = "async/67890.abcdef0123.js"
+	assets := rspackFixture()
+	const inline = `n.d(t,{},{Read:function(e,t){return"u"<typeof window?t:(E(),store.has(e)?store.get(e):t)}})`
+	const named = `function V(e,t){return"u"<typeof window?t:(E(),store.has(e)?store.get(e):t)}n.d(t,{Read:()=>V})`
+	assets[core] = strings.NewReplacer(
+		"function cache(e){", `function cache(e){"use owl ic1:1";`,
+		"function key(e){", `function key(e){"use owl ic1:1";`,
+		inline, named,
+	).Replace(assets[core])
+	_, b, err := resolveNativeRspack(assets)
+	if err != nil || b.Rspack.ProfileRecovery != (NativeRspackExport{"reader", "Read"}) {
+		t.Fatalf("expected the original reader binding, got %v", err)
+	}
+	for _, tc := range []struct{ name, old, replacement string }{
+		{"unrelated export", "Read:()=>V", "Read:()=>other"},
+		{"changed key", "store.get(e)", "store.get(t)"},
+		{"duplicate export", "Read:()=>V", "Read:()=>V,Read:()=>other"},
+		{"executable prologue", `"use owl ic1:1";`, "run();"},
+		{"duplicate reader", "function V(e,t)", "function V(e,t){}function V(e,t)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := rspackFixture()
+			changed[core] = strings.Replace(assets[core], tc.old, tc.replacement, 1)
+			if _, _, err := resolveNativeRspack(changed); err == nil {
+				t.Fatal("accepted changed reader or cache")
+			}
+		})
 	}
 }
 

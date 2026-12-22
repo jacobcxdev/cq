@@ -23,7 +23,7 @@ func (h *NativeTeamHub) validate() error {
 
 // Follow the shared list to the authenticated catalogue and both consumers.
 // Minified property names and the file containing the module can change.
-func discoverTeamHub(modules map[string]rspackModule, b *NativeRspackBindings) *NativeTeamHub {
+func discoverTeamHub(modules map[string]rspackModule, b *NativeRspackBindings, recovery rspackModule) *NativeTeamHub {
 	id := jsIdentifier
 	// Both direct property calls and unbound calls occur in shipped bundles.
 	method := id + `\.` + id
@@ -37,11 +37,11 @@ func discoverTeamHub(modules map[string]rspackModule, b *NativeRspackBindings) *
 		return nil
 	}
 	cat := modules[owner]
-	if !strings.Contains(cat.source, `queryKey:["cloud-aeon-profiles",`) {
-		return nil
-	}
 	auth := regexp.MustCompile(`(` + id + `)\.chatGptAuthenticatedAccountId\$`).FindStringSubmatch(cat.source)
 	if auth == nil || !strings.Contains(cat.source, auth[1]+".chatGptAuthenticatedUserId$") || validateRspackAccountDependency(modules, cat, auth[1], "chatGptAuthenticatedAccountId$", "chatGptAuthenticatedUserId$", b) != nil {
+		return nil
+	}
+	if !strings.Contains(cat.source, `queryKey:["cloud-aeon-profiles",`) && !sharedProfileQueryKey(cat, recovery, auth[1]) {
 		return nil
 	}
 	h := &NativeTeamHub{Catalogue: NativeRspackExport{owner, m[3]}}
@@ -72,4 +72,27 @@ func discoverTeamHub(modules map[string]rspackModule, b *NativeRspackBindings) *
 		}
 	}
 	return h
+}
+
+// Newer renderers build the paginated catalogue key in the same module
+// that owns profile recovery. Check the arguments and the returned tuple.
+func sharedProfileQueryKey(cat, recovery rspackModule, auth string) bool {
+	id := "(" + jsIdentifier + ")"
+	alias := regexp.QuoteMeta(auth)
+	query := regexp.MustCompile(`let ` + id + "=" + id + `\(` + alias + `\.chatGptAuthenticatedAccountId\$\),` +
+		id + "=" + id + `\(` + alias + `\.chatGptAuthenticatedUserId\$\)[^;{}]*;return\{[^{}]*queryKey:\[\.\.\.` +
+		id + `\.` + id + `\(\{accountId:` + id + `,userId:` + id + `\}\),"first-page"\]`)
+	matches := query.FindAllStringSubmatch(cat.source, 2)
+	if len(matches) != 1 {
+		return false
+	}
+	m := matches[0]
+	owner, err := rspackImport(cat, m[5])
+	if err != nil || owner != recovery.id || m[2] != m[4] || m[1] != m[7] || m[3] != m[8] {
+		return false
+	}
+	key := regexp.MustCompile(`[,{]` + regexp.QuoteMeta(m[6]) + `:function\(\{accountId:` + id + `,userId:` + id +
+		`\}\)\{return\["cloud-aeon-profiles",` + id + "," + id + `\]\}`)
+	exports := key.FindAllStringSubmatch(strings.Join(rspackTables(recovery), ";"), 2)
+	return len(exports) == 1 && exports[0][1] == exports[0][3] && exports[0][2] == exports[0][4]
 }
