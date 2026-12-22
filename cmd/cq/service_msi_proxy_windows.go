@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	"unsafe"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/installstate"
@@ -24,6 +25,30 @@ type msiProxyRecovery struct {
 
 func init() {
 	windowsMSIProxyHook = runWindowsMSIProxyHook
+	windowsMSIPendingReplacement = pendingWindowsMSIReplacement
+}
+
+// ProcessComponents drops the predecessor's reference before its uninstall
+// action. On an upgrade the new product already owns the shared shortcut
+// component, but RegisterProduct has not published it yet. A normal uninstall
+// has no remaining client and a direct CLI invocation sees an installed one.
+func pendingWindowsMSIReplacement() (bool, error) {
+	component, err := windows.UTF16PtrFromString("{86E61A9C-92EE-4A4A-A89D-7BA1F2749C4D}")
+	if err != nil {
+		return false, err
+	}
+	msi := windows.NewLazySystemDLL("msi.dll")
+	var product [39]uint16
+	rc, _, _ := msi.NewProc("MsiEnumClientsW").Call(uintptr(unsafe.Pointer(component)), 0, uintptr(unsafe.Pointer(&product[0])))
+	switch windows.Errno(rc) {
+	case windows.ERROR_UNKNOWN_COMPONENT, windows.ERROR_NO_MORE_ITEMS:
+		return false, nil
+	case windows.ERROR_SUCCESS:
+		state, _, _ := msi.NewProc("MsiQueryProductStateW").Call(uintptr(unsafe.Pointer(&product[0])))
+		return int32(state) == -1, nil // INSTALLSTATE_UNKNOWN
+	default:
+		return false, fmt.Errorf("enumerate Windows Installer component clients: %w", windows.Errno(rc))
+	}
 }
 
 func runWindowsMSIProxyHook(args []string) error {
@@ -138,8 +163,11 @@ func prepareWindowsMSIProxy(ctx context.Context, executable, recordPath string) 
 		return err
 	}
 	if !record.Standalone {
-		// The predecessor MSI still removes the registered services itself.
-		return nil
+		if !status.Proxy.Running {
+			return nil
+		}
+		// Keep the task registered so a failed file replacement can restart it.
+		return lifecycle.Platform.(*windowsTaskServicePlatform).stopMSIProxy(ctx, runtime.PID)
 	}
 	if err := windows.TerminateProcess(process, 0); err != nil {
 		wait, waitErr := windows.WaitForSingleObject(process, 0)
@@ -156,6 +184,17 @@ func prepareWindowsMSIProxy(ctx context.Context, executable, recordPath string) 
 		return errors.New("standalone CQ proxy did not exit")
 	}
 	return nil
+}
+
+func (platform *windowsTaskServicePlatform) stopMSIProxy(ctx context.Context, pid int) error {
+	proxy, err := platform.inspect(ctx, windowsProxyTask)
+	if err != nil {
+		return err
+	}
+	if !proxy.Healthy || proxy.PID != pid {
+		return errors.New("scheduled CQ proxy changed during MSI handoff")
+	}
+	return platform.endAndWait(ctx, windowsProxyTaskPath)
 }
 
 func digestWindowsMSIPredecessor(executable string) (string, error) {

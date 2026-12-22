@@ -18,6 +18,37 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestWindowsMSIScheduledProxyHandoff(t *testing.T) {
+	for _, tc := range []string{"running", "replaced", "stop failed"} {
+		t.Run(tc, func(t *testing.T) {
+			ctx := t.Context()
+			platform, runner := newWindowsTaskServiceHarness(t)
+			if err := platform.InstallProxy(ctx, platform.executable); err != nil {
+				t.Fatal(err)
+			}
+			pid := int(runner.proxyPID)
+			stop := []string{"/End", "/TN", windowsProxyTaskPath}
+			switch tc {
+			case "replaced":
+				// Task Scheduler and the listener agree on a healthy replacement.
+				runner.proxyPID++
+				runner.enginePIDs[windowsProxyTaskPath] = []uint32{runner.proxyPID}
+			case "stop failed":
+				runner.failOnce[strings.Join(stop, "\x00")] = fmt.Errorf("task busy")
+			}
+			err := platform.stopMSIProxy(ctx, pid)
+			if (err == nil) != (tc == "running") {
+				t.Fatalf("stop: %v", err)
+			}
+			if hasWindowsTaskCall(runner.calls, stop) != (tc != "replaced") ||
+				runner.running[windowsProxyTaskPath] != (tc != "running") ||
+				runner.tasks[windowsProxyTaskPath] == nil {
+				t.Fatalf("unexpected handoff: %v", runner.calls)
+			}
+		})
+	}
+}
+
 func TestWindowsMSIProxyProcessChecksLiveListenerAndImage(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/health" {

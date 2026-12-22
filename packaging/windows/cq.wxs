@@ -9,8 +9,11 @@
       Compressed="yes">
     <SummaryInformation Description="CQ command-line quota and proxy services" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <!-- Keep file-in-use detection. Let CQ stop its proxy after InstallValidate,
+         once ownership has been verified and rollback has been registered. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown" />
     <MajorUpgrade
-        Schedule="afterInstallExecute"
+        Schedule="afterInstallExecuteAgain"
         DowngradeErrorMessage="A later version of CQ is already installed." />
     <Property Id="CQLEGACYQUIETPATCH" Secure="yes">
       <RegistrySearch Id="CQLegacyQuietUpgrade" Root="HKCU"
@@ -77,11 +80,11 @@
         Impersonate="yes" Return="ignore" />
 
     <SetProperty Id="RollbackCQServices" Before="RollbackCQServices" Sequence="execute"
-        Condition="NOT Installed" Value="&quot;[#CQExe]&quot; service uninstall --owner=winget" />
+        Condition="NOT Installed" Value="&quot;[#CQExe]&quot; service __package-rollback" />
     <SetProperty Id="InstallCQServices" Before="InstallCQServices" Sequence="execute"
         Condition="NOT Installed" Value="&quot;[#CQExe]&quot; service install --owner=winget" />
     <SetProperty Id="UninstallCQServices" Before="UninstallCQServices" Sequence="execute"
-        Condition="Installed AND REMOVE~=&quot;ALL&quot;" Value="&quot;[#CQExe]&quot; service uninstall --owner=winget" />
+        Condition="Installed AND REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" Value="&quot;[#CQExe]&quot; service uninstall --owner=winget" />
     <SetProperty Id="RefreshCQDesktop" Before="RefreshCQDesktop" Sequence="execute"
         Condition="NOT Installed AND WIX_UPGRADE_DETECTED" Value="&quot;[#CQExe]&quot; service __package-committed" />
 
@@ -115,16 +118,20 @@
         Return="ignore" />
 
     <InstallExecuteSequence>
-      <!-- Flush the handoff and its rollback entry before the predecessor's
-           nested uninstall. InstallFinalize runs the remaining file actions. -->
+      <!-- Stop the verified listener before writing any files. -->
       <Custom Action="RestoreCQProxy" Sequence="1501" Condition="NOT Installed" />
       <Custom Action="StopCQProxy" Sequence="1502" Condition="NOT Installed" />
       <InstallExecute Sequence="1503" Condition="NOT Installed" />
+      <!-- Run the file and service actions before removing the old product.
+           A per-user rollback cannot reliably recreate its Installer keys.
+           The patched 0.53.5 uninstaller needs the original file in place. -->
+      <InstallExecuteAgain Sequence="4400"
+          Condition="NOT Installed AND NOT (WIX_UPGRADE_DETECTED ~&gt;&lt; &quot;{35BC2A8A-8B84-4E6D-9AF2-78B5485354EC}&quot; OR WIX_UPGRADE_DETECTED ~&gt;&lt; &quot;{845594B7-7E46-4694-8671-8D688B9F747B}&quot;)" />
       <Custom Action="CommitCQProxy" After="InstallCQServices" Condition="NOT Installed" />
       <Custom
           Action="UninstallCQServices"
           Before="RemoveFiles"
-          Condition="Installed AND REMOVE~=&quot;ALL&quot;" />
+          Condition="Installed AND REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom
           Action="RollbackCQServices"
           After="InstallFiles"

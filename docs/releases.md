@@ -278,10 +278,20 @@ MSI service actions in place before the next MSI removes that version. Windows
 qualification checks the original MSI, patch, rollback, and upgrade in that
 order. Later release checks use the same published patch assets.
 
-Before replacing `cq.exe`, the Windows MSI checks the predecessor and stops a
-standalone CQ listener only when its installed image, user, and session match.
-Windows Installer registers recovery before the handoff. On rollback, CQ
-checks the restored executable's digest before restarting the prior listener.
+The Windows MSI keeps file-in-use detection enabled and lets CQ stop its own
+proxy. This prevents Restart Manager from attempting a console shutdown during
+`InstallValidate`, before Windows Installer has registered recovery. CQ checks
+the installed image, user, and session before stopping a standalone listener.
+For a scheduled listener, CQ verifies the task and listener PID again and waits
+for the task to stop before replacing the executable. Windows Installer runs
+the new file and service actions before it removes the previous product.
+This preserves the previous registration if a service fails, even when the
+user cannot recreate protected Installer keys. The published 0.53.5 patch
+requires the original executable during removal and keeps its own rollback.
+Earlier uninstall hooks that run the new executable leave its tasks in place
+while the replacement owns the shared component and awaits registration.
+On rollback, CQ checks the restored executable's digest before restarting
+the prior listener.
 An invalid configuration authority aborts the upgrade before CQ stops the
 listener.
 
@@ -295,9 +305,9 @@ applies on macOS 13 and later, preserving core CQ's macOS 12 support.
 
 The PR, Linux, and Windows AMD64 race suites put the longest package first. Go
 de-duplicates the overlapping package patterns and runs the full suite once.
-CI tests Windows standalone and legacy upgrades on separate fresh runners for
-each architecture, alongside the component tests. Both upgrade paths exercise
-rollback.
+CI tests scheduled, standalone, and legacy Windows upgrades on separate fresh
+runners for each architecture. All three exercise rollback. A successful MSI
+operation must return zero. Exit code 3010 requests a reboot and fails validation.
 
 CI tests current native source alongside the archive build, which uses the
 latest published companion as a packaging fixture. Homebrew validation waits

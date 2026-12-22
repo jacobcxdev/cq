@@ -106,6 +106,7 @@ var commandDispatcherSpecs = []commandDispatcherSpec{
 }
 
 var commandDispatcherCoverageOnly = []commandDispatcherCoverage{
+	{commandDispatcherKey{"service_command.go", "runService", "args[0]"}, []string{"uninstall"}},
 	{commandDispatcherKey{"native_proxy.go", "runNativeProxyEntry", "args[1]"}, []string{"descriptor-path"}},
 	{commandDispatcherKey{"dots.go", "dotsNativeLaunch", "command"}, []string{"install", "start", "sync"}},
 	{commandDispatcherKey{"proxy_upgrade_darwin.go", "runDarwinRuntimeUpgradeEntry", "args[0]"}, []string{"proxy"}},
