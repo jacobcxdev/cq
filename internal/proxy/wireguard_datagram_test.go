@@ -122,6 +122,20 @@ func TestWireGuardDatagramRuntimeCloseUnblocksRead(t *testing.T) {
 	}
 }
 
+func TestWireGuardLostDNSReply(t *testing.T) {
+	runtime, serverIPs, queries := wireGuardDatagramPeer(t, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	c, err := runtime.DialContext(ctx, "udp4", "retry.synthetic.test:443")
+	if err != nil {
+		t.Fatalf("one dropped DNS reply prevented the dial (queries = %d): %v", queries.Load(), err)
+	}
+	defer c.Close()
+	if queries.Load() != 2 || c.RemoteAddr().String() != netip.AddrPortFrom(serverIPs[0], 443).String() {
+		t.Fatalf("queries = %d, destination = %s", queries.Load(), c.RemoteAddr())
+	}
+}
+
 func TestWireGuardDatagramCancellationDuringTunnelDNS(t *testing.T) {
 	runtime, _, queries := wireGuardDatagramPeer(t, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -327,9 +341,13 @@ func wireGuardDatagramPeer(t *testing.T, serverIPs []netip.Addr) (*wireGuardRunt
 				queries.Add(1)
 				continue // Exercise cancellation while an actual tunnel lookup waits.
 			}
+			if len(q.Questions) == 1 && q.Questions[0].Name.String() == "retry.synthetic.test." && queries.Load() == 0 {
+				queries.Add(1)
+				continue
+			}
 			reply := dnsmessage.Message{Header: dnsmessage.Header{ID: q.ID, Response: true, RecursionAvailable: true}, Questions: q.Questions}
 			for _, question := range q.Questions {
-				if question.Name.String() != "datagram.synthetic.test." {
+				if question.Name.String() != "datagram.synthetic.test." && question.Name.String() != "retry.synthetic.test." {
 					t.Errorf("unexpected datagram DNS name %q", question.Name.String())
 					return
 				}

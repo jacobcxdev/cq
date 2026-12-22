@@ -230,6 +230,11 @@ func (n *wireGuardNetstack) DialContext(parent context.Context, network, address
 	var c net.Conn
 	if strings.HasPrefix(network, "tcp") {
 		c, err = gonet.DialContextTCP(ctx, n.stack, full, protocol)
+		if err == nil {
+			if err = n.configureTCPKeepalive(c, full, protocol); err != nil {
+				_ = c.Close()
+			}
+		}
 	} else {
 		c, err = gonet.DialUDP(n.stack, nil, &full, protocol)
 	}
@@ -247,6 +252,38 @@ func (n *wireGuardNetstack) DialContext(parent context.Context, network, address
 		return nil, ctx.Err()
 	}
 	return c, nil
+}
+
+// Keep the application idle budget independent of a dead tunnel. TCP probes
+// only run when all writes have been acknowledged, so bound retransmission
+// separately. A peer replying to probes can stay quiet indefinitely.
+func (n *wireGuardNetstack) configureTCPKeepalive(c net.Conn, remote tcpip.FullAddress, protocol tcpip.NetworkProtocolNumber) error {
+	// gonet owns the cancellable connect but exposes no socket option setters.
+	local, ok := c.LocalAddr().(*net.TCPAddr)
+	if !ok {
+		return net.ErrClosed
+	}
+	id := stack.TransportEndpointID{
+		LocalAddress: tcpip.AddrFromSlice(local.IP), LocalPort: uint16(local.Port),
+		RemoteAddress: remote.Addr, RemotePort: remote.Port,
+	}
+	ep, ok := n.stack.FindTransportEndpoint(protocol, tcp.ProtocolNumber, id, remote.NIC).(tcpip.Endpoint)
+	if !ok {
+		return net.ErrClosed
+	}
+	idle := tcpip.KeepaliveIdleOption(30 * time.Second)
+	interval := tcpip.KeepaliveIntervalOption(10 * time.Second)
+	timeout := tcpip.TCPUserTimeoutOption(time.Minute)
+	for _, option := range []tcpip.SettableSocketOption{&idle, &interval, &timeout} {
+		if err := ep.SetSockOpt(option); err != nil {
+			return errors.New("set WireGuard TCP liveness: " + err.String())
+		}
+	}
+	if err := ep.SetSockOptInt(tcpip.KeepaliveCountOption, 3); err != nil {
+		return errors.New("set WireGuard TCP keepalive count: " + err.String())
+	}
+	ep.SocketOptions().SetKeepAlive(true)
+	return nil
 }
 
 var _ tun.Device = (*wireGuardNetstack)(nil)

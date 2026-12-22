@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"syscall"
 	"testing"
@@ -398,6 +399,22 @@ func browserTestProfile(t *testing.T) string {
 }
 
 func browserForTest(t *testing.T) string {
+	t.Helper()
+	browser := browserTestExecutable(t)
+	if runtime.GOOS != "darwin" {
+		return browser
+	}
+	// Disposable profiles must not depend on a signed-in user's login
+	// keychain to reopen their synthetic cookies in a headless SSH session.
+	t.Setenv("CQ_BROWSER_FIXTURE_BIN", browser)
+	wrapper := filepath.Join(t.TempDir(), "fixture-browser")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nexec \"$CQ_BROWSER_FIXTURE_BIN\" --use-mock-keychain \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return wrapper
+}
+
+func browserTestExecutable(t *testing.T) string {
 	t.Helper()
 	if explicit := os.Getenv("CQ_BROWSER_TEST_EXEC"); explicit != "" {
 		return explicit

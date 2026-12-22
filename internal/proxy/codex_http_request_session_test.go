@@ -58,6 +58,9 @@ func TestCodexHTTPRoundTripFailureClassifiesSafeReason(t *testing.T) {
 			if failure.reason != test.want {
 				t.Fatalf("failure reason = %s, want %s", failure.reason, test.want)
 			}
+			if got := codexTraceErrorReason(err); got != string(test.want) {
+				t.Fatalf("trace reason = %s, want %s", got, test.want)
+			}
 			if !errors.Is(err, test.cause) {
 				t.Fatalf("wrapped cause was not preserved: %v", err)
 			}

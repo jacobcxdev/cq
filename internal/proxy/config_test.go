@@ -77,6 +77,35 @@ func TestSaveConfigSeparatesNormalAndRescueRoots(t *testing.T) {
 	}
 }
 
+func TestRescueBootstrapWithoutConfiguredRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"unset", `{"local_token":"synthetic"}`, "cq proxy policy initialise --state-root DIR"},
+		{"empty", `{"local_token":"synthetic","proxy_resilience_state_dir":""}`, "cq proxy policy initialise --state-root DIR"},
+		{"relative", `{"local_token":"synthetic","proxy_resilience_state_dir":"relative"}`, "bootstrap state root invalid"},
+		{"malformed", `{"local_token":"synthetic","proxy_resilience_state_dir":42}`, "parse proxy config"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := proxyConfigTestPaths(t)
+			if err := os.MkdirAll(filepath.Dir(paths.ConfigFile), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(paths.ConfigFile, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := loadProxyRescueBootstrapConfig(paths); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+			if _, err := os.Stat(paths.RescueBootstrap); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected rescue bootstrap: %v", err)
+			}
+		})
+	}
+}
+
 func TestLoadExistingConfigDoesNotCreateMissingState(t *testing.T) {
 	paths := proxyConfigTestPaths(t)
 	if _, err := LoadConfigFile(paths.ConfigFile); !errors.Is(err, os.ErrNotExist) {

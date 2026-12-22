@@ -93,6 +93,10 @@ func TestWireGuardInMemoryEgressStreamsAndDNSFailover(t *testing.T) {
 				t.Errorf("DNS query: %v", err)
 				return
 			}
+			if len(q.Questions) == 1 && q.Questions[0].Type == dnsmessage.TypeAAAA {
+				t.Error("IPv4-only tunnel requested an unusable AAAA record")
+				continue // A dropped AAAA reply must not prevent a successful A lookup.
+			}
 			reply := dnsmessage.Message{Header: dnsmessage.Header{ID: q.ID, Response: true, RecursionAvailable: true}, Questions: q.Questions}
 			for _, question := range q.Questions {
 				if question.Name.String() != "egress.synthetic.test." {

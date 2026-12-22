@@ -9,8 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jacobcxdev/cq/internal/testutil"
 )
@@ -111,7 +114,29 @@ func privateNativeTestHome(t *testing.T) string {
 	t.Helper()
 	t.Setenv("LOG_FORMAT", "")
 	t.Setenv("RUST_LOG", "")
-	return testutil.PrivateRoot(t)
+	home := testutil.PrivateRoot(t)
+	if runtime.GOOS == "windows" {
+		t.Cleanup(func() {
+			if err := removeNativeTestHome(home); err != nil {
+				t.Errorf("clean up installed client home: %v", err)
+			}
+		})
+	}
+	return home
+}
+
+// A native helper may outlive app-server and briefly retain a handle to
+// CODEX_HOME beyond testing.TempDir's retry period. Only wait for that lock.
+func removeNativeTestHome(home string) error {
+	const sharingViolation = syscall.Errno(32) // Windows ERROR_SHARING_VIOLATION
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		err := os.RemoveAll(home)
+		if !errors.Is(err, sharingViolation) || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func writePrivateNativeConfig(t *testing.T, home, config string) {

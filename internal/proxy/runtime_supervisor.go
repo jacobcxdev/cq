@@ -250,6 +250,7 @@ type RuntimeSupervisor struct {
 	launcher           RuntimeWorkerLauncher
 	checkpoints        RuntimeHolderCheckpointStore
 	worker             RuntimeWorkerProcess
+	standalone         http.Handler
 	workerManifest     WorkerManifestV1
 	checkpointDigest   string
 	sequence           uint64
@@ -274,6 +275,7 @@ type RuntimeSupervisor struct {
 	lifetimeCtx        context.Context
 	rescueEntryRun     bool
 	rescueExitRun      bool
+	rescueTransitions  sync.WaitGroup
 	upgradeRequests    *RuntimeUpgradeAdmission
 	upgradeListener    *RuntimeUpgradeListener
 	upgradeConnections *RuntimeUpgradeConnections
@@ -330,12 +332,20 @@ func NewRuntimeSupervisor(listener net.Listener, supervisorHolder LifecycleHolde
 		supervisorHolder.DescriptionID == "" || supervisorHolder.LockIdentity.Links != 1 {
 		return nil, ErrRuntimeSupervisorUnavailable
 	}
+	supervisor := newRuntimeIngress(context.Background())
+	supervisor.listener = listener
+	supervisor.listenerIdentity = listener.Addr().Network() + "|" + listener.Addr().String()
+	supervisor.supervisorHolder, supervisor.launcher, supervisor.checkpoints = supervisorHolder, launcher, checkpoints
+	supervisor.upgradeRequests = NewRuntimeUpgradeAdmission()
+	return supervisor, nil
+}
+
+func newRuntimeIngress(ctx context.Context) *RuntimeSupervisor {
 	return &RuntimeSupervisor{
-		listener: listener, listenerIdentity: listener.Addr().Network() + "|" + listener.Addr().String(),
-		supervisorHolder: supervisorHolder, launcher: launcher, checkpoints: checkpoints, now: time.Now,
-		upgradeRequests: NewRuntimeUpgradeAdmission(), trafficMode: TrafficModeNormal, normalZero: closedRuntimeWaitChannel(), rescueZero: closedRuntimeWaitChannel(),
-		rescueSessions: make(map[string]int), lifetimeCtx: context.Background(),
-	}, nil
+		now: time.Now, lifetimeCtx: ctx, trafficMode: TrafficModeNormal,
+		normalZero: closedRuntimeWaitChannel(), rescueZero: closedRuntimeWaitChannel(),
+		rescueSessions: make(map[string]int),
+	}
 }
 
 func (supervisor *RuntimeSupervisor) setLifetimeContext(ctx context.Context) {
@@ -434,11 +444,11 @@ func (supervisor *RuntimeSupervisor) ServeHTTP(writer http.ResponseWriter, reque
 		http.Error(writer, "runtime worker unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if request.URL != nil && (request.URL.EscapedPath() == RuntimeUpgradePath || request.URL.EscapedPath() == RuntimeUpgradeStatusPath) {
+	if supervisor.standalone == nil && request.URL != nil && (request.URL.EscapedPath() == RuntimeUpgradePath || request.URL.EscapedPath() == RuntimeUpgradeStatusPath) {
 		supervisor.serveUpgradeControl(writer, request)
 		return
 	}
-	if request.URL != nil {
+	if supervisor.standalone == nil && request.URL != nil {
 		release, _ := supervisor.upgradeRequests.begin(true)
 		defer release()
 		writer = &runtimeUpgradeResponseWriter{ResponseWriter: writer, release: release, releaseOnHijack: true}
@@ -480,6 +490,13 @@ func (supervisor *RuntimeSupervisor) ServeHTTP(writer http.ResponseWriter, reque
 		handler.ServeHTTP(writer, request)
 		return
 	case TrafficModeRescueExitDraining, TrafficModeNormal:
+		if normal := supervisor.standalone; normal != nil {
+			supervisor.admitNormalLocked()
+			supervisor.mu.Unlock()
+			defer supervisor.releaseNormalAdmission()
+			normal.ServeHTTP(writer, request)
+			return
+		}
 		supervisor.mu.Unlock()
 	default:
 		supervisor.mu.Unlock()
@@ -546,10 +563,7 @@ func (supervisor *RuntimeSupervisor) ServeHTTP(writer http.ResponseWriter, reque
 		return
 	}
 	worker := supervisor.worker
-	if supervisor.normalAdmitted == 0 {
-		supervisor.normalZero = make(chan struct{})
-	}
-	supervisor.normalAdmitted++
+	supervisor.admitNormalLocked()
 	supervisor.mu.Unlock()
 	defer supervisor.releaseNormalAdmission()
 	header := request.Header.Clone()
@@ -590,7 +604,7 @@ func (supervisor *RuntimeSupervisor) writeRuntimeSupervisorHealth(writer http.Re
 	supervisor.mu.RLock()
 	mode := supervisor.trafficMode
 	ready := mode == TrafficModeRescue || mode == TrafficModeRescueDraining ||
-		(mode == TrafficModeRescueExitDraining && supervisor.admissionReady && supervisor.worker != nil)
+		(mode == TrafficModeRescueExitDraining && (supervisor.standalone != nil || supervisor.admissionReady && supervisor.worker != nil))
 	active, sessions := supervisor.rescueDrainStatusLocked()
 	supervisor.mu.RUnlock()
 	status := "ok"
@@ -703,6 +717,13 @@ func (supervisor *RuntimeSupervisor) serveRescueControl(writer http.ResponseWrit
 	supervisor.mu.RUnlock()
 	writer.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(writer).Encode(response)
+}
+
+func (supervisor *RuntimeSupervisor) admitNormalLocked() {
+	if supervisor.normalAdmitted == 0 {
+		supervisor.normalZero = make(chan struct{})
+	}
+	supervisor.normalAdmitted++
 }
 
 func (supervisor *RuntimeSupervisor) releaseNormalAdmission() {
@@ -826,14 +847,21 @@ func (supervisor *RuntimeSupervisor) startRescueEntryLocked(generation uint64) {
 		lifetime = context.Background()
 	}
 	supervisor.rescueEntryRun = true
-	go func() {
+	supervisor.rescueTransitions.Go(func() {
+		defer supervisor.finishRescueTransition(generation, &supervisor.rescueEntryRun)
 		_ = supervisor.completeRescueEntry(lifetime, generation)
-		supervisor.mu.Lock()
-		if supervisor.modeGeneration == generation {
-			supervisor.rescueEntryRun = false
-		}
-		supervisor.mu.Unlock()
-	}()
+	})
+}
+
+func (supervisor *RuntimeSupervisor) finishRescueTransition(generation uint64, running *bool) {
+	if recover() != nil {
+		fmt.Fprintf(os.Stderr, "cq: rescue transition panicked\n")
+	}
+	supervisor.mu.Lock()
+	defer supervisor.mu.Unlock()
+	if supervisor.modeGeneration == generation {
+		*running = false
+	}
 }
 
 func (supervisor *RuntimeSupervisor) completeRescueEntry(ctx context.Context, generation uint64) error {
@@ -902,7 +930,7 @@ func (supervisor *RuntimeSupervisor) ExitRescue(ctx context.Context, manifest Wo
 		supervisor.mu.Unlock()
 		return ErrRuntimeSupervisorUnavailable
 	}
-	if supervisor.worker == nil {
+	if supervisor.worker == nil && supervisor.standalone == nil {
 		if _, err := supervisor.bootLocked(ctx, manifest, "rescue_exit", supervisor.pendingRelease); err != nil {
 			supervisor.mu.Unlock()
 			return err
@@ -931,16 +959,12 @@ func (supervisor *RuntimeSupervisor) startRescueExitLocked(generation uint64, ma
 	}
 	zero := supervisor.rescueZero
 	supervisor.rescueExitRun = true
-	go func() {
+	supervisor.rescueTransitions.Go(func() {
+		defer supervisor.finishRescueTransition(generation, &supervisor.rescueExitRun)
 		if waitRuntimeAdmissions(lifetime, zero) == nil {
 			_ = supervisor.completeRescueExit(lifetime, generation, manifest)
 		}
-		supervisor.mu.Lock()
-		if supervisor.modeGeneration == generation {
-			supervisor.rescueExitRun = false
-		}
-		supervisor.mu.Unlock()
-	}()
+	})
 }
 
 func (supervisor *RuntimeSupervisor) completeRescueExit(ctx context.Context, generation uint64, manifest WorkerManifestV1) error {
@@ -949,7 +973,7 @@ func (supervisor *RuntimeSupervisor) completeRescueExit(ctx context.Context, gen
 	if supervisor.trafficMode != TrafficModeRescueExitDraining || supervisor.modeGeneration != generation {
 		return ErrRuntimeGeneration
 	}
-	if supervisor.worker == nil {
+	if supervisor.worker == nil && supervisor.standalone == nil {
 		if _, err := supervisor.bootLocked(ctx, manifest, "rescue_exit", supervisor.pendingRelease); err != nil {
 			return err
 		}

@@ -158,7 +158,7 @@ func classifyCodexHTTPTransportFailure(cause error, facts codexHTTPTransportFact
 		return codexHTTPTransportFailureDeadline
 	}
 	var dnsErr *net.DNSError
-	if errors.As(cause, &dnsErr) {
+	if errors.As(cause, &dnsErr) || errors.Is(cause, errEgressDNS) {
 		return codexHTTPTransportFailureDNS
 	}
 	var timeoutErr interface{ Timeout() bool }

@@ -395,6 +395,10 @@ func codexTraceErrorReason(err error) string {
 	if errors.As(err, &transport) {
 		return string(transport.reason)
 	}
+	var roundTrip *codexHTTPRoundTripError
+	if errors.As(err, &roundTrip) {
+		return string(roundTrip.reason)
+	}
 	return string(codexRequestFailureReason(err))
 }
 

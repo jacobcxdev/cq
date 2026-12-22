@@ -189,6 +189,40 @@ func TestEgressBrokerRejectsBeforeDispatch(t *testing.T) {
 	}
 }
 
+func TestEgressBrokerHTTPFailureWithoutWebSocketTrace(t *testing.T) {
+	const token = "synthetic-broker-secret"
+	for _, test := range []struct {
+		name    string
+		cause   error
+		wantDNS bool
+	}{
+		{"tunnel lookup", errEgressDNS, true},
+		{"resolver", &net.DNSError{Err: "internal detail", Name: "private.invalid"}, true},
+		{"other dial error", errors.New("internal detail"), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dialer := egressBrokerTestDialer(func(context.Context, string, string) (net.Conn, error) {
+				return nil, test.cause
+			})
+			socket, _ := egressBrokerTestServe(t, NewEgressBroker(dialer, token, func(string) bool { return true }))
+			transport := &http.Transport{DialContext: NewEgressBrokerClient(socket, token).DialContext}
+			defer transport.CloseIdleConnections()
+			client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+			res, err := client.Get("https://origin.synthetic.test/")
+			if res != nil {
+				res.Body.Close()
+			}
+			if err == nil || strings.Contains(err.Error(), "internal detail") || strings.Contains(err.Error(), "private.invalid") {
+				t.Fatal("expected a sanitised broker failure")
+			}
+			got := classifyCodexHTTPTransportFailure(err, codexHTTPTransportFacts{})
+			if (got == codexHTTPTransportFailureDNS) != test.wantDNS {
+				t.Fatalf("transport failure = %q, want DNS = %t", got, test.wantDNS)
+			}
+		})
+	}
+}
+
 func TestEgressBrokerClientHandshakeCancellation(t *testing.T) {
 	path, listener := egressBrokerTestSocket(t)
 	done := make(chan struct{})

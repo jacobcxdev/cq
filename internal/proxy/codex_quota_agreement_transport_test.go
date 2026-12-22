@@ -178,10 +178,15 @@ func TestNormalProxyTransportQuotaPlanningAgreement(t *testing.T) {
 				}
 				redeem := cause == "weekly depletion"
 				served := redeem || cause == "healthy fallback"
+				timeout := 5 * time.Second
+				if redeem {
+					// Allow the scheduled refill budget for two rejections, durable redemption, and replay.
+					timeout = 12 * time.Second
+				}
 				receiptKind := "http"
 				if transport == "http" {
 					meta := CodexTurnMetadata{SessionID: "agreement-session", ThreadID: "agreement-thread", TurnID: "agreement-turn", RequestKind: CodexRequestTurn}
-					code, body := normalTransportGateHTTPCall(t, h, normalTransportGateHTTPBody(t, meta))
+					code, body := normalTransportGateHTTPCallWithTimeout(t, h, normalTransportGateHTTPBody(t, meta), timeout)
 					if served && (code != http.StatusOK || !bytes.Contains(body, []byte("response.completed"))) {
 						t.Fatalf("recovered response = %d %s", code, body)
 					}
@@ -196,7 +201,7 @@ func TestNormalProxyTransportQuotaPlanningAgreement(t *testing.T) {
 						t.Fatal(err)
 					}
 					if served {
-						normalTransportGateReadWSCompletion(t, connection)
+						normalTransportGateReadWSCompletionWithTimeout(t, connection, timeout)
 					} else {
 						normalTransportGateReadWSFinalProviderFailure(t, connection, http.StatusTooManyRequests)
 					}

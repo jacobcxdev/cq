@@ -17,6 +17,52 @@ import (
 	wgconn "golang.zx2c4.com/wireguard/conn"
 )
 
+func TestWireGuardLookupNetwork(t *testing.T) {
+	v4, v6 := netip.MustParseAddr("10.0.0.2"), netip.MustParseAddr("fd00::2")
+	r4, r6 := netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")
+	both := []netip.Addr{v4, v6}
+	routes := []netip.Prefix{r4, r6}
+	for _, test := range []struct {
+		network string
+		local   []netip.Addr
+		routes  []netip.Prefix
+		want    string
+	}{
+		{"tcp", both, routes, "ip"},
+		{"tcp4", both, routes, "ip4"},
+		{"udp6", both, routes, "ip6"},
+		{"udp", both, routes[:1], "ip4"},
+		{"tcp", both, routes[1:], "ip6"},
+		{"tcp", both[1:], routes, "ip6"},
+		{"tcp6", both[:1], routes, ""},
+	} {
+		r := wireGuardRuntime{profile: &wireGuardProfile{addresses: test.local, peers: []wireGuardPeer{{allowedIPs: test.routes}}}}
+		if got := r.lookupNetwork(test.network); got != test.want {
+			t.Fatalf("%s with %v and %v looked up %q, want %q", test.network, test.local, test.routes, got, test.want)
+		}
+	}
+}
+
+func TestWireGuardDNSFailureClassification(t *testing.T) {
+	r := newWireGuardRuntime(&wireGuardProfile{
+		addresses: []netip.Addr{netip.MustParseAddr("10.0.0.2")},
+		peers:     []wireGuardPeer{{allowedIPs: []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}}},
+	}, nil)
+	defer r.Close()
+	ctx := context.Background()
+	// Exhausting the configured resolvers must retain the failing stage.
+	_, err := r.lookupHost(ctx, nil, "tcp", "private.invalid")
+	dialErr := r.dialError(ctx, err)
+	if got := codexTraceErrorReason(codexWSDialResultError(nil, dialErr, nil)); got != "dns" {
+		t.Fatalf("DNS failure classified as %q", got)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if !errors.Is(r.dialError(cancelled, err), context.Canceled) {
+		t.Fatal("DNS error took precedence over cancellation")
+	}
+}
+
 func TestWireGuardRuntimeRejectsWithoutActivation(t *testing.T) {
 	p := &wireGuardProfile{addresses: []netip.Addr{netip.MustParseAddr("10.0.0.2")}, dnsServers: []netip.Addr{netip.MustParseAddr("10.0.0.1")}, peers: []wireGuardPeer{{allowedIPs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/24")}}}}
 	var starts atomic.Int32
