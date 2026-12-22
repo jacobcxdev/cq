@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 	"unsafe"
 
@@ -30,25 +31,32 @@ func init() {
 
 // ProcessComponents drops the predecessor's reference before its uninstall
 // action. On an upgrade the new product already owns the shared shortcut
-// component, but RegisterProduct has not published it yet. A normal uninstall
-// has no remaining client and a direct CLI invocation sees an installed one.
+// component, but RegisterProduct has not published it yet. Installed and
+// advertised products can precede that client and survive a normal uninstall.
 func pendingWindowsMSIReplacement() (bool, error) {
 	component, err := windows.UTF16PtrFromString("{86E61A9C-92EE-4A4A-A89D-7BA1F2749C4D}")
 	if err != nil {
 		return false, err
 	}
 	msi := windows.NewLazySystemDLL("msi.dll")
-	var product [39]uint16
-	rc, _, _ := msi.NewProc("MsiEnumClientsW").Call(uintptr(unsafe.Pointer(component)), 0, uintptr(unsafe.Pointer(&product[0])))
-	switch windows.Errno(rc) {
-	case windows.ERROR_UNKNOWN_COMPONENT, windows.ERROR_NO_MORE_ITEMS:
-		return false, nil
-	case windows.ERROR_SUCCESS:
-		state, _, _ := msi.NewProc("MsiQueryProductStateW").Call(uintptr(unsafe.Pointer(&product[0])))
-		return int32(state) == -1, nil // INSTALLSTATE_UNKNOWN
-	default:
-		return false, fmt.Errorf("enumerate Windows Installer component clients: %w", windows.Errno(rc))
-	}
+	enum := msi.NewProc("MsiEnumClientsW")
+	query := msi.NewProc("MsiQueryProductStateW")
+	// MsiEnumClients requires successive calls on the same thread.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	return hasPendingMSIReplacement(func(index uint32) (int32, bool, error) {
+		var product [39]uint16
+		rc, _, _ := enum.Call(uintptr(unsafe.Pointer(component)), uintptr(index), uintptr(unsafe.Pointer(&product[0])))
+		switch windows.Errno(rc) {
+		case windows.ERROR_UNKNOWN_COMPONENT, windows.ERROR_NO_MORE_ITEMS:
+			return 0, false, nil
+		case windows.ERROR_SUCCESS:
+			state, _, _ := query.Call(uintptr(unsafe.Pointer(&product[0])))
+			return int32(state), true, nil
+		default:
+			return 0, false, fmt.Errorf("enumerate Windows Installer component clients: %w", windows.Errno(rc))
+		}
+	})
 }
 
 func runWindowsMSIProxyHook(args []string) error {

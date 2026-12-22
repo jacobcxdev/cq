@@ -295,6 +295,9 @@ the Windows Installer JScript host to run the standard removal action at the
 earlier execution boundary. It keeps the patch's own rollback.
 Earlier uninstall hooks that run the new executable leave its tasks in place
 while the replacement owns the shared component and awaits registration.
+CQ checks each client of the shared shortcut until it finds that pending
+product or exhausts the list. Installed or advertised clients alone do
+not prevent a normal uninstall.
 On rollback, CQ checks the restored executable's digest before restarting
 the prior listener.
 An invalid configuration authority aborts the upgrade before CQ stops the
