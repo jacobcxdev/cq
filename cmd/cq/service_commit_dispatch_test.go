@@ -13,16 +13,28 @@ func TestMSIUninstallDuringReplacement(t *testing.T) {
 	serviceLifecycleFactory = func(string) (*serviceLifecycle, error) { return nil, uninstall }
 	for _, tc := range []struct {
 		name    string
-		pending bool
+		clients []int32
 		err     error
 		want    error
 	}{
-		{"old package", true, nil, nil},
-		{"normal removal", false, nil, uninstall},
-		{"lookup failed", false, lookup, lookup},
+		{"old package", []int32{-1}, nil, nil},
+		{"installed client before replacement", []int32{5, -1}, nil, nil},
+		{"advertised clients before replacement", []int32{1, 1, -1}, nil, nil},
+		{"normal removal", nil, nil, uninstall},
+		{"only advertised clients", []int32{1, 1}, nil, uninstall},
+		{"installed and advertised clients", []int32{1, 1, 5}, nil, uninstall},
+		{"lookup failed", nil, lookup, lookup},
+		{"later lookup failed", []int32{1}, lookup, lookup},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			windowsMSIPendingReplacement = func() (bool, error) { return tc.pending, tc.err }
+			windowsMSIPendingReplacement = func() (bool, error) {
+				return hasPendingMSIReplacement(func(index uint32) (int32, bool, error) {
+					if int(index) == len(tc.clients) {
+						return 0, false, tc.err
+					}
+					return tc.clients[index], true, nil
+				})
+			}
 			if err := runService([]string{"uninstall", "--owner=winget"}); !errors.Is(err, tc.want) {
 				t.Fatalf("uninstall: %v", err)
 			}

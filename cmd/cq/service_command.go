@@ -40,6 +40,19 @@ var legacyMSIServiceLifecycleFactory = func(string) (*serviceLifecycle, error) {
 var windowsMSICommitHook func() error
 var windowsMSIPendingReplacement func() (bool, error)
 
+func hasPendingMSIReplacement(clientAt func(uint32) (state int32, found bool, err error)) (bool, error) {
+	const installStateUnknown = -1
+	for index := uint32(0); ; index++ {
+		state, found, err := clientAt(index)
+		if err != nil || !found {
+			return false, err
+		}
+		if state == installStateUnknown {
+			return true, nil
+		}
+	}
+}
+
 func isWindowsMSICommitCommand(args []string) bool {
 	return windowsMSICommitHook != nil && len(args) == 1 && args[0] == "__package-committed"
 }
