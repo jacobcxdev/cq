@@ -432,6 +432,9 @@ func loadProxyRescueBootstrapFromNormalConfig(configPath string) (*ProxyRescueBo
 	if err := json.Unmarshal(data, &minimal); err != nil {
 		return nil, fmt.Errorf("parse proxy config: %w", err)
 	}
+	if minimal.ProxyResilienceStateDir == "" {
+		return nil, errors.New("proxy rescue is not configured. Run cq proxy policy initialise --state-root DIR with an absolute directory, then restart the CQ proxy")
+	}
 	if minimal.Port == 0 {
 		minimal.Port = DefaultPort
 	}

@@ -1031,6 +1031,20 @@ request selects again using current pool membership and account capacity.
 
 ### Rescue mode
 
+Rescue requires a configured `proxy_resilience_state_dir`. To set it up, run
+`cq proxy policy initialise --state-root DIR` with an absolute directory and
+restart the CQ proxy. For example, on Windows, use PowerShell to initialise
+the state once under CQ’s local data directory. The standalone listener needs
+a successful normal startup before it can accept rescue commands.
+
+```powershell
+cq proxy policy initialise --state-root (Join-Path $env:LOCALAPPDATA 'cq\state\resilience')
+cq proxy restart
+```
+
+Rescue keeps the configured Codex egress route, including
+WireGuard. If that route is unavailable, rescue traffic can stall too.
+
 ```bash
 cq proxy rescue enter
 cq proxy rescue status

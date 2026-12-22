@@ -1779,7 +1779,16 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		err = proxy.RunRuntimeWorkerRoleWithHandlerAndCallerCredentialSource(proxyCtx, *workerRole, workerFiles, handler, credentialSource)
 		workerFiles = proxy.RuntimeRoleFiles{}
 	} else if standaloneListener != nil {
-		err = srv.ServeAdoptedListenerWithCallerAuthority(proxyCtx, standaloneListener, roots.State, credentialSource)
+		admissions, openErr := proxy.OpenNormalCallerAdmissionStore(fsys, proxy.NormalCallerAdmissionPath(roots.State))
+		if openErr != nil {
+			return openErr
+		}
+		defer func() { returnErr = errors.Join(returnErr, admissions.Close()) }()
+		var mode proxy.RuntimeModeEvidenceStore
+		if resilienceState != nil {
+			mode = resilienceState.RuntimeMode
+		}
+		err = srv.ServeAdoptedListenerWithCallerAuthority(proxyCtx, standaloneListener, admissions, credentialSource, mode, extraCreditPolicy)
 	} else {
 		err = srv.ListenAndServe(proxyCtx)
 	}

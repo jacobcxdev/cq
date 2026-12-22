@@ -295,8 +295,10 @@ process/listener evidence and runtime acknowledgements. `/health` alone proves
 neither exact ownership nor working provider traffic.
 
 Rescue is an explicit Codex relay mode with caller-supplied authentication. It
-cannot enforce normal account-pool policy; entry with bindings requires the
-explicit policy suspension supported by the CLI. Normal request failures do not
+relays the caller’s requests without applying normal account-pool bindings.
+The Windows standalone listener shares its existing Codex transport with the
+relay and drains admitted requests during mode changes. It needs a configured
+resilience directory and a successful normal startup. Normal request failures do not
 automatically grant rescue authority. Preserve request commitment, exact-account
 continuity and fail-closed policy boundaries across HTTP, SSE and WebSocket.
 Ambiguous/admitted attempts cannot be replayed. A complete pre-admission hard
