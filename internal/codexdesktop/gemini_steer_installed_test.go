@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -40,14 +41,26 @@ func TestGeminiInstalledSteering(t *testing.T) {
 			g := testGemini(t)
 			var calls atomic.Int32
 			prompt := "start"
-			const command = "sleep 2 && echo ONCE"
+			cwd := t.TempDir()
+			// A rejected command can echo its arguments. Only a successful
+			// read can return this marker.
+			marker := rand.Text()
+			if mode != "text" {
+				if err := os.WriteFile(filepath.Join(cwd, "signal.txt"), []byte(marker+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			command := "sleep 2 && cat signal.txt"
+			if runtime.GOOS == "windows" {
+				command = "Start-Sleep -Seconds 2; Get-Content -LiteralPath signal.txt"
+			}
 			g.run = func(ctx context.Context, _ string, req antigravity.Request, emit func(string) error) (string, error) {
 				if calls.Add(1) != 1 || !strings.HasSuffix(req.Prompt, prompt) {
 					return "", fmt.Errorf("task replayed")
 				}
 				if mode == "command" {
 					out, err := geminiFixtureCall(ctx, req, "exec_command", map[string]any{"cmd": command, "yield_time_ms": 5000})
-					if err != nil || !strings.Contains(out, "ONCE") {
+					if err != nil || !strings.Contains(out, marker) {
 						t.Errorf("command failed %v %s", err, out)
 						return "", fmt.Errorf("command failed")
 					}
@@ -77,9 +90,9 @@ func TestGeminiInstalledSteering(t *testing.T) {
 					return antigravity.Run(c, binary, req, emit)
 				}
 			}
-			rpc, finish := geminiInstalledBridgeWithAgent(t, ctx, t.TempDir(), exe, blocked.URL, g)
+			rpc, finish := geminiInstalledBridgeWithAgent(t, ctx, geminiCommandHome(t), exe, blocked.URL, g)
 			defer finish()
-			id := cloudThreadID(rpc.call("thread/start", map[string]any{"model": model, "cwd": t.TempDir(), "permissions": ":read-only", "approvalPolicy": "never"}))
+			id := cloudThreadID(rpc.call("thread/start", map[string]any{"model": model, "cwd": cwd, "permissions": ":read-only", "approvalPolicy": "never"}))
 			input := func(text string) any { return []map[string]string{{"type": "text", "text": text}} }
 			result := cloudHarnessObject(rpc.call("turn/start", map[string]any{"threadId": id, "input": input(prompt), "effort": "low"}))
 			turn := cloudHarnessString(cloudHarnessObject(result["turn"]), "id")
