@@ -55,6 +55,11 @@ func startNativeAppServer(ctx context.Context, command *exec.Cmd) (*nativeAppSer
 			}
 		}()
 		peer.err = command.Wait()
+		// The context already closes both pipes. A second timer due at or
+		// after its deadline can win under load and hide the caller's timeout.
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= command.WaitDelay {
+			return
+		}
 		// Normally the scanner sees EOF immediately. Bound only the drain
 		// after process exit, never a live request or a cancelled read.
 		peer.drain = time.AfterFunc(command.WaitDelay, func() { _ = stdout.Close() })
