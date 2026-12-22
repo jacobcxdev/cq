@@ -102,7 +102,7 @@ function New-RollbackFixture {
                 # Fail in the execution script after the real services have started.
                 # The helper rejects this unknown operation without changing state.
                 $action = 'INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES (''CQValidationForceRollback'', 1026, ''CQMSIService'', ''__msi-proxy force-rollback [ProductCode]'')'
-                $sequence = 4499
+                $sequence = 4399
             }
             foreach ($statement in @(
                 $action,

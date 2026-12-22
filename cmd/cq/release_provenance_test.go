@@ -196,7 +196,7 @@ func TestWindowsMSIRecoversUnmanagedProxyBeforeReplacingFiles(t *testing.T) {
 		`Action="RestoreCQProxy" Sequence="1501" Condition="NOT Installed"`,
 		`Action="StopCQProxy" Sequence="1502" Condition="NOT Installed"`,
 		`<InstallExecute Sequence="1503" Condition="NOT Installed"`,
-		`<InstallExecuteAgain Sequence="4500"`,
+		`<InstallExecuteAgain Sequence="4400"`,
 		`Schedule="afterInstallExecuteAgain"`,
 		`Id="MSIRESTARTMANAGERCONTROL" Value="DisableShutdown"`,
 		`Id="RestoreCQProxy" BinaryRef="CQMSIService" ExeCommand="__msi-proxy restore [ProductCode]" Execute="rollback"`,
