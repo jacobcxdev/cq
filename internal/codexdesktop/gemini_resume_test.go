@@ -2,6 +2,7 @@ package codexdesktop
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,10 +38,14 @@ func TestGeminiInstalledResumeInterruptedTask(t *testing.T) {
 	if !filepath.IsAbs(exe) {
 		t.Skip("requires installed Codex")
 	}
-	for _, prior := range []bool{false, true} {
+	for _, tc := range []struct{ prior, image bool }{{false, false}, {true, false}, {false, true}, {true, true}} {
+		prior := tc.prior
 		name := "first-turn"
 		if prior {
 			name = "existing-session"
+		}
+		if tc.image {
+			name += "-image"
 		}
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
@@ -48,7 +53,19 @@ func TestGeminiInstalledResumeInterruptedTask(t *testing.T) {
 			defer cancel()
 			seen := make(chan antigravity.Request, 4)
 			const marker = "UNFINISHED_FIXTURE"
-			const model = geminiPrefix + "gemini-pro-orchestrator-neon"
+			const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+			model := geminiPrefix + "gemini-pro-orchestrator-neon"
+			local := filepath.Join(home, "fixture.png")
+			if tc.image {
+				model = geminiPrefix + "gemini-4-neon"
+				data, err := base64.StdEncoding.DecodeString(png)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(local, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			open := func(interrupt bool) (*harnessInstalledRPC, func()) {
 				g := testGemini(t)
 				g.models = func(context.Context, string, string) ([]antigravity.Model, error) {
@@ -86,7 +103,12 @@ func TestGeminiInstalledResumeInterruptedTask(t *testing.T) {
 				}
 			}
 			start := func(text string) string {
-				reply := cloudHarnessObject(rpc.call("turn/start", map[string]any{"threadId": id, "effort": "xhigh", "input": []map[string]string{{"type": "text", "text": text}}}))
+				input := []map[string]string{{"type": "text", "text": text}}
+				if tc.image {
+					input = append(input, map[string]string{"type": "image", "url": "data:image/png;base64," + png})
+					input = append(input, map[string]string{"type": "localImage", "path": local})
+				}
+				reply := cloudHarnessObject(rpc.call("turn/start", map[string]any{"threadId": id, "effort": "xhigh", "input": input}))
 				return cloudHarnessString(cloudHarnessObject(reply["turn"]), "id")
 			}
 			if prior {
@@ -99,7 +121,10 @@ func TestGeminiInstalledResumeInterruptedTask(t *testing.T) {
 			}
 			turn := start(marker)
 			select {
-			case <-seen:
+			case req := <-seen:
+				if tc.image && (len(req.Images) != 2 || req.Images[0].Data != png || req.Images[1].Data != png) {
+					t.Fatal("missing initial image")
+				}
 			case <-ctx.Done():
 				t.Fatal("missing interrupted request")
 			}
@@ -117,7 +142,11 @@ func TestGeminiInstalledResumeInterruptedTask(t *testing.T) {
 			if strings.Count(got.Prompt, marker) != 1 || strings.Contains(got.Prompt, "COMPLETED_FIXTURE") || (got.SessionID == "session") != prior {
 				t.Error("resume lost unfinished work or replayed confirmed history")
 			}
-			if got.Orchestrator.Planner != "gemini-4-neon-xhigh" || got.Orchestrator.Executor != "gemini-4-hydrogen-high" {
+			if tc.image {
+				if len(got.Images) != 2 || got.Images[0].Data != png || got.Images[1].Data != png {
+					t.Error("resume lost or duplicated the interrupted image")
+				}
+			} else if got.Orchestrator.Planner != "gemini-4-neon-xhigh" || got.Orchestrator.Executor != "gemini-4-hydrogen-high" {
 				t.Fatal("changed orchestrator selection")
 			}
 		})

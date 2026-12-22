@@ -86,6 +86,29 @@ func geminiInput(raw json.RawMessage) (geminiTask, error) {
 	return task, nil
 }
 
+// Use the same image validation and combined size budget as a fresh turn.
+func (task *geminiTask) restoreImages(content json.RawMessage) error {
+	var items []cloudMessage
+	if json.Unmarshal(content, &items) != nil {
+		return errors.New("could not read the interrupted input")
+	}
+	var images []cloudMessage
+	for _, item := range items {
+		switch cloudHarnessString(item, "type") {
+		case "image", "localImage":
+			images = append(images, item)
+		}
+	}
+	if len(images) == 0 {
+		return nil
+	}
+	input, err := geminiInput(cloudHarnessRaw(images))
+	if err == nil {
+		task.images = input.images
+	}
+	return err
+}
+
 func geminiImage(kind, path, url string, limit int) (antigravity.Image, int, error) {
 	bad := errors.New("attach a local PNG, JPEG, GIF, or WebP image within the 10 MiB total limit")
 	var data []byte

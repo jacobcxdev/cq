@@ -217,7 +217,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 				if origin != rpc.provider {
 					return nil, true, errDesktopSwitch
 				}
-				prefix, err := geminiHistory(b.ctx, b.harness, id, rpc.lastTurn)
+				prefix, err := geminiHistoryForTurn(b.ctx, b.harness, id, rpc.lastTurn, &task)
 				if err != nil {
 					return nil, true, err
 				}
