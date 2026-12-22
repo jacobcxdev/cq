@@ -77,7 +77,7 @@ jobs:
       - uses: ./.github/actions/setup-go
         with:
           go-version-file: go.mod
-      - name: Compile x64 driver for the ARM64 integration check
+      - name: Compile the Windows profile driver
         shell: pwsh
         run: go test -race -c -o (Join-Path $env:RUNNER_TEMP 'cq-harness-driver.exe') ./internal/codexdesktop
       - uses: actions/upload-artifact@v7
@@ -204,16 +204,14 @@ jobs:
           go test -race -count=1 ./cmd/cq -run '^TestHarnessSkillInstallUnderWindowsCodexHome$'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/download-artifact@v8
-        if: matrix.architecture == 'Arm64'
         with:
           name: cq-windows-harness-driver
           path: ${{ runner.temp }}/cq-pinned-codex
-      - name: Verify profile application and restoration with native ARM64 CQ and Codex
-        if: matrix.architecture == 'Arm64'
+      - name: Verify profile application and restoration with native CQ and Codex
         env:
           CQ_HARNESS_WINDOWS_NATIVE_ACCEPTANCE: '1'
         run: |
-          # Go's Windows race runtime runs as x64. Both product executables run as ARM64.
+          # The race driver runs as x64. Both product executables run natively.
           $root = Join-Path $env:RUNNER_TEMP 'cq-pinned-codex'
           $env:TEMP = $env:CQ_HARNESS_WINDOWS_STATE_ROOT
           $env:TMP = $env:CQ_HARNESS_WINDOWS_STATE_ROOT
