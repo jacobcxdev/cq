@@ -112,6 +112,7 @@ func (s geminiScope) directReads() bool {
 }
 
 type geminiTurn struct {
+	warm         *geminiSession
 	display      *geminiDisplayTask
 	g            *geminiDesktop
 	b            *cloudBridge

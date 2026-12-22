@@ -1,6 +1,7 @@
 package antigravity
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -95,23 +96,10 @@ func ServeObservedTools(ctx context.Context, tools []Tool, observe ToolObserver)
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	s := &toolServer{observe: observe, tools: make(map[string]Tool), active: make(map[string]context.CancelFunc)}
-	if len(tools) > 0 {
-		tools = append(slices.Clip(tools), s.readResultTool())
+	s, err := newToolServer(tools, observe)
+	if err != nil {
+		return nil, nil, err
 	}
-	for _, t := range tools {
-		if !toolName.MatchString(t.Name) || t.Call == nil || s.tools[t.Name].Call != nil || t.InputSchema["type"] != "object" {
-			return nil, nil, errors.New("invalid Antigravity tool")
-		}
-		s.tools[t.Name] = t
-	}
-	// Snapshot the schema now. Neither requests nor subsequent host changes
-	// can modify this turn's advertised operations.
-	list, err := json.Marshal(fields{"tools": tools})
-	if err != nil || len(tools) == 0 || len(list) > httputil.MaxResponseBody-512 {
-		return nil, nil, errors.New("invalid Antigravity tool list")
-	}
-	s.catalogue = list
 	addr, closeServer, err := serveTurn(ctx, func(host, path string) http.Handler {
 		s.host, s.path = host, path
 		return s
@@ -119,11 +107,121 @@ func ServeObservedTools(ctx context.Context, tools []Tool, observe ToolObserver)
 	if err != nil {
 		return nil, nil, err
 	}
-	return map[string]any{"type": "http", "name": "cq", "url": addr, "headers": []fields{}}, closeServer, nil
+	return toolEndpoint(addr), closeServer, nil
 }
 
-// The MCP endpoint and the Orchestrator hook each have their own unguessable
-// address, restricted to one local turn.
+func toolEndpoint(addr string) map[string]any {
+	return map[string]any{"type": "http", "name": "cq", "url": addr, "headers": []fields{}}
+}
+
+func newToolServer(tools []Tool, observe ToolObserver) (*toolServer, error) {
+	s := &toolServer{observe: observe, tools: make(map[string]Tool), active: make(map[string]context.CancelFunc)}
+	if len(tools) > 0 {
+		tools = append(slices.Clip(tools), s.readResultTool())
+	}
+	for _, t := range tools {
+		if !toolName.MatchString(t.Name) || t.Call == nil || s.tools[t.Name].Call != nil || t.InputSchema["type"] != "object" {
+			return nil, errors.New("invalid Antigravity tool")
+		}
+		s.tools[t.Name] = t
+	}
+	// Snapshot the schema now. Neither requests nor subsequent host changes
+	// can modify this turn's advertised operations.
+	list, err := json.Marshal(fields{"tools": tools})
+	if err != nil || len(tools) == 0 || len(list) > httputil.MaxResponseBody-512 {
+		return nil, errors.New("invalid Antigravity tool list")
+	}
+	s.catalogue = list
+	return s, nil
+}
+
+// ToolBridge keeps one conversation's listener while its catalogue is stable.
+// Each binding has its own callbacks, cancellation, request IDs and result pages.
+type ToolBridge struct {
+	mu               sync.Mutex
+	addr, host, path string
+	closeServer      func()
+	catalogue        []byte
+	current          *toolServer
+	turn             context.Context
+	cancel           context.CancelFunc
+}
+
+func (b *ToolBridge) Bind(ctx context.Context, tools []Tool, observe ToolObserver) (map[string]any, func(), error) {
+	s, err := newToolServer(tools, observe)
+	if err != nil {
+		return nil, nil, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if b.current != nil {
+		return nil, nil, errors.New("Antigravity tool turn already active")
+	}
+	if !bytes.Equal(s.catalogue, b.catalogue) {
+		addr, stop, err := serveTurn(context.Background(), func(host, path string) http.Handler {
+			s.host, s.path = host, path
+			return b
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		if b.closeServer != nil {
+			b.closeServer()
+		}
+		b.addr, b.host, b.path = addr, s.host, s.path
+		b.catalogue, b.closeServer = s.catalogue, stop
+	}
+	s.host, s.path = b.host, b.path
+	b.current = s
+	b.turn, b.cancel = context.WithCancel(ctx)
+	return toolEndpoint(b.addr), func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.current == s {
+			b.unbind()
+		}
+	}, nil
+}
+
+func (b *ToolBridge) unbind() {
+	if b.cancel != nil {
+		b.cancel()
+	}
+	b.current, b.turn, b.cancel = nil, nil, nil
+}
+
+func (b *ToolBridge) Close() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.unbind()
+	if b.closeServer != nil {
+		b.closeServer()
+		b.closeServer, b.catalogue = nil, nil
+	}
+}
+
+func (b *ToolBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	s, turn := b.current, b.turn
+	b.mu.Unlock()
+	if s == nil || turn.Err() != nil {
+		w.WriteHeader(http.StatusGone)
+		return
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stop := context.AfterFunc(turn, cancel)
+	defer stop()
+	if turn.Err() != nil {
+		cancel()
+	}
+	s.ServeHTTP(w, r.WithContext(ctx))
+}
+
+// The MCP endpoint and the Orchestrator hook each have their own unguessable address.
 func serveTurn(ctx context.Context, handler func(host, path string) http.Handler) (string, func(), error) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

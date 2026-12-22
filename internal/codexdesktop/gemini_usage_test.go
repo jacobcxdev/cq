@@ -136,3 +136,67 @@ func TestGeminiResumedChildAncestry(t *testing.T) {
 		}
 	}
 }
+
+func TestGeminiDeferredUsage(t *testing.T) {
+	const model = geminiPrefix + "gemini-4-neon"
+	for _, when := range []string{"active", "completed", "next", "failed", "retired", "closed", "compacted", "different effort"} {
+		t.Run(when, func(t *testing.T) {
+			g := testGemini(t)
+			g.display = testGeminiDisplay(t)
+			var out bytes.Buffer
+			b := &cloudBridge{ctx: t.Context(), output: &out}
+			s := &geminiSession{}
+			g.warm = map[string]*geminiSession{"A": s}
+			defer delete(g.warm, "A")
+			g.threads = map[string]geminiThread{"A": {model: model, effort: "low", turn: "current", ticket: "ticket", provider: "openai"}}
+			turn := geminiTurn{g: g, b: b, thread: "A", turn: "current", warm: s}
+			report := turn.deferredUsageFor("gemini-4-neon-low")
+			complete := func() {
+				g.observe([]byte(`{"method":"turn/completed","params":{"threadId":"A","turn":{"id":"current","status":"completed"}}}`))
+			}
+			if when != "active" {
+				complete()
+			}
+			thread := g.threads["A"]
+			switch when {
+			case "next":
+				thread.ticket = "new"
+			case "failed":
+				thread.lastTurn = "prior"
+			case "retired":
+				delete(g.warm, "A")
+			case "closed":
+				g.closed = true
+			case "compacted":
+				thread.lastTurn = "compact"
+			case "different effort":
+				thread.effort = "high"
+			}
+			g.threads["A"] = thread
+			u := antigravity.Usage{Used: 79, Size: 400, Turn: &antigravity.TurnUsage{TotalTokens: 51}}
+			report(u)
+			report(u)
+			if when == "active" {
+				complete()
+			}
+			got := g.threads["A"].usage
+			if when != "active" && when != "completed" {
+				if got != nil || out.Len() != 0 {
+					t.Fatal("late meter affected a different turn")
+				}
+				return
+			}
+			if got == nil || got.Total.Tokens != 51 || got.Last.Tokens != 79 || bytes.Count(out.Bytes(), []byte("tokenUsage/updated")) != 1 {
+				t.Fatal("meter lost or counted twice")
+			}
+			g.threads = nil
+			if _, _, err := geminiPrepare(t, g, b, `{"id":2,"method":"thread/resume","params":{"threadId":"A"}}`); err != nil {
+				t.Fatal(err)
+			}
+			raw := g.observe([]byte(`{"id":2,"result":{"thread":{"id":"A"},"modelProvider":"openai"}}`))
+			if !bytes.Contains(raw, cloudHarnessRaw(got.notification("A", "current"))) {
+				t.Fatal("lost late meter on restart")
+			}
+		})
+	}
+}

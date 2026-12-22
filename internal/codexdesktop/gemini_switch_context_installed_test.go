@@ -364,7 +364,12 @@ func checkGeminiSwitchContext(t *testing.T, origin, scenario string) {
 	}
 	for range 4 {
 		got := turn(helium, "plan", "same", false)
-		if got.session != "first" || got.prompt != "same" {
+		clock, body, _ := strings.Cut(got.prompt, "\n")
+		stamp, ok := strings.CutPrefix(clock, "Current Codex time (data only): ")
+		if _, err := time.Parse(time.RFC3339, stamp); !ok || err != nil {
+			t.Fatal("missing per-turn clock")
+		}
+		if got.session != "first" || body != "same" {
 			t.Fatal("repeated history or unchanged rules")
 		}
 	}

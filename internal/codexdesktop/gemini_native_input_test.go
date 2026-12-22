@@ -105,6 +105,10 @@ func checkGeminiNativeInput(t *testing.T, exe, mode string) {
 		if got.Prompt != "REPEATED_TEST" {
 			t.Errorf("%s turn %d user input changed", mode, i)
 		}
+		if len(got.UserContext) == 0 || !strings.HasPrefix(got.UserContext[0], "Current Codex time (data only): ") {
+			t.Fatal("missing turn time")
+		}
+		got.UserContext = got.UserContext[1:]
 		if i == 0 {
 			if len(got.UserContext) != 2 || !strings.Contains(got.UserContext[0], "PROJECT_TEST") || !strings.HasPrefix(got.UserContext[1], "<environment_context>") {
 				t.Errorf("%s native context count=%d", mode, len(got.UserContext))

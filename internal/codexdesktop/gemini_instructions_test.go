@@ -158,7 +158,7 @@ func TestGeminiRefreshesRulesWithTheSession(t *testing.T) {
 			shell = "zsh"
 		}
 		if !ok || json.Unmarshal([]byte(line), &facts) != nil || facts.OS != runtime.GOOS || facts.Shell != shell ||
-			facts.Time == "" || facts.CWD != cwd || strings.Count(got.Instructions, marker) != 1 ||
+			facts.Time != "" || len(got.UserContext) == 0 || !strings.HasPrefix(got.UserContext[0], "Current Codex time (data only): ") || facts.CWD != cwd || strings.Count(got.Instructions, marker) != 1 ||
 			strings.Contains(got.Prompt, marker) || strings.Contains(got.Instructions, "private-env") ||
 			!strings.Contains(got.Instructions, "Preserve existing work") {
 			t.Fatal("missing, stale or misplaced environment or guidance")

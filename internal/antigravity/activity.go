@@ -18,6 +18,10 @@ func (r Request) clientCapabilities() fields {
 	if r.OnActivity == nil {
 		return fields{}
 	}
+	return activityCapabilities()
+}
+
+func activityCapabilities() fields {
 	return fields{"session": fields{"notices": fields{}, "compaction": fields{}}}
 }
 
@@ -66,7 +70,7 @@ func (c *client) activity(msg message) {
 	}
 }
 
-// A CQ ACP process serves exactly one prompt, including its steers. After
+// A one-shot ACP process serves one prompt, including its steers. After
 // end_turn close input, then consume only trailing activity for this session.
 // Never wait for another prompt or service a late tool/permission request.
 func (c *client) drainActivity() {

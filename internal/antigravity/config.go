@@ -111,6 +111,11 @@ func (c *client) setConfig(key, value string) error {
 	if s.current == value {
 		return nil
 	}
+	return c.sendConfig(key, value)
+}
+
+func (c *client) sendConfig(key, value string) error {
+	s := c.config[key]
 	if !hasModel(s.values, value) {
 		return ErrModelUnavailable
 	}

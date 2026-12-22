@@ -21,9 +21,9 @@ func visibleGeminiPath(path string) bool {
 
 // Project accepted Codex settings, never the raw RPC, environment or transcript.
 // The ACP session directory is private scratch and is not the user's workspace.
-func (s geminiScope) environment(root, cwd, shell string, now time.Time) string {
+func (s geminiScope) environment(root, cwd, shell string) string {
 	facts := map[string]any{
-		"os": runtime.GOOS, "time": now.Format(time.RFC3339), "mode": "default",
+		"os": runtime.GOOS, "mode": "default",
 		"shell": shell, "approval": "unknown", "network": "unknown", "sandbox": "unknown",
 	}
 	if s.plan {

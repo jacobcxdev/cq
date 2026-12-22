@@ -185,7 +185,21 @@ immediately after switching to Gemini, CQ imports the visible history since
 the last completed ACP turn. First use and rewinds start from the retained
 native history. The replacement session receives only the checkpoint.
 
-The per-turn MCP endpoint exposes those actions to the signed-in ACP agent.
+Desktop starts the selected Gemini transport in a private workspace without
+sending a prompt. Each conversation can reuse its ACP or Orchestrator process
+for five minutes after a turn. Changes to the selected account, model, effort,
+session, instructions, or tool catalogue invalidate the previous binding.
+Closing or rewinding a thread retires its process. CQ can replace a dead
+process before dispatch. If a request may have reached the provider, CQ
+reports the interruption and leaves the decision to retry to the user.
+
+Orchestrator reads the context meter after the reply. A late reading can
+update the saved meter only for the same turn and model selection. CQ ignores
+it after a newer turn, a checkpoint, or a switch.
+
+The MCP listener can stay open while the tool catalogue is unchanged. Each
+turn binds its own operations, permissions, cancellation, and result pages.
+Between turns the listener rejects requests.
 Built-in profiles also have scoped directory and file reads with nested
 instructions. Custom profiles use native tools for file access. Connected
 tools and Desktop messages use the native tool namespace, schema, and
@@ -241,6 +255,11 @@ turn has ended and the next model needs a different transport, CQ waits
 for that thread's `thread/closed` notification before resuming. If the
 notification never arrives, CQ attempts to restore the old binding and
 rejects the switch before sending the user's request.
+
+When a child finishes during a public progress update, Codex can close
+the parent stream to deliver the reply. CQ checks the turn and progress
+message IDs before reconnecting the original task. It delivers the child
+reply once without restarting the parent prompt.
 
 The Gemini display sends sequenced `response.in_progress` events every ten
 seconds while waiting. SSE comments alone do not reset the native idle timer.

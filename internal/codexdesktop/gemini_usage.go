@@ -1,6 +1,10 @@
 package codexdesktop
 
-import "github.com/jacobcxdev/cq/internal/antigravity"
+import (
+	"sync"
+
+	"github.com/jacobcxdev/cq/internal/antigravity"
+)
 
 type geminiTokenCounts struct {
 	Input     int64 `json:"inputTokens"`
@@ -42,16 +46,36 @@ func (t geminiTurn) usageFor(variant string) func(antigravity.Usage) {
 	return func(u antigravity.Usage) { t.usage(slug, effort, u) }
 }
 
+// Print mode can report occupancy after Codex has saved turn/completed.
+// Keep only the owning conversation and turn alive until the reading arrives.
+func (t geminiTurn) deferredUsageFor(variant string) func(antigravity.Usage) {
+	model, effort := t.g.variantSelection(variant)
+	var once sync.Once
+	return func(u antigravity.Usage) {
+		once.Do(func() { t.recordUsage(model, effort, u, true) })
+	}
+}
+
 // Send the actual session size to Desktop,
 // separately from the prompt totals. Feeding cumulative totals into the
 // Responses shim would make Codex compact the wrong conversation.
 func (t geminiTurn) usage(model, effort string, u antigravity.Usage) {
+	t.recordUsage(model, effort, u, false)
+}
+
+func (t geminiTurn) recordUsage(model, effort string, u antigravity.Usage, deferred bool) {
 	if t.turn == "" {
 		return
 	}
 	t.g.mu.Lock()
 	thread := t.g.threads[t.thread]
-	if thread.turn != t.turn || thread.ticket == "" || !thread.matchesGeminiSelection(model, effort) {
+	active := thread.turn == t.turn && thread.ticket != ""
+	if deferred && (t.warm == nil || t.g.warm[t.thread] != t.warm || t.g.closed || thread.compact != nil || thread.needsHistory || thread.lastTurn == t.turn && thread.ticket != "") {
+		t.g.mu.Unlock()
+		return
+	}
+	completed := deferred && thread.ticket == "" && thread.lastTurn == t.turn
+	if !active && !completed || !thread.matchesGeminiSelection(model, effort) {
 		t.g.mu.Unlock()
 		return
 	}
@@ -67,6 +91,9 @@ func (t geminiTurn) usage(model, effort string, u antigravity.Usage) {
 		return
 	}
 	thread.usage = report
+	if completed {
+		_ = t.g.saveDesktopSelection(t.thread, thread.selection())
+	}
 	t.g.threads[t.thread] = thread
 	t.g.mu.Unlock()
 	t.b.emit(report.notification(t.thread, t.turn))
