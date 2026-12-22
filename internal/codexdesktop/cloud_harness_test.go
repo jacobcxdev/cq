@@ -135,7 +135,6 @@ func TestCloudHarnessBackgroundReadDiscardsSettingsNotification(t *testing.T) {
 func newCloudHarnessFixture(t *testing.T) *cloudHarnessFixture {
 	f := &cloudHarnessFixture{cloudTestHarness: newCloudTestHarness(t), policy: harness.Policy{Version: 1, Enabled: true}, models: make(map[string]string), plugins: make(map[string][]string), configs: make(map[string]cloudMessage), activeTurns: make(map[string]string), globalModel: "glm-5.3"}
 	f.deps.readHarnessPolicy = func() (harness.Policy, error) { f.mu.Lock(); defer f.mu.Unlock(); return f.policy, nil }
-	f.deps.harnessTimeout = 100 * time.Millisecond
 	f.deps.launch = func(_ context.Context, _ string, _ []string, _ []string, _ io.Writer) (*cloudLocal, error) {
 		reader, writer := io.Pipe()
 		f.localOutput = writer
@@ -528,6 +527,7 @@ func TestCloudHarnessPrivateRepliesDoNotConsumeApplicationIDs(t *testing.T) {
 
 func TestCloudHarnessTimeoutConsumesLateReplyAndKeepsOtherModelsWorking(t *testing.T) {
 	f := newCloudHarnessFixture(t)
+	f.deps.harnessTimeout = 100 * time.Millisecond
 	f.onRequest = func(request cloudMessage) (any, error, bool) {
 		if request.method() == "config/read" {
 			return nil, nil, true

@@ -355,9 +355,8 @@ func TestReadBrowserReportsVerificationUntilBillingLoads(t *testing.T) {
 		{"transient", nil},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-			defer cancel()
-			reading, err := readBrowserAt(ctx, executable, browserTestProfile(t), "org-expected", true, server.URL+"/billing?"+tc.query, server.URL+"/v1/dashboard/billing/credit_grants")
+			// Include browser startup in the normal headless read deadline.
+			reading, err := readBrowserAt(t.Context(), executable, browserTestProfile(t), "org-expected", true, server.URL+"/billing?"+tc.query, server.URL+"/v1/dashboard/billing/credit_grants")
 			if tc.want != nil {
 				if !errors.Is(err, tc.want) || reading != (Reading{}) {
 					t.Fatalf("persistent verification returned reading %+v and error %v", reading, err)

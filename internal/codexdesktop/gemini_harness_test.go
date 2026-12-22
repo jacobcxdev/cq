@@ -26,9 +26,6 @@ func TestGeminiHarnessProfiles(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newCloudHarnessSelectiveFixture(t)
-			// Exercise inventory recovery, not the fixture's 100 ms RPC timeout.
-			// Keep the real deadline for background settings updates under -race.
-			f.deps.harnessTimeout = 0
 			if tc.minimal {
 				f.policy.Global.All = harness.Binding{Profiles: []string{"minimal"}}
 			}
