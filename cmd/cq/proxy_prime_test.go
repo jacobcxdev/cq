@@ -3,7 +3,7 @@ package main
 import "testing"
 
 func (f proxyConfigFixture) runPrime(args []string) error {
-	return runProxyPrimeWithConfig(args, f.load, f.save)
+	return runProxyPrime(args, f.load, f.save)
 }
 
 func TestProxyPrimeEnableDisable(t *testing.T) {

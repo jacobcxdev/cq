@@ -303,7 +303,7 @@ func runProxy(args []string) error {
 	case "default":
 		return runProxyDefault(args[1:])
 	case "prime":
-		return runProxyPrime(args[1:])
+		return runProxyPrime(args[1:], proxy.LoadConfig, proxy.SaveConfig)
 	case "endpoint":
 		return runProxyEndpoint(args[1:])
 	case "policy":
@@ -377,11 +377,7 @@ func runProxyDefault(args []string) error {
 	return runProxyCodexDefault(args[1:])
 }
 
-func runProxyPrime(args []string) error {
-	return runProxyPrimeWithConfig(args, proxy.LoadConfig, proxy.SaveConfig)
-}
-
-func runProxyPrimeWithConfig(args []string, load func() (*proxy.Config, error), save func(*proxy.Config) error) error {
+func runProxyPrime(args []string, load func() (*proxy.Config, error), save func(*proxy.Config) error) error {
 	if len(args) > 0 && isHelpToken(args[0]) {
 		path := []string{"proxy", "prime"}
 		if len(args) > 1 && args[0] == "help" {
