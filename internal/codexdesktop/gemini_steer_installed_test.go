@@ -18,6 +18,16 @@ import (
 	"github.com/jacobcxdev/cq/internal/antigravity"
 )
 
+type steeringRuntime struct {
+	geminiRuntime
+	calls *atomic.Int32
+}
+
+func (r steeringRuntime) Run(ctx context.Context, binary string, req antigravity.Request, emit func(string) error) (string, error) {
+	r.calls.Add(1)
+	return r.geminiRuntime.Run(ctx, binary, req, emit)
+}
+
 // Exercise the native app-server, including its own turn/steer queue,
 // session transcript, and command execution. Live ACP is independently opt-in.
 func TestGeminiInstalledSteering(t *testing.T) {
@@ -85,9 +95,9 @@ func TestGeminiInstalledSteering(t *testing.T) {
 					t.Fatal("Antigravity unavailable")
 				}
 				prompt = "Call the cq MCP exec_command tool exactly once with cmd set to \"" + command + "\" and yield_time_ms 5000. Reply ONLY with the command output unless I send another instruction. Never repeat the command."
-				g.run = func(c context.Context, binary string, req antigravity.Request, emit func(string) error) (string, error) {
-					calls.Add(1)
-					return antigravity.Run(c, binary, req, emit)
+				newRuntime := g.newRuntime
+				g.newRuntime = func() geminiRuntime {
+					return steeringRuntime{geminiRuntime: newRuntime(), calls: &calls}
 				}
 			}
 			rpc, finish := geminiInstalledBridgeWithAgent(t, ctx, geminiCommandHome(t), exe, blocked.URL, g)
