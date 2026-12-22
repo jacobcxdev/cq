@@ -1,6 +1,7 @@
 package codexdesktop
 
 import (
+	"github.com/jacobcxdev/cq/internal/antigravity"
 	"github.com/jacobcxdev/cq/internal/dots"
 
 	"bytes"
@@ -18,6 +19,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if antigravity.RunOrchestratorHook(os.Args[1:], os.Stdin, os.Stdout) {
+		os.Exit(0)
+	}
 	if len(os.Args) == 2 {
 		switch os.Args[1] {
 		case "gemini-host-fixture":

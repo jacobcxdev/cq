@@ -48,11 +48,14 @@ type Model struct {
 type Request struct {
 	// CodexProfile is only for CQ's private, per-thread ACP workspace.
 	// Never enable it for a user's project or the discovery directory.
-	CodexProfile bool
-	Dir          string
-	SessionID    string
-	Model        string
-	Prompt       string
+	CodexProfile   bool
+	Dir            string
+	SessionID      string
+	Model          string
+	Orchestrator   OrchestratorVariant
+	OnOrchestrator func(OrchestratorReceipt)
+	ToolNames      []string
+	Prompt         string
 	// UserContext contains ordered user-level input blocks, never system instructions.
 	UserContext  []string
 	Instructions string
@@ -129,6 +132,9 @@ func Run(ctx context.Context, binary string, req Request, emit func(string) erro
 	}
 	if emit == nil || (strings.TrimSpace(req.Prompt) == "" && len(req.Images) == 0) || !validImages(req.Images) {
 		return "", errTurn
+	}
+	if req.Orchestrator != (OrchestratorVariant{}) {
+		return runOrchestrator(ctx, binary, req, emit)
 	}
 	c, err := open(ctx, binary, req)
 	if err != nil {

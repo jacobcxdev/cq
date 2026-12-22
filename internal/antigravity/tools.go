@@ -112,15 +112,27 @@ func ServeObservedTools(ctx context.Context, tools []Tool, observe ToolObserver)
 		return nil, nil, errors.New("invalid Antigravity tool list")
 	}
 	s.catalogue = list
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	addr, closeServer, err := serveTurn(ctx, func(host, path string) http.Handler {
+		s.host, s.path = host, path
+		return s
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	s.host = listener.Addr().String()
-	s.path = "/" + rand.Text()
+	return map[string]any{"type": "http", "name": "cq", "url": addr, "headers": []fields{}}, closeServer, nil
+}
+
+// The MCP endpoint and the Orchestrator hook each have their own unguessable
+// address, restricted to one local turn.
+func serveTurn(ctx context.Context, handler func(host, path string) http.Handler) (string, func(), error) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	host, path := listener.Addr().String(), "/"+rand.Text()
 	turn, cancel := context.WithCancel(ctx)
 	server := &http.Server{
-		Handler:        s,
+		Handler:        handler(host, path),
 		BaseContext:    func(net.Listener) context.Context { return turn },
 		ReadTimeout:    10 * time.Second,
 		IdleTimeout:    30 * time.Second,
@@ -138,7 +150,7 @@ func ServeObservedTools(ctx context.Context, tools []Tool, observe ToolObserver)
 		defer closeServer()
 		_ = server.Serve(listener)
 	}()
-	return map[string]any{"type": "http", "name": "cq", "url": "http://" + s.host + s.path, "headers": []fields{}}, closeServer, nil
+	return "http://" + host + path, closeServer, nil
 }
 
 type toolRequestParams struct {

@@ -1,0 +1,138 @@
+package codexdesktop
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jacobcxdev/cq/internal/antigravity"
+)
+
+// Run with an isolated Codex home, the installed app server and real agy.
+// The selected planner must hand a real project edit to the executor.
+func TestDesktopOrchestratorInstalled(t *testing.T) {
+	filter := os.Getenv("CQ_TEST_DESKTOP_ORCHESTRATOR")
+	if filter == "" {
+		t.Skip("set CQ_TEST_DESKTOP_ORCHESTRATOR to an exact planner ID or all for live inference")
+	}
+	exe := os.Getenv("CQ_DOTS_HARNESS_INSTALLED_CODEX")
+	if !filepath.IsAbs(exe) {
+		t.Fatal("set CQ_DOTS_HARNESS_INSTALLED_CODEX")
+	}
+	matched := false
+	for _, family := range []struct {
+		slug, id string
+		levels   []string
+	}{
+		{"-neon", "gemini-4-neon", []string{"low", "medium", "high", "xhigh"}},
+		{"", "gemini-4-carbon", []string{"low", "medium", "high"}},
+		{"-opus", "claude-opus-5-5", []string{"low", "medium", "high"}},
+	} {
+		for _, level := range family.levels {
+			planner := family.id + "-" + level
+			if filter != "all" && filter != planner {
+				continue
+			}
+			matched = true
+			t.Run(planner, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+				defer cancel()
+				blocked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if strings.Contains(r.URL.Path, "responses") {
+						t.Error("unexpected OpenAI request")
+					}
+					http.NotFound(w, r)
+				}))
+				defer blocked.Close()
+				dir, err := filepath.EvalSymlinks(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				home, cwd := filepath.Join(dir, "home"), filepath.Join(dir, "project")
+				for _, p := range []string{home, cwd} {
+					if err := os.Mkdir(p, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				nonce := rand.Text()
+				target := filepath.Join(cwd, "invoice.txt")
+				if err := os.WriteFile(target, []byte(nonce+"\ncount=15\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				g := newGeminiDesktop()
+				if g == nil {
+					t.Fatal("missing Antigravity")
+				}
+				rpc, finish := geminiInstalledBridgeWithAgent(t, ctx, home, exe, blocked.URL, g)
+				defer finish()
+				model := geminiPrefix + "gemini-pro-orchestrator" + family.slug
+				var list struct {
+					Data []struct {
+						Model                     string
+						SupportedReasoningEfforts []struct{ ReasoningEffort string }
+					}
+				}
+				if json.Unmarshal(rpc.call("model/list", map[string]any{}), &list) != nil {
+					t.Fatal("bad model list")
+				}
+				found := false
+				for _, m := range list.Data {
+					if m.Model == model {
+						for _, effort := range m.SupportedReasoningEfforts {
+							found = found || effort.ReasoningEffort == level
+						}
+					}
+				}
+				if !found {
+					t.Fatalf("%s %s unavailable", model, level)
+				}
+				thread := cloudThreadID(rpc.call("thread/start", map[string]any{"model": model, "cwd": cwd, "sandbox": "workspace-write", "approvalPolicy": "never"}))
+				if thread == "" {
+					t.Fatal("missing thread")
+				}
+				prompt := "In invoice.txt increase the count by three. Keep the first line unchanged. Verify the saved file and return the first line and new count."
+				start := rpc.call("turn/start", map[string]any{"threadId": thread, "model": model, "effort": level, "input": []any{map[string]string{"type": "text", "text": prompt}}})
+				turn := cloudHarnessString(cloudHarnessObject(cloudHarnessObject(start)["turn"]), "id")
+				var output strings.Builder
+				for {
+					msg := rpc.next()
+					if cloudThreadID(msg.Params) != thread {
+						continue
+					}
+					if msg.Method == "item/agentMessage/delta" {
+						output.WriteString(cloudHarnessString(cloudHarnessObject(msg.Params), "delta"))
+					}
+					if msg.Method == "turn/completed" {
+						if cloudHarnessString(cloudHarnessObject(cloudHarnessObject(msg.Params)["turn"]), "status") != "completed" {
+							t.Fatal("Desktop turn failed")
+						}
+						break
+					}
+				}
+				var proof struct {
+					TurnID string
+					antigravity.OrchestratorReceipt
+				}
+				data, err := os.ReadFile(filepath.Join(g.threadDir(thread), "orchestrator.json"))
+				if err != nil || json.Unmarshal(data, &proof) != nil || turn == "" || proof.TurnID != turn || proof.Planner != planner || proof.Executor != "gemini-4-hydrogen-high" || proof.PlannerCalls == 0 || proof.ExecutorCalls == 0 {
+					t.Fatalf("missing or mismatched role proof: %v %+v", err, proof)
+				}
+				t.Logf("verified planner %s x%d, executor %s x%d", proof.Planner, proof.PlannerCalls, proof.Executor, proof.ExecutorCalls)
+				saved, err := os.ReadFile(target)
+				if err != nil || strings.TrimSpace(strings.ReplaceAll(string(saved), "\r\n", "\n")) != nonce+"\ncount=18" || !strings.Contains(output.String(), nonce) || !strings.Contains(output.String(), "18") {
+					t.Fatal("saved edit or returned marker mismatched")
+				}
+			})
+		}
+	}
+	if !matched {
+		t.Fatal("unknown planner")
+	}
+}

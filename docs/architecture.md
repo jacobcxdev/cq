@@ -80,6 +80,17 @@ See [Gemini package rules](../internal/provider/gemini/AGENTS.md).
 
 The local Desktop bridge discovers available Gemini models via `agy acp`
 in parallel with the native catalogue. It groups efforts by model family.
+For explicit Orchestrator efforts, CQ runs the official CLI in
+[headless mode](https://antigravity.google/docs/cli/headless/) with
+session-only planner and executor labels. The ACP model selector exposes
+only the bare Orchestrator aliases. Existing bare selections keep their ACP
+route. Each explicit turn uses a disposable workspace and the current CQ
+tool server. Codex still owns project operations and approvals. A private
+hook checks the model ID before and after each invocation. The last successful
+turn’s `orchestrator.json` records the native turn ID, model IDs, and matched
+call counts. A planner-only answer has zero executor calls. After completion,
+CQ reads the session’s ACP usage update without issuing another prompt.
+
 A new Gemini thread selects a dedicated local provider. An expiring ticket
 binds each ACP task to its native thread and turn. CQ passes the user's
 task, local attachments, project instructions, and selected skills to

@@ -1,0 +1,231 @@
+package antigravity
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jacobcxdev/cq/internal/httputil"
+)
+
+const hookCommand = "__orchestrator-hook"
+
+func prepareOrchestrator(dir, endpoint string, req Request) error {
+	exe, err := os.Executable()
+	if err != nil || !filepath.IsAbs(exe) {
+		return ErrUnavailable
+	}
+	command := "'" + strings.ReplaceAll(exe, "'", "'\\''") + "'"
+	if runtime.GOOS == "windows" {
+		command = `"` + exe + `"`
+	}
+	command += " " + hookCommand + " " + endpoint
+	action := fields{"type": "command", "command": command}
+	hooks := fields{"PreInvocation": []fields{action}, "PostInvocation": []fields{action}, "PreToolUse": []fields{{"matcher": "*", "hooks": []fields{action}}}}
+	servers := fields{}
+	if len(req.MCPServers) > 0 {
+		s := req.MCPServers[0]
+		addr, _ := s["url"].(string)
+		if len(req.MCPServers) != 1 || s["type"] != "http" || s["name"] != "cq" || !loopbackAddress.MatchString(addr) || req.Permission == nil {
+			return ErrPermissionDenied
+		}
+		tools := fields{}
+		for _, name := range req.ToolNames {
+			if !toolName.MatchString(name) {
+				return ErrPermissionDenied
+			}
+			tools[name] = fields{"eager": true}
+		}
+		servers["cq"] = fields{"serverUrl": addr, "tools": tools}
+	}
+	agents := filepath.Join(dir, ".agents")
+	if err := os.Mkdir(agents, 0o700); err != nil {
+		return err
+	}
+	for name, value := range map[string]fields{"hooks.json": {"cq-orchestrator": hooks}, "mcp_config.json": {"mcpServers": servers}} {
+		data, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(agents, name), data, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Only invocation metadata crosses the hook boundary. Hooks also receive
+// user text and tool arguments, which must never be copied into diagnostics.
+type roleEvent struct {
+	Event, Session, Model, Tool string
+	Index                       int
+}
+
+// RunOrchestratorHook runs before CLI setup so hook processes never start
+// services or discover credentials. An unreachable turn cannot authorise work.
+func RunOrchestratorHook(args []string, in io.Reader, out io.Writer) bool {
+	if len(args) == 0 || args[0] != hookCommand {
+		return false
+	}
+	var v struct {
+		HookEventName, ConversationID, ModelName string
+		InvocationNum                            int
+		ToolCall                                 struct{ Name string }
+	}
+	if len(args) == 2 && loopbackAddress.MatchString(args[1]) && json.NewDecoder(io.LimitReader(in, 64<<20)).Decode(&v) == nil {
+		event := roleEvent{Event: v.HookEventName, Session: v.ConversationID, Model: v.ModelName, Index: v.InvocationNum, Tool: v.ToolCall.Name}
+		data, err := json.Marshal(event)
+		if err == nil {
+			c := http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			resp, err := c.Post(args[1], "application/json", bytes.NewReader(data))
+			if err == nil {
+				defer resp.Body.Close()
+				if reply, err := httputil.ReadBodyLimit(resp.Body, 64<<20); err == nil && resp.StatusCode == http.StatusOK && json.Valid(reply) {
+					_, _ = out.Write(reply)
+					return true
+				}
+			}
+		}
+	}
+	_ = json.NewEncoder(out).Encode(stopHook(v.HookEventName))
+	return true
+}
+
+func stopHook(event string) fields {
+	if event == "PreToolUse" {
+		return fields{"decision": "deny", "reason": "Use only the current Codex tools on the cq server."}
+	}
+	return fields{"terminationBehavior": "terminate", "injectSteps": []fields{{"errorMessage": fields{"userMessage": "CQ could not verify the selected Orchestrator roles."}}}}
+}
+
+type orchestratorState struct {
+	req             Request
+	mu              sync.Mutex
+	session, active string
+	index           int
+	receipt         OrchestratorReceipt
+	err             error
+}
+
+func (h *orchestratorState) handler(host, path string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.Host != host || r.RequestURI != path || len(r.Header.Values("Origin")) != 0 || r.Header.Get("Sec-Fetch-Site") != "" || r.Header.Get("Content-Type") != "application/json" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var event roleEvent
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&event) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(h.handle(r.Context(), event))
+	})
+}
+
+func (h *orchestratorState) handle(ctx context.Context, e roleEvent) fields {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	deny := stopHook(e.Event)
+	if h.err != nil {
+		return deny
+	}
+	if !sessionID.MatchString(e.Session) || h.req.SessionID != "" && h.req.SessionID != e.Session || h.session != "" && h.session != e.Session {
+		h.err = ErrSessionUnavailable
+		return deny
+	}
+	pair := h.req.Orchestrator
+	switch e.Event {
+	case "PreInvocation":
+		if e.Model != pair.Planner && (e.Model != pair.Executor || h.receipt.PlannerCalls == 0) {
+			h.err = ErrModelUnavailable
+			return deny
+		}
+		if h.active != "" || e.Index != h.receipt.PlannerCalls+h.receipt.ExecutorCalls {
+			h.err = errProtocol
+			return deny
+		}
+		h.active, h.index, h.session = e.Model, e.Index, e.Session
+		if e.Index == 0 {
+			instructions := h.req.Instructions + "\nUse only the MCP tools on the cq server for all Codex operations. Use Antigravity's own planning handoff to delegate execution."
+			return fields{"injectSteps": []fields{{"systemMessage": fields{"systemMessage": instructions}}}}
+		}
+		if h.req.Steer != nil {
+			select {
+			case s, ok := <-h.req.Steer:
+				if ok {
+					if len(s.Images) != 0 {
+						h.err = orchestratorTextOnly
+						return deny
+					}
+					return fields{"injectSteps": []fields{{"userMessage": s.Prompt}}}
+				}
+			default:
+			}
+		}
+	case "PostInvocation":
+		if h.active == "" || h.active != e.Model || e.Index != h.index {
+			h.err = errProtocol
+			return deny
+		}
+		h.active = ""
+		if e.Model == pair.Planner {
+			h.receipt.PlannerCalls++
+		} else {
+			h.receipt.ExecutorCalls++
+		}
+	case "PreToolUse":
+		if h.active == "" || h.active != e.Model {
+			return deny
+		}
+		if e.Tool == "exit_plan_mode" || e.Tool == "enter_plan_mode" {
+			return fields{"decision": "allow"}
+		}
+		name, ok := strings.CutPrefix(e.Tool, "mcp_cq_")
+		if !ok || !toolName.MatchString(name) || h.req.Permission == nil {
+			return deny
+		}
+		raw, _ := json.Marshal(fields{"ServerName": "cq", "ToolName": name})
+		if !h.req.Permission(ctx, Permission{Kind: "execute", RawInput: string(raw)}) {
+			return deny
+		}
+		return fields{"decision": "allow"}
+	default:
+		return deny
+	}
+	return fields{}
+}
+
+func (h *orchestratorState) verified() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.err != nil {
+		return h.err
+	}
+	if h.session == "" {
+		return errProtocol
+	}
+	return nil
+}
+
+func (h *orchestratorState) result(id string) (OrchestratorReceipt, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.err != nil {
+		return OrchestratorReceipt{}, h.err
+	}
+	if id == "" || id != h.session || h.active != "" || h.receipt.PlannerCalls == 0 {
+		return OrchestratorReceipt{}, errProtocol
+	}
+	h.receipt.OrchestratorVariant = h.req.Orchestrator
+	return h.receipt, nil
+}

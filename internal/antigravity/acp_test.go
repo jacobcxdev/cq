@@ -23,6 +23,15 @@ func projectServer() []map[string]any {
 }
 
 func TestMain(m *testing.M) {
+	if RunOrchestratorHook(os.Args[1:], os.Stdin, os.Stdout) {
+		os.Exit(0)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--no-server" {
+		if !fakeOrchestrator() {
+			os.Exit(2)
+		}
+		os.Exit(0)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "acp" {
 		if !fakeAgent() {
 			os.Exit(2)

@@ -29,6 +29,7 @@ type geminiEntry struct {
 	Slug, Name, Default string
 	Efforts             []string
 	variants            map[string]string
+	roles               map[string]antigravity.OrchestratorVariant
 }
 
 func geminiEntries(models []antigravity.Model) []*geminiEntry {
@@ -87,6 +88,13 @@ func (g *geminiDesktop) variantSelection(variant string) (string, string) {
 	return entry.Slug, entry.Default
 }
 
+func (e *geminiEntry) modalities() []string {
+	if len(e.roles) != 0 {
+		return []string{"text"}
+	}
+	return []string{"text", "image"}
+}
+
 func (e *geminiEntry) picker() map[string]any {
 	var levels []map[string]string
 	for _, level := range e.Efforts {
@@ -94,7 +102,7 @@ func (e *geminiEntry) picker() map[string]any {
 	}
 	return map[string]any{
 		"id": e.Slug, "model": e.Slug, "displayName": e.Name, "description": geminiDescription,
-		"hidden": false, "isDefault": false, "inputModalities": []string{"text", "image"},
+		"hidden": false, "isDefault": false, "inputModalities": e.modalities(),
 		"supportedReasoningEfforts": levels, "defaultReasoningEffort": e.Default,
 		"supportsPersonality": false, "additionalSpeedTiers": []string{}, "serviceTiers": []string{},
 	}
@@ -113,7 +121,7 @@ func (e *geminiEntry) native() map[string]any {
 		"base_instructions": "", "supports_reasoning_summaries": false,
 		"default_reasoning_summary": "none", "support_verbosity": false, "supports_parallel_tool_calls": false, "supports_search_tool": true,
 		"truncation_policy": map[string]any{"mode": "tokens", "limit": 10000}, "experimental_supported_tools": []string{},
-		"input_modalities": []string{"text", "image"}}
+		"input_modalities": e.modalities()}
 }
 
 type geminiDesktop struct {
@@ -288,7 +296,7 @@ func (g *geminiDesktop) discover(ctx context.Context) error {
 	if source, enabled := g.accountSetting(); !enabled || !sameGeminiSetting(account, source) {
 		return antigravity.ErrUnavailable
 	}
-	entries := geminiEntries(models)
+	entries := geminiOrchestratorEntries(models, antigravity.OrchestratorVariants(models))
 	g.catalogue.Lock()
 	defer g.catalogue.Unlock()
 	if !sameGeminiSetting(account, g.connection) {
@@ -423,6 +431,12 @@ func (g *geminiDesktop) session(id string) (string, error) {
 func (g *geminiDesktop) runPrompt(ctx context.Context, req antigravity.Request, emit func(string) error) (string, error) {
 	g.catalogue.Lock()
 	revision := g.revision
+	for _, entry := range g.entries {
+		if pair, ok := entry.roles[req.Model]; ok {
+			req.Orchestrator = pair
+			break
+		}
+	}
 	g.catalogue.Unlock()
 	next, err := g.run(ctx, g.binary, req, emit)
 	if errors.Is(err, antigravity.ErrModelUnavailable) {
@@ -492,6 +506,8 @@ func (g *geminiDesktop) executeWithContext(ctx context.Context, id string, req a
 		req.UserContext = append(req.UserContext, blocks.environment)
 	}
 	req.UserContext = append(req.UserContext, blocks.text...)
+	var receipt *antigravity.OrchestratorReceipt
+	req.OnOrchestrator = func(r antigravity.OrchestratorReceipt) { receipt = &r }
 	next, err := g.runPrompt(ctx, req, emit)
 	if err != nil {
 		return err
@@ -501,6 +517,16 @@ func (g *geminiDesktop) executeWithContext(ctx context.Context, id string, req a
 	}
 	if session != next {
 		if err := SaveJSON(filepath.Join(dir, "session.json"), next); err != nil {
+			return err
+		}
+	}
+	if receipt != nil {
+		// Only role IDs and matched invocation counts, never prompts, tool data or thoughts.
+		record := struct {
+			TurnID string
+			antigravity.OrchestratorReceipt
+		}{current.turn, *receipt}
+		if err := SaveJSON(filepath.Join(dir, "orchestrator.json"), record); err != nil {
 			return err
 		}
 	}

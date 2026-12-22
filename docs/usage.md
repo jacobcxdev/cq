@@ -387,6 +387,16 @@ Sign in through Antigravity with `agy login` and check that `agy usage --json` r
 
 Look for Gemini under **Google** in the grouped picker. You can [put Google first](configuration.md#desktop-model-picker-order) without changing your default model.
 
+For coding tasks, choose an [Orchestrator](https://antigravity.google/docs/models/) variant. The effort selector controls the planner. CQ uses Gemini Hydrogen High for execution. The planner can answer a question directly, so a turn may have no executor calls.
+
+| Planner | Available efforts when supported by your account |
+| --- | --- |
+| Gemini Neon | Low, Medium, High, XHigh |
+| Gemini Carbon | Low, Medium, High |
+| Claude Opus 5.5 | Low, Medium, High |
+
+Explicit Orchestrator efforts use the Antigravity CLI’s text-only streaming input. Choose a standalone model for a prompt with images. If the CLI substitutes another planner or executor, CQ rejects the turn.
+
 The [Antigravity agent](https://antigravity.google/docs/ide/extensions/acp/) runs each task under your Google subscription. OpenAI model quota and API credits are unnecessary for Gemini inference. Desktop can still require a ChatGPT sign-in and access to its workspace settings. A Google error stops the turn without switching to another provider.
 
 Antigravity can retry a rate-limited request for several minutes. CQ keeps the chat connected during that wait. If Google still declines the request, the turn fails. You can then choose another model in the same chat. CQ does not resubmit the failed turn.
