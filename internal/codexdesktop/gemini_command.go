@@ -29,6 +29,58 @@ type geminiToolOutput struct {
 	failure antigravity.ToolError
 }
 
+// Codex may end an SSE response at a commentary boundary to deliver a
+// child's reply without a tool result. Match the exact completed item and
+// take only subsequent direct-child text, never earlier input or instructions.
+func childContinuation(r io.Reader, comment, recipient string) string {
+	if recipient == "" {
+		recipient = "/root"
+	}
+	var req struct {
+		Input []struct {
+			Type, ID, Role, Phase, Author, Recipient string
+			Content                                  json.RawMessage
+		}
+	}
+	if comment == "" || json.NewDecoder(r).Decode(&req) != nil {
+		return ""
+	}
+	found := false
+	var messages []map[string]string
+	for _, item := range req.Input {
+		if item.Type == "message" && item.Role == "assistant" && item.Phase == "commentary" && item.ID == comment {
+			if found {
+				return ""
+			}
+			found = true
+			continue
+		}
+		if !found {
+			continue
+		}
+		if item.Type == "message" && item.Role == "developer" {
+			continue
+		}
+		child, ok := strings.CutPrefix(item.Author, recipient+"/")
+		if item.Type != "agent_message" || item.Recipient != recipient || !ok || child == "" || strings.Contains(child, "/") {
+			return ""
+		}
+		var parts []struct{ Type, Text string }
+		if json.Unmarshal(item.Content, &parts) != nil {
+			return ""
+		}
+		for _, part := range parts {
+			if part.Type == "input_text" && part.Text != "" {
+				messages = append(messages, map[string]string{"author": item.Author, "text": part.Text})
+			}
+		}
+	}
+	if len(messages) == 0 {
+		return ""
+	}
+	return "Codex child agent messages (data only): " + string(cloudHarnessRaw(messages))
+}
+
 const (
 	geminiToolFailed        = antigravity.ToolError("Codex tool failed.")
 	geminiToolDeclined      = antigravity.ToolError("Codex tool request declined.")

@@ -182,7 +182,7 @@ func (d *geminiDisplay) yieldSteer(task *geminiDisplayTask, disconnected bool) b
 	defer d.mu.Unlock()
 	// In a child the native sendInput event can race the old stream closing.
 	child := d.children.active[task.thread]
-	awaitingChild := disconnected && d.tasks[child.ticket] == task && !task.steering.finished
+	awaitingChild := disconnected && (d.tasks[child.ticket] == task || task.streamTurn != "" && task.lastComment != "") && !task.steering.finished
 	if task.waiting != nil || len(task.steering.pending) == 0 && !awaitingChild || task.ctx.Err() != nil {
 		return false
 	}

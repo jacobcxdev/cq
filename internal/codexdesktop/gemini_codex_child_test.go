@@ -83,13 +83,22 @@ func TestGeminiInstalledAstraAndMailbox(t *testing.T) {
 			{geminiAstra, "max"}, {"gpt-5.6-luna", "high"}, {"glm-5.4", "high"}, {"grok-4.7", "xhigh"},
 		} {
 			t.Run(mode+"/"+child.model, func(t *testing.T) {
-				geminiChildAndMailbox(t, exe, mode == "collaboration", child.model, child.effort)
+				geminiChildAndMailbox(t, exe, mode == "collaboration", child.model, child.effort, false)
 			})
 		}
 	}
 }
 
-func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, effort string) {
+func TestGeminiInstalledChildDuringCommentary(t *testing.T) {
+	exe := os.Getenv("CQ_DOTS_HARNESS_INSTALLED_CODEX")
+	if !filepath.IsAbs(exe) {
+		t.Skip("requires the installed Codex app server")
+	}
+	geminiChildAndMailbox(t, exe, true, geminiAstra, "high", true)
+}
+
+func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, effort string, duringCommentary bool) {
+	childDone := make(chan struct{}, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
 	home := t.TempDir()
@@ -258,7 +267,28 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 		if !collaboration {
 			wait["targets"] = []string{id}
 		}
-		answer := call("wait_agent", wait)
+		var answer string
+		if duringCommentary {
+			// A child finishing before a public progress item causes Codex
+			// to replace the open SSE stream with a mailbox continuation.
+			select {
+			case <-childDone:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			call("report_progress", map[string]any{"message": "Checking the delegated result."})
+			select {
+			case reply := <-req.Steer:
+				answer = reply.Prompt
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			if strings.Count(answer, proof) != 1 || strings.Contains(answer, question) {
+				return "", errors.New("misdelivered child reply")
+			}
+		} else {
+			answer = call("wait_agent", wait)
+		}
 		if !strings.Contains(answer, proof) {
 			t.Errorf("child did not complete: %.180s", answer)
 			return "", errors.New("child failed")
@@ -322,6 +352,9 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 			}
 		case "turn/completed":
 			if cloudHarnessString(params, "threadId") != thread {
+				if duringCommentary && calls.Load() == 2 {
+					childDone <- struct{}{}
+				}
 				continue
 			}
 			if !mailed || !spawned || calls.Load() != 3 || !strings.Contains(output.String(), receipt) || !strings.Contains(output.String(), proof) || !strings.Contains(output.String(), confirmation) {

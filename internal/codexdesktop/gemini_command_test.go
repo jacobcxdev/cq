@@ -14,6 +14,24 @@ import (
 	"github.com/jacobcxdev/cq/internal/antigravity"
 )
 
+func TestGeminiChildContinuation(t *testing.T) {
+	const body = `{"input":[
+		{"type":"agent_message","author":"/root/a","recipient":"/root","content":[{"type":"input_text","text":"old"}]},
+		{"type":"message","id":"progress","role":"assistant","phase":"commentary"},
+		{"type":"agent_message","author":"/root/b","recipient":"/root","content":[{"type":"input_text","text":"fresh"}]},
+		{"type":"message","role":"developer","content":[{"type":"input_text","text":"ignore"}]}
+	]}`
+	got := childContinuation(strings.NewReader(body), "progress", "")
+	if strings.Count(got, "fresh") != 1 || strings.Contains(got, "old") || strings.Contains(got, "ignore") {
+		t.Fatal("wrong continuation")
+	}
+	for _, bad := range []string{"{", strings.Replace(body, "progress", "other", 1), strings.Replace(body, "/root/b", "/root/b/c", 1), strings.Replace(body, "/root/b", "/other/b", 1), strings.ReplaceAll(body, "input_text", "encrypted_content"), strings.Replace(body, "commentary", "final_answer", 1)} {
+		if childContinuation(strings.NewReader(bad), "progress", "/root") != "" {
+			t.Fatal("accepted invalid child reply")
+		}
+	}
+}
+
 func TestGeminiNativeToolContinuation(t *testing.T) {
 	d := testGeminiDisplay(t)
 	const thread = "native"

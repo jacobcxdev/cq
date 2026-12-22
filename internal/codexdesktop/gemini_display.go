@@ -34,6 +34,7 @@ type geminiDelta struct {
 }
 
 type geminiDisplayTask struct {
+	streamTurn, lastComment string
 	directChildModel        string
 	queuedTurn, queuedModel string
 	nativeAssignment        bool
@@ -220,8 +221,14 @@ func (d *geminiDisplay) claim(r *http.Request) (string, *geminiDisplayTask) {
 			}
 		}
 		known := q.match(meta.Turn, meta.Steer) >= 0
+		comment, path := task.lastComment, task.path
+		mail := !known && meta.Thread == task.thread && meta.Turn != "" && meta.Turn == task.streamTurn && comment != ""
 		d.mu.Unlock()
-		if !known {
+		var reply string
+		if mail {
+			reply = childContinuation(r.Body, comment, path)
+		}
+		if !known && reply == "" {
 			return "", nil
 		}
 		// Codex may start the continuation before closing the old stream.
@@ -234,9 +241,18 @@ func (d *geminiDisplay) claim(r *http.Request) (string, *geminiDisplayTask) {
 		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		if d.tasks[meta.Ticket] != task || q.handoff != ready || !q.receive(meta.Turn, meta.Steer) {
+		if d.tasks[meta.Ticket] != task || q.handoff != ready {
 			return "", nil
 		}
+		if mail {
+			if task.lastComment != comment || q.finished || len(q.pending)+len(q.input) >= cap(q.input) {
+				return "", nil
+			}
+			q.input <- antigravity.Steer{Prompt: reply}
+		} else if !q.receive(meta.Turn, meta.Steer) {
+			return "", nil
+		}
+		task.lastComment = ""
 		q.handoff = make(chan struct{})
 		return meta.Ticket, task
 	}
@@ -247,6 +263,7 @@ func (d *geminiDisplay) claim(r *http.Request) (string, *geminiDisplayTask) {
 			return "", nil
 		}
 		task.started = true
+		task.streamTurn = meta.Turn
 		task.steering.receive(meta.Turn, meta.Steer)
 		d.mu.Unlock()
 		tools, err := task.nativeTools(r.Body)
@@ -269,6 +286,7 @@ func (d *geminiDisplay) claim(r *http.Request) (string, *geminiDisplayTask) {
 		return "", nil
 	}
 	task.waiting = nil
+	task.lastComment = ""
 	task.steering.receive(meta.Turn, meta.Steer)
 	if pending.failure != "" {
 		result.failure = pending.failure
@@ -404,6 +422,9 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 		item["status"], item["phase"] = "completed", "final_answer"
 		if commentary {
 			item["phase"] = "commentary"
+			d.mu.Lock()
+			task.lastComment = itemID
+			d.mu.Unlock()
 		}
 		content := part(answer.String())
 		item["content"] = []any{content}
