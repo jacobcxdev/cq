@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -17,6 +18,35 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+func TestWindowsMSIWaitForExecutable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cq.exe")
+	if err := waitWindowsMSIExecutable(t.Context(), path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("predecessor"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	err = waitWindowsMSIExecutable(ctx, path)
+	if closeErr := file.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Fatalf("open predecessor: %v", err)
+	}
+	if err := waitWindowsMSIExecutable(t.Context(), path); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "predecessor" {
+		t.Fatalf("probe modified predecessor: %v", err)
+	}
+}
 
 func TestWindowsMSIScheduledProxyHandoff(t *testing.T) {
 	for _, tc := range []string{"running", "replaced", "stop failed"} {
