@@ -91,6 +91,7 @@ type persistedServiceSnapshot struct {
 }
 
 type serviceStateStore interface {
+	LoadForStatus() (installstate.Record, error)
 	Load() (installstate.Record, error)
 	Save(installstate.Record) error
 	Remove() error
@@ -318,7 +319,7 @@ func (lifecycle *serviceLifecycle) Status(ctx context.Context) (serviceStatus, e
 		return serviceStatus{}, fmt.Errorf("inspect services: %w", err)
 	}
 	status.SchemaVersion = serviceStatusSchemaVersion
-	record, err := lifecycle.Store.Load()
+	record, err := lifecycle.Store.LoadForStatus()
 	if err == nil {
 		status.Owner = record.Owner
 		status.Executable = record.Executable

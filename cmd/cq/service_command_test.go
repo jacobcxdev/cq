@@ -110,6 +110,31 @@ func TestResolveServiceExecutablePreservesVerifiedStablePath(t *testing.T) {
 	}
 }
 
+func TestServiceStatusMainSkipsCompatibilityWrites(t *testing.T) {
+	if action := os.Getenv("CQ_TEST_SERVICE_EPOCH"); action != "" {
+		ensureCompatibilityEpoch = func() error { return errors.New("would initialise compatibility") }
+		serviceLifecycleFactory = func(string) (*serviceLifecycle, error) {
+			lifecycle, _, _ := newServiceHarness(t)
+			return lifecycle, nil
+		}
+		os.Args = append([]string{"cq", "service"}, strings.Fields(action)...)
+		main()
+		return
+	}
+	for _, action := range []string{"status", "status --json", "restart", "install", "uninstall"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestServiceStatusMainSkipsCompatibilityWrites$")
+		cmd.Env = append(os.Environ(), "CQ_TEST_SERVICE_EPOCH="+action)
+		out, err := cmd.CombinedOutput()
+		if strings.HasPrefix(action, "status") {
+			if err != nil || !bytes.Contains(out, []byte("test.proxy")) {
+				t.Errorf("%s: %v: %s", action, err, out)
+			}
+		} else if err == nil || !bytes.Contains(out, []byte("would initialise compatibility")) {
+			t.Errorf("%s did not enforce compatibility: %v: %s", action, err, out)
+		}
+	}
+}
+
 func TestRunServiceStatusWritesStableJSON(t *testing.T) {
 	lifecycle, _, _ := newServiceHarness(t)
 	if err := lifecycle.Install(context.Background(), installstate.OwnerGo); err != nil {

@@ -382,7 +382,9 @@ func main() {
 		}
 		return
 	}
-	if !isCodexHarnessCommand(os.Args[1:]) {
+	// Service status is read-only and must not initialise the compatibility epoch.
+	serviceStatusOnly := len(os.Args) >= 3 && os.Args[1] == "service" && os.Args[2] == "status"
+	if !serviceStatusOnly && !isCodexHarnessCommand(os.Args[1:]) {
 		if err := ensureCompatibilityEpoch(); err != nil {
 			fmt.Fprintf(os.Stderr, "cq: compatibility: %v\n", err)
 			os.Exit(1)

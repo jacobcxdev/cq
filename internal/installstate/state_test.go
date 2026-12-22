@@ -41,6 +41,41 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 }
 
+func TestStoreStatusUsesPrivateStateWithoutChangingAuthority(t *testing.T) {
+	store := newTestStore(t)
+	want := validRecord(filepath.Join(store.Roots.State, executableName()))
+	if err := store.Save(want); err != nil {
+		t.Fatal(err)
+	}
+	store.FS = fsutil.OSFileSystem{}
+	got, err := store.LoadForStatus()
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("LoadForStatus() = %#v, %v", got, err)
+	}
+	if runtime.GOOS == "windows" {
+		// The fixture is outside registered AppData. Only the status
+		// inspection should have scoped itself to this private tree.
+		if _, err := store.Load(); !errors.Is(err, fsutil.ErrUnsafeSecurePath) {
+			t.Fatalf("mutation authority changed: %v", err)
+		}
+	}
+	testutil.SetMode(t, store.Roots.State, 0o777)
+	if _, err := store.LoadForStatus(); !errors.Is(err, fsutil.ErrUnsafeSecurePath) {
+		t.Fatalf("writable state directory: %v", err)
+	}
+	testutil.SetPrivateDir(t, store.Roots.State)
+	testutil.SetMode(t, store.Path(), 0o644)
+	if _, err := store.LoadForStatus(); !errors.Is(err, fsutil.ErrUnsafeSecurePath) {
+		t.Fatalf("non-private manifest: %v", err)
+	}
+	if err := os.Remove(store.Path()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LoadForStatus(); !errors.Is(err, ErrNotInstalled) {
+		t.Fatalf("missing manifest: %v", err)
+	}
+}
+
 func TestStoreLoadReportsMissingInstallation(t *testing.T) {
 	store := newTestStore(t)
 

@@ -17,10 +17,14 @@ var remoteControlHost = regexp.MustCompile(`^remote-control:env_[a-zA-Z0-9_-]{1,
 // Resolve the registered Desktop manager lazily. A page without this service
 // must never fall back to local app-server calls for a remote conversation.
 func desktopSubmissionScript(s *Settings, target string) string {
+	return desktopManagerScript(s, desktopSubmissionJS, target)
+}
+
+func desktopManagerScript(s *Settings, script, target string) string {
 	if s == nil || s.NativeBindings == nil || s.NativeBindings.Rspack == nil || s.NativeBindings.BusAsset == "" {
 		return ""
 	}
-	return "(" + desktopSubmissionJS + ")(async()=>{const r=(await import(" + nativeJSON("app://-/assets/"+s.NativeBindings.BusAsset) + ")).__webpack_require__;" +
+	return "(" + script + ")(async()=>{const r=(await import(" + nativeJSON("app://-/assets/"+s.NativeBindings.BusAsset) + ")).__webpack_require__;" +
 		`const ids=Object.keys(r.m).filter(k=>{const f=String(r.m[k]);return f.includes('appServices:')&&f.includes('setAppServices:')});if(ids.length===1)return r(ids[0]).appServices},` + target + ")"
 }
 
