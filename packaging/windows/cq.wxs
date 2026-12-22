@@ -137,7 +137,8 @@
            A per-user rollback cannot reliably recreate its Installer keys.
            Skipping the flush leaves an open script and causes MSI 2613. -->
       <InstallExecuteAgain Sequence="4400" Condition="NOT Installed" />
-      <Custom Action="CommitCQProxy" After="InstallCQServices" Condition="NOT Installed" />
+      <!-- Queue commit-only work in the final script, after product publication. -->
+      <Custom Action="CommitCQProxy" After="PublishProduct" Condition="NOT Installed" />
       <Custom
           Action="UninstallCQServices"
           Before="RemoveFiles"
