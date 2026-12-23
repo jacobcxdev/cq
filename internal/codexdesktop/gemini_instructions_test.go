@@ -74,7 +74,7 @@ func TestGeminiLargeSkillSelection(t *testing.T) {
 		t.Errorf("initial prompt got %d bytes, want %d: %v", len(got), len(want), err)
 	}
 	steer := func(id int) error {
-		_, _, err := g.prepareSteer(b, "chat", thread, cloudMessage{"id": cloudHarnessRaw(id)}, cloudMessage{"expectedTurnId": cloudHarnessRaw("active"), "input": cloudHarnessRaw(input)})
+		_, _, err := g.prepareSteer(b, cloudHarnessID(cloudHarnessRaw(id)), "chat", thread, cloudMessage{"id": cloudHarnessRaw(id)}, cloudMessage{"expectedTurnId": cloudHarnessRaw("active"), "input": cloudHarnessRaw(input)})
 		return err
 	}
 	if err := steer(1); err != nil || g.pending["1"].steer == nil || g.pending["1"].steer.input.Prompt != want {

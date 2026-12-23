@@ -560,7 +560,7 @@ func TestDesktopModelSwitchRecovery(t *testing.T) {
 			}
 			h.gateway = cloudHarnessSourceGateway{write: write}
 			h.b.local = &cloudLocal{input: cloudTestWriter{write: func(raw []byte) (int, error) { return len(raw), write("stdio", raw) }}}
-			scope, err := h.switchDesktopRoute("target", next, "low", desktopRoute{provider: "openai", base: "http://127.0.0.1:1234/display", acp: true})
+			scope, err := h.switchDesktopRoute("stdio", "target", next, "low", desktopRoute{provider: "openai", base: "http://127.0.0.1:1234/display", acp: true})
 			if thread.switchClosed != nil {
 				t.Error("retained pending close")
 			}
@@ -707,7 +707,7 @@ func TestDesktopModelSwitchRequiresEmptyRollout(t *testing.T) {
 				h.observe(cloudHarnessRaw(reply))
 				return len(raw), nil
 			}}}
-			err := h.prepareFirstDesktopSwitch("fresh", "openai")
+			err := h.prepareFirstDesktopSwitch("stdio", "fresh", "openai")
 			refused := failure != "" && failure != "late settings"
 			if failure == "late settings" && reads != 2 || failure == "changed source" && reads != 1 || failure == "changed" && reads != 3 {
 				t.Fatalf("unexpected number of native reads: %d", reads)

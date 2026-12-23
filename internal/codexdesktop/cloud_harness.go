@@ -510,6 +510,16 @@ func (h *cloudHarness) prepareFrom(source string, request cloudMessage, raw []by
 	}
 	if source != "stdio" {
 		request, raw = h.b.prepareDesktopRequest(request, raw)
+		if g := h.b.deps.gemini; g != nil {
+			forward, delegated, err := h.b.prepareDesktopModel(source, g, request, raw)
+			if err != nil {
+				return nil, err
+			}
+			if delegated {
+				request = cloudHarnessObject(forward)
+			}
+			raw = forward
+		}
 	}
 	forward, err := h.prepareProfile(source, request, raw)
 	if err == nil && len(request["id"]) != 0 {
@@ -529,7 +539,7 @@ func (h *cloudHarness) prepareFrom(source string, request cloudMessage, raw []by
 
 func (h *cloudHarness) prepareProfile(source string, request cloudMessage, raw []byte) ([]byte, error) {
 	method := request.method()
-	fork := method == "thread/fork" && source == "stdio" && desktopUsesACP(cloudHarnessModel(cloudHarnessObject(request["params"])))
+	fork := method == "thread/fork" && desktopUsesACP(cloudHarnessModel(cloudHarnessObject(request["params"])))
 	if !fork && method != "thread/start" && method != "thread/resume" && !cloudHarnessSubmission(method) && method != "thread/settings/update" && method != "thread/unsubscribe" && method != "thread/archive" && method != "thread/goal/set" && method != "thread/goal/clear" {
 		return raw, nil
 	}
@@ -2019,8 +2029,8 @@ func (h *cloudHarness) observeFrom(source string, raw []byte) bool {
 	h.mu.Lock()
 	// This close belongs to the private unsubscribe/resume pair. Keep
 	// the Desktop subscription and its ACP history cursor intact.
-	if source == "stdio" && message.method() == "thread/closed" {
-		if thread := h.threads[cloudThreadID(message["params"])]; thread != nil && thread.switchClosed != nil {
+	if message.method() == "thread/closed" {
+		if thread := h.threads[cloudThreadID(message["params"])]; thread != nil && thread.switchClosed != nil && cloudHarnessActivitySource(thread, source) {
 			close(thread.switchClosed)
 			thread.switchClosed = nil
 			h.mu.Unlock()
@@ -2293,8 +2303,8 @@ func (h *cloudHarness) observeFrom(source string, raw []byte) bool {
 		}
 		if gatewayEvent && len(message["id"]) == 0 {
 			switch message.method() {
-			case "turn/started", "turn/completed", "thread/closed", "thread/settings/updated", "item/started", "item/completed":
-				g.observe(raw)
+			case "turn/started", "turn/completed", "thread/closed", "thread/settings/updated", "item/started", "item/completed", "thread/reverted":
+				g.observeFrom(source, raw)
 			}
 		}
 	}

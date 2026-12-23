@@ -42,7 +42,10 @@ type cloudHarnessGatewayStream struct {
 	writer             *cloudHarnessGatewaySession
 	resumes            map[string]cloudMessage
 	inputSequence      uint64
-	prepared           map[uint64]cloudHarnessGatewayPrepared
+	// Keep the last projected reply for an unacknowledged server replay.
+	replySequence  uint64
+	projectedReply []byte
+	prepared       map[uint64]cloudHarnessGatewayPrepared
 }
 
 type cloudHarnessGatewayPrepared struct {
@@ -55,6 +58,7 @@ type cloudHarnessGatewayPrepared struct {
 const cloudHarnessGatewayPreparedLimit = 128
 
 type cloudHarnessGatewaySession struct {
+	chunks                    cloudGatewayChunks
 	native, backend           *websocket.Conn
 	nativeWrite, backendWrite sync.Mutex
 	generation                uint64
@@ -316,6 +320,9 @@ func (g *cloudHarnessGateway) currentSession(session *cloudHarnessGatewaySession
 func (g *cloudHarnessGateway) message(session *cloudHarnessGatewaySession, toNative bool, raw []byte) ([]byte, error) {
 	envelope, ok := decodeCloudGatewayEnvelope(raw)
 	if !ok {
+		if !toNative {
+			g.observeChunk(session, raw)
+		}
 		if toNative {
 			fields, valid := cloudGatewayObject(raw)
 			kind, clientID, streamID := cloudHarnessString(fields, "type"), cloudHarnessString(fields, "client_id"), cloudHarnessString(fields, "stream_id")
@@ -379,6 +386,10 @@ func (g *cloudHarnessGateway) message(session *cloudHarnessGatewaySession, toNat
 		first := envelope.Sequence > g.outputs[source]
 		if first {
 			g.outputs[source] = envelope.Sequence
+		} else if stream := g.streams[source]; stream != nil && stream.replySequence == envelope.Sequence {
+			replay := stream.projectedReply
+			g.mu.Unlock()
+			return replay, nil
 		}
 		g.mu.Unlock()
 		if g.h != nil && envelope.Method == "" {
@@ -402,6 +413,21 @@ func (g *cloudHarnessGateway) message(session *cloudHarnessGatewaySession, toNat
 			g.completePrepared(source, envelope.ID)
 		}
 		g.h.observeFrom(source, rpc)
+		if desktop := g.h.b.deps.gemini; desktop != nil && envelope.Method == "" {
+			reply := desktop.observeFrom(source, rpc)
+			if !bytes.Equal(reply, rpc) {
+				updated, err := cloudHarnessGatewayPreparedEnvelope(raw, envelope.Fields, reply)
+				if err != nil {
+					return raw, nil
+				}
+				g.mu.Lock()
+				if stream := g.streams[source]; stream != nil {
+					stream.replySequence, stream.projectedReply = envelope.Sequence, updated
+				}
+				g.mu.Unlock()
+				return updated, nil
+			}
+		}
 		return raw, nil
 	}
 	reserved, retained := false, false
@@ -442,6 +468,7 @@ func (g *cloudHarnessGateway) message(session *cloudHarnessGatewaySession, toNat
 	}
 	prepared, err := g.h.prepareFrom(source, envelope.Message, rpc)
 	if err != nil {
+		g.cancelPending(source, envelope.ID)
 		return nil, errors.New("native gateway preparation unavailable")
 	}
 	changed := !bytes.Equal(prepared, rpc)
@@ -503,8 +530,14 @@ func (g *cloudHarnessGateway) cancelPending(source string, id json.RawMessage) {
 	if g.h == nil || id == nil {
 		return
 	}
-	g.h.mu.Lock()
 	key := cloudHarnessRequestKey(source, id)
+	if desktop := g.h.b.deps.gemini; desktop != nil {
+		desktop.mu.Lock()
+		desktop.reject(desktop.pending[key])
+		delete(desktop.pending, key)
+		desktop.mu.Unlock()
+	}
+	g.h.mu.Lock()
 	pending, found := g.h.requests[key]
 	delete(g.h.requests, key)
 	g.h.mu.Unlock()
@@ -571,6 +604,18 @@ func (g *cloudHarnessGateway) detach(source string) {
 	g.mu.Unlock()
 	if g.h == nil {
 		return
+	}
+	// A network reconnect preserves the stream. Only an explicit client
+	// close or a new initialize releases its unacknowledged operations.
+	if desktop := g.h.b.deps.gemini; desktop != nil {
+		desktop.mu.Lock()
+		for key, rpc := range desktop.pending {
+			if strings.HasPrefix(key, source+"\x00") {
+				desktop.reject(rpc)
+				delete(desktop.pending, key)
+			}
+		}
+		desktop.mu.Unlock()
 	}
 	g.h.mu.Lock()
 	for _, thread := range g.h.threads {

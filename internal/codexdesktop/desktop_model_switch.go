@@ -12,13 +12,16 @@ import (
 
 var errDesktopSwitch = errors.New("could not verify this chat’s model selection. Reopen the chat and try again")
 
-// Every local picker choice passes here after Dot ownership checks. The
+// Both local and remote picker choices use the same model and task routing. The
 // existing proxy decides the upstream for Responses models. Only the ACP
 // transport needs an extra task ticket and a separate continuity cursor.
-func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, raw []byte) ([]byte, bool, error) {
+func (b *cloudBridge) prepareDesktopModel(source string, g *geminiDesktop, msg cloudMessage, raw []byte) ([]byte, bool, error) {
 	method := msg.method()
 	switch method {
 	case "config/value/write", "config/batchWrite":
+		if source != "stdio" {
+			return raw, false, nil
+		}
 		return geminiConfigWrite(msg, raw), false, nil
 	case "model/list", "thread/start", "thread/resume", "thread/settings/update", "thread/fork", "turn/start", "turn/steer", "thread/queue/add", "thread/queue/start", "thread/compact/start":
 	default:
@@ -38,27 +41,50 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 		return raw, false, nil
 	}
 	id := cloudThreadID(msg["params"])
-	key := cloudHarnessID(msg["id"])
+	key := cloudHarnessRequestKey(source, msg["id"])
+	if source != "stdio" && len(msg["id"]) == 0 {
+		return raw, false, nil
+	}
 	rpc := geminiRPC{method: method, thread: id, model: model, effort: geminiEffort(params)}
 	if method == "model/list" {
+		if source != "stdio" {
+			// Keep the reply on the requesting gateway stream. Discovery must
+			// never block the native output reader or write to local stdio.
+			if (provider == "" || provider == "openai") && cloudHarnessString(params, "cursor") == "" && g.discover(b.ctx) == nil {
+				g.track(key, rpc)
+			}
+			return raw, false, nil
+		}
 		return g.preparePicker(b, msg, params, raw)
 	}
 	thread, known, err := g.desktopThread(method, id)
 	if err != nil {
 		return nil, true, err
 	}
+	origin, bound, chosen := b.harness.desktopBinding(source, id)
+	if source != "stdio" {
+		// Native-only gateway traffic already goes through gatewayParent.
+		// A remote turn needs its own confirmed subscription, even when
+		// Desktop happens to have the same conversation open.
+		if !selected && !desktopUsesACP(thread.model) && !desktopUsesACP(bound) && !desktopUsesACP(chosen) && thread.ticket == "" {
+			return raw, false, nil
+		}
+		if method != "thread/start" && method != "thread/resume" && origin == "" {
+			return nil, true, errDesktopSwitch
+		}
+	}
 	// Steering belongs to the in-flight turn, even if the next model has
 	// already been selected in the picker.
 	if method == "turn/steer" {
 		if thread.ticket != "" {
-			return g.prepareSteer(b, id, thread, msg, params)
+			return g.prepareSteer(b, key, id, thread, msg, params)
 		}
 		if !selected {
 			return raw, false, nil
 		}
 		return nil, true, errDesktopSwitch
 	}
-	origin, bound, chosen := b.harness.desktopBinding(id)
+
 	if rpc.model == "" {
 		if known {
 			rpc.model = thread.model
@@ -137,7 +163,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 	rpc.provider = "openai"
 	if thread.parent != "" && (rpc.model != thread.model || bound != "" && bound != rpc.model) {
 		if !acp && !g.nativeChildModel(rpc.model) ||
-			!b.harness.confirmIdleChild(rpc, thread, params) {
+			!b.harness.confirmIdleChild(source, rpc, thread, params) {
 			return nil, true, errDesktopSwitch
 		}
 	}
@@ -201,7 +227,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 			return nil, true, errors.New("send work to multi-agent v2 sub-agents through their parent")
 		}
 		if rebind && (acp || desktopUsesACP(bound)) {
-			if err := b.harness.prepareFirstDesktopSwitch(id, rpc.provider); err != nil {
+			if err := b.harness.prepareFirstDesktopSwitch(source, id, rpc.provider); err != nil {
 				return nil, true, err
 			}
 		}
@@ -229,7 +255,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 			if err != nil {
 				return nil, true, err
 			}
-			scope, err := b.harness.switchDesktopRoute(id, rpc.model, rpc.effort, route)
+			scope, err := b.harness.switchDesktopRoute(source, id, rpc.model, rpc.effort, route)
 			if err != nil {
 				return nil, true, err
 			}
@@ -265,7 +291,7 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 		if g.display == nil || b.harness != nil && (origin != rpc.provider || bound == "") {
 			return nil, true, errDesktopSwitch
 		}
-		return g.prepareAgentTurn(msg, params, thread, rpc, variant, task, b)
+		return g.prepareAgentTurn(key, msg, params, thread, rpc, variant, task, b)
 	default:
 		return raw, false, nil
 	}
@@ -283,7 +309,7 @@ func validDesktopFork(result cloudMessage, parent, child, provider, model string
 
 // Spawned threads inherit their parent's provider. Confirm the original
 // Codex ancestry before changing either the selected model or its binding.
-func (h *cloudHarness) confirmIdleChild(rpc geminiRPC, child geminiThread, params cloudMessage) bool {
+func (h *cloudHarness) confirmIdleChild(source string, rpc geminiRPC, child geminiThread, params cloudMessage) bool {
 	if h == nil || rpc.thread == "" || rpc.thread == child.parent || child.turn != "" ||
 		child.ticket != "" || child.assignment != "" || child.compact != nil {
 		return false
@@ -295,7 +321,7 @@ func (h *cloudHarness) confirmIdleChild(rpc geminiRPC, child geminiThread, param
 		}
 	} else {
 		h.mu.Lock()
-		ok := h.threads[rpc.thread].canSwitchDesktopRoute(rpc.provider)
+		ok := h.threads[rpc.thread].canSwitchDesktopRoute(source, rpc.provider)
 		h.mu.Unlock()
 		if !ok {
 			return false
@@ -386,23 +412,22 @@ func (route desktopRoute) apply(params cloudMessage) {
 	params["config"] = cloudHarnessRaw(config)
 }
 
-// Only admit a switch for an existing local Desktop subscription, never a
-// guessed thread ID, a remote-only thread, or a provider we don't own.
-func (h *cloudHarness) desktopBinding(id string) (provider, bound, selected string) {
+// A subscription on one client cannot authorise a switch on another.
+func (h *cloudHarness) desktopBinding(source, id string) (provider, bound, selected string) {
 	if h == nil || id == "" {
 		return "", "", ""
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	t := h.threads[id]
-	if t == nil || !t.owned || !t.subscriptions["stdio"] || t.ephemeral {
+	if t == nil || !t.owned || !t.subscriptions[source] || t.ephemeral {
 		return "", "", ""
 	}
 	return cloudHarnessString(t.settings, "modelProvider"), t.boundModel, t.selectedModel
 }
 
-func (t *cloudHarnessThread) canSwitchDesktopRoute(provider string) bool {
-	return t != nil && t.owned && t.subscriptions["stdio"] && !t.ephemeral && !t.active &&
+func (t *cloudHarnessThread) canSwitchDesktopRoute(source, provider string) bool {
+	return t != nil && t.owned && t.subscriptions[source] && !t.ephemeral && !t.active &&
 		t.pendingTurns == 0 && t.pendingSettings == 0 && !t.goalMutationPending && t.goalHold == nil &&
 		cloudHarnessString(t.settings, "modelProvider") == provider
 }
@@ -410,7 +435,7 @@ func (t *cloudHarnessThread) canSwitchDesktopRoute(provider string) bool {
 // Codex defers writing a new chat until its first message. Detaching before
 // that loses the thread. An explicit read with turns materialises the empty
 // rollout. Confirm it is addressable before allowing the ordinary switch.
-func (h *cloudHarness) prepareFirstDesktopSwitch(id, provider string) error {
+func (h *cloudHarness) prepareFirstDesktopSwitch(source, id, provider string) error {
 	if h == nil {
 		return errDesktopSwitch
 	}
@@ -424,7 +449,7 @@ func (h *cloudHarness) prepareFirstDesktopSwitch(id, provider string) error {
 	}
 	epoch := t.sourceEpoch
 	eligible := func() bool {
-		return h.threads[id] == t && t.sourceEpoch == epoch && t.awaitingRollout && t.canSwitchDesktopRoute(provider) && t.activeTurnID == "" && t.completedTurnID == ""
+		return h.threads[id] == t && t.sourceEpoch == epoch && t.awaitingRollout && t.canSwitchDesktopRoute(source, provider) && t.activeTurnID == "" && t.completedTurnID == ""
 	}
 	// A settings acknowledgement can precede its notification. Retry only
 	// these two reads, and only while the very same chat is still idle.
@@ -468,17 +493,17 @@ func (h *cloudHarness) verifyEmptyDesktopRollout(id, provider string) error {
 
 // A settings update selects the next model. Wait for its turn boundary
 // before changing transport, so edits during generation never kill a stream.
-func (h *cloudHarness) switchDesktopRoute(id, model, effort string, route desktopRoute) (geminiScope, error) {
+func (h *cloudHarness) switchDesktopRoute(source, id, model, effort string, route desktopRoute) (geminiScope, error) {
 	if h == nil {
 		return geminiScope{}, errDesktopSwitch
 	}
 	h.op.Lock()
 	defer h.op.Unlock()
-	return h.reopenDesktop(id, model, effort, route.provider, &route, false)
+	return h.reopenDesktop(source, id, model, effort, route.provider, &route, false)
 }
 
 // Callers hold h.op. A cold reopen also releases the failed MCP assembly.
-func (h *cloudHarness) reopenDesktop(id, model, effort, provider string, route *desktopRoute, recoverTools bool) (geminiScope, error) {
+func (h *cloudHarness) reopenDesktop(source, id, model, effort, provider string, route *desktopRoute, recoverTools bool) (geminiScope, error) {
 	var empty geminiScope
 	// Codex may acknowledge a settings update before sending the matching
 	// notification. Retry an invalidated read, never a submitted turn.
@@ -488,7 +513,7 @@ func (h *cloudHarness) reopenDesktop(id, model, effort, provider string, route *
 	for attempt := 0; ; attempt++ {
 		h.mu.Lock()
 		t = h.threads[id]
-		if !t.canSwitchDesktopRoute(provider) || t.awaitingRollout || recoverTools && !t.canRecoverAppTools() {
+		if !t.canSwitchDesktopRoute(source, provider) || t.awaitingRollout || recoverTools && !t.canRecoverAppTools() {
 			h.mu.Unlock()
 			return empty, errors.New("wait for the current turn to finish before switching model")
 		}
@@ -537,6 +562,10 @@ func (h *cloudHarness) reopenDesktop(id, model, effort, provider string, route *
 		}
 	}
 
+	primary, restore, err := h.suspendSubscriptions(id)
+	if err != nil {
+		return empty, err
+	}
 	resume := func(dest *desktopRoute, target, level string) (geminiScope, error) {
 		params := cloudHarnessResumeParams(snapshot, target, snapshot.cwd)
 		if snapshot.runtimeConfig != nil {
@@ -555,7 +584,7 @@ func (h *cloudHarness) reopenDesktop(id, model, effort, provider string, route *
 				replay["collaborationMode"] = cloudHarnessRaw(mode)
 			}
 		}
-		result, err := h.call("thread/resume", params)
+		result, err := h.callOn(primary, "thread/resume", params)
 		if err != nil || cloudThreadID(cloudHarnessRaw(result)) != id || cloudHarnessString(result, "modelProvider") != provider || cloudHarnessString(result, "model") != target {
 			return empty, errDesktopSwitch
 		}
@@ -563,14 +592,6 @@ func (h *cloudHarness) reopenDesktop(id, model, effort, provider string, route *
 			return empty, err
 		}
 		return geminiNativeScope(result).updated(replay), nil
-	}
-	primary, restore, err := h.suspendSubscriptions(id)
-	if err != nil {
-		return empty, err
-	}
-	if primary != "stdio" {
-		_ = restore("")
-		return empty, errDesktopSwitch
 	}
 	// A live systemError thread acknowledges the model but ignores
 	// endpoint overrides. Only resume after the app-server confirms
@@ -599,12 +620,12 @@ func (h *cloudHarness) reopenDesktop(id, model, effort, provider string, route *
 	if err != nil {
 		// If some subscribers resumed before another failed, every one
 		// must release the attempted endpoint before the old model returns.
-		// Otherwise only stdio could have acquired it (including a lost ACK).
+		// Otherwise only the primary could have acquired it (including a lost ACK).
 		var rollback error
 		if resumed {
 			_, _, rollback = h.suspendSubscriptions(id)
 		} else {
-			_, rollback = h.call("thread/unsubscribe", map[string]string{"threadId": id})
+			_, rollback = h.callOn(primary, "thread/unsubscribe", map[string]string{"threadId": id})
 		}
 		if rollback == nil {
 			_, rollback = resume(snapshot.route, snapshot.boundModel, cloudHarnessString(snapshot.settings, "effort"))

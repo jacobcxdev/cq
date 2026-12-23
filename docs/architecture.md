@@ -91,6 +91,13 @@ turn’s `orchestrator.json` records the native turn ID, model IDs, and matched
 call counts. A planner-only answer has zero executor calls. After completion,
 CQ reads the session’s ACP usage update without issuing another prompt.
 
+When a phone connects to Desktop through remote control, the host adds
+the same Antigravity models and efforts to the first page of `model/list`.
+The gateway matches each reply to its client, stream, and request ID.
+On reconnect it reuses the prepared request so a retry keeps the same
+turn ticket. A remote model switch requires a confirmed subscription on
+that stream. The host restores the other subscribers after the switch.
+
 Gemini and Orchestrator threads use Codex’s built-in `openai` provider.
 CQ sets the thread’s `openai_base_url` to its local display for ACP turns.
 An expiring ticket binds each ACP task to its native thread and turn.
@@ -543,8 +550,10 @@ goal edits or pauses take precedence over CQ's automatic restoration. A durable
 receipt records hold ownership without storing goal text, so a replacement
 broker can recover a verified hold. An interrupted pause without a verified
 native result remains paused rather than guessing ownership.
-Observed resume requests remain candidates when large history responses are
-chunked; native unsubscribe results establish which candidates were subscribed.
+For segmented replies the gateway tracks matching model selections and
+active turn completions using native metadata. It forwards the original
+segments and acknowledgements unchanged. If it cannot confirm a resume,
+the request remains a candidate until native unsubscribe confirms ownership.
 Other chats and spawned children retain their subscriptions. Gateway reconnects
 preserve logical ownership; replayed traffic cannot repeat preparation or clear
 a newer active turn. Completion or idle notices from a secondary connection

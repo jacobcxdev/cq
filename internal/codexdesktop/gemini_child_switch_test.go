@@ -60,7 +60,7 @@ func TestGeminiDirectChildTicket(t *testing.T) {
 	child := geminiThread{model: model, provider: "openai", parent: "parent"}
 	rpc := geminiRPC{method: "turn/start", thread: "child", model: model, provider: "openai", effort: "low"}
 	msg := cloudHarnessObject([]byte(`{"id":1,"method":"turn/start"}`))
-	if _, _, err := g.prepareAgentTurn(msg, cloudMessage{}, child, rpc, "gemini-4-neon-low", geminiTask{Prompt: "direct"}, b); err != nil {
+	if _, _, err := g.prepareAgentTurn(cloudHarnessID(msg["id"]), msg, cloudMessage{}, child, rpc, "gemini-4-neon-low", geminiTask{Prompt: "direct"}, b); err != nil {
 		t.Fatal(err)
 	}
 	ticket := g.threads["child"].ticket
@@ -112,39 +112,39 @@ func TestGeminiChildSwitchEligibility(t *testing.T) {
 		h.observe(cloudHarnessRaw(map[string]any{"id": request["id"], "result": map[string]any{"thread": info}}))
 		return len(raw), nil
 	}}}
-	if !h.confirmIdleChild(rpc, child, nil) {
+	if !h.confirmIdleChild("stdio", rpc, child, nil) {
 		t.Fatal("refused idle child")
 	}
 	for key, value := range map[string]any{"id": "other", "modelProvider": "other", "ephemeral": true, "status": map[string]string{"type": "active"}, "source": "vscode"} {
 		before := info[key]
 		info[key] = value
-		if h.confirmIdleChild(rpc, child, nil) {
+		if h.confirmIdleChild("stdio", rpc, child, nil) {
 			t.Fatalf("ignored changed %s", key)
 		}
 		info[key] = before
 	}
 	for key, before := range spawn {
 		spawn[key] = "other"
-		if h.confirmIdleChild(rpc, child, nil) {
+		if h.confirmIdleChild("stdio", rpc, child, nil) {
 			t.Fatalf("ignored changed %s", key)
 		}
 		spawn[key] = before
 	}
 	for _, field := range []*string{&child.ticket, &child.turn, &child.assignment} {
 		*field = "pending"
-		if h.confirmIdleChild(rpc, child, nil) {
+		if h.confirmIdleChild("stdio", rpc, child, nil) {
 			t.Fatal("accepted an active child")
 		}
 		*field = ""
 	}
 	route.pendingTurns = 1
-	if h.confirmIdleChild(rpc, child, nil) {
+	if h.confirmIdleChild("stdio", rpc, child, nil) {
 		t.Fatal("accepted pending work")
 	}
 	route.pendingTurns = 0
 	rpc.method = "thread/resume"
 	for _, params := range []string{`{"path":"other"}`, `{"history":[]}`} {
-		if h.confirmIdleChild(rpc, child, cloudHarnessObject([]byte(params))) {
+		if h.confirmIdleChild("stdio", rpc, child, cloudHarnessObject([]byte(params))) {
 			t.Fatal("allowed client override of child identity")
 		}
 	}

@@ -20,7 +20,7 @@ func geminiPrepare(t *testing.T, g *geminiDesktop, b *cloudBridge, request strin
 	if err := json.Unmarshal([]byte(request), &msg); err != nil {
 		t.Fatal(err)
 	}
-	return b.prepareDesktopModel(g, msg, []byte(request))
+	return b.prepareDesktopModel("stdio", g, msg, []byte(request))
 }
 
 func TestGeminiPickerDoesNotBlockChat(t *testing.T) {
