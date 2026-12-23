@@ -95,6 +95,13 @@ func TestZAIPeakHoldHTTP(t *testing.T) {
 }
 
 func TestZAIPeakHoldWebSocket(t *testing.T) {
+	t.Run("off peak", func(t *testing.T) { testZAIPeakHoldWebSocket(t, false) })
+	t.Run("disable current while waiting", func(t *testing.T) { testZAIPeakHoldWebSocket(t, true) })
+}
+
+func testZAIPeakHoldWebSocket(t *testing.T, pause bool) {
+	end := time.Now().Add(time.Hour)
+	hold := NewZAIPeakHold(&Config{ZAIHoldDuringPeak: true})
 	started := make(chan struct{})
 	var release atomic.Bool
 	var calls atomic.Int32
@@ -105,12 +112,16 @@ func TestZAIPeakHoldWebSocket(t *testing.T) {
 	defer upstream.Close()
 	server := &Server{
 		Config: &Config{ZAIHoldDuringPeak: true, ClaudeUpstream: upstream.URL}, Catalog: zaiTestCatalog(),
-		ZAIAPIKey: func() (string, error) { return "test-key", nil }, ZAIUpstream: upstream.URL,
+		ZAIPeakHold: hold,
+		ZAIAPIKey:   func() (string, error) { return "test-key", nil }, ZAIUpstream: upstream.URL,
 		zaiPeakAt: func(now time.Time) (bool, time.Time) {
 			select {
 			case <-started:
 			default:
 				close(started)
+			}
+			if pause {
+				return true, end
 			}
 			return !release.Load(), now.Add(100 * time.Millisecond)
 		},
@@ -132,7 +143,11 @@ func TestZAIPeakHoldWebSocket(t *testing.T) {
 		if data != "peak-hold" || calls.Load() != 0 {
 			t.Error("unexpected pong or early upstream dispatch")
 		}
-		release.Store(true)
+		if pause {
+			hold.Update(&Config{ZAIHoldDuringPeak: true, ZAIPeakHoldSkipUntil: end.Unix()})
+		} else {
+			release.Store(true)
+		}
 		return nil
 	})
 	if err := c.WriteControl(websocket.PingMessage, []byte("peak-hold"), time.Now().Add(time.Second)); err != nil {
@@ -245,5 +260,68 @@ func TestZAIPeakHoldDefersPaidContextOverflowRetry(t *testing.T) {
 			t.Fatalf("attempts=%d, response=%v, error=%v", attempts, response, err)
 		}
 		response.Body.Close()
+	})
+}
+
+func TestZAIPeakHoldReloadWakesAllHTTPRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// synctest starts on Saturday 2000-01-01 UTC.
+		time.Sleep(2*24*time.Hour + 7*time.Hour)
+		now := time.Now()
+		peak, end := zaiprov.CodingPeakAt(now)
+		if !peak {
+			t.Fatal("test needs an active peak")
+		}
+		cfg := &Config{ZAIHoldDuringPeak: true}
+		hold := NewZAIPeakHold(cfg)
+		var calls atomic.Int32
+		s := &Server{
+			Config: cfg, ZAIPeakHold: hold, Catalog: zaiTestCatalog(),
+			ZAIAccounts: func() ([]zaiprov.Account, error) { return []zaiprov.Account{{ID: "one", APIKey: "renewed"}}, nil },
+			ZAITransport: codexTransportRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Header.Get("Authorization") != "Bearer renewed" {
+					t.Error("used stale credential")
+				}
+				calls.Add(1)
+				return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+			}),
+		}
+		body := []byte(`{"model":"glm-5.3-flash","input":"synthetic"}`)
+		const requests = 5
+		done := make(chan error, requests)
+		for range requests {
+			go func() {
+				response, err := s.doZAIRequest(t.Context(), "https://zai.test/responses", http.Header{}, body, body, false, []zaiprov.Account{{ID: "one", APIKey: "old"}})
+				if response != nil {
+					response.Body.Close()
+				}
+				done <- err
+			}()
+		}
+		synctest.Wait()
+		hold.Update(cfg)
+		synctest.Wait()
+		if calls.Load() != 0 || len(done) != 0 {
+			t.Fatal("unchanged policy released requests")
+		}
+		paused := &Config{ZAIHoldDuringPeak: true, ZAIPeakHoldSkipUntil: end.Unix()}
+		hold.Update(paused)
+		synctest.Wait()
+		if len(done) != requests || calls.Load() != requests || !time.Now().Equal(now) {
+			t.Fatalf("%d completed, %d dispatched at %v", len(done), calls.Load(), time.Now())
+		}
+		for range requests {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.ZAIPeakHold = NewZAIPeakHold(paused)
+		if held, err := s.waitForZAIOffPeak(t.Context()); err != nil || held {
+			t.Fatalf("pause lost on restart: %t %v", held, err)
+		}
+		time.Sleep(24 * time.Hour)
+		if held, err := s.waitForZAIOffPeak(t.Context()); err != nil || !held || !time.Now().Equal(end.Add(24*time.Hour)) {
+			t.Fatalf("next peak not held: %t %v at %v", held, err, time.Now())
+		}
 	})
 }

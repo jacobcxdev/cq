@@ -83,7 +83,7 @@ func runZAIPrimeCommand(ctx context.Context, command string, jsonOutput bool, de
 			return err
 		}
 		if command == "now" {
-			primer.HoldDuringPeak = cfg.ZAIHoldDuringPeak
+			primer.PeakHold = proxy.NewZAIPeakHold(cfg)
 			_, err = primer.RunOnce(ctx, time.Now())
 		}
 		if encodeErr := json.NewEncoder(deps.output).Encode(primer.Health(cfg.ZAIWindowPriming.Enabled)); encodeErr != nil {
@@ -108,6 +108,5 @@ func buildZAIPrimer(cfg *proxy.Config, roots userdirs.Roots, fsys fsutil.FileSys
 	if err != nil {
 		return nil, err
 	}
-	primer.HoldDuringPeak = cfg.ZAIHoldDuringPeak
 	return primer, nil
 }

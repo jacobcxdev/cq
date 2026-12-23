@@ -1067,7 +1067,8 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 	defer stopNotificationDispatcher()
 	var quotaNotifications cqQuotaNotificationTracker
 	quotaAlertsEnabled := notificationPublisher.Enabled(desktopnotify.AccountExhausted) || notificationPublisher.Enabled(desktopnotify.FreeResetApplied)
-	startProxyConfigReload(proxyCtx, selector)
+	peakHold := proxy.NewZAIPeakHold(cfg)
+	startProxyConfigReload(proxyCtx, selector, peakHold)
 
 	accountsMgr := &claudeprov.Accounts{HTTP: refreshClient}
 	switcher := proxy.AccountSwitcher(func(ctx context.Context, email string) error {
@@ -1376,7 +1377,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 	if zaiPrimer != nil {
 		zaiPrimer.Gateway = zcodeGateway
 		zaiPrimer.ProjectTokens = zcodeTokens
-		zaiPrimer.HoldDuringPeak = cfg.ZAIHoldDuringPeak
+		zaiPrimer.PeakHold = peakHold
 		zaiPrimer.OnError = func(error) { fmt.Fprintln(os.Stderr, "cq: Z.ai window priming failed; inspect cq zai prime status") }
 		zaiPrimerDone := make(chan struct{})
 		go func() {
@@ -1443,7 +1444,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 			latestZAI.Store(&zaiRoutingSnapshot{})
 			zaiResetDeps.Invalidate()
 		}
-		zaiResetScheduler.HoldDuringPeak = func() bool { return cfg.ZAIHoldDuringPeak }
+		zaiResetScheduler.PeakHold = peakHold
 		zaiResetScheduler.ReadUsageEstimates = reserveHistory.ReadUsageEstimates
 		zaiResetDone := make(chan struct{})
 		go func() {
@@ -1697,6 +1698,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		ZAIQuota: func() []quota.Result {
 			return latestZAI.Load().quota(routingQuotaCache, time.Now())
 		},
+		ZAIPeakHold:       peakHold,
 		ZAIPrimer:         zaiPrimer,
 		ZAIGateway:        zcodeGateway,
 		ZAIProjectTokens:  zcodeTokens,
@@ -1924,7 +1926,7 @@ func useAuthoritativeCodexRouting(cfg *proxy.Config) {
 	cfg.CodexWSTurnRouting = proxy.CodexRoutingEnforce
 }
 
-func startProxyConfigReload(ctx context.Context, selector *proxy.PinnedClaudeSelector) {
+func startProxyConfigReload(ctx context.Context, selector *proxy.PinnedClaudeSelector, hold *proxy.ZAIPeakHold) {
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
@@ -1933,13 +1935,13 @@ func startProxyConfigReload(ctx context.Context, selector *proxy.PinnedClaudeSel
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				reloadProxyConfig(selector, proxy.LoadConfig)
+				reloadProxyConfig(selector, hold, proxy.LoadExistingConfig)
 			}
 		}
 	}()
 }
 
-func reloadProxyConfig(selector *proxy.PinnedClaudeSelector, loadConfig func() (*proxy.Config, error)) {
+func reloadProxyConfig(selector *proxy.PinnedClaudeSelector, hold *proxy.ZAIPeakHold, loadConfig func() (*proxy.Config, error)) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(os.Stderr, "cq: proxy config reload panic: %v\n", r)
@@ -1952,6 +1954,7 @@ func reloadProxyConfig(selector *proxy.PinnedClaudeSelector, loadConfig func() (
 		return
 	}
 	selector.SetPin(cfg.PinnedClaudeAccount)
+	hold.Update(cfg)
 }
 
 func runProxyStatus(opts proxyCommandOptions) error {

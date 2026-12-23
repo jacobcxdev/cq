@@ -458,7 +458,7 @@ func TestProxyConfigReloadAppliesPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	selector := proxy.NewPinnedClaudeSelector(nil, nil, "", nil)
-	reloadProxyConfig(selector, f.load)
+	reloadProxyConfig(selector, proxy.NewZAIPeakHold(nil), f.load)
 	if selector.Pin() != "person@example.test" {
 		t.Fatalf("pin = %q, want reloaded pin", selector.Pin())
 	}

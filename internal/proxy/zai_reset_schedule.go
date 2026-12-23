@@ -246,7 +246,7 @@ type ZAIResetScheduler struct {
 	OnError            func(error)
 	Notify             func(context.Context, desktopnotify.Event)
 	Invalidate         func()
-	HoldDuringPeak     func() bool
+	PeakHold           *ZAIPeakHold
 	ReadUsageEstimates func(map[string][]quota.Result, int64) (history.RateEstimates, error)
 
 	runMu     sync.Mutex

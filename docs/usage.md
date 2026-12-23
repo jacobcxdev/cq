@@ -507,13 +507,18 @@ CQ skips subscriptions with a zero balance in an active inference quota window. 
 
 ```sh
 cq zai peak-hold status
+cq zai peak-hold disable --current
 cq zai peak-hold enable
 cq zai peak-hold disable
 ```
 
-The countdown is green off-peak, yellow in the final hour before peak, and red during peak. Peak is bold red when peak hold is enabled in CQ settings.
+Use `cq zai peak-hold disable --current` to let waiting requests proceed until 10:00 UTC. The pause survives a proxy restart and expires automatically. Outside peak hours this command leaves future windows alone. Use `enable` to end a pause early or `disable` without a flag to turn the hold off permanently.
 
-Peak hold defaults to off. Restart the CQ service to apply changes. While enabled, CQ waits before dispatching new paid Coding Plan requests during peak. Requests already accepted by Z.ai continue. The next request in a multi-step turn can wait until off-peak, then CQ refreshes its account selection and sends it. WebSocket clients receive control-frame pings during the wait. A client that cancels, disconnects, or reaches its own timeout ends that request. ZCode Start and other providers are outside the hold. Paid 5-hour window priming also waits until off-peak.
+The proxy checks for changes every five seconds. Waiting requests resume on the same connection when the hold lifts. No service restart or resubmission is needed. `status --json` reports the saved preference in `enabled` and includes `disabled_until` only during a pause.
+
+The countdown is green off-peak, yellow in the final hour before peak, and red during peak. Bold red means the hold applies.
+
+Peak hold defaults to off. While enabled, CQ waits before dispatching new paid Coding Plan requests during peak. Requests already accepted by Z.ai continue. The next request in a multi-step turn can wait until off-peak, then CQ refreshes its account selection and sends it. WebSocket clients receive control-frame pings during the wait. A client that cancels, disconnects, or reaches its own timeout ends that request. ZCode Start and other providers are outside the hold. Paid 5-hour window priming also waits until off-peak.
 
 Start dormant 5-hour windows with a minimal request, or enable automatic priming:
 
