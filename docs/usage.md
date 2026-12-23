@@ -387,6 +387,10 @@ Sign in through Antigravity with `agy login` and check that `agy usage --json` r
 
 Look for Gemini under **Google** in the grouped picker. You can [put Google first](configuration.md#desktop-model-picker-order) without changing your default model.
 
+If Desktop offers **Resume** after an interruption, choose it with the composer
+empty. CQ passes the unfinished work to the selected agent and keeps the
+original message in the chat. An ordinary blank submission still requires input.
+
 For coding tasks, choose an [Orchestrator](https://antigravity.google/docs/models/) variant. The effort selector controls the planner. CQ uses Gemini Hydrogen High for execution. The planner can answer a question directly, so a turn may have no executor calls.
 
 | Planner | Available efforts when supported by your account |

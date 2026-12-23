@@ -211,11 +211,13 @@ func (b *cloudBridge) prepareDesktopModel(g *geminiDesktop, msg cloudMessage, ra
 			if err != nil {
 				return nil, true, err
 			}
-			if rpc.needsHistory {
+			// Interrupted turns do not advance the confirmed ACP cursor.
+			// Include the unfinished request even after a bridge restart.
+			if rpc.needsHistory || task.resume {
 				if origin != rpc.provider {
 					return nil, true, errDesktopSwitch
 				}
-				prefix, err := geminiHistory(b.ctx, b.harness, id, rpc.lastTurn)
+				prefix, err := geminiHistoryForTurn(b.ctx, b.harness, id, rpc.lastTurn, &task)
 				if err != nil {
 					return nil, true, err
 				}

@@ -166,6 +166,43 @@ a tunnel opened for that process. On Windows, this log contains only the
 timestamp, tunnel host, and Skydive flag. It resets at 8 MiB. A successful
 tunnel does not establish account eligibility.
 
+### Windows Skydive launches without the proxy environment
+
+Some Windows Store launches of Skydive discard the parent process's proxy
+settings. For these launches CQ's realtime worker can accept traffic from
+[ProxiFyre](https://github.com/wiresock/proxifyre) using its Windows Packet
+Filter driver. Both are optional, separately installed components. The driver
+operates machine-wide. The application rule below selects only Skydive.
+
+With a Codex WireGuard profile configured, use the following dedicated
+`%ProgramFiles%\ProxiFyre\app-config.json` for a standard x64 installation.
+Match the installed WindowsApps folder and architecture, leaving the package
+version as a wildcard. Preserve any existing configuration before replacing it.
+
+```json
+{
+  "logLevel": "Error",
+  "bypassLan": true,
+  "proxies": [{
+    "appNames": ["C:\\Program Files\\WindowsApps\\OpenAI.Codex_*_x64__2p2nqsd0c76g0\\app\\resources\\skydive\\Skydive.exe"],
+    "socks5ProxyEndpoint": "127.0.0.1:39765",
+    "socks5Transport": "TCP",
+    "supportedProtocols": ["TCP"],
+    "supportedAddressFamilies": ["IPv4", "IPv6"]
+  }],
+  "excludes": []
+}
+```
+
+Start the ProxiFyre service with the rule loaded and launch ChatGPT via CQ.
+The realtime worker owns the loopback listener and checks the connecting
+service PID and the single application rule. It matches destination IPs to
+the current DNS answers for `chatgpt.com`, `ws.chatgpt.com`, and
+`realtime.chatgpt.com` on TCP port 443. Other destinations retain their
+ordinary route. The service leaves DNS and UDP alone. CQ never decrypts
+Skydive traffic. Check `realtime-events.jsonl` after opening a new connection.
+Stop the dedicated router service before removing this configuration.
+
 ## Native ChatGPT network routing
 
 Use this integration to access Dots when they have not yet rolled out in your

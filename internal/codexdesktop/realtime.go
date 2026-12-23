@@ -221,6 +221,9 @@ func RunRealtimeProxy(ctx context.Context, cfg *Settings) error {
 		return err
 	}
 	p.dependencies.event(map[string]any{"listening_port": actualPort})
+	routeCtx, stopRoute := context.WithCancel(ctx)
+	defer stopRoute()
+	p.startSkydiveRoute(routeCtx)
 	return p.serve(ctx, listener)
 }
 
