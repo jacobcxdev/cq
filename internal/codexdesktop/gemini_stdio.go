@@ -72,7 +72,7 @@ func (g *geminiDesktop) preparePicker(b *cloudBridge, msg, params cloudMessage, 
 	return raw, false, nil
 }
 
-func (g *geminiDesktop) prepareAgentTurn(msg, params cloudMessage, thread geminiThread, rpc geminiRPC, variant string, task geminiTask, b *cloudBridge) ([]byte, bool, error) {
+func (g *geminiDesktop) prepareAgentTurn(key string, msg, params cloudMessage, thread geminiThread, rpc geminiRPC, variant string, task geminiTask, b *cloudBridge) ([]byte, bool, error) {
 	id := rpc.thread
 	// A full replay has no trusted ACP cursor. If a previous reset stopped
 	// after saving the selection, never append retained history to its old
@@ -124,7 +124,7 @@ func (g *geminiDesktop) prepareAgentTurn(msg, params cloudMessage, thread gemini
 	thread.ticket, thread.turn = ticket, ""
 	g.threads[id] = thread
 	g.mu.Unlock()
-	g.track(cloudHarnessID(msg["id"]), rpc)
+	g.track(key, rpc)
 	return geminiMessage(msg, params), true, nil
 }
 
@@ -154,9 +154,34 @@ func (g *geminiDesktop) track(key string, rpc geminiRPC) {
 	g.pending[key] = rpc
 }
 
-// observe handles only replies to the exact local RPC and native turn ends.
-// Normal Codex traffic retains its original bytes.
+// Caller holds g.mu. Release only the ticket owned by the rejected RPC.
+func (g *geminiDesktop) reject(rpc geminiRPC) {
+	if rpc.steer != nil {
+		rpc.steer.ack(nil)
+	}
+	if rpc.ticket == "" {
+		return
+	}
+	g.display.discard(rpc.ticket)
+	if t := g.threads[rpc.thread]; t.ticket == rpc.ticket {
+		if t.model == "" {
+			// A direct first turn held only a provisional ticket. On
+			// retry recover the verified selection from the binding.
+			delete(g.threads, rpc.thread)
+		} else {
+			t.ticket = ""
+			t.compact = nil
+			g.threads[rpc.thread] = t
+		}
+	}
+}
+
+// observe handles replies to local RPCs and native turn events.
 func (g *geminiDesktop) observe(raw []byte) []byte {
+	return g.observeFrom("stdio", raw)
+}
+
+func (g *geminiDesktop) observeFrom(source string, raw []byte) []byte {
 	if g == nil {
 		return raw
 	}
@@ -282,7 +307,7 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 					if compact == nil {
 						// A later switch can replay a larger prefix if persistence fails.
 						_ = g.saveDesktopSelection(id, current.selection())
-					} else if matchingCompact && current.usage != nil && current.usage.Window > 0 {
+					} else if source == "stdio" && matchingCompact && current.usage != nil && current.usage.Window > 0 {
 						raw = bytes.Join([][]byte{cloudHarnessRaw(current.usage.notification(id, completed)), raw}, []byte("\n"))
 					}
 				}
@@ -297,12 +322,15 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 	if method != "" || len(msg["id"]) == 0 {
 		return raw
 	}
-	key := cloudHarnessID(msg["id"])
+	key := cloudHarnessRequestKey(source, msg["id"])
 	rpc, ok := g.pending[key]
 	if !ok {
 		return raw
 	}
 	delete(g.pending, key)
+	if rpc.method == "model/list" && source != "stdio" {
+		return g.pickerReply(raw, g.enabled())
+	}
 	if rpc.steer != nil {
 		rpc.steer.ack(msg)
 		return raw
@@ -312,20 +340,7 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 		return nil
 	}
 	if failure := msg["error"]; len(failure) != 0 && !bytes.Equal(bytes.TrimSpace(failure), []byte("null")) {
-		if rpc.ticket != "" {
-			g.display.discard(rpc.ticket)
-			if t := g.threads[rpc.thread]; t.ticket == rpc.ticket {
-				if t.model == "" {
-					// A direct first turn held only a provisional ticket. On
-					// retry recover the verified selection from the binding.
-					delete(g.threads, rpc.thread)
-				} else {
-					t.ticket = ""
-					t.compact = nil
-					g.threads[rpc.thread] = t
-				}
-			}
-		}
+		g.reject(rpc)
 		return raw
 	}
 	if rpc.method == "thread/compact/start" {
@@ -411,7 +426,7 @@ func (g *geminiDesktop) observe(raw []byte) []byte {
 		g.prepareSession(id, t)
 	}
 	// Restore the last measured window even before the next ACP request.
-	if rpc.method == "thread/resume" && desktopUsesACP(t.model) && t.lastTurn != "" && t.usage != nil && t.usage.Window > 0 && t.usage.Last.Tokens >= 0 && t.usage.Last.Tokens <= t.usage.Window {
+	if source == "stdio" && rpc.method == "thread/resume" && desktopUsesACP(t.model) && t.lastTurn != "" && t.usage != nil && t.usage.Window > 0 && t.usage.Last.Tokens >= 0 && t.usage.Last.Tokens <= t.usage.Window {
 		return bytes.Join([][]byte{bytes.TrimRight(raw, "\n"), cloudHarnessRaw(t.usage.notification(id, t.lastTurn))}, []byte("\n"))
 	}
 	return raw

@@ -9,7 +9,7 @@ func (t *cloudHarnessThread) canRecoverAppTools() bool {
 		t.boundModel == "" || t.selectedModel != t.boundModel || t.activeTurnID != "" {
 		return false
 	}
-	return t.canSwitchDesktopRoute("openai")
+	return t.canSwitchDesktopRoute("stdio", "openai")
 }
 
 // A timed-out codex_app stays failed across a warm resume. Check only the
@@ -52,7 +52,7 @@ func (h *cloudHarness) recoverAppTools(id string) {
 	}
 	provider, model, route := cloudHarnessString(t.settings, "modelProvider"), t.boundModel, t.route
 	h.mu.Unlock()
-	if _, err := h.reopenDesktop(id, model, "", provider, route, true); err != nil {
+	if _, err := h.reopenDesktop("stdio", id, model, "", provider, route, true); err != nil {
 		h.b.event(map[string]any{"desktop_app_mcp_recovery_failed": true, "thread_id": id})
 	}
 }
