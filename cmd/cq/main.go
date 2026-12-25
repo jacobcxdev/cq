@@ -519,7 +519,7 @@ func dispatchWithAccounts(ctx *kong.Context, cli *CLI, accounts func(provider.ID
 		return runZAIPrimeCommand(context.Background(), strings.TrimPrefix(ctx.Command(), "zai prime "), cli.JSON, defaultZAIPrimeDependencies())
 	}
 	if strings.HasPrefix(ctx.Command(), "zai peak-hold ") {
-		return runZAIPeakHoldCommand(strings.TrimPrefix(ctx.Command(), "zai peak-hold "), cli.JSON, defaultZAIPeakHoldDependencies())
+		return runZAIPeakHoldCommand(strings.TrimPrefix(ctx.Command(), "zai peak-hold "), cli.ZAI.PeakHold, cli.JSON, defaultZAIPeakHoldDependencies())
 	}
 	if strings.HasPrefix(ctx.Command(), "zai resets schedule ") {
 		return runZAIResetScheduleCommand(context.Background(), strings.TrimPrefix(ctx.Command(), "zai resets schedule "), cli.ZAI.Resets.Schedule, cli.JSON, defaultZAIResetScheduleDependencies())
@@ -769,7 +769,7 @@ func runCheck(cli *CLI) (returnErr error) {
 			enrichZAIResetReport(ctx, &report.Providers[i], state, defaultZAIResetsDependencies())
 			if !cli.JSON {
 				if cfg, err := proxy.LoadExistingConfig(); err == nil {
-					report.Providers[i].ZAIPeakHoldEnabled = cfg.ZAIHoldDuringPeak
+					report.Providers[i].ZAIPeakHoldEnabled = cfg.ZAIPeakHoldEnabledAt(report.GeneratedAt)
 				}
 			}
 			break

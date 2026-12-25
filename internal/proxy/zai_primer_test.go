@@ -107,12 +107,26 @@ func TestZAIPrimerDefersSyntheticInferenceDuringPeak(t *testing.T) {
 	client := newZAIPrimerTestHTTP()
 	client.usage[zaiPrimerAccountA.APIKey] = []string{zaiPrimerTestQuota(100, 100, 0), zaiPrimerTestQuota(100, 100, offPeak.Add(zaiPrimerWindow).Unix())}
 	primer := newZAIPrimerTest(t, fsutil.NewMemFS(), client, zaiPrimerAccountA)
-	primer.HoldDuringPeak = true
+	primer.PeakHold = NewZAIPeakHold(&Config{ZAIHoldDuringPeak: true})
 	if next, err := primer.RunOnce(t.Context(), peak); err != nil || !next.Equal(offPeak) || len(client.gets) != 0 || len(client.posts) != 0 {
 		t.Fatalf("peak priming accessed the provider or did not defer: next=%v err=%v", next, err)
 	}
 	if _, err := primer.RunOnce(t.Context(), offPeak); err != nil || client.posts[zaiPrimerAccountA.APIKey] != 1 {
 		t.Fatalf("off-peak priming did not proceed: %v", err)
+	}
+}
+
+func TestZAIPrimerRespectsCurrentPeakPause(t *testing.T) {
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	client := newZAIPrimerTestHTTP()
+	client.usage[zaiPrimerAccountA.APIKey] = []string{zaiPrimerTestQuota(100, 100, 0), zaiPrimerTestQuota(100, 100, now.Add(zaiPrimerWindow).Unix())}
+	primer := newZAIPrimerTest(t, fsutil.NewMemFS(), client, zaiPrimerAccountA)
+	primer.PeakHold = NewZAIPeakHold(&Config{ZAIHoldDuringPeak: true, ZAIPeakHoldSkipUntil: now.Add(time.Hour).Unix()})
+	if _, err := primer.RunOnce(t.Context(), now); err != nil || client.posts[zaiPrimerAccountA.APIKey] != 1 {
+		t.Fatalf("current peak pause did not permit priming: %v", err)
+	}
+	if next, err := primer.RunOnce(t.Context(), now.Add(24*time.Hour)); err != nil || !next.Equal(now.Add(25*time.Hour)) || client.posts[zaiPrimerAccountA.APIKey] != 1 {
+		t.Fatalf("next peak not held: %v %v", next, err)
 	}
 }
 

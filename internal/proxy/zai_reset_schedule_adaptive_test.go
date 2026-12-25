@@ -33,7 +33,7 @@ func TestZAIAdaptiveResetObservesBothWindowsAndPreservesFreeRefills(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			usage := zaiAdaptiveTestUsage(now, tc.shortRemaining, tc.weekRemaining, tc.shortRefill)
-			_, due := planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{short, weekly}, nil, false)
+			_, due := planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{short, weekly}, nil, zaiPeakPolicy{})
 			if due.ID != tc.want {
 				t.Fatalf("due card = %q, want %q", due.ID, tc.want)
 			}
@@ -45,14 +45,14 @@ func TestZAIAdaptiveResetProjectsExpiryRiskAndPace(t *testing.T) {
 	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 	usage := zaiAdaptiveTestUsage(now, 50, 90, 4*time.Hour)
 	card := zaiAdaptiveTestCard("5h", "short", now.Add(30*time.Minute))
-	windows, due := planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{card}, nil, false)
+	windows, due := planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{card}, nil, zaiPeakPolicy{})
 	short := windows[quota.Window5Hour]
 	if due.ID != "" || short.Count != 1 || short.PlannedAt != nil || short.AtRisk != 1 || short.RecommendedPacePct == nil || *short.RecommendedPacePct != 201 {
 		t.Fatalf("short plan = %+v, due = %q", short, due.ID)
 	}
 	usage = zaiAdaptiveTestUsage(now, 25, 90, 4*time.Hour)
 	card = zaiAdaptiveTestCard("5h", "short", now.Add(time.Hour))
-	windows, due = planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{card}, nil, false)
+	windows, due = planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{card}, nil, zaiPeakPolicy{})
 	short = windows[quota.Window5Hour]
 	if due.ID != "" || short.PlannedAt == nil || !short.PlannedAt.Equal(now.Add(20*time.Minute)) || short.AtRisk != 0 {
 		t.Fatalf("short plan = %+v, due = %q", short, due.ID)
@@ -74,7 +74,7 @@ func TestZAIAdaptiveResetWaitsForNaturalRefillAndReplansAfterwards(t *testing.T)
 	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 	usage := zaiAdaptiveTestUsage(now, 0, 80, time.Hour)
 	card := zaiAdaptiveTestCard("5h", "short", now.Add(6*time.Hour))
-	windows, due := planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{card}, nil, false)
+	windows, due := planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{card}, nil, zaiPeakPolicy{})
 	short := windows[quota.Window5Hour]
 	if due.ID != "" || short.PlannedAt == nil || !short.PlannedAt.Equal(now.Add(5*time.Hour)) {
 		t.Fatalf("forecast = %+v, due = %q", short, due.ID)
@@ -86,7 +86,7 @@ func TestZAIAdaptiveResetProjectsCloselySpacedCardsWithoutOverwritingRefills(t *
 	usage := zaiAdaptiveTestUsage(now, 0, 0, 4*time.Hour)
 	weekly := zaiAdaptiveTestCard("7d", "weekly", now.Add(2*time.Hour))
 	short := zaiAdaptiveTestCard("5h", "short", now.Add(30*time.Minute))
-	windows, due := planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{weekly, short}, nil, false)
+	windows, due := planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{weekly, short}, nil, zaiPeakPolicy{})
 	if due.ID != weekly.ID || windows[quota.Window5Hour].PlannedAt != nil || windows[quota.Window5Hour].AtRisk != 1 {
 		t.Fatalf("forecast = %+v, due = %q", windows, due.ID)
 	}
@@ -96,12 +96,23 @@ func TestZAIAdaptiveResetPeakHoldDefersToOffPeakAndPreservesFixedDates(t *testin
 	now := time.Date(2026, 12, 7, 8, 0, 0, 0, time.UTC)
 	usage := zaiAdaptiveTestUsage(now, 0, 70, 4*time.Hour)
 	card := zaiAdaptiveTestCard("5h", "short", now.Add(3*time.Hour))
-	windows, due := planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{card}, nil, true)
+	windows, due := planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{card}, nil, zaiPeakPolicy{enabled: true})
 	if plan := windows[quota.Window5Hour]; due.ID != "" || plan.PlannedAt == nil || !plan.PlannedAt.Equal(now.Add(2*time.Hour)) {
 		t.Fatalf("forecast during peak = %+v, due = %q", plan, due.ID)
 	}
+	paused := zaiPeakPolicy{enabled: true, skipUntil: now.Add(2 * time.Hour).Unix()}
+	_, due = planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{card}, nil, paused)
+	if due.ID != card.ID {
+		t.Fatal("current peak pause did not release adaptive plan")
+	}
+	tomorrow := now.Add(24 * time.Hour)
+	later := zaiAdaptiveTestCard("5h", "later", tomorrow.Add(3*time.Hour))
+	windows, due = planZAIAdaptiveAccount(tomorrow, zaiAdaptiveTestUsage(tomorrow, 0, 70, 4*time.Hour), []zaiprov.ResetCredit{later}, nil, paused)
+	if plan := windows[quota.Window5Hour]; due.ID != "" || plan.PlannedAt == nil || !plan.PlannedAt.Equal(tomorrow.Add(2*time.Hour)) {
+		t.Fatal("pause leaked into tomorrow's projection")
+	}
 	fixed := []ZAIResetScheduleEntry{{ID: "pin", CreditID: card.ID, State: "pending", At: now.Add(time.Minute)}}
-	windows, due = planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{card}, fixed, true)
+	windows, due = planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{card}, fixed, zaiPeakPolicy{enabled: true})
 	if plan := windows[quota.Window5Hour]; due.ID != "" || plan.PlannedAt != nil || plan.Count != 1 {
 		t.Fatalf("pinned card included in adaptive forecast: %+v, due = %q", plan, due.ID)
 	}
@@ -264,7 +275,7 @@ func TestZAIAdaptiveResetPreservesCardWhenWeeklyQuotaIsUnknown(t *testing.T) {
 	usage := zaiAdaptiveTestUsage(now, 0, 90, time.Hour)
 	delete(usage.Windows, quota.Window7Day)
 	card := zaiAdaptiveTestCard("5h", "short", now.Add(30*time.Minute))
-	windows, due := planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{card}, nil, false)
+	windows, due := planZAIAdaptiveAccount(now, usage, []zaiprov.ResetCredit{card}, nil, zaiPeakPolicy{})
 	if plan := windows[quota.Window5Hour]; due.ID != "" || plan.Count != 1 || plan.PlannedAt != nil || plan.RecommendedPacePct != nil {
 		t.Fatalf("forecast without weekly observation = %+v, due = %q", plan, due.ID)
 	}

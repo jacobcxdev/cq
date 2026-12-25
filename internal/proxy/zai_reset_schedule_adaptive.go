@@ -130,7 +130,7 @@ func zaiAdaptiveCanRedeem(now time.Time, windows map[quota.WindowName]zaiProject
 		credit.ExpiresAt != nil && credit.ExpiresAt.After(now) && !credit.ExpiresAt.After(window.refill)
 }
 
-func planZAIAdaptiveAccount(now time.Time, usage quota.Result, cards []zaiprov.ResetCredit, entries []ZAIResetScheduleEntry, holdDuringPeak bool) (map[quota.WindowName]ZAIAdaptiveResetWindowPlan, zaiprov.ResetCredit) {
+func planZAIAdaptiveAccount(now time.Time, usage quota.Result, cards []zaiprov.ResetCredit, entries []ZAIResetScheduleEntry, policy zaiPeakPolicy) (map[quota.WindowName]ZAIAdaptiveResetWindowPlan, zaiprov.ResetCredit) {
 	observed := zaiAdaptiveWindows(now, usage)
 	forecasts := make(map[quota.WindowName]ZAIAdaptiveResetWindowPlan, 2)
 	cardEntries := make(map[string]ZAIResetScheduleEntry)
@@ -165,7 +165,7 @@ func planZAIAdaptiveAccount(now time.Time, usage quota.Result, cards []zaiprov.R
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
-	planned, due := projectZAIAdaptiveResets(now, observed, eligible, holdDuringPeak)
+	planned, due := projectZAIAdaptiveResets(now, observed, eligible, policy)
 	for _, card := range eligible {
 		name := zaiAdaptiveWindowName(card.Window)
 		summary := forecasts[name]
@@ -176,7 +176,7 @@ func planZAIAdaptiveAccount(now time.Time, usage quota.Result, cards []zaiprov.R
 		} else if !card.ExpiresAt.After(now.Add(zaiAdaptiveProjectionHorizon)) {
 			summary.AtRisk++
 			if summary.RecommendedPacePct == nil {
-				if pace := zaiAdaptiveExpiryPace(now, observed, card, holdDuringPeak); pace != nil {
+				if pace := zaiAdaptiveExpiryPace(now, observed, card, policy); pace != nil {
 					summary.RecommendedPacePct = pace
 					summary.RoutingDeadline = card.ExpiresAt
 				}
@@ -187,7 +187,7 @@ func planZAIAdaptiveAccount(now time.Time, usage quota.Result, cards []zaiprov.R
 	return forecasts, due
 }
 
-func projectZAIAdaptiveResets(now time.Time, observed map[quota.WindowName]zaiProjectedWindow, cards []zaiprov.ResetCredit, holdDuringPeak bool) (map[string]time.Time, zaiprov.ResetCredit) {
+func projectZAIAdaptiveResets(now time.Time, observed map[quota.WindowName]zaiProjectedWindow, cards []zaiprov.ResetCredit, policy zaiPeakPolicy) (map[string]time.Time, zaiprov.ResetCredit) {
 	plan := make(map[string]time.Time)
 	if len(cards) == 0 || len(observed) == 0 {
 		return plan, zaiprov.ResetCredit{}
@@ -201,7 +201,7 @@ func projectZAIAdaptiveResets(now time.Time, observed map[quota.WindowName]zaiPr
 	cursor := now
 	for cursor.Before(horizon) && cursor.Before(*cards[len(cards)-1].ExpiresAt) {
 		peak, boundary := zaiprov.CodingPeakAt(cursor)
-		onHold := holdDuringPeak && peak
+		onHold := policy.holds(peak, boundary)
 		for _, card := range cards {
 			if _, used := plan[card.ID]; used || onHold || !zaiAdaptiveCanRedeem(cursor, windows, card) {
 				continue
@@ -219,7 +219,7 @@ func projectZAIAdaptiveResets(now time.Time, observed map[quota.WindowName]zaiPr
 			break
 		}
 		next := horizon
-		if holdDuringPeak && boundary.Before(next) {
+		if policy.enabled && boundary.Before(next) {
 			next = boundary
 		}
 		burns := !onHold && zaiAdaptiveBlockedWindow(windows) == ""
@@ -250,14 +250,14 @@ func projectZAIAdaptiveResets(now time.Time, observed map[quota.WindowName]zaiPr
 	return plan, due
 }
 
-func zaiAdaptiveExpiryPace(now time.Time, windows map[quota.WindowName]zaiProjectedWindow, card zaiprov.ResetCredit, holdDuringPeak bool) *int {
+func zaiAdaptiveExpiryPace(now time.Time, windows map[quota.WindowName]zaiProjectedWindow, card zaiprov.ResetCredit, policy zaiPeakPolicy) *int {
 	name := zaiAdaptiveWindowName(card.Window)
 	window, ok := windows[name]
 	seconds := card.ExpiresAt.Sub(now).Seconds() - 1
-	if holdDuringPeak {
+	if policy.enabled {
 		for cursor := now; cursor.Before(*card.ExpiresAt); {
 			peak, boundary := zaiprov.CodingPeakAt(cursor)
-			if peak {
+			if policy.holds(peak, boundary) {
 				seconds -= min(boundary.Sub(cursor), card.ExpiresAt.Sub(cursor)).Seconds()
 			}
 			cursor = boundary
@@ -292,10 +292,6 @@ func (s *ZAIResetScheduler) readAdaptiveQuota(ctx context.Context, accounts []za
 
 var errZAIAdaptiveQuotaChanged = errors.New("Z.ai quota changed before adaptive reset")
 
-func (s *ZAIResetScheduler) adaptivePeakHold() bool {
-	return s.HoldDuringPeak != nil && s.HoldDuringPeak()
-}
-
 func (s *ZAIResetScheduler) checkAdaptiveQuota(ctx context.Context, account zaiprov.Account, credit zaiprov.ResetCredit) error {
 	now := s.Executor.Now()
 	results, err := s.readAdaptiveQuota(ctx, []zaiprov.Account{account}, now)
@@ -303,8 +299,8 @@ func (s *ZAIResetScheduler) checkAdaptiveQuota(ctx context.Context, account zaip
 		return errors.New("fresh Z.ai quota unavailable before adaptive reset")
 	}
 	now = s.Executor.Now()
-	peak, _ := zaiprov.CodingPeakAt(now)
-	if s.adaptivePeakHold() && peak || !zaiAdaptiveCanRedeem(now, zaiAdaptiveWindows(now, results[0]), credit) {
+	policy, _ := s.PeakHold.snapshot()
+	if policy.holds(zaiprov.CodingPeakAt(now)) || !zaiAdaptiveCanRedeem(now, zaiAdaptiveWindows(now, results[0]), credit) {
 		return errZAIAdaptiveQuotaChanged
 	}
 	return nil
@@ -385,13 +381,13 @@ func (s *ZAIResetScheduler) planAdaptive(state *ZAIResetScheduleState, accounts 
 	poolRates := zaiAdaptivePoolRates(accounts, observations, now)
 	plan := &ZAIAdaptiveResetPlan{AsOf: now.UTC(), Accounts: []ZAIAdaptiveResetAccount{}}
 	due := make(map[string]string)
-	holdDuringPeak := s.adaptivePeakHold()
+	policy, _ := s.PeakHold.snapshot()
 	for _, account := range accounts {
 		obs, exists := observations[account.ID]
 		if !exists || account.Transport == "zcode-start" {
 			continue
 		}
-		windows, card := planZAIAdaptiveAccount(now, obs.usage, obs.cards, entries[account.ID], holdDuringPeak)
+		windows, card := planZAIAdaptiveAccount(now, obs.usage, obs.cards, entries[account.ID], policy)
 		var routingTier string
 		for name, window := range windows {
 			if window.RoutingDeadline == nil {

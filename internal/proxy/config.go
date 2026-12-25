@@ -127,6 +127,7 @@ type Config struct {
 	CodexWindowPriming            CodexWindowPrimingConfig `json:"codex_window_priming,omitempty"`
 	ZAIWindowPriming              ZAIWindowPrimingConfig   `json:"zai_window_priming,omitempty"`
 	ZAIHoldDuringPeak             bool                     `json:"zai_peak_hold,omitempty"`
+	ZAIPeakHoldSkipUntil          int64                    `json:"zai_peak_hold_skip_until,omitempty"`
 	DisabledNotifications         []string                 `json:"disabled_notifications,omitempty"`
 	GrokWindowPriming             GrokWindowPrimingConfig  `json:"grok_window_priming,omitempty"`
 
@@ -150,6 +151,7 @@ var configKnownFields = map[string]bool{
 	"codex_window_priming":              true,
 	"zai_window_priming":                true,
 	"zai_peak_hold":                     true,
+	"zai_peak_hold_skip_until":          true,
 	"disabled_notifications":            true,
 	"grok_window_priming":               true,
 }
