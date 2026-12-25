@@ -87,3 +87,15 @@ jobs:
           AUTOMATION_RESULT: ${{ needs.release-automation.result }}
           HARNESS_RESULT: ${{ needs.harness.result }}
         run: test "$GO_RESULT" = success && test "$AUTOMATION_RESULT" = success && test "$HARNESS_RESULT" = success
+
+  zcode-headless-browser:
+    name: ZCode headless browser (Linux AMD64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version-file: go.mod
+      - name: Verify silent startup and callback delivery
+        run: go test -race -vet=all -count=1 -v ./internal/provider/zai/zcode -run '^(TestSilentVerificationHeadlessState|TestVerificationPageStartsSDKWithoutClick|TestVerifySilentFirstFallback)$'

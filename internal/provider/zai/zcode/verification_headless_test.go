@@ -17,7 +17,7 @@ import (
 
 func requireVerificationBrowser(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "google-chrome", "chromium", "chrome", "msedge"} {
+	for _, name := range []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "google-chrome", "chromium", "chrome", "msedge", `C:\Program Files\Google\Chrome\Application\chrome.exe`, `C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`, `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`} {
 		if _, err := exec.LookPath(name); err == nil {
 			return
 		}
@@ -39,8 +39,8 @@ func TestSilentVerificationHeadlessState(t *testing.T) {
 				_, _ = w.Write([]byte("<script>" + test.script + "</script>"))
 			}))
 			defer server.Close()
-			if got := silentVerification(t.Context(), server.URL); got != test.want {
-				t.Fatalf("headless completion=%v, want %v", got, test.want)
+			if got, err := silentVerificationResult(t.Context(), server.URL); err != nil || got != test.want {
+				t.Fatalf("headless completion=%v, want %v, error=%v", got, test.want, err)
 			}
 		})
 	}
@@ -155,8 +155,8 @@ func TestVerificationPageStartsSDKWithoutClick(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	if !silentVerification(t.Context(), server.URL) {
-		t.Fatal("SDK did not complete without clicking")
+	if got, err := silentVerificationResult(t.Context(), server.URL); err != nil || !got {
+		t.Fatalf("SDK did not complete without clicking: %v", err)
 	}
 	server.Close()
 	mu.Lock()
