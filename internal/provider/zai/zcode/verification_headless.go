@@ -2,6 +2,7 @@ package zcode
 
 import (
 	"context"
+	"os/exec"
 	"time"
 
 	"github.com/chromedp/chromedp"
@@ -35,19 +36,30 @@ func verifySilentFirst(ctx context.Context, config VerificationConfig, openURL f
 // No credentials enter the browser. Success is returned through the same
 // nonce-protected callback as the visible verifier.
 func silentVerification(ctx context.Context, target string) bool {
+	completed, _ := silentVerificationResult(ctx, target)
+	return completed
+}
+
+func silentVerificationResult(ctx context.Context, target string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	allocator, stop := chromedp.NewExecAllocator(ctx, chromedp.DefaultExecAllocatorOptions[:]...)
+	options := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
+	// Prefer the supported full Chrome browser over headless_shell or a
+	// distribution Chromium launcher when Chrome is installed.
+	if executable, err := exec.LookPath("google-chrome"); err == nil {
+		options = append(options, chromedp.ExecPath(executable))
+	}
+	allocator, stop := chromedp.NewExecAllocator(ctx, options...)
 	defer stop()
 	browser, closeBrowser := chromedp.NewContext(allocator)
 	defer closeBrowser()
 
 	if err := chromedp.Do(browser, chromedp.Navigate(target)); err != nil {
-		return false
+		return false, err
 	}
 	if _, err := chromedp.Run(browser, chromedp.Poll[bool]("window.cqVerificationFinished || window.cqVerificationInteraction")); err != nil {
-		return false
+		return false, err
 	}
 	completed, err := chromedp.Run(browser, chromedp.Evaluate[bool]("window.cqVerificationDelivered === true"))
-	return err == nil && completed
+	return completed, err
 }

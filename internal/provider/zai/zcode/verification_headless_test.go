@@ -39,8 +39,8 @@ func TestSilentVerificationHeadlessState(t *testing.T) {
 				_, _ = w.Write([]byte("<script>" + test.script + "</script>"))
 			}))
 			defer server.Close()
-			if got := silentVerification(t.Context(), server.URL); got != test.want {
-				t.Fatalf("headless completion=%v, want %v", got, test.want)
+			if got, err := silentVerificationResult(t.Context(), server.URL); err != nil || got != test.want {
+				t.Fatalf("headless completion=%v, want %v, error=%v", got, test.want, err)
 			}
 		})
 	}
@@ -155,8 +155,8 @@ func TestVerificationPageStartsSDKWithoutClick(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	if !silentVerification(t.Context(), server.URL) {
-		t.Fatal("SDK did not complete without clicking")
+	if got, err := silentVerificationResult(t.Context(), server.URL); err != nil || !got {
+		t.Fatalf("SDK did not complete without clicking: %v", err)
 	}
 	server.Close()
 	mu.Lock()
