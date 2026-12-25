@@ -216,13 +216,17 @@ var verificationPage = template.Must(template.New("verification").Parse(`<!docty
 const config={{.Config}}, state={{.State}}, sdkURL={{.SDK}};
 let settled=false;
 window.cqVerificationInteraction=false;
+window.cqVerificationFinished=false;
+window.cqVerificationDelivered=false;
 const status=document.getElementById('status'), button=document.getElementById('verify');
 async function finish(result){
   if(settled)return; settled=true; button.disabled=true;
   try {
     const r=await fetch('/result',{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json','X-CQ-Verification-State':state},body:JSON.stringify(result)});
+    window.cqVerificationDelivered=r.ok;
     status.textContent=r.ok?'Return to CQ. You may close this page.':'Verification could not be returned. Return to CQ and try again.';
   } catch { status.textContent='CQ is no longer waiting. You may close this page.'; }
+  window.cqVerificationFinished=true;
 }
 document.getElementById('cancel').addEventListener('click',()=>finish({error:'cancelled'}));
 function sdkFail(result){

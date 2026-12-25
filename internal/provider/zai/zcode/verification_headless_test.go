@@ -30,8 +30,9 @@ func TestSilentVerificationHeadlessState(t *testing.T) {
 		name, script string
 		want         bool
 	}{
-		{"success", "let settled=true;window.cqVerificationInteraction=false;", true},
-		{"human_required", "let settled=false;window.cqVerificationInteraction=true;", false},
+		{"success", "window.cqVerificationFinished=true;window.cqVerificationDelivered=true;window.cqVerificationInteraction=false;", true},
+		{"human_required", "window.cqVerificationFinished=false;window.cqVerificationInteraction=true;", false},
+		{"delivery_failed", "window.cqVerificationFinished=true;window.cqVerificationDelivered=false;", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -136,6 +137,7 @@ func TestVerificationPageStartsSDKWithoutClick(t *testing.T) {
 			w.Header().Set("Content-Type", "application/javascript")
 			_, _ = w.Write([]byte(`window.initAliyunCaptcha=opts=>opts.getInstance({startTracelessVerification:()=>opts.success('fixture-official-callback')});`))
 		case "/result":
+			time.Sleep(300 * time.Millisecond)
 			var result struct{ Param string }
 			_ = json.NewDecoder(r.Body).Decode(&result)
 			mu.Lock()

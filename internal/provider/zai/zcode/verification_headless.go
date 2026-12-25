@@ -45,9 +45,9 @@ func silentVerification(ctx context.Context, target string) bool {
 	if err := chromedp.Do(browser, chromedp.Navigate(target)); err != nil {
 		return false
 	}
-	if _, err := chromedp.Run(browser, chromedp.Poll[bool]("typeof settled !== 'undefined' && (settled || window.cqVerificationInteraction)")); err != nil {
+	if _, err := chromedp.Run(browser, chromedp.Poll[bool]("window.cqVerificationFinished || window.cqVerificationInteraction")); err != nil {
 		return false
 	}
-	completed, err := chromedp.Run(browser, chromedp.Evaluate[bool]("settled"))
+	completed, err := chromedp.Run(browser, chromedp.Evaluate[bool]("window.cqVerificationDelivered === true"))
 	return err == nil && completed
 }
