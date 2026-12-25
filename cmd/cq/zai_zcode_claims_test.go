@@ -58,7 +58,7 @@ func TestZCodeClaimListReadsOnlySelectedAccountOffers(t *testing.T) {
 	requests := 0
 	deps, out, _, _ := zcodeClaimDeps(t, func(r *http.Request) (*http.Response, error) {
 		requests++
-		if r.Method != "GET" || r.URL.Path != "/api/v1/marketing/touch" || r.Header.Get("Authorization") != "Bearer private-jwt-two" || r.Header.Get("X-Device-Mid") != "22222222-2222-4222-8222-222222222222" || r.Header.Get("X-ZCode-App-Version") != "3.17.2" {
+		if r.Method != "GET" || r.URL.Path != "/api/v1/marketing/touch" || r.Header.Get("Authorization") != "Bearer private-jwt-two" || r.Header.Get("X-Device-Mid") != "22222222-2222-4222-8222-222222222222" || r.Header.Get("X-ZCode-App-Version") != "4.2.1" || r.Header.Get("X-Client-Version") != "4.2.1" {
 			t.Fatal("list crossed account or protocol boundaries")
 		}
 		return zcodeClaimResponse(zcodeClaimOfferFixture), nil

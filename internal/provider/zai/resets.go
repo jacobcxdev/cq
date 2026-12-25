@@ -242,7 +242,7 @@ func (c ResetClient) request(ctx context.Context, method, endpoint string, crede
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("Content-Type", "application/json")
 	if credential.oauth {
-		zcode.SetSourceHeaders(request.Header, zcode.ClientVersion)
+		zcode.SetSourceHeaders(request.Header, zcode.CurrentVersion(ctx))
 	}
 	doer := c.HTTP
 	if client, ok := doer.(*http.Client); ok {

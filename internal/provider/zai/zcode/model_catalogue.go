@@ -181,7 +181,8 @@ func (c *ModelCatalogue) fetch(ctx context.Context) (snapshot *modelCatalogueSna
 		}
 		platform = os + "-" + arch
 	}
-	query := url.Values{"app_version": {c.Version}, "platform": {platform}}
+	version := versionFor(requestCtx, c.Version)
+	query := url.Values{"app_version": {version}, "platform": {platform}}
 	body, err := c.readCatalogue(requestCtx, modelCatalogueURL+"?"+query.Encode(), true)
 	if err != nil {
 		return nil, err
@@ -272,7 +273,7 @@ func (c *ModelCatalogue) readCatalogue(requestCtx context.Context, target string
 		return nil, &Error{Code: "model_catalogue_invalid_request"}
 	}
 	if source {
-		SetSourceHeaders(req.Header, c.Version)
+		SetSourceHeaders(req.Header, req.URL.Query().Get("app_version"))
 	}
 	req.Header.Set("Accept", "application/json")
 	doer := c.HTTP

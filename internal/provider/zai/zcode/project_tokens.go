@@ -149,26 +149,27 @@ func (c *ProjectTokenClient) issue(session LoginSession, entry *projectTokenEntr
 		defer c.mu.Unlock()
 		return c.accounts[session.UserID] == entry
 	}
+	wire := &ProjectTokenClient{HTTP: c.HTTP, Version: versionFor(context.Background(), c.Version), now: c.now}
 	business := session.BusinessJWT
 	exchange := business == "" || session.BusinessExpiresAt > 0 && !c.clock().Before(time.Unix(session.BusinessExpiresAt, 0).Add(-120*time.Second))
 	for attempt := 0; attempt < 2; attempt++ {
 		if exchange {
-			business, err = c.exchangeProjectBusinessJWT(session.RawOAuth, current)
+			business, err = wire.exchangeProjectBusinessJWT(session.RawOAuth, current)
 			if err != nil {
 				return
 			}
 		}
 		if location.key == "" {
-			location, err = c.projectLocation(business, current)
+			location, err = wire.projectLocation(business, current)
 		}
 		if err == nil {
 			body, _ := json.Marshal(struct {
 				ClientType string `json:"clientType"`
 				Version    string `json:"clientVersion"`
-			}{"zcode", c.Version})
+			}{"zcode", wire.Version})
 			started := c.clock()
 			var data json.RawMessage
-			data, err = c.projectRequest("POST", projectKeysPath(location)+"/"+url.PathEscape(location.key)+"/access_tokens", "Bearer "+business, body, current)
+			data, err = wire.projectRequest("POST", projectKeysPath(location)+"/"+url.PathEscape(location.key)+"/access_tokens", "Bearer "+business, body, current)
 			if err == nil {
 				token, expires, err = decodeProjectToken(data, started, c.clock())
 			}

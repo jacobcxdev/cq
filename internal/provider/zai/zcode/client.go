@@ -38,6 +38,7 @@ func (e *Error) Error() string { return fmt.Sprintf("ZCode status request failed
 // Balance returns the provider's raw quantities and expiry metadata. Missing,
 // null and string-valued quantities do not become fabricated percentages.
 func (c Client) Balance(ctx context.Context, session Session) (Balance, error) {
+	c.Version = versionFor(ctx, c.Version)
 	endpoint := balanceURL + "?" + url.Values{"app_version": {c.Version}}.Encode()
 	data, headers, err := c.request(ctx, endpoint, session, false)
 	if err != nil {
@@ -60,6 +61,7 @@ func (c Client) Balance(ctx context.Context, session Session) (Balance, error) {
 }
 
 func (c Client) ResetStatus(ctx context.Context, session Session) (ResetStatus, error) {
+	c.Version = versionFor(ctx, c.Version)
 	data, _, err := c.request(ctx, resetStatusURL, session, true)
 	if err != nil {
 		return ResetStatus{}, err

@@ -102,6 +102,7 @@ type operationEnvelope struct {
 }
 
 func (c Client) requestOperation(ctx context.Context, endpoint string, session Session, body []byte) (operationEnvelope, error) {
+	c.Version = versionFor(ctx, c.Version)
 	if c.HTTP == nil || !validHeaderValue(c.Version, 80) || !validHeaderValue(c.DeviceMid, 256) {
 		return operationEnvelope{}, &OperationError{Code: "client_unavailable"}
 	}
