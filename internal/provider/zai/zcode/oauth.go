@@ -214,6 +214,7 @@ func (c OAuthClient) RefreshBusiness(ctx context.Context, session LoginSession) 
 }
 
 func (c OAuthClient) request(ctx context.Context, stage, endpoint, bearer string, body []byte) (json.RawMessage, error) {
+	c.Version = versionFor(ctx, c.Version)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

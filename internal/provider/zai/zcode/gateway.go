@@ -121,7 +121,11 @@ func (g *Gateway) Do(ctx context.Context, body []byte, auth GatewayAuth, session
 		return nil, &Error{Code: "gateway_invalid_request"}
 	}
 	req.Header = headers
-	SetSourceHeaders(req.Header, g.Version)
+	version := headers.Get("X-Client-Version")
+	if auth.StartPlan {
+		version = versionFor(ctx, g.Version)
+	}
+	SetSourceHeaders(req.Header, version)
 	req.Header.Set("X-Request-Id", gatewayRequestID())
 	req.Header.Set("X-ZCode-Trace-Id", gatewayRequestID())
 	req.Header.Set("X-ZCode-Session-Type", "other")

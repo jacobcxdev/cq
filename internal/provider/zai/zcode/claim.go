@@ -59,6 +59,7 @@ type ClaimResult struct {
 
 // CaptchaConfig reads only public configuration. It never starts verification.
 func (c Client) CaptchaConfig(ctx context.Context) (VerificationConfig, error) {
+	c.Version = versionFor(ctx, c.Version)
 	data, err := c.claimRequest(ctx, http.MethodGet, versionedClaimURL(clientConfigsURL, c.Version), nil, nil, nil)
 	if err != nil {
 		return VerificationConfig{}, err
@@ -94,6 +95,7 @@ func (c Client) CaptchaConfig(ctx context.Context) (VerificationConfig, error) {
 // earlier billing/preview banner is retired. No assets are fetched, actions
 // reported, plans activated, or eligibility inferred from client config.
 func (c Client) PlanOffers(ctx context.Context, session Session) ([]PlanOffer, error) {
+	c.Version = versionFor(ctx, c.Version)
 	if !marketingDeviceID(c.DeviceMid) {
 		return nil, &OperationError{Code: "device_unavailable"}
 	}
@@ -250,6 +252,7 @@ func marketingDeviceID(value string) bool {
 // from current PlanOffers and supplies a newly completed verification result.
 // It does not fetch offers, repeat verification or retry a claim automatically.
 func (c Client) ClaimPlan(ctx context.Context, session Session, offeredPlanID string, proof VerificationProof) (ClaimResult, error) {
+	c.Version = versionFor(ctx, c.Version)
 	if !validClaimPlanID(offeredPlanID) {
 		return ClaimResult{}, &OperationError{Code: "invalid_plan_id"}
 	}

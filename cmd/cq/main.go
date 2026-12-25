@@ -27,6 +27,7 @@ import (
 	geminiprov "github.com/jacobcxdev/cq/internal/provider/gemini"
 	grokprov "github.com/jacobcxdev/cq/internal/provider/grok"
 	zaiprov "github.com/jacobcxdev/cq/internal/provider/zai"
+	"github.com/jacobcxdev/cq/internal/provider/zai/zcode"
 	"github.com/jacobcxdev/cq/internal/proxy"
 	"github.com/jacobcxdev/cq/internal/quota"
 	"github.com/jacobcxdev/cq/internal/userdirs"
@@ -297,6 +298,7 @@ func cliKongOptions() []kong.Option {
 var windowsMSIProxyHook func([]string) error
 
 func main() {
+	zcode.EnableVersionDiscovery()
 	if antigravity.RunOrchestratorHook(os.Args[1:], os.Stdin, os.Stdout) {
 		return
 	}

@@ -62,7 +62,8 @@ func (s *Signer) Headers(ctx context.Context, credential, sessionID string) (htt
 	if err != nil {
 		return nil, err
 	}
-	key, err := s.signingKey(ctx, credential, parsed)
+	version := versionFor(ctx, s.Version)
+	key, err := s.signingKey(ctx, credential, parsed, version)
 	if err != nil {
 		return nil, err
 	}
@@ -78,10 +79,10 @@ func (s *Signer) Headers(ctx context.Context, credential, sessionID string) (htt
 	if err != nil {
 		return nil, err
 	}
-	message := strings.Join([]string{parsed.id, ts, s.Version, sessionID, nonce}, "\n")
+	message := strings.Join([]string{parsed.id, ts, version, sessionID, nonce}, "\n")
 	headers := make(http.Header)
 	headers.Set("X-Client-Ts", ts)
-	headers.Set("X-Client-Version", s.Version)
+	headers.Set("X-Client-Version", version)
 	headers.Set("X-Client-Sig", base64.StdEncoding.EncodeToString(ed25519.Sign(key, []byte(message))))
 	headers.Set("X-Session-Id", sessionID)
 	headers.Set("X-Client-Nonce", nonce)
@@ -102,7 +103,7 @@ func (s *Signer) Invalidate(credential string) {
 	s.mu.Unlock()
 }
 
-func (s *Signer) signingKey(ctx context.Context, credential string, parsed signingCredential) (ed25519.PrivateKey, error) {
+func (s *Signer) signingKey(ctx context.Context, credential string, parsed signingCredential, version string) (ed25519.PrivateKey, error) {
 	digest := sha256.Sum256([]byte(credential))
 	s.mu.Lock()
 	entry := s.entries[digest]
@@ -129,7 +130,7 @@ func (s *Signer) signingKey(ctx context.Context, credential string, parsed signi
 				}
 				close(entry.done)
 			}()
-			key, err = s.fetchSigningKey(context.Background(), credential, parsed)
+			key, err = s.fetchSigningKey(context.Background(), credential, parsed, version)
 		}()
 	}
 	s.mu.Unlock()
@@ -141,7 +142,7 @@ func (s *Signer) signingKey(ctx context.Context, credential string, parsed signi
 	}
 }
 
-func (s *Signer) fetchSigningKey(ctx context.Context, credential string, parsed signingCredential) (key ed25519.PrivateKey, err error) {
+func (s *Signer) fetchSigningKey(ctx context.Context, credential string, parsed signingCredential, version string) (key ed25519.PrivateKey, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	nonce, err := signingNonce(16)
@@ -169,9 +170,9 @@ func (s *Signer) fetchSigningKey(ctx context.Context, credential string, parsed 
 	req.Header.Set("Authorization", credential)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	SetSourceHeaders(req.Header, s.Version)
+	SetSourceHeaders(req.Header, version)
 	req.Header.Set("X-App-Id", "zcode")
-	req.Header.Set("X-Client-Version", s.Version)
+	req.Header.Set("X-Client-Version", version)
 	doer := s.HTTP
 	if client, ok := doer.(*http.Client); ok {
 		private := *client
