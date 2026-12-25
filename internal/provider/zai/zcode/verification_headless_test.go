@@ -17,7 +17,7 @@ import (
 
 func requireVerificationBrowser(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "google-chrome", "chromium", "chrome", "msedge"} {
+	for _, name := range []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "google-chrome", "chromium", "chrome", "msedge", `C:\Program Files\Google\Chrome\Application\chrome.exe`, `C:\Program Files (x86)\Google\Chrome\Application\chrome.exe`, `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`} {
 		if _, err := exec.LookPath(name); err == nil {
 			return
 		}
