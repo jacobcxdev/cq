@@ -30,7 +30,7 @@ type verificationResult struct {
 	err   error
 }
 
-// Verify opens a visible, single-use browser verification page. The caller must
+// Verify opens a single-use browser verification page and starts the SDK. The caller must
 // invoke it only for an explicit user action. The opener must respect ctx.
 // The page receives public configuration only, never an account token. Z.ai's
 // acceptance of the loopback page origin still requires human qualification.
@@ -209,12 +209,13 @@ var verificationPage = template.Must(template.New("verification").Parse(`<!docty
 <style>body{font:17px system-ui;max-width:40rem;margin:12vh auto;padding:1.5rem}button{font:inherit;padding:.7rem 1rem;margin-right:.5rem}#status{min-height:3rem}</style>
 <h1>Z.ai verification</h1>
 <p>Complete verification to return to CQ. If a challenge appears, complete it yourself. CQ will handle the selected plan after verification.</p>
-<p id="status" role="status">Click Verify when you are ready.</p>
+<p id="status" role="status">Starting verification…</p>
 <button id="verify" type="button">Verify</button><button id="cancel" type="button">Cancel</button>
 <div id="captcha"></div>
 <script nonce="{{.State}}">
 const config={{.Config}}, state={{.State}}, sdkURL={{.SDK}};
 let settled=false;
+window.cqVerificationInteraction=false;
 const status=document.getElementById('status'), button=document.getElementById('verify');
 async function finish(result){
   if(settled)return; settled=true; button.disabled=true;
@@ -228,10 +229,10 @@ function sdkFail(result){
   const code=result?.verifyCode??result?.VerifyCode, param=result?.captchaVerifyParam??result?.CaptchaVerifyParam;
   const passed=(result?.success===true&&result?.verifyResult===true)||code==='T006';
   if(passed&&typeof param==='string'&&param.trim()){finish({param});return;}
-  if(passed||(result?.success===true&&result?.verifyResult===false&&(!code||code==='F015'))){status.textContent='Complete any challenge that appears.';return;}
+  if(passed||(result?.success===true&&result?.verifyResult===false&&(!code||code==='F015'))){window.cqVerificationInteraction=true;status.textContent='Complete any challenge that appears.';return;}
   finish({error:'failed'});
 }
-button.addEventListener('click',()=>{
+function startVerification(){
   if(settled||button.disabled)return; button.disabled=true; status.textContent='Loading verification…';
   window.AliyunCaptchaConfig={region:config.region,prefix:config.prefix};
   const script=document.createElement('script'); script.src=sdkURL; script.async=true;
@@ -243,12 +244,14 @@ button.addEventListener('click',()=>{
         fail:sdkFail,onError:()=>finish({error:'failed'}),
         getInstance:instance=>{
           if(settled)return; status.textContent='Complete any challenge that appears.';
-          try {if(typeof instance.startTracelessVerification==='function')instance.startTracelessVerification();else if(typeof instance.show==='function')instance.show();else finish({error:'failed'});}catch{finish({error:'failed'});}
+          try {if(typeof instance.startTracelessVerification==='function')instance.startTracelessVerification();else if(typeof instance.show==='function'){window.cqVerificationInteraction=true;instance.show();}else finish({error:'failed'});}catch{finish({error:'failed'});}
         }});
       if(pending&&typeof pending.catch==='function')pending.catch(()=>finish({error:'failed'}));
     }catch{finish({error:'failed'});}
   };
   document.head.appendChild(script);
-});
+}
+button.addEventListener('click',startVerification);
+startVerification();
 setTimeout(()=>finish({error:'failed'}),120000);
 </script></html>`))

@@ -169,7 +169,7 @@ func runZAIZCodeClaimsCommand(ctx context.Context, command string, options ZAIZC
 	}
 	verify := deps.Verify
 	if verify == nil {
-		verify = zcode.Verify
+		verify = zcode.VerifySilentFirst
 	}
 	proof, err := verify(ctx, config, deps.OpenURL)
 	if err != nil {
