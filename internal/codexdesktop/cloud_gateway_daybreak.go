@@ -2,6 +2,7 @@ package codexdesktop
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 )
 
@@ -112,7 +113,7 @@ func replaceDaybreakModel(p cloudMessage, from, to string) {
 func (g *cloudHarnessGateway) prepareDaybreak(source string, e cloudGatewayEnvelope, raw []byte) (cloudMessage, []byte, error) {
 	method := e.Method
 	switch method {
-	case "model/list", "thread/start", "thread/resume", "thread/fork", "thread/settings/update", "turn/start":
+	case "model/list", "thread/start", "thread/resume", "thread/fork", "thread/settings/update", "thread/metadata/update", "turn/start":
 	default:
 		return e.Message, raw, nil
 	}
@@ -128,6 +129,23 @@ func (g *cloudHarnessGateway) prepareDaybreak(source string, e cloudGatewayEnvel
 	}
 	d := &stream.daybreak
 	model := cloudHarnessRequestedModel(p)
+	// The phone may send a cached alias before requesting a catalogue on a
+	// new stream. Ask its own native connection rather than trusting the slug.
+	if d.aliases == nil && strings.HasPrefix(model, "cq-daybreak-") {
+		g.mu.Unlock()
+		result, err := g.h.callOn(source, "model/list", map[string]any{})
+		if err != nil {
+			return nil, nil, err
+		}
+		g.mu.Lock()
+		if g.streams[source] != stream {
+			g.mu.Unlock()
+			return nil, nil, errDesktopSwitch
+		}
+		if d.aliases == nil {
+			d.project(result, false)
+		}
+	}
 	prev := d.threads[e.ThreadID]
 	choice, selected := d.aliases[model]
 	if model == "" && method != "thread/resume" {
@@ -140,7 +158,7 @@ func (g *cloudHarnessGateway) prepareDaybreak(source string, e cloudGatewayEnvel
 			}
 		}
 	}
-	if method == "turn/start" && model == "" && cloudHarnessString(p, "cyberAccessProgram") != "" {
+	if method == "turn/start" && !selected && cloudHarnessString(p, "cyberAccessProgram") != "" {
 		// A native explicit per-turn override does not change the saved picker choice.
 		g.mu.Unlock()
 		return e.Message, raw, nil
@@ -152,6 +170,17 @@ func (g *cloudHarnessGateway) prepareDaybreak(source string, e cloudGatewayEnvel
 	if !selected && strings.HasPrefix(model, "cq-daybreak-") {
 		g.mu.Unlock()
 		return nil, nil, errDesktopSwitch
+	}
+	if method == "thread/metadata/update" {
+		switch string(p["daybreakEnabled"]) {
+		case "false":
+			choice = daybreakChoice{}
+		case "true":
+			// Resolve the persisted model from the native response.
+		default:
+			g.mu.Unlock()
+			return e.Message, raw, nil
+		}
 	}
 	if !selected && prev == (daybreakChoice{}) && (method == "turn/start" || method == "thread/settings/update") {
 		g.mu.Unlock()
@@ -170,7 +199,7 @@ func (g *cloudHarnessGateway) prepareDaybreak(source string, e cloudGatewayEnvel
 	}
 	d.pending[cloudHarnessID(e.ID)] = daybreakRequest{method, e.ThreadID, choice, cloudHarnessString(p, "cursor") != ""}
 	g.mu.Unlock()
-	if method == "model/list" || !selected && prev == (daybreakChoice{}) {
+	if method == "model/list" || method == "thread/metadata/update" || !selected && prev == (daybreakChoice{}) {
 		return e.Message, raw, nil
 	}
 	if selected {
@@ -182,25 +211,39 @@ func (g *cloudHarnessGateway) prepareDaybreak(source string, e cloudGatewayEnvel
 		if string(p["ephemeral"]) != "true" {
 			p["daybreakEnabled"] = cloudHarnessRaw(enabled)
 		}
-	case "thread/settings/update", "turn/start":
-		if enabled != prev.savedToggle() && e.ThreadID != "" {
-			if _, err := g.h.callOn(source, "thread/metadata/update", map[string]any{"threadId": e.ThreadID, "daybreakEnabled": enabled}); err != nil {
-				return nil, nil, err
-			}
+	case "turn/start":
+		program := choice.program
+		if !enabled {
+			program = "standard"
 		}
-		if method == "turn/start" {
-			program := choice.program
-			if !enabled {
-				program = "standard"
-			}
-			p["cyberAccessProgram"] = cloudHarnessRaw(program)
-		}
+		p["cyberAccessProgram"] = cloudHarnessRaw(program)
 	}
 	updated := geminiMessage(e.Message, p)
 	return cloudHarnessObject(updated), updated, nil
 }
 
 func (g *cloudHarnessGateway) daybreakReply(source string, id json.RawMessage, raw []byte) []byte {
+	var saveThread string
+	var enabled bool
+	// Only persist after native acceptance. Release the gateway lock before
+	// writing and never wait for a private reply on its own reader.
+	defer func() {
+		if saveThread == "" {
+			return
+		}
+		h := g.h
+		h.mu.Lock()
+		h.sequence++
+		id := h.prefix + strconv.FormatUint(h.sequence, 10)
+		h.mu.Unlock()
+		if err := g.Write(source, cloudHarnessRaw(map[string]any{"id": id, "method": "thread/metadata/update", "params": map[string]any{"threadId": saveThread, "daybreakEnabled": enabled}})); err != nil {
+			g.mu.Lock()
+			if current := g.streams[source]; current != nil {
+				delete(current.daybreak.threads, saveThread)
+			}
+			g.mu.Unlock()
+		}
+	}()
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	stream := g.streams[source]
@@ -230,6 +273,9 @@ func (g *cloudHarnessGateway) daybreakReply(source string, id json.RawMessage, r
 		model := cloudHarnessString(result, "model")
 		if threadID := cloudHarnessString(thread, "id"); threadID != "" {
 			tid = threadID
+			if model == "" {
+				model = cloudHarnessString(thread, "model")
+			}
 			if string(thread["daybreakEnabled"]) == "true" && !choice.enabled() {
 				choice = d.saved(model)
 				if !choice.enabled() && model != "" {
@@ -240,6 +286,9 @@ func (g *cloudHarnessGateway) daybreakReply(source string, id json.RawMessage, r
 		}
 		if tid == "" {
 			return raw
+		}
+		if (request.method == "thread/settings/update" || request.method == "turn/start") && choice.savedToggle() != d.threads[tid].savedToggle() {
+			saveThread, enabled = tid, choice.savedToggle()
 		}
 		if choice == (daybreakChoice{}) || choice.program == "standard" && request.method != "thread/settings/update" {
 			delete(d.threads, tid)

@@ -35,14 +35,16 @@ func (h *cloudHarness) pendingOpening(source string, id json.RawMessage) (gemini
 			((id == nil && strings.HasPrefix(key, source+"\x00")) || key == request)
 	}
 	d := h.b.deps.gemini
-	d.mu.Lock()
-	for key, rpc := range d.pending {
-		if desktopUsesACP(rpc.model) && matches(key, rpc.method) {
-			d.mu.Unlock()
-			return rpc, true
+	if d != nil {
+		d.mu.Lock()
+		for key, rpc := range d.pending {
+			if desktopUsesACP(rpc.model) && matches(key, rpc.method) {
+				d.mu.Unlock()
+				return rpc, true
+			}
 		}
+		d.mu.Unlock()
 	}
-	d.mu.Unlock()
 	// A native parent with the combined catalogue can switch to ACP later.
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -72,7 +74,7 @@ type cloudGatewayHistory struct{}
 func (*cloudGatewayHistory) UnmarshalJSONFrom(d *jsontext.Decoder) error { return d.SkipValue() }
 
 func (g *cloudHarnessGateway) observeChunk(session *cloudHarnessGatewaySession, raw []byte) {
-	if g.h == nil || g.h.b == nil || g.h.b.deps.gemini == nil {
+	if g.h == nil || g.h.b == nil {
 		return
 	}
 	var frame struct {
@@ -95,6 +97,15 @@ func (g *cloudHarnessGateway) observeChunk(session *cloudHarnessGatewaySession, 
 	g.mu.Lock()
 	stream := g.streams[source]
 	current := stream != nil && stream.writer == session && frame.Seq > g.outputs[source]
+	var opening bool
+	if current && *frame.Index == 0 {
+		for _, req := range stream.daybreak.pending {
+			if req.method == "thread/resume" {
+				opening = true
+				break
+			}
+		}
+	}
 	g.mu.Unlock()
 	if !current {
 		return
@@ -103,7 +114,7 @@ func (g *cloudHarnessGateway) observeChunk(session *cloudHarnessGatewaySession, 
 	c := &session.chunks
 	if *frame.Index == 0 {
 		c.remove(source)
-		if _, pending := g.h.pendingOpening(source, nil); !pending && !g.h.chunkTurn(source, "", "") {
+		if _, pending := g.h.pendingOpening(source, nil); !pending && !opening && !g.h.chunkTurn(source, "", "") {
 			return
 		}
 		if c.parts == nil {
@@ -150,6 +161,17 @@ func (g *cloudHarnessGateway) observeChunk(session *cloudHarnessGatewaySession, 
 		rpc, found := g.h.pendingOpening(source, reply.ID)
 		result := reply.Result.Fields
 		id := cloudHarnessString(reply.Result.Thread.Fields, "id")
+		if !found {
+			// Native-only clients can resume a large Daybreak thread even
+			// without an ACP catalogue. Correlate by both RPC and thread.
+			g.mu.Lock()
+			req, ok := stream.daybreak.pending[cloudHarnessID(reply.ID)]
+			g.mu.Unlock()
+			if ok && req.method == "thread/resume" && req.thread == id && !desktopUsesACP(cloudHarnessString(result, "model")) {
+				rpc = geminiRPC{method: req.method, thread: id, model: cloudHarnessString(result, "model")}
+				found = rpc.model != ""
+			}
+		}
 		if !found || !cloudGatewayIdentifier(id) || rpc.method == "thread/resume" && id != rpc.thread ||
 			(result["threadId"] != nil && cloudHarnessString(result, "threadId") != id) ||
 			cloudHarnessString(result, "modelProvider") != "openai" || cloudHarnessString(result, "model") != rpc.model {
@@ -168,7 +190,9 @@ func (g *cloudHarnessGateway) observeChunk(session *cloudHarnessGatewaySession, 
 	g.completePrepared(source, reply.ID)
 	g.h.observeFrom(source, metadata)
 	if reply.ID != nil {
-		desktop.observeFrom(source, metadata)
+		if desktop != nil {
+			desktop.observeFrom(source, metadata)
+		}
 		g.daybreakReply(source, reply.ID, metadata)
 	}
 }

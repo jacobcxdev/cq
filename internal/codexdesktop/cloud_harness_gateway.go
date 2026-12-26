@@ -678,7 +678,19 @@ func (g *cloudHarnessGateway) Write(source string, rawJSONRPC []byte) error {
 	method := request.method()
 	params, paramsOK := cloudGatewayObject(request["params"])
 	id := cloudHarnessString(request, "id")
-	if !ok || !paramsOK || g.h == nil || !cloudGatewayPrivatePrefix(g.h.prefix) || !cloudGatewayIdentifier(id) || !strings.HasPrefix(id, g.h.prefix) || len(id) == len(g.h.prefix) || (method != "thread/unsubscribe" && method != "thread/resume" && method != "thread/metadata/update") || !cloudGatewayIdentifier(cloudHarnessString(params, "threadId")) || request["result"] != nil || request["error"] != nil {
+	if !ok || !paramsOK || g.h == nil || !cloudGatewayPrivatePrefix(g.h.prefix) || !cloudGatewayIdentifier(id) || !strings.HasPrefix(id, g.h.prefix) || len(id) == len(g.h.prefix) || request["result"] != nil || request["error"] != nil {
+		return errors.New("native gateway private request invalid")
+	}
+	switch method {
+	case "model/list":
+		if len(params) != 0 {
+			return errors.New("invalid private model list")
+		}
+	case "thread/resume", "thread/unsubscribe", "thread/metadata/update":
+		if !cloudGatewayIdentifier(cloudHarnessString(params, "threadId")) {
+			return errors.New("invalid private thread")
+		}
+	default:
 		return errors.New("native gateway private request invalid")
 	}
 	if method == "thread/metadata/update" && (len(params) != 2 || string(params["daybreakEnabled"]) != "true" && string(params["daybreakEnabled"]) != "false") {
@@ -690,7 +702,7 @@ func (g *cloudHarnessGateway) Write(source string, rawJSONRPC []byte) error {
 	request["params"] = cloudHarnessRaw(params)
 	g.mu.Lock()
 	stream := g.streams[source]
-	if stream == nil || stream.writer == nil {
+	if stream == nil || stream.writer == nil || stream.writer.native == nil {
 		g.mu.Unlock()
 		return errors.New("native gateway source unavailable")
 	}

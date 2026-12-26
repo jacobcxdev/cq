@@ -93,6 +93,16 @@ func TestRemoteDaybreakGateway(t *testing.T) {
 	if cloudHarnessString(p, "cyberAccessProgram") != "standard" {
 		t.Fatal("overrode native programme")
 	}
+	p = cloudHarnessObject(send(false, 5, `{"id":5,"method":"turn/start","params":{"threadId":"t","model":"one","cyberAccessProgram":"daybreakRed"}}`)["params"])
+	if cloudHarnessString(p, "cyberAccessProgram") != "daybreakRed" {
+		t.Error("overrode explicit programme for native model")
+	}
+	send(false, 6, `{"id":6,"method":"thread/metadata/update","params":{"threadId":"t","daybreakEnabled":false}}`)
+	send(true, 6, `{"id":6,"result":{"thread":{"id":"t","model":"one","daybreakEnabled":false}}}`)
+	p = cloudHarnessObject(send(false, 7, `{"id":7,"method":"turn/start","params":{"threadId":"t"}}`)["params"])
+	if cloudHarnessString(p, "cyberAccessProgram") == "daybreakBlue" {
+		t.Error("ignored native toggle off")
+	}
 }
 
 func TestRemoteDaybreakResumeBeforeDiscovery(t *testing.T) {
