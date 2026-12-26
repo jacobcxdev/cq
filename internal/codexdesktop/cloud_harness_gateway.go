@@ -37,6 +37,7 @@ type cloudHarnessGateway struct {
 }
 
 type cloudHarnessGatewayStream struct {
+	daybreak           remoteDaybreak
 	input              sync.Mutex
 	clientID, streamID string
 	writer             *cloudHarnessGatewaySession
@@ -413,20 +414,27 @@ func (g *cloudHarnessGateway) message(session *cloudHarnessGatewaySession, toNat
 			g.completePrepared(source, envelope.ID)
 		}
 		g.h.observeFrom(source, rpc)
-		if desktop := g.h.b.deps.gemini; desktop != nil && envelope.Method == "" {
-			reply := desktop.observeFrom(source, rpc)
-			if !bytes.Equal(reply, rpc) {
-				updated, err := cloudHarnessGatewayPreparedEnvelope(raw, envelope.Fields, reply)
-				if err != nil {
-					return raw, nil
-				}
-				g.mu.Lock()
-				if stream := g.streams[source]; stream != nil {
-					stream.replySequence, stream.projectedReply = envelope.Sequence, updated
-				}
-				g.mu.Unlock()
-				return updated, nil
+		reply := rpc
+		switch envelope.Method {
+		case "":
+			if desktop := g.h.b.deps.gemini; desktop != nil {
+				reply = desktop.observeFrom(source, rpc)
 			}
+			reply = g.daybreakReply(source, envelope.ID, reply)
+		case "thread/settings/updated":
+			reply = g.daybreakSettings(source, envelope, rpc)
+		}
+		if !bytes.Equal(reply, rpc) {
+			updated, err := cloudHarnessGatewayPreparedEnvelope(raw, envelope.Fields, reply)
+			if err != nil {
+				return raw, nil
+			}
+			g.mu.Lock()
+			if stream := g.streams[source]; stream != nil {
+				stream.replySequence, stream.projectedReply = envelope.Sequence, updated
+			}
+			g.mu.Unlock()
+			return updated, nil
 		}
 		return raw, nil
 	}
@@ -454,24 +462,29 @@ func (g *cloudHarnessGateway) message(session *cloudHarnessGatewaySession, toNat
 		reserved = true
 		g.mu.Unlock()
 	}
+	request, rpc, err := g.prepareDaybreak(source, envelope, rpc)
+	if err != nil {
+		g.cancelPending(source, envelope.ID)
+		return nil, err
+	}
 	if envelope.Method == "thread/resume" && envelope.ThreadID != "" && len(envelope.ID) != 0 {
 		added := false
 		g.mu.Lock()
 		if stream := g.streams[source]; stream != nil {
 			added = stream.resumes[envelope.ThreadID] == nil
-			stream.resumes[envelope.ThreadID] = cloudHarnessClone(cloudHarnessObject(envelope.Message["params"]))
+			stream.resumes[envelope.ThreadID] = cloudHarnessClone(cloudHarnessObject(request["params"]))
 		}
 		g.mu.Unlock()
 		if added {
 			g.h.gatewayCandidateChanged(envelope.ThreadID)
 		}
 	}
-	prepared, err := g.h.prepareFrom(source, envelope.Message, rpc)
+	prepared, err := g.h.prepareFrom(source, request, rpc)
 	if err != nil {
 		g.cancelPending(source, envelope.ID)
 		return nil, errors.New("native gateway preparation unavailable")
 	}
-	changed := !bytes.Equal(prepared, rpc)
+	changed := !bytes.Equal(prepared, envelope.Fields["message"])
 	if !changed {
 		prepared = nil
 	}
@@ -530,6 +543,11 @@ func (g *cloudHarnessGateway) cancelPending(source string, id json.RawMessage) {
 	if g.h == nil || id == nil {
 		return
 	}
+	g.mu.Lock()
+	if stream := g.streams[source]; stream != nil {
+		delete(stream.daybreak.pending, cloudHarnessID(id))
+	}
+	g.mu.Unlock()
 	key := cloudHarnessRequestKey(source, id)
 	if desktop := g.h.b.deps.gemini; desktop != nil {
 		desktop.mu.Lock()
@@ -660,8 +678,11 @@ func (g *cloudHarnessGateway) Write(source string, rawJSONRPC []byte) error {
 	method := request.method()
 	params, paramsOK := cloudGatewayObject(request["params"])
 	id := cloudHarnessString(request, "id")
-	if !ok || !paramsOK || g.h == nil || !cloudGatewayPrivatePrefix(g.h.prefix) || !cloudGatewayIdentifier(id) || !strings.HasPrefix(id, g.h.prefix) || len(id) == len(g.h.prefix) || (method != "thread/unsubscribe" && method != "thread/resume") || !cloudGatewayIdentifier(cloudHarnessString(params, "threadId")) || request["result"] != nil || request["error"] != nil {
+	if !ok || !paramsOK || g.h == nil || !cloudGatewayPrivatePrefix(g.h.prefix) || !cloudGatewayIdentifier(id) || !strings.HasPrefix(id, g.h.prefix) || len(id) == len(g.h.prefix) || (method != "thread/unsubscribe" && method != "thread/resume" && method != "thread/metadata/update") || !cloudGatewayIdentifier(cloudHarnessString(params, "threadId")) || request["result"] != nil || request["error"] != nil {
 		return errors.New("native gateway private request invalid")
+	}
+	if method == "thread/metadata/update" && (len(params) != 2 || string(params["daybreakEnabled"]) != "true" && string(params["daybreakEnabled"]) != "false") {
+		return errors.New("invalid Daybreak metadata")
 	}
 	if method == "thread/resume" {
 		params["excludeTurns"] = json.RawMessage("true")

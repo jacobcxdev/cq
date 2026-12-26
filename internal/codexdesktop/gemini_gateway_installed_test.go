@@ -48,6 +48,9 @@ func TestGeminiInstalledGateway(t *testing.T) {
 			name = names[i]
 		}
 		record := (&geminiEntry{Slug: name, Name: name, Default: "medium", Efforts: []string{"low", "medium", "high", "xhigh"}}).native()
+		if i == 0 {
+			record["available_access_programs"] = map[string]any{"cyber": []string{"standard", "daybreak_blue"}, "daybreak_availability": "available"}
+		}
 		record["description"] = "Synthetic native model"
 		records = append(records, record)
 	}
@@ -57,6 +60,51 @@ func TestGeminiInstalledGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Run("daybreak", func(t *testing.T) {
+		g := testGemini(t)
+		g.root = filepath.Join(home, "agent")
+		g.models = mobileModels
+		mobile, stop := installedGeminiGateway(t, exe, home, g)
+		defer stop()
+		list := mobile.call("model/list", map[string]any{})
+		alias := "cq-daybreak-blue-" + geminiAstra
+		if !strings.Contains(string(list["data"]), alias) {
+			t.Fatal("missing Daybreak alias")
+		}
+		started := mobile.call("thread/start", map[string]any{"model": alias, "cwd": home, "permissions": ":read-only", "approvalPolicy": "never"})
+		id := cloudThreadID(cloudHarnessRaw(started))
+		if id == "" || cloudHarnessString(started, "model") != alias {
+			t.Fatal("missing selected alias")
+		}
+		for i, model := range []string{"", geminiAstra, alias, alias, geminiAstra, alias} {
+			if i == 3 {
+				stop()
+				g = testGemini(t)
+				g.root = filepath.Join(home, "agent")
+				g.models = mobileModels
+				mobile, stop = installedGeminiGateway(t, exe, home, g)
+				defer stop()
+				mobile.call("model/list", map[string]any{})
+				resumed := mobile.call("thread/resume", map[string]any{"threadId": id})
+				if cloudHarnessString(resumed, "model") != alias {
+					t.Fatalf("lost alias on cold resume: %s %s", resumed["model"], cloudHarnessObject(resumed["thread"])["daybreakEnabled"])
+				}
+			}
+			if i >= 4 {
+				mobile.call("thread/settings/update", map[string]any{"threadId": id, "model": model, "effort": "low"})
+			}
+			params := map[string]any{"threadId": id, "input": []map[string]string{{"type": "text", "text": "daybreak-probe-" + fmt.Sprint(i)}}}
+			if i == 1 || i == 2 {
+				params["model"] = model
+			}
+			mobile.call("turn/start", params)
+			mobile.turnCompleted(id)
+			read := mobile.call("thread/read", map[string]any{"threadId": id, "includeTurns": false})
+			if string(cloudHarnessObject(read["thread"])["daybreakEnabled"]) != fmt.Sprint(model != geminiAstra) {
+				t.Fatalf("wrong toggle after %q", model)
+			}
+		}
+	})
 	run := func(t *testing.T, step, id string) string {
 		t.Helper()
 		g := testGemini(t)
@@ -230,6 +278,20 @@ func installedGeminiGateway(t *testing.T, exe, home string, g *geminiDesktop) (*
 				return
 			}
 			data, err := httputil.ReadBody(r.Body)
+			if strings.Contains(string(data), "daybreak-probe-") {
+				req := cloudHarnessObject(data)
+				program := cloudHarnessString(cloudHarnessObject(req["access_programs"]), "cyber")
+				want := "daybreak_blue"
+				idx := strings.LastIndex(string(data), "daybreak-probe-")
+				if n := data[idx+len("daybreak-probe-")]; n == '1' || n == '4' {
+					want = "standard"
+				}
+				if cloudHarnessString(req, "model") != geminiAstra || program != want {
+					t.Errorf("wire model=%s program=%s want %s", cloudHarnessString(req, "model"), program, want)
+				}
+				switchReply(w, "native-reply")
+				return
+			}
 			if err != nil || cloudHarnessString(cloudHarnessObject(data), "model") != geminiAstra || !strings.Contains(string(data), "before-switch") {
 				t.Error("remote Gemini request reached the native provider")
 				w.WriteHeader(http.StatusBadRequest)

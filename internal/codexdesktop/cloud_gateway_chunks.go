@@ -169,6 +169,7 @@ func (g *cloudHarnessGateway) observeChunk(session *cloudHarnessGatewaySession, 
 	g.h.observeFrom(source, metadata)
 	if reply.ID != nil {
 		desktop.observeFrom(source, metadata)
+		g.daybreakReply(source, reply.ID, metadata)
 	}
 }
 

@@ -993,6 +993,18 @@ MCP servers and skills rather than provider credentials.
 
 ### Cyber-aware routing
 
+In Codex Remote, select a model labelled `· Daybreak Blue` or
+`· Daybreak Red` to request that programme. CQ adds a separate entry for
+each available programme on visible models in the signed-in account’s native
+catalogue. The entries retain the original reasoning efforts. The local
+Desktop picker keeps its own toggle.
+
+CQ sends the original model ID and the native per-turn programme to Codex.
+Selecting an ordinary model again clears the toggle and requests standard
+routing. On resume, Codex supplies a saved toggle. If the account offers
+both programmes for the same model, select the desired variant again because
+the toggle alone does not distinguish them.
+
 Use this when some Codex accounts have Cyber access and ordinary accounts do
 not. With routing-policy authority configured, CQ reads each account's own
 model catalogue and reconciles a generated `Cyber` pool from explicit access
