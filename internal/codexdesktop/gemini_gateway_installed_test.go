@@ -95,6 +95,7 @@ func TestGeminiInstalledGateway(t *testing.T) {
 				}
 			}
 			if i == 3 {
+				mobile.call("thread/metadata/update", map[string]any{"threadId": id, "daybreakEnabled": false})
 				stop()
 				g = testGemini(t)
 				g.root = filepath.Join(home, "agent")

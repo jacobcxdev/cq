@@ -276,6 +276,12 @@ func (g *cloudHarnessGateway) daybreakReply(source string, id json.RawMessage, r
 			if model == "" {
 				model = cloudHarnessString(thread, "model")
 			}
+			if (request.method == "thread/resume" || request.method == "thread/fork") &&
+				choice.enabled() && model == choice.model && string(thread["daybreakEnabled"]) != "true" && string(thread["ephemeral"]) != "true" {
+				// An explicit alias can be the first selection on a standard
+				// chat. Unlike thread/start, resume and fork take no toggle.
+				saveThread, enabled = tid, true
+			}
 			if string(thread["daybreakEnabled"]) == "true" && !choice.enabled() {
 				choice = d.saved(model)
 				if !choice.enabled() && model != "" {
