@@ -31,7 +31,7 @@ func TestNativeArtifactHooks(t *testing.T) {
 	h.handle(t.Context(), roleEvent{Event: "PreInvocation", Session: session, Model: planner})
 	invoke := func(mode, event, tool, target, failure string) string {
 		t.Helper()
-		input, _ := json.Marshal(fields{"hookEventName": event, "conversationId": session, "artifactDirectoryPath": root, "modelName": planner, "error": failure, "toolCall": fields{"name": tool, "args": fields{"Path": target, "Content": "private", "ArtifactMetadata": fields{"UserFacing": true}}}})
+		input, _ := json.Marshal(fields{"hookEventName": event, "conversationId": session, "artifactDirectoryPath": root, "modelName": planner, "error": failure, "toolCall": fields{"name": tool, "args": fields{"Path": target, "Content": "private-body-marker", "ArtifactMetadata": fields{"UserFacing": true}}}})
 		var out bytes.Buffer
 		if !RunOrchestratorHook([]string{hookCommand, mode}, bytes.NewReader(input), &out) {
 			t.Fatal("hook not handled")
@@ -40,7 +40,7 @@ func TestNativeArtifactHooks(t *testing.T) {
 			Decision  string
 			Overwrite struct{ Path string }
 		}
-		if json.Unmarshal(out.Bytes(), &v) != nil || strings.Contains(out.String(), "private") {
+		if json.Unmarshal(out.Bytes(), &v) != nil || strings.Contains(out.String(), "private-body-marker") {
 			t.Fatal("bad hook response")
 		}
 		if v.Decision == "auto_approve" && v.Overwrite.Path != path {
@@ -94,5 +94,35 @@ func TestNativeArtifactHooks(t *testing.T) {
 	u.RawInput = nil
 	if err := c.receive(m); err != nil || len(got) != 2 || got[1].ID != path {
 		t.Fatalf("ACP did not deliver artefact: %v %v", got, err)
+	}
+}
+
+func TestArtifactLinkedHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(t.TempDir(), home); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	const session = "synthetic-session"
+	root := filepath.Join(home, ".gemini", "antigravity-cli", "brain", session)
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := func(name string) string {
+		data, err := json.Marshal(fields{"Path": name, "ArtifactMetadata": fields{"UserFacing": true}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return artifactPath(session, root, data)
+	}
+	if target("plan.md") != filepath.Join(root, "plan.md") {
+		t.Fatal("blocked artefact under linked home")
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "redirect")); err != nil {
+		t.Fatal(err)
+	}
+	if target("redirect/plan.md") != "" {
+		t.Fatal("followed link inside artefact directory")
 	}
 }

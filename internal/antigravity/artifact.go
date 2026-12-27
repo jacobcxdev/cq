@@ -21,7 +21,8 @@ func artifactPath(session, dir string, raw json.RawMessage) string {
 	if err != nil {
 		return ""
 	}
-	root := filepath.Join(home, ".gemini", "antigravity-cli", "brain", session)
+	subdir := filepath.Join(".gemini", "antigravity-cli", "brain", session)
+	root := filepath.Join(home, subdir)
 	if dir != "" && filepath.Clean(dir) != root {
 		return ""
 	}
@@ -38,8 +39,14 @@ func artifactPath(session, dir string, raw json.RawMessage) string {
 	if filepath.FromSlash(args.Path) != filepath.Clean(args.Path) {
 		return ""
 	}
+	// The home itself can be an alias, for example /var on macOS.
+	// Reject redirects below it, including a linked session directory.
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return ""
+	}
 	resolved, err := filepath.EvalSymlinks(root)
-	if err != nil || resolved != root {
+	if err != nil || resolved != filepath.Join(realHome, subdir) {
 		return ""
 	}
 	path := root
