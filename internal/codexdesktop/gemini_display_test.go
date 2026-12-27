@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -523,5 +524,56 @@ func TestGeminiQueueIdentity(t *testing.T) {
 		if got := d.queuedTicket(req, tc.chat, tc.turn, tc.model); got != tc.want {
 			t.Fatal("mismatched queued turn binding")
 		}
+	}
+}
+
+func TestGeminiDisplayNativeArtifacts(t *testing.T) {
+	g := testGemini(t)
+	d := testGeminiDisplay(t)
+	ticket, err := d.register("A", func(_ context.Context, emit func(string) error, _ geminiNative) error { return emit("Saved.") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.threads = map[string]geminiThread{"A": {model: geminiPrefix + "gemini-helium", turn: "current", ticket: ticket, provider: "openai"}}
+	turn := geminiTurn{g: g, thread: "A", turn: "current", display: d.tasks[ticket]}
+	receive, finish := turn.activityFor("gemini-helium-low")
+	path := filepath.Join(t.TempDir(), "my output", "walkthrough.md")
+	for range 2 {
+		receive(antigravity.Activity{Kind: "artifact", ID: path})
+	}
+	receive(antigravity.Activity{Kind: "artifact", ID: "relative"})
+	delete(g.threads, "A")
+	receive(antigravity.Activity{Kind: "artifact", ID: path + "-stale"})
+	finish()
+	sse := geminiDisplayResponse(t, geminiDisplayRequest(t, d.baseURL(), "A", ticket), http.StatusOK)
+	var streamed, saved string
+	for _, line := range strings.Split(sse, "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		var evt struct {
+			Type, Delta string
+			Response    struct {
+				Output []struct{ Content []struct{ Text string } }
+			}
+		}
+		if json.Unmarshal([]byte(data), &evt) != nil {
+			t.Fatal("invalid event")
+		}
+		switch evt.Type {
+		case "response.output_text.delta":
+			streamed += evt.Delta
+		case "response.completed":
+			for _, item := range evt.Response.Output {
+				for _, content := range item.Content {
+					saved += content.Text
+				}
+			}
+		}
+	}
+	want := "Saved.\n\n" + `:codex-file-citation{path="` + filepath.ToSlash(path) + `" purpose="output"}`
+	if streamed != want || saved != want {
+		t.Fatalf("stream %q, saved %q; want %q", streamed, saved, want)
 	}
 }

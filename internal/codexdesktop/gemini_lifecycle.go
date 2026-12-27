@@ -2,6 +2,8 @@ package codexdesktop
 
 import (
 	"crypto/rand"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/jacobcxdev/cq/internal/antigravity"
@@ -38,6 +40,15 @@ func (t geminiTurn) activityFor(variant string) (func(antigravity.Activity), fun
 		}
 		t.g.mu.Unlock()
 		switch a.Kind {
+		case "artifact":
+			if d := t.display; d != nil && filepath.IsAbs(a.ID) {
+				path := filepath.ToSlash(a.ID)
+				d.progressMu.Lock()
+				if !slices.Contains(d.artifacts, path) {
+					d.artifacts = append(d.artifacts, path)
+				}
+				d.progressMu.Unlock()
+			}
 		case "tool_summary":
 			if t.display != nil && publicActivity(a.Notice) && t.display.showCaption(a.Notice) {
 				t.toolSummary(a.Notice)

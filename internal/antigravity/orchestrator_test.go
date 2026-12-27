@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func fakeOrchestrator() bool {
@@ -37,6 +38,10 @@ func fakeOrchestrator() bool {
 			return nil
 		}
 		return v
+	}
+	// A full startup catalogue can fill stdout before the CLI reads stdin.
+	if _, err := os.Stat("../large-init"); err == nil {
+		fmt.Print(strings.Repeat(" ", 1<<20))
 	}
 	fmt.Println(`{"event":"init","init":{"model":"gemini-pro-orchestrator"}}`)
 	for {
@@ -143,6 +148,27 @@ func TestOrchestratorRun(t *testing.T) {
 				t.Fatal("left live customisation")
 			}
 		})
+	}
+}
+
+func TestOrchestratorFullPipes(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := profileWorkspace(t)
+	if err := os.WriteFile(filepath.Join(root, "large-init"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := Request{CodexProfile: true, Dir: root, Model: "gemini-pro-orchestrator-opus-low",
+		Orchestrator: OrchestratorVariant{Planner: "claude-opus-5-5-low", Executor: hydrogenHigh},
+		SessionID:    "existing", Prompt: strings.Repeat("x", 1<<20), Instructions: "instruction-probe", UserContext: []string{"rule-probe"}}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var output string
+	id, err := Run(ctx, exe, req, func(s string) error { output += s; return nil })
+	if err != nil || id != "existing" || output != "answer" {
+		t.Fatalf("id=%q output=%q err=%v", id, output, err)
 	}
 }
 

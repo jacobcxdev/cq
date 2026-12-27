@@ -218,6 +218,12 @@ func (b *cloudBridge) prepareDesktopModel(source string, g *geminiDesktop, msg c
 	case "turn/start", "thread/queue/add", "thread/queue/start", "thread/compact/start":
 		compact := method == "thread/compact/start"
 		if thread.ticket != "" {
+			// Codex can attach a second turn/start to the running turn.
+			// Keep its native acknowledgement and reserve only the new
+			// input for ACP, without replacing the active task.
+			if method == "turn/start" && thread.matchesGeminiSelection(rpc.model, rpc.effort) {
+				return g.prepareSteer(b, key, id, thread, msg, params)
+			}
 			return nil, true, errors.New("wait for the current Gemini turn to finish")
 		}
 		rebind := desktopNeedsRebind(bound, rpc.model, userdirs.Roots{Config: g.config, Cache: g.cache})

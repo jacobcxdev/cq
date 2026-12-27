@@ -13,6 +13,7 @@ import (
 	"time"
 
 	cqhttp "github.com/jacobcxdev/cq/internal/httputil"
+	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
 // Native child requests inherit the original turn's metadata patch. Match
@@ -47,7 +48,7 @@ func (d *geminiDisplay) forgetChild(id string) {
 // events separate from authorised threads. Nothing can claim them until the
 // app server confirms the exact child ID, model and parent.
 type geminiEarlyChild struct {
-	turn, prompt string
+	turn, prompt, follow string
 }
 
 func (g *geminiDesktop) startTurn(id, turn string) {
@@ -89,6 +90,11 @@ func (g *geminiDesktop) startTurn(id, turn string) {
 		}
 		return
 	}
+	if pending, ok := g.earlyChildren[id]; ok && pending.follow != "" {
+		pending.turn = turn
+		g.earlyChildren[id] = pending
+		return
+	}
 	if g.display == nil || len(g.earlyChildren) >= 128 {
 		return
 	}
@@ -105,9 +111,9 @@ func (g *geminiDesktop) startTurn(id, turn string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, task := range d.tasks {
-		spawning := task.waiting != nil && task.waiting.name == "spawn_agent"
+		spawning := task.waiting != nil && (task.waiting.name == "spawn_agent" || task.waiting.name == "followup_task")
 		for _, a := range task.assignments {
-			spawning = spawning || a.name == "spawn_agent"
+			spawning = spawning || a.name == "spawn_agent" || a.name == "followup_task"
 		}
 		if !spawning {
 			continue
@@ -250,6 +256,7 @@ func (g *geminiDesktop) collaboration(id string, t geminiThread, item cloudMessa
 		d.mu.Unlock()
 		return
 	}
+	b := d.children.bridge
 	a := parent.assignments[call]
 	delete(parent.assignments, call)
 	d.mu.Unlock()
@@ -268,6 +275,20 @@ func (g *geminiDesktop) collaboration(id string, t geminiThread, item cloudMessa
 		}
 		current = geminiThread{parent: id, model: model, effort: effort, scope: t.scope, path: path}
 	} else {
+		if !known && a.name == "followup_task" && b != nil && b.harness != nil {
+			if g.earlyChildren == nil {
+				g.earlyChildren = make(map[string]geminiEarlyChild)
+			}
+			early := g.earlyChildren[child]
+			early.follow = call
+			g.earlyChildren[child] = early
+			b.workers.Add(1)
+			go func() {
+				defer b.workers.Done()
+				b.guard("gemini_child", func() { g.restoreChild(b.harness, id, t.ticket, child, path, call, msg) })
+			}()
+			return
+		}
 		if !known || current.parent != id || current.path != path || a.name == "spawn_agent" {
 			return
 		}
@@ -283,6 +304,28 @@ func (g *geminiDesktop) collaboration(id string, t geminiThread, item cloudMessa
 	}
 	current.assignment = msg
 	g.assignChild(child, current)
+}
+
+// Follow-ups only announce the child ID and path. Read the model from
+// Codex after a restart, off the reader that must deliver this RPC reply.
+func (g *geminiDesktop) restoreChild(h *cloudHarness, parent, ticket, child, path, call, msg string) {
+	result, err := h.call("thread/read", map[string]any{"threadId": child, "includeTurns": false})
+	info := cloudHarnessObject(result["thread"])
+	owner, agent, spawned := desktopChildSource(info)
+	model := cloudHarnessString(info, "model")
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.earlyChildren[child].follow != call {
+		return
+	}
+	defer delete(g.earlyChildren, child)
+	t := g.threads[parent]
+	if _, known := g.threads[child]; known || t.ticket != ticket || err != nil ||
+		cloudHarnessString(info, "id") != child || !spawned || owner != parent || agent != path ||
+		(!desktopUsesACP(model) && !g.nativeChildModel(model)) {
+		return
+	}
+	g.assignChild(child, geminiThread{parent: parent, path: path, model: model, effort: cloudHarnessString(info, "reasoningEffort"), scope: t.scope, assignment: msg})
 }
 
 func (g *geminiDesktop) bindChild(id string, t geminiThread, task geminiTask) {
@@ -350,13 +393,12 @@ func (d *geminiDisplay) activateChild(id string, binding geminiChildBinding) {
 
 // The app-server writes stdio events and HTTP requests concurrently. Allow
 // those events to catch up, without admitting an unobserved child.
-func (d *geminiDisplay) childBinding(r *http.Request) (geminiChildBinding, bool) {
+func (d *geminiDisplay) childBinding(r *http.Request, meta cloudMessage) (geminiChildBinding, bool) {
 	id := r.Header.Get("Thread-Id")
 	parent := r.Header.Get("X-Codex-Parent-Thread-Id")
 	if id == "" || parent == "" || len(r.Header.Values("X-Codex-Parent-Thread-Id")) != 1 {
 		return geminiChildBinding{}, false
 	}
-	meta := cloudHarnessObject([]byte(r.Header.Get("X-Codex-Turn-Metadata")))
 	turn := cloudHarnessString(meta, "turn_id")
 	if cloudHarnessString(meta, "thread_id") != id || turn == "" || cloudHarnessString(meta, "subagent_kind") != "thread_spawn" ||
 		meta["parent_thread_id"] != nil && cloudHarnessString(meta, "parent_thread_id") != parent {
@@ -370,7 +412,7 @@ func (d *geminiDisplay) childBinding(r *http.Request) (geminiChildBinding, bool)
 		changed := d.children.changed
 		d.mu.Unlock()
 		if found {
-			return binding, binding.parent == parent && binding.turn == turn && binding.model == cloudHarnessString(meta, "model")
+			return binding, binding.parent == parent && binding.turn == turn
 		}
 		if changed == nil {
 			return geminiChildBinding{}, false
@@ -384,8 +426,9 @@ func (d *geminiDisplay) childBinding(r *http.Request) (geminiChildBinding, bool)
 }
 
 func (d *geminiDisplay) claimChild(r *http.Request) string {
-	child, ok := d.childBinding(r)
-	if !ok {
+	meta := cloudHarnessObject([]byte(r.Header.Get("X-Codex-Turn-Metadata")))
+	child, ok := d.childBinding(r, meta)
+	if !ok || child.model != cloudHarnessString(meta, "model") {
 		return ""
 	}
 	return child.ticket
@@ -396,15 +439,25 @@ func (d *geminiDisplay) claimChild(r *http.Request) string {
 // Preserve Codex's caller authentication for the validated loopback
 // proxy. Neither this request nor its credentials go to Antigravity.
 func (d *geminiDisplay) serveNativeChild(w http.ResponseWriter, r *http.Request) bool {
-	model := cloudHarnessString(cloudHarnessObject([]byte(r.Header.Get("X-Codex-Turn-Metadata"))), "model")
-	if r.Header.Get("X-Codex-Parent-Thread-Id") == "" || model == "" || desktopUsesACP(model) {
+	meta := cloudHarnessObject([]byte(r.Header.Get("X-Codex-Turn-Metadata")))
+	model := cloudHarnessString(meta, "model")
+	// The app server omits the model from the metadata during automatic
+	// compaction. Confirm the same active child and check its request body.
+	compact := (meta["model"] == nil || string(meta["model"]) == "null") && cloudHarnessString(meta, "request_kind") == "compaction"
+	if r.Header.Get("X-Codex-Parent-Thread-Id") == "" || model == "" && !compact || desktopUsesACP(model) {
 		return false
 	}
 	if r.Method != "POST" || r.Host != d.host || r.RequestURI != d.path+"/responses" || len(r.Header.Values("Origin")) != 0 || len(r.Header.Values("Thread-Id")) != 1 || len(r.Header.Values("X-Codex-Turn-Metadata")) != 1 {
 		http.NotFound(w, r)
 		return true
 	}
-	binding, ok := d.childBinding(r)
+	binding, ok := d.childBinding(r, meta)
+	if compact {
+		if !ok || binding.ticket != "" || desktopUsesACP(binding.model) {
+			return false // A Gemini child may have its own pending compact.
+		}
+		model = binding.model
+	}
 	if !ok || binding.model != model || binding.ticket != "" {
 		http.NotFound(w, r)
 		return true
@@ -422,6 +475,13 @@ func (d *geminiDisplay) serveNativeChild(w http.ResponseWriter, r *http.Request)
 	if err != nil || json.Unmarshal(body, &req) != nil || req.Model != binding.model {
 		http.Error(w, "Invalid child model", 400)
 		return true
+	}
+	if compact {
+		trigger, err := proxy.DesktopCompactionTrigger(body)
+		if err != nil || !trigger {
+			http.Error(w, "Invalid child compaction", 400)
+			return true
+		}
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	proxy := httputil.ReverseProxy{Rewrite: func(p *httputil.ProxyRequest) {

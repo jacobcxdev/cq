@@ -183,11 +183,13 @@ func startOrchestrator(ctx context.Context, binary string, req Request) (*orches
 	if err := prepareOrchestrator(dir, endpoint, req); err != nil {
 		return nil, err
 	}
+	// A blanket read denial also denies native artefact writes. The pre-tool
+	// hook routes project access through Codex and checks artefact ownership.
 	settings := fields{
 		"model":        "Orchestrator (Carbon)",
 		"orchestrator": fields{"planner": label, "executor": "Gemini Hydrogen (High)"},
 		"agentMode":    "", "allowNonWorkspaceAccess": false,
-		"permissions": fields{"allow": []string{"mcp(cq/*)"}, "deny": []string{"command(*)", "write_file(*)", "read_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)"}},
+		"permissions": fields{"allow": []string{"mcp(cq/*)"}, "deny": []string{"command(*)", "read_url(*)", "execute_url(*)", "download_url(*)"}},
 	}
 	encoded, err := json.Marshal(settings)
 	if err != nil {
@@ -249,27 +251,46 @@ func (p *orchestratorProcess) prompt(ctx context.Context, req Request, emit func
 	h.req, h.session, h.active, h.receipt, h.err = req, "", "", OrchestratorReceipt{}, nil
 	h.mu.Unlock()
 	defer func() { h.mu.Lock(); h.req = Request{}; h.mu.Unlock() }()
-	if n, err := p.in.Write(append(data, '\n')); err != nil {
-		if ctx.Err() != nil {
-			return "", totals, ctx.Err()
+	// The CLI can fill stdout with its init event before reading stdin.
+	// Drain both pipes concurrently and join the writer before reuse.
+	written := make(chan error, 1)
+	go func() {
+		var failure error
+		defer func() {
+			if recover() != nil {
+				failure = ErrDisconnected
+			}
+			if failure != nil {
+				p.cancel()
+			}
+			written <- failure
+		}()
+		if n, err := p.in.Write(append(data, '\n')); err != nil {
+			failure = ErrDisconnected
+			if n == 0 && !once {
+				failure = errStreamUnsent
+			}
 		}
-		if n == 0 && !once {
-			return "", totals, errStreamUnsent
+		if once {
+			_ = p.in.Close()
 		}
-		return "", totals, ErrDisconnected
-	}
-	if once {
-		_ = p.in.Close()
-	}
+	}()
 	result, readErr := p.stream.read(req, &totals, func(text string) error {
 		if err := h.verified(); err != nil {
 			return err
 		}
 		return emit(text)
 	})
+	if readErr != nil {
+		p.cancel()
+	}
+	writeErr := <-written
 	receipt, roleErr := h.result(result)
 	if ctx.Err() != nil {
 		return "", totals, ctx.Err()
+	}
+	if writeErr != nil {
+		return "", totals, writeErr
 	}
 	if roleErr != nil && roleErr != errProtocol {
 		return "", totals, roleErr
