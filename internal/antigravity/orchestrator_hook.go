@@ -108,7 +108,7 @@ func RunOrchestratorHook(args []string, in io.Reader, out io.Writer) bool {
 			event.Artifact = artifactPath(event.Session, v.ArtifactDirectoryPath, v.ToolCall.Args)
 		}
 		if args[1] == "artifact" {
-			reply := stopHook(v.HookEventName)
+			reply := stopHook(v.HookEventName, v.ToolCall.Name)
 			if event.Event == "PreToolUse" && event.Artifact != "" {
 				reply = approveArtifact(event.Artifact)
 			}
@@ -140,7 +140,7 @@ func RunOrchestratorHook(args []string, in io.Reader, out io.Writer) bool {
 			}
 		}
 	}
-	_ = json.NewEncoder(out).Encode(stopHook(v.HookEventName))
+	_ = json.NewEncoder(out).Encode(stopHook(v.HookEventName, v.ToolCall.Name))
 	return true
 }
 
@@ -148,11 +148,14 @@ func approveArtifact(path string) fields {
 	return fields{"decision": "auto_approve", "overwrite": fields{"Path": path}}
 }
 
-func stopHook(event string) fields {
+func stopHook(event, tool string) fields {
 	if event == "PostToolUse" {
 		return fields{}
 	}
 	if event == "PreToolUse" {
+		if tool == "write_file" || tool == "edit_file" {
+			return fields{"decision": "deny", "reason": "For a native artefact, supply ArtifactMetadata and a Path relative to the conversation's artefact directory. Use Codex tools for project files."}
+		}
 		return fields{"decision": "deny", "reason": "Use only the current Codex tools on the cq server."}
 	}
 	return fields{"terminationBehavior": "terminate", "injectSteps": []fields{{"errorMessage": fields{"userMessage": "CQ could not verify the selected Orchestrator roles."}}}}
@@ -189,7 +192,7 @@ func (h *orchestratorState) handler(host, path string) http.Handler {
 func (h *orchestratorState) handle(ctx context.Context, e roleEvent) fields {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	deny := stopHook(e.Event)
+	deny := stopHook(e.Event, e.Tool)
 	if h.err != nil {
 		return deny
 	}

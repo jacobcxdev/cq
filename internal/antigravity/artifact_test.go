@@ -38,6 +38,7 @@ func TestNativeArtifactHooks(t *testing.T) {
 		}
 		var v struct {
 			Decision  string
+			Reason    string
 			Overwrite struct{ Path string }
 		}
 		if json.Unmarshal(out.Bytes(), &v) != nil || strings.Contains(out.String(), "private-body-marker") {
@@ -45,6 +46,9 @@ func TestNativeArtifactHooks(t *testing.T) {
 		}
 		if v.Decision == "auto_approve" && v.Overwrite.Path != path {
 			t.Fatal("unexpected artefact destination")
+		}
+		if v.Decision == "deny" && (!strings.Contains(v.Reason, "relative") || !strings.Contains(v.Reason, "ArtifactMetadata")) {
+			t.Fatal("denial did not explain the native artefact destination")
 		}
 		return v.Decision
 	}
