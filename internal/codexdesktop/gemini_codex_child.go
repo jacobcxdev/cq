@@ -13,6 +13,7 @@ import (
 	"time"
 
 	cqhttp "github.com/jacobcxdev/cq/internal/httputil"
+	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
 // Native child requests inherit the original turn's metadata patch. Match
@@ -350,13 +351,12 @@ func (d *geminiDisplay) activateChild(id string, binding geminiChildBinding) {
 
 // The app-server writes stdio events and HTTP requests concurrently. Allow
 // those events to catch up, without admitting an unobserved child.
-func (d *geminiDisplay) childBinding(r *http.Request) (geminiChildBinding, bool) {
+func (d *geminiDisplay) childBinding(r *http.Request, meta cloudMessage) (geminiChildBinding, bool) {
 	id := r.Header.Get("Thread-Id")
 	parent := r.Header.Get("X-Codex-Parent-Thread-Id")
 	if id == "" || parent == "" || len(r.Header.Values("X-Codex-Parent-Thread-Id")) != 1 {
 		return geminiChildBinding{}, false
 	}
-	meta := cloudHarnessObject([]byte(r.Header.Get("X-Codex-Turn-Metadata")))
 	turn := cloudHarnessString(meta, "turn_id")
 	if cloudHarnessString(meta, "thread_id") != id || turn == "" || cloudHarnessString(meta, "subagent_kind") != "thread_spawn" ||
 		meta["parent_thread_id"] != nil && cloudHarnessString(meta, "parent_thread_id") != parent {
@@ -370,7 +370,7 @@ func (d *geminiDisplay) childBinding(r *http.Request) (geminiChildBinding, bool)
 		changed := d.children.changed
 		d.mu.Unlock()
 		if found {
-			return binding, binding.parent == parent && binding.turn == turn && binding.model == cloudHarnessString(meta, "model")
+			return binding, binding.parent == parent && binding.turn == turn
 		}
 		if changed == nil {
 			return geminiChildBinding{}, false
@@ -384,8 +384,9 @@ func (d *geminiDisplay) childBinding(r *http.Request) (geminiChildBinding, bool)
 }
 
 func (d *geminiDisplay) claimChild(r *http.Request) string {
-	child, ok := d.childBinding(r)
-	if !ok {
+	meta := cloudHarnessObject([]byte(r.Header.Get("X-Codex-Turn-Metadata")))
+	child, ok := d.childBinding(r, meta)
+	if !ok || child.model != cloudHarnessString(meta, "model") {
 		return ""
 	}
 	return child.ticket
@@ -396,15 +397,25 @@ func (d *geminiDisplay) claimChild(r *http.Request) string {
 // Preserve Codex's caller authentication for the validated loopback
 // proxy. Neither this request nor its credentials go to Antigravity.
 func (d *geminiDisplay) serveNativeChild(w http.ResponseWriter, r *http.Request) bool {
-	model := cloudHarnessString(cloudHarnessObject([]byte(r.Header.Get("X-Codex-Turn-Metadata"))), "model")
-	if r.Header.Get("X-Codex-Parent-Thread-Id") == "" || model == "" || desktopUsesACP(model) {
+	meta := cloudHarnessObject([]byte(r.Header.Get("X-Codex-Turn-Metadata")))
+	model := cloudHarnessString(meta, "model")
+	// The app server omits the model from the metadata during automatic
+	// compaction. Confirm the same active child and check its request body.
+	compact := (meta["model"] == nil || string(meta["model"]) == "null") && cloudHarnessString(meta, "request_kind") == "compaction"
+	if r.Header.Get("X-Codex-Parent-Thread-Id") == "" || model == "" && !compact || desktopUsesACP(model) {
 		return false
 	}
 	if r.Method != "POST" || r.Host != d.host || r.RequestURI != d.path+"/responses" || len(r.Header.Values("Origin")) != 0 || len(r.Header.Values("Thread-Id")) != 1 || len(r.Header.Values("X-Codex-Turn-Metadata")) != 1 {
 		http.NotFound(w, r)
 		return true
 	}
-	binding, ok := d.childBinding(r)
+	binding, ok := d.childBinding(r, meta)
+	if compact {
+		if !ok || binding.ticket != "" || desktopUsesACP(binding.model) {
+			return false // A Gemini child may have its own pending compact.
+		}
+		model = binding.model
+	}
 	if !ok || binding.model != model || binding.ticket != "" {
 		http.NotFound(w, r)
 		return true
@@ -422,6 +433,13 @@ func (d *geminiDisplay) serveNativeChild(w http.ResponseWriter, r *http.Request)
 	if err != nil || json.Unmarshal(body, &req) != nil || req.Model != binding.model {
 		http.Error(w, "Invalid child model", 400)
 		return true
+	}
+	if compact {
+		trigger, err := proxy.DesktopCompactionTrigger(body)
+		if err != nil || !trigger {
+			http.Error(w, "Invalid child compaction", 400)
+			return true
+		}
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	proxy := httputil.ReverseProxy{Rewrite: func(p *httputil.ProxyRequest) {

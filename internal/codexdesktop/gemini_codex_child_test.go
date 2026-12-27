@@ -19,6 +19,7 @@ import (
 
 	"github.com/jacobcxdev/cq/internal/antigravity"
 	"github.com/jacobcxdev/cq/internal/httputil"
+	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
 const geminiAstra = "gpt-6.3-astra"
@@ -83,7 +84,7 @@ func TestGeminiInstalledAstraAndMailbox(t *testing.T) {
 			{geminiAstra, "max"}, {"gpt-5.6-luna", "high"}, {"glm-5.4", "high"}, {"grok-4.7", "xhigh"},
 		} {
 			t.Run(mode+"/"+child.model, func(t *testing.T) {
-				geminiChildAndMailbox(t, exe, mode == "collaboration", child.model, child.effort, false)
+				geminiChildAndMailbox(t, exe, mode == "collaboration", child.model, child.effort, false, false)
 			})
 		}
 	}
@@ -94,10 +95,18 @@ func TestGeminiInstalledChildDuringCommentary(t *testing.T) {
 	if !filepath.IsAbs(exe) {
 		t.Skip("requires the installed Codex app server")
 	}
-	geminiChildAndMailbox(t, exe, true, geminiAstra, "high", true)
+	geminiChildAndMailbox(t, exe, true, geminiAstra, "high", true, false)
 }
 
-func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, effort string, duringCommentary bool) {
+func TestGeminiInstalledNativeChildCompaction(t *testing.T) {
+	exe := os.Getenv("CQ_DOTS_HARNESS_INSTALLED_CODEX")
+	if !filepath.IsAbs(exe) {
+		t.Skip("requires the installed Codex app server")
+	}
+	geminiChildAndMailbox(t, exe, true, geminiAstra, "xhigh", false, true)
+}
+
+func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, effort string, duringCommentary, compact bool) {
 	childDone := make(chan struct{}, 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
@@ -136,7 +145,7 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 	proof, receipt, question := rand.Text(), rand.Text(), "Run delegated test "+rand.Text()
 	follow, confirmation := "Continue test "+rand.Text(), rand.Text()
 
-	var calls atomic.Int32
+	var calls, compactions atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/responses") {
 			http.NotFound(w, r)
@@ -148,6 +157,24 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 		data, err := httputil.ReadBody(r.Body)
 		req := cloudHarnessObject(data)
 		model := cloudHarnessString(req, "model")
+		if trigger, triggerErr := proxy.DesktopCompactionTrigger(data); trigger {
+			if err != nil || triggerErr != nil || !compact || calls.Load() != 1 || compactions.Add(1) != 1 || model != child || !bytes.Contains(data, []byte(question)) || bytes.Contains(data, []byte(receipt)) {
+				t.Error("unexpected child compaction")
+				http.Error(w, "rejected", 400)
+				return
+			}
+			item := map[string]any{"type": "compaction", "id": "cmp_fixture", "encrypted_content": "opaque-test-checkpoint"}
+			w.Header().Set("Content-Type", "text/event-stream")
+			for _, event := range []any{
+				map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_cmp", "status": "in_progress", "output": []any{}}},
+				map[string]any{"type": "response.output_item.added", "output_index": 0, "item": item},
+				map[string]any{"type": "response.output_item.done", "output_index": 0, "item": item},
+				map[string]any{"type": "response.completed", "response": map[string]any{"id": "resp_cmp", "status": "completed", "output": []any{item}}},
+			} {
+				fmt.Fprintf(w, "data: %s\n\n", cloudHarnessRaw(event))
+			}
+			return
+		}
 		level := cloudHarnessString(cloudHarnessObject(req["reasoning"]), "effort")
 		if err != nil || model != child || level != effort || !bytes.Contains(data, []byte(question)) || bytes.Contains(data, []byte(receipt)) {
 			t.Errorf("unexpected child request: model=%q effort=%q assignment=%t parent receipt=%t", model, level, bytes.Contains(data, []byte(question)), bytes.Contains(data, []byte(receipt)))
@@ -155,6 +182,9 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 			return
 		}
 		n := calls.Add(1)
+		if compact && n > 1 && (compactions.Load() != 1 || !bytes.Contains(req["input"], []byte("opaque-test-checkpoint"))) {
+			t.Error("native child lost the compaction checkpoint")
+		}
 		if collaboration {
 			var items []struct {
 				Type    string
@@ -196,11 +226,16 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 			item = map[string]any{"id": "fc_child", "type": "custom_tool_call", "name": "apply_patch", "input": "*** Begin Patch\n*** Add File: child.txt\n+done\n*** End Patch\n", "call_id": "call_child", "status": "completed"}
 		}
 		id := fmt.Sprint("resp_child_", n)
+		completed := map[string]any{"id": id, "status": "completed", "output": []any{item}}
+		if compact && n == 1 {
+			// Cross the inherited ACP display limit with synthetic usage only.
+			completed["usage"] = map[string]int{"input_tokens": 1 << 30, "output_tokens": 50, "total_tokens": 1<<30 + 50}
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, event := range []any{
 			map[string]any{"type": "response.created", "response": map[string]any{"id": id, "status": "in_progress", "output": []any{}}},
 			map[string]any{"type": "response.output_item.done", "output_index": 0, "item": item},
-			map[string]any{"type": "response.completed", "response": map[string]any{"id": id, "status": "completed", "output": []any{item}}},
+			map[string]any{"type": "response.completed", "response": completed},
 		} {
 			fmt.Fprintf(w, "data: %s\n\n", cloudHarnessRaw(event))
 		}
@@ -710,5 +745,46 @@ func TestGeminiInstalledDesktopCollaboration(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+func TestGeminiNativeChildCompaction(t *testing.T) {
+	var calls atomic.Int32
+	const valid = `{"model":"gpt-6.3-astra","input":[{"type":"compaction_trigger"}]}`
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		data, err := httputil.ReadBody(r.Body)
+		if r.URL.Path != "/responses" || err != nil || string(data) != valid {
+			t.Error("changed compaction request")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	d := testGeminiDisplay(t)
+	d.bindBridge(&cloudBridge{deps: cloudStdioDependencies{environment: []string{"OPENAI_BASE_URL=" + upstream.URL}}})
+	d.children.active["child"] = geminiChildBinding{parent: "parent", turn: "T", model: geminiAstra}
+	for _, tc := range []struct {
+		kind, turn, body string
+		status           int
+	}{
+		{"compaction", "T", valid, 200},
+		{"compaction", "T", strings.Replace(valid, geminiAstra, "other", 1), 400},
+		{"compaction", "T", strings.Replace(valid, "compaction_trigger", "message", 1), 400},
+		{"compaction", "old", valid, 404},
+		{"turn", "T", valid, 404},
+	} {
+		r := httptest.NewRequest("POST", d.path+"/responses", strings.NewReader(tc.body))
+		r.Host = d.host
+		r.Header.Set("Thread-Id", "child")
+		r.Header.Set("X-Codex-Parent-Thread-Id", "parent")
+		r.Header.Set("X-Codex-Turn-Metadata", fmt.Sprintf(`{"request_kind":%q,"thread_id":"child","turn_id":%q,"subagent_kind":"thread_spawn","cq_acp_task":"parent-ticket"}`, tc.kind, tc.turn))
+		w := httptest.NewRecorder()
+		d.serve(w, r)
+		if w.Code != tc.status {
+			t.Fatalf("%+v status %d", tc, w.Code)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatal("unexpected upstream count")
 	}
 }
