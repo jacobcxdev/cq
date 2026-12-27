@@ -88,3 +88,74 @@ func TestGeminiInstalledQueue(t *testing.T) {
 		t.Fatalf("got %d calls, clients %v", count.Load(), clients)
 	}
 }
+
+func TestGeminiInstalledGoalContinuation(t *testing.T) {
+	exe := os.Getenv("CQ_DOTS_HARNESS_INSTALLED_CODEX")
+	if !filepath.IsAbs(exe) {
+		t.Skip("requires installed Codex")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 75*time.Second)
+	defer cancel()
+	g := testGemini(t)
+	g.models = mobileModels
+	var count atomic.Int32
+	release := make(chan struct{})
+	g.run = func(c context.Context, _ string, r antigravity.Request, emit func(string) error) (string, error) {
+		n := count.Add(1)
+		if n == 3 {
+			if r.SessionID != "goal-session" || r.Prompt != "queued-after-goal" {
+				t.Error("queued input was replaced by historical goal context")
+			}
+			return r.SessionID, emit("Queued")
+		}
+		if strings.Count(r.Prompt, "goal-42-fixture") != 1 || !strings.Contains(r.Prompt, `source="goal"`) {
+			t.Errorf("goal input missing or duplicated on call %d", n)
+		}
+		if n == 2 {
+			if r.SessionID != "goal-session" {
+				t.Error("goal session lost")
+			}
+			if _, err := geminiFixtureCall(c, r, "find_codex_tools", map[string]string{"query": "goal"}); err != nil {
+				t.Error(err)
+			}
+			result, err := geminiFixtureCall(c, r, "call_codex_tool", map[string]any{"server": "goals", "tool": "get_goal", "arguments": map[string]any{}})
+			if err != nil || !strings.Contains(result, "goal-42-fixture") {
+				t.Errorf("native goal lookup failed: %v", err)
+			}
+			if err := emit("Second"); err != nil {
+				return "", err
+			}
+			select {
+			case <-release:
+			case <-c.Done():
+				return "", c.Err()
+			}
+		}
+		return "goal-session", emit("Working")
+	}
+	rpc, finish := geminiInstalledBridgeWithAgent(t, ctx, t.TempDir(), exe, "http://127.0.0.1:1", g)
+	defer finish()
+	id := cloudThreadID(rpc.call("thread/start", map[string]any{"model": mobileNeon, "cwd": t.TempDir(), "permissions": ":read-only", "approvalPolicy": "never"}))
+	rpc.call("thread/goal/set", map[string]any{"threadId": id, "objective": "goal-42-fixture", "origin": "user"})
+	for turns := 0; turns < 3; {
+		ev := rpc.next()
+		params := cloudHarnessObject(ev.Params)
+		if ev.Method == "item/agentMessage/delta" && cloudHarnessString(params, "delta") == "Second" {
+			rpc.call("thread/queue/add", map[string]any{"threadId": id, "clientUserMessageId": "pending", "input": []map[string]string{{"type": "text", "text": "queued-after-goal"}}})
+			rpc.call("thread/goal/set", map[string]any{"threadId": id, "status": "paused", "origin": "user"})
+			close(release)
+		}
+		if ev.Method == "error" {
+			t.Fatal("unexpected error during native goal continuation")
+		}
+		if ev.Method == "turn/completed" {
+			if cloudHarnessString(cloudHarnessObject(params["turn"]), "status") != "completed" {
+				t.Fatal("goal turn failed")
+			}
+			turns++
+		}
+	}
+	if count.Load() != 3 {
+		t.Fatalf("got %d calls for two goal turns and a queued message", count.Load())
+	}
+}
