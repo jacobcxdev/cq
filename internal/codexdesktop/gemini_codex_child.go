@@ -58,7 +58,10 @@ func (g *geminiDesktop) startTurn(id, turn string) {
 		if t.ticket != "" || t.parent == "" && desktopUsesACP(t.model) {
 			// A direct user turn or compact already owns its ticket. A
 			// child must not also claim a fresh assignment from the parent.
-			if t.parent != "" && t.turn != "" && t.turn != turn {
+			if t.turn != "" && t.turn != turn && (t.parent != "" || t.ticket != "") {
+				return
+			}
+			if t.ticket == "" && (t.lastTurn == turn || t.turn == turn) {
 				return
 			}
 			if c := t.compact; c != nil {
@@ -77,6 +80,9 @@ func (g *geminiDesktop) startTurn(id, turn string) {
 			}
 			t.turn = turn
 			g.threads[id] = t
+			if t.ticket == "" && g.display != nil {
+				g.bindAutomaticTurn(id, t)
+			}
 		} else if t.parent != "" && (t.turn == "" || t.turn == turn) {
 			t.turn = turn
 			g.assignChild(id, t)

@@ -216,6 +216,7 @@ func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 }
 
 type geminiNative struct {
+	goal       string
 	assignment string
 	base       string
 	rendered   []geminiInstruction
@@ -253,6 +254,9 @@ func (task *geminiDisplayTask) nativeTools(r io.Reader) (geminiNative, error) {
 		var items []geminiInputItem
 		if json.Unmarshal(request.Input, &items) == nil {
 			native.blocks = geminiBlocks(items)
+			if task.queuedTurn != "" {
+				native.goal = geminiGoalContext(items, task.queuedTurn)
+			}
 			native.rendered = geminiDeveloperItems(items)
 		}
 	}

@@ -476,6 +476,29 @@ func TestGeminiDisplayUsageBoundary(t *testing.T) {
 	}
 }
 
+func TestGeminiAutomaticTurnIdentity(t *testing.T) {
+	const model = geminiPrefix + "gemini-helium"
+	g := testGemini(t)
+	g.threads = map[string]geminiThread{"chat": {model: model, ticket: "active", turn: "current", lastTurn: "previous"}}
+	g.startTurn("chat", "previous")
+	if g.threads["chat"].turn != "current" {
+		t.Fatal("late start replaced the active turn")
+	}
+
+	item := geminiInputItem{Type: "message", Role: "user", Content: json.RawMessage(`[{"type":"input_text","text":"<codex_internal_context source=\"goal\">"}]`)}
+	for _, metadata := range []string{
+		`null`,
+		`{"turn_id":"previous","content_item_kinds":["goal.internal_context"]}`,
+		`{"turn_id":"current","content_item_kinds":["user.goal"]}`,
+		`{"turn_id":"current","content_item_kinds":["goal.internal_context","extra"]}`,
+	} {
+		item.Metadata = json.RawMessage(metadata)
+		if geminiGoalContext([]geminiInputItem{item}, "current") != "" {
+			t.Fatalf("accepted unrelated goal metadata %s", metadata)
+		}
+	}
+}
+
 func TestGeminiQueueIdentity(t *testing.T) {
 	d := testGeminiDisplay(t)
 	const model = geminiPrefix + "gemini-helium"

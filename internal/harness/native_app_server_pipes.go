@@ -43,7 +43,9 @@ func startNativeAppServer(ctx context.Context, command *exec.Cmd) (*nativeAppSer
 	peer := &nativeAppServerPipes{command: command, stdin: stdin, stdout: stdout, done: make(chan struct{})}
 	peer.stop = context.AfterFunc(ctx, func() {
 		defer func() { _ = recover() }()
-		_ = stdin.Close()
+		// Let CommandContext stop the peer before Wait closes stdin.
+		// Racing it with EOF can make TerminateProcess fail on Windows
+		// and discard completed inventory replies at the detail deadline.
 		_ = stdout.Close()
 	})
 	go func() {

@@ -37,6 +37,7 @@ type geminiDisplayTask struct {
 	streamTurn, lastComment string
 	directChildModel        string
 	queuedTurn, queuedModel string
+	queuedInput             chan json.RawMessage
 	nativeAssignment        bool
 	compact                 *geminiCompact
 	thread, path            string

@@ -60,6 +60,39 @@ func TestGeminiInstalledGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Run("goal", func(t *testing.T) {
+		g := testGemini(t)
+		g.root = filepath.Join(home, "agent")
+		g.models = mobileModels
+		seen := make(chan antigravity.Request, 1)
+		release := make(chan struct{})
+		g.run = func(ctx context.Context, _ string, req antigravity.Request, emit func(string) error) (string, error) {
+			seen <- req
+			select {
+			case <-release:
+				return "mobile-goal", emit("goal received")
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		mobile, stop := installedGeminiGateway(t, exe, home, g)
+		defer stop()
+		mobile.call("model/list", map[string]any{})
+		start := mobile.call("thread/start", map[string]any{"model": mobileNeon, "cwd": home, "permissions": ":read-only", "approvalPolicy": "never"})
+		id := cloudThreadID(cloudHarnessRaw(start))
+		mobile.call("thread/goal/set", map[string]any{"threadId": id, "objective": "mobile-goal-42", "origin": "user"})
+		select {
+		case req := <-seen:
+			if strings.Count(req.Prompt, "mobile-goal-42") != 1 || req.Orchestrator.Planner != "gemini-4-neon-xhigh" {
+				t.Error("wrong remote goal or planner")
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatal("remote goal did not reach Orchestrator")
+		}
+		mobile.call("thread/goal/set", map[string]any{"threadId": id, "status": "paused", "origin": "user"})
+		close(release)
+		mobile.turnCompleted(id)
+	})
 	t.Run("daybreak", func(t *testing.T) {
 		g := testGemini(t)
 		g.root = filepath.Join(home, "agent")

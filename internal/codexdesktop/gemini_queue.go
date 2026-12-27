@@ -2,8 +2,11 @@ package codexdesktop
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"time"
+
+	"github.com/jacobcxdev/cq/internal/antigravity"
 )
 
 // A native queue entry can be edited, removed, or restored before Codex
@@ -11,8 +14,8 @@ import (
 // Never copy pending input into a parallel queue, or resubmit it ourselves.
 func (g *geminiDesktop) observeQueued(params cloudMessage) {
 	id, turn := cloudHarnessString(params, "threadId"), cloudHarnessString(params, "turnId")
-	t, ok := g.threads[id]
-	if !ok || t.parent != "" || t.ticket != "" || !desktopUsesACP(t.model) || turn == "" || t.turn != turn {
+	t := g.threads[id]
+	if t.ticket == "" || turn == "" || t.turn != turn {
 		return
 	}
 	item := cloudHarnessObject(params["item"])
@@ -21,9 +24,24 @@ func (g *geminiDesktop) observeQueued(params cloudMessage) {
 	}
 	d := g.display
 	d.mu.Lock()
+	defer d.mu.Unlock()
+	if task := d.tasks[t.ticket]; task != nil && task.queuedTurn == turn {
+		select {
+		case task.queuedInput <- item["content"]:
+		default:
+		}
+	}
+}
+
+// Neither a queued submission nor a goal continuation has a turn/start
+// request to patch. Bind the native turn before its HTTP request arrives.
+// Only queued submissions subsequently emit a userMessage.
+func (g *geminiDesktop) bindAutomaticTurn(id string, t geminiThread) {
+	d := g.display
+	d.mu.Lock()
 	b := d.children.bridge
 	d.mu.Unlock()
-	if b == nil || !g.enabled() {
+	if b == nil || b.harness == nil || !g.enabled() {
 		return
 	}
 	for _, entry := range g.modelEntries() {
@@ -34,10 +52,33 @@ func (g *geminiDesktop) observeQueued(params cloudMessage) {
 		if variant == "" {
 			return
 		}
+		input := make(chan json.RawMessage, 1)
 		ticket, err := d.register(id, func(ctx context.Context, emit func(string) error, n geminiNative) error {
-			task, err := geminiInput(item["content"])
-			if err != nil {
-				return err
+			var task geminiTask
+			var err error
+			if n.resume != nil {
+				return g.runTask(ctx, b, id, variant, t.scope, task, emit, n)
+			}
+			if n.goal != "" {
+				goal, err := b.harness.readGoal(id)
+				// Codex owns scheduling. A pause can already be in effect for
+				// the next turn while this accepted one is still running.
+				if err != nil || goal == nil {
+					return antigravity.ToolError("Could not read the current Codex goal.")
+				}
+				task.Prompt = goal.Objective + "\n\n" + n.goal
+			} else {
+				select {
+				case content := <-input:
+					task, err = geminiInput(content)
+					if err != nil {
+						return err
+					}
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(2 * time.Second):
+					return antigravity.ToolError("Codex did not supply the queued message.")
+				}
 			}
 			if t.needsHistory {
 				task.history, err = geminiHistory(ctx, b.harness, id, t.lastTurn)
@@ -54,13 +95,40 @@ func (g *geminiDesktop) observeQueued(params cloudMessage) {
 		g.threads[id] = t
 		d.mu.Lock()
 		if task := d.tasks[ticket]; task != nil {
-			task.queuedTurn, task.queuedModel = turn, entry.Slug
+			task.queuedTurn, task.queuedModel, task.queuedInput = t.turn, entry.Slug, input
 			close(d.children.changed)
 			d.children.changed = make(chan struct{})
 		}
 		d.mu.Unlock()
 		return
 	}
+}
+
+// The same wrapper can appear in user text and in earlier turns.
+// Match Codex's classification and current turn, not the wrapper.
+func geminiGoalContext(items []geminiInputItem, turn string) string {
+	for _, item := range items {
+		if item.Type != "message" || item.Role != "user" {
+			continue
+		}
+		var meta struct {
+			Turn  string   `json:"turn_id"`
+			Kinds []string `json:"content_item_kinds"`
+		}
+		if json.Unmarshal(item.Metadata, &meta) != nil || meta.Turn != turn {
+			continue
+		}
+		var parts []struct{ Type, Text string }
+		if json.Unmarshal(item.Content, &parts) != nil || len(parts) != len(meta.Kinds) {
+			continue
+		}
+		for i, kind := range meta.Kinds {
+			if kind == "goal.internal_context" && parts[i].Type == "input_text" {
+				return parts[i].Text
+			}
+		}
+	}
+	return ""
 }
 
 // Like compact, a queued turn has no per-turn metadata patch. HTTP can
