@@ -91,6 +91,15 @@ turn’s `orchestrator.json` records the native turn ID, model IDs, and matched
 call counts. A planner-only answer has zero executor calls. After completion,
 CQ reads the session’s ACP usage update without issuing another prompt.
 
+Orchestrator supplies its public tool captions in the `PreToolUse` hook.
+After checking the role and tool permission, CQ can show the first
+caption and a new one after a minute without public text. These live
+Desktop updates stay out of the conversation history and tool results.
+Explicit `report_progress` calls always produce assistant commentary.
+Regular ACP sessions send public message chunks and
+can update the native checklist through `turn/plan/updated`. Neither
+transport guarantees periodic messages from the model.
+
 When a phone connects to Desktop through remote control, the host adds
 the same Antigravity models and efforts to the first page of `model/list`.
 The gateway matches each reply to its client, stream, and request ID.

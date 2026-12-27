@@ -97,6 +97,30 @@ func TestGeminiCancellationPreservesQueuedInput(t *testing.T) {
 	}
 }
 
+func TestGeminiQuietTurnCaptions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		task := &geminiDisplayTask{ctx: t.Context(), deltas: make(chan geminiDelta, 1)}
+		if !task.showCaption("Read current inventory") || task.showCaption("Update inventory") {
+			t.Fatal("expected the first caption only")
+		}
+		time.Sleep(50 * time.Second)
+		if err := task.commentary(t.Context(), "The invoice matches."); err != nil {
+			t.Fatal(err)
+		}
+		if d := <-task.deltas; !d.commentary || d.text != "The invoice matches." {
+			t.Fatal("explicit progress was suppressed")
+		}
+		time.Sleep(15 * time.Second)
+		if task.showCaption("Verify inventory") {
+			t.Fatal("caption ignored recent public progress")
+		}
+		time.Sleep(45 * time.Second)
+		if task.showCaption("Read current inventory") || !task.showCaption("Verify inventory") {
+			t.Fatal("expected a distinct caption after a quiet minute")
+		}
+	})
+}
+
 func TestGeminiSlowLocalToolProgress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var buf bytes.Buffer
