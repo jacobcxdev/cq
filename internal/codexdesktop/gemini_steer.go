@@ -32,6 +32,9 @@ type geminiSteer struct {
 
 func (g *geminiDesktop) prepareSteer(b *cloudBridge, key, id string, thread geminiThread, msg, params cloudMessage) ([]byte, bool, error) {
 	turn := cloudHarnessString(params, "expectedTurnId")
+	if msg.method() == "turn/start" {
+		turn = thread.turn
+	}
 
 	if g.display == nil || thread.compact != nil || thread.ticket == "" || turn == "" || thread.turn != turn || key == "" || key == "null" {
 		return nil, true, errors.New("Gemini turn is no longer active. Send a new message")
@@ -107,7 +110,12 @@ func (s *geminiSteer) ack(msg cloudMessage) {
 		return
 	}
 	q := &s.task.steering
-	if len(msg["error"]) != 0 || cloudHarnessString(cloudHarnessObject(msg["result"]), "turnId") != s.turn {
+	result := cloudHarnessObject(msg["result"])
+	turn := cloudHarnessString(result, "turnId")
+	if turn == "" {
+		turn = cloudHarnessString(cloudHarnessObject(result["turn"]), "id")
+	}
+	if len(msg["error"]) != 0 || turn != s.turn {
 		q.pending = slices.DeleteFunc(q.pending, func(p *geminiSteer) bool { return p == s })
 		delete(q.seen, s.clientID)
 	} else {

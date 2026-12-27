@@ -35,7 +35,7 @@ func TestGeminiInstalledSteering(t *testing.T) {
 	if !filepath.IsAbs(exe) {
 		t.Skip("requires the installed Codex app server")
 	}
-	for _, mode := range []string{"text", "command", "live"} {
+	for _, mode := range []string{"text", "delegation", "command", "live"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 			defer cancel()
@@ -55,7 +55,12 @@ func TestGeminiInstalledSteering(t *testing.T) {
 			// A rejected command can echo its arguments. Only a successful
 			// read can return this marker.
 			marker := rand.Text()
-			if mode != "text" {
+			commandMode := mode == "command" || mode == "live"
+			client := rand.Text()
+			if mode == "delegation" {
+				receipt = desktopBlock
+			}
+			if commandMode {
 				if err := os.WriteFile(filepath.Join(cwd, "signal.txt"), []byte(marker+"\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -116,13 +121,21 @@ func TestGeminiInstalledSteering(t *testing.T) {
 				if ev.Method == "item/started" && kind == "commandExecution" {
 					commands++
 				}
-				if !steered && ((mode == "text" && ev.Method == "item/agentMessage/delta") || (mode != "text" && commands == 1)) {
+				if !steered && ((!commandMode && ev.Method == "item/agentMessage/delta") || (commandMode && commands == 1)) {
 					steered = true
 					text := receipt
 					if mode == "live" {
 						text = "Change of plan. Do not run any further commands. Reply only with this exact value: " + receipt
 					}
-					reply := cloudHarnessObject(rpc.call("turn/steer", map[string]any{"threadId": id, "expectedTurnId": turn, "input": input(text), "clientUserMessageId": rand.Text()}))
+					if mode == "delegation" {
+						tool := map[string]any{"name": "send_message_to_thread", "namespace": "codex_app", "output": desktopBlock, "retain": true}
+						reply := cloudHarnessObject(rpc.call("turn/start", map[string]any{"threadId": id, "input": []any{}, "toolOutput": tool, "clientUserMessageId": client}))
+						if cloudHarnessString(cloudHarnessObject(reply["turn"]), "id") != turn {
+							t.Fatal("second start did not join the active turn")
+						}
+						continue
+					}
+					reply := cloudHarnessObject(rpc.call("turn/steer", map[string]any{"threadId": id, "expectedTurnId": turn, "input": input(text), "clientUserMessageId": client}))
 					if cloudHarnessString(reply, "turnId") != turn {
 						t.Fatal("wrong steer acknowledgement")
 					}
@@ -135,14 +148,19 @@ func TestGeminiInstalledSteering(t *testing.T) {
 					continue
 				}
 				status := cloudHarnessString(cloudHarnessObject(params["turn"]), "status")
-				if !steered || status != "completed" || strings.TrimSpace(output.String()) != receipt || calls.Load() != 1 || hits.Load() != 0 || (mode != "text" && commands != 1) {
+				if !steered || status != "completed" || strings.TrimSpace(output.String()) != receipt || calls.Load() != 1 || hits.Load() != 0 || (commandMode && commands != 1) {
 					t.Fatalf("steered=%v status=%s output=%q commands=%d ACP runs=%d OpenAI=%d", steered, status, output.String(), commands, calls.Load(), hits.Load())
 				}
 				break
 			}
 			var history struct {
 				Thread struct {
-					Turns []struct{ Items []struct{ Type string } }
+					Turns []struct {
+						Items []struct {
+							Type, ClientID string
+							Content        []struct{ Text string }
+						}
+					}
 				}
 			}
 			if json.Unmarshal(rpc.call("thread/read", map[string]any{"threadId": id, "includeTurns": true}), &history) != nil || len(history.Thread.Turns) != 1 {
@@ -152,6 +170,9 @@ func TestGeminiInstalledSteering(t *testing.T) {
 			for _, item := range history.Thread.Turns[0].Items {
 				if item.Type == "userMessage" {
 					users++
+					if mode == "delegation" && users == 2 && (item.ClientID != client || len(item.Content) != 1 || item.Content[0].Text != desktopBlock) {
+						t.Fatal("lost delegated input or client ID")
+					}
 				}
 			}
 			if users != 2 {
