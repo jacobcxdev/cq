@@ -688,6 +688,9 @@ func (c *client) receive(msg message) error {
 			if u.SessionUpdate == "tool_call_update" {
 				call.merge(c.tools[call.ToolCallID])
 			}
+			if call.Kind == "edit" && call.Status == "completed" && c.onActivity != nil {
+				publishArtifact(artifactPath(c.id, "", call.RawInput), c.onActivity)
+			}
 			if call.Status == "completed" || call.Status == "failed" {
 				delete(c.tools, call.ToolCallID)
 			} else {

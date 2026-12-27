@@ -59,9 +59,22 @@ func TestCodexProfile(t *testing.T) {
 	}
 	data, err := fsutil.ReadSecureFile(fsys, path, 1024)
 	if err != nil || !strings.HasPrefix(string(data), "---\nname: cq-codex\ndescription: ") ||
-		!strings.Contains(string(data), "\nmainAgent: true\nsubagent: false\nexcludeDefaultComponents: true\ntools: []\n---\n") ||
+		!strings.Contains(string(data), "\nmainAgent: true\nsubagent: false\nexcludeDefaultComponents: true\ntools: [write_file, edit_file]\n---\n") ||
 		strings.Contains(string(data), req.Instructions) {
 		t.Fatalf("missing private, static Codex profile: %v", err)
+	}
+	if err := fsutil.SecureAtomicWrite(fsys, path, []byte(legacyCodexAgent)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureCodexProfile(dir); err != nil {
+		t.Fatal(err)
+	}
+	if content, err := os.ReadFile(path); err != nil || string(content) != codexAgent {
+		t.Fatal("legacy profile was not upgraded")
+	}
+	hooks := filepath.Join(dir, ".agents", "hooks.json")
+	if content, err := os.ReadFile(hooks); err != nil || !strings.Contains(string(content), hookCommand+" artifact") {
+		t.Fatal("missing native artefact hook")
 	}
 	if err := fsutil.SecureAtomicWrite(fsys, path, []byte("existing profile")); err != nil {
 		t.Fatal(err)
@@ -87,7 +100,7 @@ func TestCodexProfileConcurrentCreation(t *testing.T) {
 }
 
 func TestCodexProfileRefusesUnsafePaths(t *testing.T) {
-	for _, sub := range []string{".", ".agents", ".agents/agents", ".agents/agents/cq-codex.md"} {
+	for _, sub := range []string{".", ".agents", ".agents/agents", ".agents/hooks.json", ".agents/agents/cq-codex.md"} {
 		t.Run(sub, func(t *testing.T) {
 			dir := profileWorkspace(t)
 			path := filepath.Join(dir, sub)

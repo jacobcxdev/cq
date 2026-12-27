@@ -183,11 +183,13 @@ func startOrchestrator(ctx context.Context, binary string, req Request) (*orches
 	if err := prepareOrchestrator(dir, endpoint, req); err != nil {
 		return nil, err
 	}
+	// A blanket read denial also denies native artefact writes. The pre-tool
+	// hook routes project access through Codex and checks artefact ownership.
 	settings := fields{
 		"model":        "Orchestrator (Carbon)",
 		"orchestrator": fields{"planner": label, "executor": "Gemini Hydrogen (High)"},
 		"agentMode":    "", "allowNonWorkspaceAccess": false,
-		"permissions": fields{"allow": []string{"mcp(cq/*)"}, "deny": []string{"command(*)", "write_file(*)", "read_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)"}},
+		"permissions": fields{"allow": []string{"mcp(cq/*)"}, "deny": []string{"command(*)", "read_url(*)", "execute_url(*)", "download_url(*)"}},
 	}
 	encoded, err := json.Marshal(settings)
 	if err != nil {

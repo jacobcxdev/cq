@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,7 @@ type geminiDisplayTask struct {
 	progressMu              sync.Mutex
 	lastPublic              time.Time
 	lastCaption             string
+	artifacts               []string
 	directChildModel        string
 	queuedTurn, queuedModel string
 	queuedInput             chan json.RawMessage
@@ -549,6 +551,12 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 				geminiDisplayFailed(event, responseID, err)
 				return
 			}
+			if refs := task.outputCitations(); refs != "" {
+				if !textEvent("response.output_text.delta", "delta", refs) {
+					return
+				}
+				answer.WriteString(refs)
+			}
 			finish(nil, false)
 			return
 		}
@@ -576,4 +584,18 @@ func geminiDisplayFailed(event func(string, map[string]any) bool, id string, err
 			"code": "invalid_prompt", "message": message,
 		},
 	}})
+}
+
+// Codex constructs native output cards from citations on completed messages.
+// Include them in both the live delta and persisted final item, once per file.
+func (task *geminiDisplayTask) outputCitations() string {
+	task.progressMu.Lock()
+	defer task.progressMu.Unlock()
+	var refs strings.Builder
+	for _, path := range task.artifacts {
+		refs.WriteString("\n\n:codex-file-citation{path=")
+		refs.WriteString(strconv.Quote(path))
+		refs.WriteString(` purpose="output"}`)
+	}
+	return refs.String()
 }

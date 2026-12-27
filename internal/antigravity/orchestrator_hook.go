@@ -18,18 +18,29 @@ import (
 
 const hookCommand = "__orchestrator-hook"
 
-func prepareOrchestrator(dir, endpoint string, req Request) error {
+func hookAction(endpoint string) (fields, error) {
 	exe, err := os.Executable()
 	if err != nil || !filepath.IsAbs(exe) {
-		return ErrUnavailable
+		return nil, ErrUnavailable
 	}
 	command := "'" + strings.ReplaceAll(exe, "'", "'\\''") + "'"
 	if runtime.GOOS == "windows" {
 		command = `"` + exe + `"`
 	}
 	command += " " + hookCommand + " " + endpoint
-	action := fields{"type": "command", "command": command}
-	hooks := fields{"PreInvocation": []fields{action}, "PostInvocation": []fields{action}, "PreToolUse": []fields{{"matcher": "*", "hooks": []fields{action}}}}
+	return fields{"type": "command", "command": command}, nil
+}
+
+func artifactMatchers(action fields) []fields {
+	return []fields{{"matcher": "write_file", "hooks": []fields{action}}, {"matcher": "edit_file", "hooks": []fields{action}}}
+}
+
+func prepareOrchestrator(dir, endpoint string, req Request) error {
+	action, err := hookAction(endpoint)
+	if err != nil {
+		return err
+	}
+	hooks := fields{"PostToolUse": artifactMatchers(action), "PreInvocation": []fields{action}, "PostInvocation": []fields{action}, "PreToolUse": []fields{{"matcher": "*", "hooks": []fields{action}}}}
 	agents := filepath.Join(dir, ".agents")
 	if err := os.Mkdir(agents, 0o700); err != nil {
 		return err
@@ -68,10 +79,11 @@ func writeOrchestratorTools(dir string, req Request) error {
 	return os.WriteFile(filepath.Join(dir, ".agents", "mcp_config.json"), data, 0o600)
 }
 
-// Only invocation metadata and the public tool caption cross the hook
+// Only invocation metadata and public tool captions or artefact paths cross the hook
 // boundary. Never forward the full arguments, transcript or user input.
 type roleEvent struct {
 	Event, Session, Model, Tool string
+	Artifact                    string `json:",omitempty"`
 	Summary                     string `json:",omitempty"`
 	Index                       int
 }
@@ -83,15 +95,26 @@ func RunOrchestratorHook(args []string, in io.Reader, out io.Writer) bool {
 		return false
 	}
 	var v struct {
-		HookEventName, ConversationID, ModelName string
-		InvocationNum                            int
-		ToolCall                                 struct {
+		HookEventName, ConversationID, ModelName, ArtifactDirectoryPath, Error string
+		InvocationNum                                                          int
+		ToolCall                                                               struct {
 			Name string
 			Args json.RawMessage
 		}
 	}
-	if len(args) == 2 && loopbackAddress.MatchString(args[1]) && json.NewDecoder(io.LimitReader(in, 64<<20)).Decode(&v) == nil {
+	if len(args) == 2 && (args[1] == "artifact" || loopbackAddress.MatchString(args[1])) && json.NewDecoder(io.LimitReader(in, 64<<20)).Decode(&v) == nil {
 		event := roleEvent{Event: v.HookEventName, Session: v.ConversationID, Model: v.ModelName, Index: v.InvocationNum, Tool: v.ToolCall.Name}
+		if (event.Tool == "write_file" || event.Tool == "edit_file") && v.ArtifactDirectoryPath != "" && v.Error == "" {
+			event.Artifact = artifactPath(event.Session, v.ArtifactDirectoryPath, v.ToolCall.Args)
+		}
+		if args[1] == "artifact" {
+			reply := stopHook(v.HookEventName)
+			if event.Event == "PreToolUse" && event.Artifact != "" {
+				reply = approveArtifact(event.Artifact)
+			}
+			_ = json.NewEncoder(out).Encode(reply)
+			return true
+		}
 		// stream-json strips toolSummary from the parameters. A missing or
 		// malformed optional caption must not change the permission decision.
 		if event.Event == "PreToolUse" {
@@ -121,7 +144,14 @@ func RunOrchestratorHook(args []string, in io.Reader, out io.Writer) bool {
 	return true
 }
 
+func approveArtifact(path string) fields {
+	return fields{"decision": "auto_approve", "overwrite": fields{"Path": path}}
+}
+
 func stopHook(event string) fields {
+	if event == "PostToolUse" {
+		return fields{}
+	}
 	if event == "PreToolUse" {
 		return fields{"decision": "deny", "reason": "Use only the current Codex tools on the cq server."}
 	}
@@ -207,9 +237,16 @@ func (h *orchestratorState) handle(ctx context.Context, e roleEvent) fields {
 		} else {
 			h.receipt.ExecutorCalls++
 		}
+	case "PostToolUse":
+		if h.active != "" && h.active == e.Model && (e.Tool == "write_file" || e.Tool == "edit_file") {
+			publishArtifact(e.Artifact, h.req.OnActivity)
+		}
 	case "PreToolUse":
 		if h.active == "" || h.active != e.Model {
 			return deny
+		}
+		if (e.Tool == "write_file" || e.Tool == "edit_file") && e.Artifact != "" {
+			return approveArtifact(e.Artifact)
 		}
 		if e.Tool == "exit_plan_mode" || e.Tool == "enter_plan_mode" {
 			return fields{"decision": "allow"}
