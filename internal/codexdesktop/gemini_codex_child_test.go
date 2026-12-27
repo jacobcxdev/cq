@@ -84,7 +84,7 @@ func TestGeminiInstalledAstraAndMailbox(t *testing.T) {
 			{geminiAstra, "max"}, {"gpt-5.6-luna", "high"}, {"glm-5.4", "high"}, {"grok-4.7", "xhigh"},
 		} {
 			t.Run(mode+"/"+child.model, func(t *testing.T) {
-				geminiChildAndMailbox(t, exe, mode == "collaboration", child.model, child.effort, false, false)
+				geminiChildAndMailbox(t, exe, mode == "collaboration", child.model, child.effort, false, false, false)
 			})
 		}
 	}
@@ -95,7 +95,7 @@ func TestGeminiInstalledChildDuringCommentary(t *testing.T) {
 	if !filepath.IsAbs(exe) {
 		t.Skip("requires the installed Codex app server")
 	}
-	geminiChildAndMailbox(t, exe, true, geminiAstra, "high", true, false)
+	geminiChildAndMailbox(t, exe, true, geminiAstra, "high", true, false, false)
 }
 
 func TestGeminiInstalledNativeChildCompaction(t *testing.T) {
@@ -103,12 +103,13 @@ func TestGeminiInstalledNativeChildCompaction(t *testing.T) {
 	if !filepath.IsAbs(exe) {
 		t.Skip("requires the installed Codex app server")
 	}
-	geminiChildAndMailbox(t, exe, true, geminiAstra, "xhigh", false, true)
+	t.Run("same", func(t *testing.T) { geminiChildAndMailbox(t, exe, true, geminiAstra, "xhigh", false, true, false) })
+	t.Run("cold", func(t *testing.T) { geminiChildAndMailbox(t, exe, true, geminiAstra, "xhigh", false, true, true) })
 }
 
-func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, effort string, duringCommentary, compact bool) {
+func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, effort string, duringCommentary, compact, cold bool) {
 	childDone := make(chan struct{}, 1)
-	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 95*time.Second)
 	defer cancel()
 	home := t.TempDir()
 	auth := catalogueTestDocument("child-fixture", time.Now().Add(time.Hour).Unix())
@@ -146,6 +147,14 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 	follow, confirmation := "Continue test "+rand.Text(), rand.Text()
 
 	var calls, compactions atomic.Int32
+	var coldReady atomic.Bool
+	// The cold case fails during the initial compact, before the first
+	// answer. Its first post-checkpoint reply is already the follow-up.
+	finalCall := int32(3)
+	if cold {
+		finalCall = 2
+	}
+	var failedCompact atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/responses") {
 			http.NotFound(w, r)
@@ -158,6 +167,11 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 		req := cloudHarnessObject(data)
 		model := cloudHarnessString(req, "model")
 		if trigger, triggerErr := proxy.DesktopCompactionTrigger(data); trigger {
+			if cold && !coldReady.Load() {
+				failedCompact.Store(true)
+				http.NotFound(w, r)
+				return
+			}
 			if err != nil || triggerErr != nil || !compact || calls.Load() != 1 || compactions.Add(1) != 1 || model != child || !bytes.Contains(data, []byte(question)) || bytes.Contains(data, []byte(receipt)) {
 				t.Error("unexpected child compaction")
 				http.Error(w, "rejected", 400)
@@ -210,13 +224,13 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 				}
 			}
 			delivered := strings.Join(messages, "\n")
-			if strings.Count(delivered, question) != 1 || n == 3 && strings.Count(delivered, follow) != 1 {
+			if strings.Count(delivered, question) != 1 || n == finalCall && strings.Count(delivered, follow) != 1 {
 				t.Error("missing clear initial assignment or follow-up")
 			}
 		}
 		reply := proof
-		if n == 3 {
-			if !bytes.Contains(data, []byte(follow)) || !bytes.Contains(data, []byte(proof)) {
+		if n == finalCall {
+			if !bytes.Contains(data, []byte(follow)) || !cold && !bytes.Contains(data, []byte(proof)) {
 				t.Error("child follow-up lost assignment or prior response")
 			}
 			reply = confirmation
@@ -266,6 +280,11 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 				t.Error(err)
 			}
 			return output
+		}
+		if cold && strings.HasSuffix(req.Prompt, "Resume fixture") {
+			call("followup_task", map[string]any{"target": "/root/worker", "message": follow})
+
+			return "fixture", emit(call("wait_agent", map[string]any{"timeout_ms": 30000}))
 		}
 		choices := call("list_agent_models", map[string]any{})
 		if !strings.Contains(choices, "`"+child+"`") || !strings.Contains(choices, "max, ultra, persistent") || strings.Contains(choices, hidden) || strings.Contains(choices, disabled) {
@@ -324,6 +343,9 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 		} else {
 			answer = call("wait_agent", wait)
 		}
+		if cold {
+			return "fixture", emit(mail + " interrupted")
+		}
 		if !strings.Contains(answer, proof) {
 			t.Errorf("child did not complete: %.180s", answer)
 			return "", errors.New("child failed")
@@ -332,7 +354,7 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 		return "fixture", emit(mail + " " + answer + " " + call("wait_agent", wait))
 	}
 	rpc, finish := geminiInstalledBridgeWithAgent(t, ctx, home, exe, upstream.URL, g)
-	defer finish()
+	defer func() { finish() }()
 	start := rpc.call("thread/start", map[string]any{"model": model, "cwd": cwd, "permissions": ":workspace", "approvalPolicy": "on-request", "approvalsReviewer": "user", "dynamicTools": geminiMailboxSpec()})
 	thread := cloudThreadID(start)
 	if thread == "" || cloudHarnessString(cloudHarnessObject(start), "modelProvider") != "openai" {
@@ -340,7 +362,8 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 	}
 	rpc.call("turn/start", map[string]any{"threadId": thread, "model": model, "effort": parentEffort, "input": []map[string]string{{"type": "text", "text": "Run fixture"}}})
 	var output strings.Builder
-	var mailed, spawned, approved bool
+	var mailed, spawned, approved, resumed bool
+	var worker string
 	for {
 		var msg cloudMessage
 		if err := rpc.decoder.Decode(&msg); err != nil {
@@ -370,6 +393,12 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 			item := cloudHarnessObject(params["item"])
 			legacy := cloudHarnessString(item, "type") == "collabAgentToolCall" && cloudHarnessString(item, "tool") == "spawnAgent" && cloudHarnessString(item, "status") == "completed"
 			activity := cloudHarnessString(item, "type") == "subAgentActivity" && cloudHarnessString(item, "kind") == "started"
+			if activity {
+				worker = cloudHarnessString(item, "agentThreadId")
+			}
+			if cold && resumed && cloudHarnessString(item, "type") == "subAgentActivity" && (worker == "" || cloudHarnessString(item, "agentThreadId") != worker) {
+				t.Fatal("follow-up changed child identity")
+			}
 			if legacy || activity {
 				if spawned || cloudHarnessString(item, "model") != child || cloudHarnessString(item, "reasoningEffort") != effort {
 					t.Fatal("duplicate spawn or wrong native child model or effort")
@@ -392,7 +421,23 @@ func geminiChildAndMailbox(t *testing.T, exe string, collaboration bool, child, 
 				}
 				continue
 			}
-			if !mailed || !spawned || calls.Load() != 3 || !strings.Contains(output.String(), receipt) || !strings.Contains(output.String(), proof) || !strings.Contains(output.String(), confirmation) {
+			if cold && !resumed {
+				// Reopen only the parent. Codex owns the original child, whose first
+				// request after followup_task must compact before doing more work.
+				if calls.Load() != 1 || !failedCompact.Load() {
+					t.Fatalf("initial failure not reproduced: calls=%d compactions=%d", calls.Load(), compactions.Load())
+				}
+				finish()
+				next := testGemini(t)
+				next.models, next.run = g.models, g.run
+				rpc, finish = geminiInstalledBridgeWithAgent(t, ctx, home, exe, upstream.URL, next)
+				rpc.call("thread/resume", map[string]any{"threadId": thread, "model": model, "cwd": cwd})
+				resumed = true
+				coldReady.Store(true)
+				rpc.call("turn/start", map[string]any{"threadId": thread, "model": model, "effort": parentEffort, "input": []map[string]string{{"type": "text", "text": "Resume fixture"}}})
+				continue
+			}
+			if !mailed || !spawned || calls.Load() != finalCall || !strings.Contains(output.String(), receipt) || !cold && !strings.Contains(output.String(), proof) || !strings.Contains(output.String(), confirmation) {
 				t.Fatalf("mailbox=%v spawned=%v calls=%d receipt=%v proof=%v confirmation=%v", mailed, spawned, calls.Load(), strings.Contains(output.String(), receipt), strings.Contains(output.String(), proof), strings.Contains(output.String(), confirmation))
 			}
 			if data, err := os.ReadFile(filepath.Join(cwd, "child.txt")); err != nil || strings.TrimSpace(string(data)) != "done" {

@@ -48,7 +48,7 @@ func (d *geminiDisplay) forgetChild(id string) {
 // events separate from authorised threads. Nothing can claim them until the
 // app server confirms the exact child ID, model and parent.
 type geminiEarlyChild struct {
-	turn, prompt string
+	turn, prompt, follow string
 }
 
 func (g *geminiDesktop) startTurn(id, turn string) {
@@ -90,6 +90,11 @@ func (g *geminiDesktop) startTurn(id, turn string) {
 		}
 		return
 	}
+	if pending, ok := g.earlyChildren[id]; ok && pending.follow != "" {
+		pending.turn = turn
+		g.earlyChildren[id] = pending
+		return
+	}
 	if g.display == nil || len(g.earlyChildren) >= 128 {
 		return
 	}
@@ -106,9 +111,9 @@ func (g *geminiDesktop) startTurn(id, turn string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for _, task := range d.tasks {
-		spawning := task.waiting != nil && task.waiting.name == "spawn_agent"
+		spawning := task.waiting != nil && (task.waiting.name == "spawn_agent" || task.waiting.name == "followup_task")
 		for _, a := range task.assignments {
-			spawning = spawning || a.name == "spawn_agent"
+			spawning = spawning || a.name == "spawn_agent" || a.name == "followup_task"
 		}
 		if !spawning {
 			continue
@@ -251,6 +256,7 @@ func (g *geminiDesktop) collaboration(id string, t geminiThread, item cloudMessa
 		d.mu.Unlock()
 		return
 	}
+	b := d.children.bridge
 	a := parent.assignments[call]
 	delete(parent.assignments, call)
 	d.mu.Unlock()
@@ -269,6 +275,20 @@ func (g *geminiDesktop) collaboration(id string, t geminiThread, item cloudMessa
 		}
 		current = geminiThread{parent: id, model: model, effort: effort, scope: t.scope, path: path}
 	} else {
+		if !known && a.name == "followup_task" && b != nil && b.harness != nil {
+			if g.earlyChildren == nil {
+				g.earlyChildren = make(map[string]geminiEarlyChild)
+			}
+			early := g.earlyChildren[child]
+			early.follow = call
+			g.earlyChildren[child] = early
+			b.workers.Add(1)
+			go func() {
+				defer b.workers.Done()
+				b.guard("gemini_child", func() { g.restoreChild(b.harness, id, t.ticket, child, path, call, msg) })
+			}()
+			return
+		}
 		if !known || current.parent != id || current.path != path || a.name == "spawn_agent" {
 			return
 		}
@@ -284,6 +304,28 @@ func (g *geminiDesktop) collaboration(id string, t geminiThread, item cloudMessa
 	}
 	current.assignment = msg
 	g.assignChild(child, current)
+}
+
+// Follow-ups only announce the child ID and path. Read the model from
+// Codex after a restart, off the reader that must deliver this RPC reply.
+func (g *geminiDesktop) restoreChild(h *cloudHarness, parent, ticket, child, path, call, msg string) {
+	result, err := h.call("thread/read", map[string]any{"threadId": child, "includeTurns": false})
+	info := cloudHarnessObject(result["thread"])
+	owner, agent, spawned := desktopChildSource(info)
+	model := cloudHarnessString(info, "model")
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.earlyChildren[child].follow != call {
+		return
+	}
+	defer delete(g.earlyChildren, child)
+	t := g.threads[parent]
+	if _, known := g.threads[child]; known || t.ticket != ticket || err != nil ||
+		cloudHarnessString(info, "id") != child || !spawned || owner != parent || agent != path ||
+		(!desktopUsesACP(model) && !g.nativeChildModel(model)) {
+		return
+	}
+	g.assignChild(child, geminiThread{parent: parent, path: path, model: model, effort: cloudHarnessString(info, "reasoningEffort"), scope: t.scope, assignment: msg})
 }
 
 func (g *geminiDesktop) bindChild(id string, t geminiThread, task geminiTask) {
