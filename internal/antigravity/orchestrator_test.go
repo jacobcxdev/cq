@@ -172,6 +172,45 @@ func TestOrchestratorHookBoundary(t *testing.T) {
 	}
 }
 
+func TestOrchestratorPublicToolSummary(t *testing.T) {
+	const planner = "gemini-4-neon-xhigh"
+	var got []Activity
+	h := orchestratorState{req: Request{
+		Orchestrator: OrchestratorVariant{Planner: planner, Executor: hydrogenHigh},
+		OnActivity:   func(a Activity) { got = append(got, a) },
+		Permission: func(_ context.Context, p Permission) bool {
+			return !strings.Contains(p.RawInput, "forbidden")
+		},
+	}}
+	endpoint, closeServer, err := serveTurn(t.Context(), h.handler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeServer()
+	h.handle(t.Context(), roleEvent{Event: "PreInvocation", Session: "chat", Model: planner})
+	for _, tc := range []struct{ tool, args, decision string }{
+		{"mcp_cq_forbidden", `{"toolSummary":"denied"}`, "deny"},
+		{"mcp_cq_report_progress", `{"toolSummary":"duplicate","message":"progress"}`, "allow"},
+		{"mcp_cq_read_file", `{"arguments":{"toolSummary":"nested"}}`, "allow"},
+		{"mcp_cq_read_file", `{"toolSummary":12}`, "allow"},
+		{"mcp_cq_read_file", `{"toolSummary":"   "}`, "allow"},
+		{"mcp_cq_read_file", `{"toolSummary":"Verify the inventory count","path":"private"}`, "allow"},
+	} {
+		input := fmt.Sprintf(`{"hookEventName":"PreToolUse","modelName":%q,"conversationId":"chat","toolCall":{"name":%q,"args":%s}}`, planner, tc.tool, tc.args)
+		var output bytes.Buffer
+		RunOrchestratorHook([]string{hookCommand, endpoint}, strings.NewReader(input), &output)
+		var v fields
+		if json.Unmarshal(output.Bytes(), &v) != nil || v["decision"] != tc.decision || v["injectSteps"] != nil {
+			t.Fatalf("unexpected hook reply for %s: %s", tc.tool, output.String())
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(got) != 1 || got[0].Kind != "tool_summary" || got[0].Notice != "Verify the inventory count" {
+		t.Fatalf("expected just the public tool summary, got %+v", got)
+	}
+}
+
 func TestOrchestratorStreamUsage(t *testing.T) {
 	for _, tc := range []struct {
 		name, raw string

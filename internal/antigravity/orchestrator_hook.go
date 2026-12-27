@@ -68,10 +68,11 @@ func writeOrchestratorTools(dir string, req Request) error {
 	return os.WriteFile(filepath.Join(dir, ".agents", "mcp_config.json"), data, 0o600)
 }
 
-// Only invocation metadata crosses the hook boundary. Hooks also receive
-// user text and tool arguments, which must never be copied into diagnostics.
+// Only invocation metadata and the public tool caption cross the hook
+// boundary. Never forward the full arguments, transcript or user input.
 type roleEvent struct {
 	Event, Session, Model, Tool string
+	Summary                     string `json:",omitempty"`
 	Index                       int
 }
 
@@ -84,11 +85,26 @@ func RunOrchestratorHook(args []string, in io.Reader, out io.Writer) bool {
 	var v struct {
 		HookEventName, ConversationID, ModelName string
 		InvocationNum                            int
-		ToolCall                                 struct{ Name string }
+		ToolCall                                 struct {
+			Name string
+			Args json.RawMessage
+		}
 	}
 	if len(args) == 2 && loopbackAddress.MatchString(args[1]) && json.NewDecoder(io.LimitReader(in, 64<<20)).Decode(&v) == nil {
 		event := roleEvent{Event: v.HookEventName, Session: v.ConversationID, Model: v.ModelName, Index: v.InvocationNum, Tool: v.ToolCall.Name}
+		// stream-json strips toolSummary from the parameters. A missing or
+		// malformed optional caption must not change the permission decision.
+		if event.Event == "PreToolUse" {
+			var args struct{ ToolSummary string }
+			if json.Unmarshal(v.ToolCall.Args, &args) == nil {
+				event.Summary = strings.TrimSpace(args.ToolSummary)
+			}
+		}
 		data, err := json.Marshal(event)
+		if len(data) > hookEventLimit && event.Summary != "" {
+			event.Summary = ""
+			data, err = json.Marshal(event)
+		}
 		if err == nil {
 			c := http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 			resp, err := c.Post(args[1], "application/json", bytes.NewReader(data))
@@ -121,6 +137,8 @@ type orchestratorState struct {
 	err             error
 }
 
+const hookEventLimit = 4096
+
 func (h *orchestratorState) handler(host, path string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.Host != host || r.RequestURI != path || len(r.Header.Values("Origin")) != 0 || r.Header.Get("Sec-Fetch-Site") != "" || r.Header.Get("Content-Type") != "application/json" {
@@ -128,7 +146,7 @@ func (h *orchestratorState) handler(host, path string) http.Handler {
 			return
 		}
 		var event roleEvent
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&event) != nil {
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, hookEventLimit)).Decode(&event) != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -203,6 +221,9 @@ func (h *orchestratorState) handle(ctx context.Context, e roleEvent) fields {
 		raw, _ := json.Marshal(fields{"ServerName": "cq", "ToolName": name})
 		if !h.req.Permission(ctx, Permission{Kind: "execute", RawInput: string(raw)}) {
 			return deny
+		}
+		if name != "report_progress" && e.Summary != "" && h.req.OnActivity != nil {
+			h.req.OnActivity(Activity{Kind: "tool_summary", Notice: e.Summary})
 		}
 		return fields{"decision": "allow"}
 	default:

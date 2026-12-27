@@ -100,6 +100,7 @@ func TestGeminiInstalledGoalContinuation(t *testing.T) {
 	g.models = mobileModels
 	var count atomic.Int32
 	release := make(chan struct{})
+	const caption = "Verify the inventory count"
 	g.run = func(c context.Context, _ string, r antigravity.Request, emit func(string) error) (string, error) {
 		n := count.Add(1)
 		if n == 3 {
@@ -112,6 +113,10 @@ func TestGeminiInstalledGoalContinuation(t *testing.T) {
 			t.Errorf("goal input missing or duplicated on call %d", n)
 		}
 		if n == 2 {
+			r.OnActivity(antigravity.Activity{Kind: "tool_summary", Notice: caption})
+			if _, err := geminiFixtureCall(c, r, "report_progress", map[string]string{"message": "The invoice matches."}); err != nil {
+				t.Error(err)
+			}
 			if r.SessionID != "goal-session" {
 				t.Error("goal session lost")
 			}
@@ -137,10 +142,23 @@ func TestGeminiInstalledGoalContinuation(t *testing.T) {
 	defer finish()
 	id := cloudThreadID(rpc.call("thread/start", map[string]any{"model": mobileNeon, "cwd": t.TempDir(), "permissions": ":read-only", "approvalPolicy": "never"}))
 	rpc.call("thread/goal/set", map[string]any{"threadId": id, "objective": "goal-42-fixture", "origin": "user"})
+	var summaries, reports int
 	for turns := 0; turns < 3; {
 		ev := rpc.next()
 		params := cloudHarnessObject(ev.Params)
+		if ev.Method == "item/completed" {
+			item := cloudHarnessObject(params["item"])
+			if cloudHarnessString(item, "phase") == "commentary" && cloudHarnessString(item, "text") == caption {
+				summaries++
+			}
+			if cloudHarnessString(item, "phase") == "commentary" && cloudHarnessString(item, "text") == "The invoice matches." {
+				reports++
+			}
+		}
 		if ev.Method == "item/agentMessage/delta" && cloudHarnessString(params, "delta") == "Second" {
+			if summaries != 1 || reports != 1 {
+				t.Errorf("before final text, got %d summaries and %d public reports", summaries, reports)
+			}
 			rpc.call("thread/queue/add", map[string]any{"threadId": id, "clientUserMessageId": "pending", "input": []map[string]string{{"type": "text", "text": "queued-after-goal"}}})
 			rpc.call("thread/goal/set", map[string]any{"threadId": id, "status": "paused", "origin": "user"})
 			close(release)
@@ -157,5 +175,9 @@ func TestGeminiInstalledGoalContinuation(t *testing.T) {
 	}
 	if count.Load() != 3 {
 		t.Fatalf("got %d calls for two goal turns and a queued message", count.Load())
+	}
+	history := string(rpc.call("thread/read", map[string]any{"threadId": id, "includeTurns": true}))
+	if strings.Contains(history, caption) || !strings.Contains(history, "The invoice matches.") {
+		t.Fatal("live caption entered history or explicit commentary was lost")
 	}
 }

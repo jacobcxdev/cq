@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/jacobcxdev/cq/internal/antigravity"
 )
@@ -29,6 +30,7 @@ func (task *geminiDisplayTask) progressTools(tools []antigravity.Tool) []antigra
 }
 
 func (task *geminiDisplayTask) commentary(ctx context.Context, text string) error {
+	task.notePublicText()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -37,4 +39,24 @@ func (task *geminiDisplayTask) commentary(ctx context.Context, text string) erro
 	case task.deltas <- geminiDelta{text: text, commentary: true}:
 		return nil
 	}
+}
+
+func (task *geminiDisplayTask) notePublicText() {
+	task.progressMu.Lock()
+	defer task.progressMu.Unlock()
+	task.lastPublic = time.Now()
+}
+
+// The hook and the public stream can run concurrently. Use the existing
+// one-minute update cadence only for fallback captions. Real messages are
+// never delayed, and no timer or reminder runs in the agent session.
+func (task *geminiDisplayTask) showCaption(text string) bool {
+	task.progressMu.Lock()
+	defer task.progressMu.Unlock()
+	now := time.Now()
+	if now.Sub(task.lastPublic) < time.Minute || text == task.lastCaption {
+		return false
+	}
+	task.lastPublic, task.lastCaption = now, text
+	return true
 }

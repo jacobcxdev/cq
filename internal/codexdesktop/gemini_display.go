@@ -35,6 +35,9 @@ type geminiDelta struct {
 
 type geminiDisplayTask struct {
 	streamTurn, lastComment string
+	progressMu              sync.Mutex
+	lastPublic              time.Time
+	lastCaption             string
 	directChildModel        string
 	queuedTurn, queuedModel string
 	queuedInput             chan json.RawMessage
@@ -326,6 +329,7 @@ func (d *geminiDisplay) start(task *geminiDisplayTask, tools geminiNative) {
 		if s == "" {
 			return nil
 		}
+		task.notePublicText()
 		if replyEnded {
 			replyEnded = false
 			if err := send(""); err != nil {

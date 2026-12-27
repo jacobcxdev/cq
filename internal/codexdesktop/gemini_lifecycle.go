@@ -38,6 +38,10 @@ func (t geminiTurn) activityFor(variant string) (func(antigravity.Activity), fun
 		}
 		t.g.mu.Unlock()
 		switch a.Kind {
+		case "tool_summary":
+			if t.display != nil && publicActivity(a.Notice) && t.display.showCaption(a.Notice) {
+				t.toolSummary(a.Notice)
+			}
 		case "notice":
 			if publicActivity(a.Notice) {
 				warn(a.Notice)
@@ -86,4 +90,16 @@ func (t geminiTurn) activityFor(variant string) (func(antigravity.Activity), fun
 			delete(items, key)
 		}
 	}
+}
+
+// Publish a live Desktop item, outside the Responses transcript. A caption
+// is public text, not reasoning, a new prompt or part of the tool result.
+func (t geminiTurn) toolSummary(text string) {
+	id := "cq_" + rand.Text()
+	emit := func(method, body string) {
+		item := map[string]string{"type": "agentMessage", "id": id, "phase": "commentary", "text": body}
+		t.b.emit(map[string]any{"method": method, "params": map[string]any{"threadId": t.thread, "turnId": t.turn, "item": item}})
+	}
+	emit("item/started", "")
+	emit("item/completed", text)
 }

@@ -55,11 +55,9 @@ func TestDesktopOrchestratorInstalled(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				home, cwd := filepath.Join(dir, "home"), filepath.Join(dir, "project")
-				for _, p := range []string{home, cwd} {
-					if err := os.Mkdir(p, 0700); err != nil {
-						t.Fatal(err)
-					}
+				home, cwd := geminiCommandHome(t), filepath.Join(dir, "project")
+				if err := os.Mkdir(cwd, 0700); err != nil {
+					t.Fatal(err)
 				}
 				nonce := rand.Text()
 				target := filepath.Join(cwd, "invoice.txt")
@@ -93,7 +91,11 @@ func TestDesktopOrchestratorInstalled(t *testing.T) {
 				if !found {
 					t.Fatalf("%s %s unavailable", model, level)
 				}
-				thread := cloudThreadID(rpc.call("thread/start", map[string]any{"model": model, "cwd": cwd, "sandbox": "workspace-write", "approvalPolicy": "never"}))
+				accepted := rpc.call("thread/start", map[string]any{"model": model, "cwd": cwd, "sandbox": "workspace-write", "approvalPolicy": "never"})
+				if cloudHarnessString(cloudHarnessObject(cloudHarnessObject(accepted)["sandbox"]), "type") != "workspaceWrite" {
+					t.Fatal("installed client did not grant the requested workspace write access")
+				}
+				thread := cloudThreadID(accepted)
 				if thread == "" {
 					t.Fatal("missing thread")
 				}
