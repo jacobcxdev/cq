@@ -469,7 +469,7 @@ func codexWSQuotaReplanServe(t *testing.T, ctx context.Context, factory *CodexHT
 	return codexWSQuotaReplanServeFrames(t, ctx, factory, dialer, make(chan codexWSBrokerWrite, 16), frame)
 }
 
-func codexWSQuotaReplanServeFrames(t *testing.T, ctx context.Context, factory *CodexHTTPRequestPlanFactory, dialer *codexWSBrokerDialerStub, closes chan codexWSBrokerWrite, frames ...[]byte) *codexWSBrokerConnStub {
+func codexWSQuotaReplanServeFrames(t *testing.T, ctx context.Context, factory *CodexHTTPRequestPlanFactory, dialer codexWSUpstreamDialer, closes chan codexWSBrokerWrite, frames ...[]byte) *codexWSBrokerConnStub {
 	t.Helper()
 	reads := make([]codexWSBrokerRead, 0, len(frames)+1)
 	for _, frame := range frames {
@@ -485,4 +485,162 @@ func codexWSQuotaReplanServeFrames(t *testing.T, ctx context.Context, factory *C
 		t.Fatal(err)
 	}
 	return downstream
+}
+
+func TestCodexTerminatingWSBrokerResynchronisesLocalLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, turn, phase string
+	}{
+		{"continuation", "turn-a", ""},
+		{"next turn", "turn-b", ""},
+		{"mid-turn compaction", "turn-a", "mid_turn"},
+		{"pre-turn compaction", "turn-b", "pre_turn"},
+		{"manual compaction", "turn-b", "standalone_turn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, factory, ctx := codexWSQuotaReplanFixtureWithAnchor(t, "response-a-seed")
+			frame := func(extra string) []byte {
+				body := codexTerminatingWSFrame(tc.turn, extra)
+				if tc.phase != "" {
+					body = bytes.Replace(body, []byte(`"request_kind":"turn"`), []byte(`"request_kind":"compaction","compaction":"`+tc.phase+`"`), 1)
+				}
+				return body
+			}
+			delta := frame(`,"previous_response_id":"response-a-seed"`)
+			full := bytes.Replace(frame(""), []byte(`"input":[]`), []byte(`"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"prior question"}]}]`), 1)
+			created := []byte(`{"type":"response.created","response":{"id":"replacement"}}`)
+			completed := []byte(`{"type":"response.completed","response":{"id":"replacement","end_turn":true}}`)
+			replacement := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{
+				{messageType: websocket.TextMessage, payload: created},
+				{messageType: websocket.TextMessage, payload: completed},
+			}}
+			dialer := &codexWSExtraCreditsDialerStub{
+				codexWSBrokerDialerStub: &codexWSBrokerDialerStub{connections: map[codex.AccountKey][]websocketRelayConn{"account-b": {replacement}}},
+				guard: &CodexExtraCreditsGuard{Policy: extraCreditPolicyFunc(func(key codex.AccountKey) (bool, error) {
+					return key == "account-b", nil
+				})},
+			}
+			closes := make(chan codexWSBrokerWrite, 2)
+			first := codexWSQuotaReplanServeFrames(t, ctx, factory, dialer, closes, delta)
+			if got := first.writtenPayloads(); len(got) != 0 || len(dialer.accounts) != 0 || len(closes) != 1 {
+				t.Fatalf("blocked delta: downstream=%q dials=%v closes=%d", got, dialer.accounts, len(closes))
+			}
+			if closeFrame := <-closes; closeFrame.messageType != websocket.CloseMessage || !bytes.Equal(closeFrame.payload, websocket.FormatCloseMessage(websocket.CloseServiceRestart, "account unavailable")) {
+				t.Fatalf("unexpected resynchronisation close: %#v", closeFrame)
+			}
+			retry := bytes.Replace(full, []byte(`"client_metadata":{`), []byte(`"client_metadata":{"x-codex-turn-state":"state-a",`), 1)
+			second := codexWSQuotaReplanServeFrames(t, ctx, factory, dialer, closes, retry)
+			if got := second.writtenPayloads(); !reflect.DeepEqual(got, [][]byte{created, completed}) || len(closes) != 0 {
+				t.Fatalf("full retry: downstream=%q closes=%d", got, len(closes))
+			}
+			if got := replacement.writtenPayloads(); !reflect.DeepEqual(got, [][]byte{full}) || !reflect.DeepEqual(dialer.accounts, []codex.AccountKey{"account-b"}) {
+				t.Fatalf("replacement writes=%q dials=%v", got, dialer.accounts)
+			}
+		})
+	}
+}
+
+func TestCodexTerminatingWSBrokerLocalLimitHonoursAccountPin(t *testing.T) {
+	_, _, factory, ctx := codexWSQuotaReplanFixtureWithAnchor(t, "response-a-seed")
+	factory.PinnedAccountKey = "account-a"
+	dialer := &codexWSReserveDialerStub{codexWSBrokerDialerStub: &codexWSBrokerDialerStub{}, blocked: "account-a"}
+	closes := make(chan codexWSBrokerWrite, 2)
+	delta := codexTerminatingWSFrame("turn-a", `,"previous_response_id":"response-a-seed"`)
+	downstream := codexWSQuotaReplanServeFrames(t, ctx, factory, dialer, closes, delta)
+	if got := downstream.writtenPayloads(); len(got) != 1 || !bytes.Contains(got[0], []byte("usage_limit_reached")) || len(closes) != 0 || len(dialer.accounts) != 0 {
+		t.Fatalf("pinned limit: downstream=%q closes=%d dials=%v", got, len(closes), dialer.accounts)
+	}
+}
+
+func TestCodexTerminatingWSBrokerLocalLimitAfterPrewarm(t *testing.T) {
+	for _, kind := range []string{"turn", "compaction"} {
+		t.Run(kind, func(t *testing.T) {
+			factory, coordinator, ctx := codexPrewarmCompactionFactory(t)
+			factory.SessionPolicy, factory.CyberEligibility = nil, nil
+			factory.TransportKind = "websocket"
+			metadata := CodexTurnMetadata{SessionID: "session-a", ThreadID: "thread-a", RequestKind: CodexRequestPrewarm}
+			reservation, err := coordinator.prewarms.Create(metadata, "prewarm-correlation")
+			if err != nil {
+				t.Fatal(err)
+			}
+			reservation, err = coordinator.prewarms.BindSockets(reservation.Lane, "ordinary", 41, 43)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reservation, err = coordinator.prewarms.Ready(reservation.Lane, "prewarm-response", "prewarm-state")
+			if err != nil {
+				t.Fatal(err)
+			}
+			phase := ""
+			if kind == "compaction" {
+				phase = "pre_turn"
+			}
+			pending, err := newCodexWSPendingFrameOwned(websocket.TextMessage, codexPrewarmCompactionBody(kind, phase, "prewarm-response", false))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pending.Release()
+			controls := make(chan codexWSBrokerWrite, 2)
+			downstream := &codexWSBrokerConnStub{controlWrites: controls}
+			upstream := &codexWSBrokerConnStub{}
+			active := &codexWSActiveUpstream{conn: upstream, account: "ordinary", generation: 43, prewarm: reservation}
+			defer closeCodexWSActiveUpstream(active)
+			dialer := &codexWSReserveDialerStub{codexWSBrokerDialerStub: &codexWSBrokerDialerStub{}, blocked: "ordinary"}
+			broker := &codexTerminatingWSBroker{config: codexTerminatingWSBrokerConfig{Plans: factory, Upstream: dialer, DownstreamGeneration: 41}}
+			if err := broker.serveFrame(ctx, downstream, pending, active); err != nil {
+				t.Fatal(err)
+			}
+			if len(controls) != 1 || len(upstream.writtenPayloads()) != 0 || !upstream.isClosed() {
+				t.Fatal("blocked prewarm was not resynchronised")
+			}
+			full := codexPrewarmCompactionBody(kind, phase, "", false)
+			prepared, err := factory.Build(ctx, CodexHTTPRequestPlanInput{Encoded: full})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer prepared.Frozen.Release()
+			if prepared.leaseHandle.AccountKey() != "cyber" {
+				t.Fatal("did not release blocked prewarm")
+			}
+		})
+	}
+}
+
+func TestCodexTerminatingWSBrokerLocalLimitDuringPrewarm(t *testing.T) {
+	for _, reuse := range []bool{false, true} {
+		coordinator, _, _ := openCodexLeaseRuntimeTestCoordinator(t)
+		planner := &codexWSBrokerPlannerStub{runtime: newCodexLeaseRuntimeTest(t, coordinator), slots: []CodexLeaseAttemptSlotPlan{
+			{AccountKey: "account-a", CandidateID: "candidate-a", Kind: CodexAttemptSlotDirect},
+			{AccountKey: "account-b", CandidateID: "candidate-b", Kind: CodexAttemptSlotDirect},
+		}}
+		active := &codexWSActiveUpstream{}
+		a := &codexWSBrokerConnStub{}
+		if reuse {
+			active.conn = a
+			active.account = "account-a"
+			active.generation = 1
+		}
+		b := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{
+			{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.created","response":{"id":"prewarm-b"}}`)},
+			{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.completed","response":{"id":"prewarm-b"}}`)},
+		}}
+		dialer := &codexWSExtraCreditsDialerStub{codexWSBrokerDialerStub: &codexWSBrokerDialerStub{connections: map[codex.AccountKey][]websocketRelayConn{"account-b": {b}}}, guard: &CodexExtraCreditsGuard{Policy: extraCreditPolicyFunc(func(k codex.AccountKey) (bool, error) { return k == "account-b", nil })}}
+		broker, err := newCodexTerminatingWSBroker(codexTerminatingWSBrokerConfig{Plans: planner, Upstream: dialer, UpstreamURL: "wss://example.invalid/responses", DownstreamGeneration: 41})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prewarm := codexPrewarmCompactionBody("prewarm", "", "", false)
+		pending, err := newCodexWSPendingFrame(websocket.TextMessage, prewarm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pending.Release()
+		defer closeCodexWSActiveUpstream(active)
+		defer broker.cancelActivePrewarm(active)
+		downstream := &codexWSBrokerConnStub{}
+		err = broker.serveFrame(context.Background(), downstream, pending, active)
+		if err != nil || active.account != "account-b" || len(a.writtenPayloads()) != 0 || !reflect.DeepEqual(b.writtenPayloads(), [][]byte{prewarm}) || len(downstream.writtenPayloads()) != 2 {
+			t.Errorf("reused=%t err=%v account=%s dials=%v", reuse, err, active.account, dialer.accounts)
+		}
+	}
 }
