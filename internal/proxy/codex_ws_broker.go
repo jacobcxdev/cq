@@ -1239,7 +1239,9 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		if errors.As(dial.err, &reserveLimit) {
 			var extraCreditsLimit *codexExtraCreditsLimitError
 			extraCreditsBlocked := errors.As(dial.err, &extraCreditsLimit)
+			reason := "reserve_active"
 			if extraCreditsBlocked {
+				reason = "extra_credits_blocked"
 				if paid := codexWSOpenAIAPIFallbackFromContext(ctx); paid != nil {
 					paid.rejected = append(paid.rejected, choice.AccountKey)
 				}
@@ -1252,14 +1254,14 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 				}
 				return codexWSAbandonPreparedRequest(ctx, &prepared, cause)
 			}
-			if !pending.portable {
+			if !pending.portable && !resetAvailable {
 				return finishLocalRejection(dial.err)
 			}
 			if dial.lifecycle != nil {
 				prepared.leaseHandle = dial.lifecycle.handle
 			}
 			replacementSlot := uint32(0)
-			if accountIndex+1 < len(accounts) {
+			if pending.portable && accountIndex+1 < len(accounts) {
 				replacementSlot, err = codexWSReplacementSlot(prepared.leaseHandle, accounts[accountIndex+1].Choice().AccountKey)
 				if err != nil {
 					return finishLocalRejection(err)
@@ -1273,9 +1275,16 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 			}
 			prepared.leaseHandle = next
 			closeCodexWSActiveUpstream(active)
+			// A continuation belongs to the rejected socket. Codex must resend
+			// full history on a new connection before we can change accounts.
+			if !pending.portable {
+				prepared.receipt.terminal(CodexTurnReceiptRejected)
+				emitCodexTrace(ctx, CodexTraceEvent{Phase: "failover", Outcome: "resynchronise", Reason: reason, Retry: true})
+				return writeCodexWSAccountUnavailableClose(downstream)
+			}
 			if replacementSlot != 0 {
 				accountIndex++
-				emitCodexTrace(ctx, CodexTraceEvent{Phase: "failover", Outcome: "account", AccountHint: codexTraceAccountHint(accounts[accountIndex].Choice().AccountKey), Reason: "reserve_active", Retry: true, Failover: true})
+				emitCodexTrace(ctx, CodexTraceEvent{Phase: "failover", Outcome: "account", AccountHint: codexTraceAccountHint(accounts[accountIndex].Choice().AccountKey), Reason: reason, Retry: true, Failover: true})
 				continue
 			}
 			if resetAvailable && reserveRetries > 0 {
@@ -1536,6 +1545,14 @@ func (broker *codexTerminatingWSBroker) servePrewarm(ctx context.Context, downst
 			return refreshErr
 		}
 		dial := broker.connectPrewarm(ctx, account, active)
+		var limit *codexReserveLimitError
+		if errors.As(dial.err, &limit) {
+			if accountIndex+1 < len(accounts) {
+				continue
+			}
+			broker.cancelActivePrewarm(active)
+			return dial.err
+		}
 		if active.conn == nil {
 			if dial.wrapped.HardUsageLimit {
 				broker.observeHardLimit(account, dial.response)
@@ -1600,18 +1617,29 @@ func (broker *codexTerminatingWSBroker) servePrewarm(ctx context.Context, downst
 	return ErrCodexLeaseWriterUnavailable
 }
 
+func (broker *codexTerminatingWSBroker) checkDispatch(ctx context.Context, choice RouteChoice) error {
+	if err := broker.extraCreditsDispatchError(ctx, choice); err != nil {
+		return err
+	}
+	if checker, ok := broker.config.Upstream.(interface{ reserveDispatchError(codex.AccountKey) error }); ok {
+		return checker.reserveDispatchError(choice.AccountKey)
+	}
+	return nil
+}
+
 func (broker *codexTerminatingWSBroker) connectPrewarm(ctx context.Context, account CodexFrozenDispatchAccount, active *codexWSActiveUpstream) codexWSDialResult {
 	choice := account.Choice()
-	if err := broker.extraCreditsDispatchError(ctx, choice); err != nil {
-		return codexWSDialResult{err: err}
-	}
-	if codexWSActiveUpstreamMatchesFirstAttempt(active, account) {
+	dispatchErr := broker.checkDispatch(ctx, choice)
+	if dispatchErr == nil && codexWSActiveUpstreamMatchesFirstAttempt(active, account) {
 		return codexWSDialResult{connectionID: active.traceID, connectionUse: "reused", response: &http.Response{StatusCode: http.StatusSwitchingProtocols, Header: make(http.Header)}}
 	}
 	if active.conn != nil {
 		reservation := active.prewarm
 		closeCodexWSActiveUpstream(active)
 		active.prewarm = reservation
+	}
+	if dispatchErr != nil {
+		return codexWSDialResult{err: dispatchErr}
 	}
 	var last codexWSDialResult
 	attempts := account.Attempts()
@@ -1771,13 +1799,8 @@ func (broker *codexTerminatingWSBroker) cancelActivePrewarm(active *codexWSActiv
 
 func (broker *codexTerminatingWSBroker) connect(ctx context.Context, handle *CodexLeaseRequestHandle, receipt *codexTurnReceiptHandle, account CodexFrozenDispatchAccount, active *codexWSActiveUpstream, anchored bool) codexWSDialResult {
 	choice := account.Choice()
-	if err := broker.extraCreditsDispatchError(ctx, choice); err != nil {
+	if err := broker.checkDispatch(ctx, choice); err != nil {
 		return codexWSDialResult{err: err}
-	}
-	if checker, ok := broker.config.Upstream.(interface{ reserveDispatchError(codex.AccountKey) error }); ok {
-		if err := checker.reserveDispatchError(choice.AccountKey); err != nil {
-			return codexWSDialResult{err: err}
-		}
 	}
 	if codexWSActiveUpstreamMatchesFirstAttempt(active, account) || (anchored && codexWSActiveUpstreamMatchesAnchoredCandidate(active, account)) {
 		finishTrace := beginCodexTraceLeaseTransition(ctx, "mark_dispatched", handle)

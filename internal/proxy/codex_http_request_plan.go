@@ -891,28 +891,15 @@ func (factory *CodexHTTPRequestPlanFactory) buildOnce(ctx context.Context, input
 	if boundAccountKey == "" && codexHTTPRequestAccountUnavailablePortable(protocol) {
 		dispatch.accountUnavailablePortable = true
 	}
-	if len(resetInventory.Accounts) > 1 {
+	if factory.PinnedAccountKey == "" && len(resetInventory.Accounts) > 1 {
 		resetPlan := dispatch
 		if boundAccountKey != "" {
 			resetInput := dispatchInput
-			// Plan for the selected account becoming unavailable. A historical
-			// quota mark can be probed on a new lease when live capacity returns.
-			resetInput.UnavailableAccountKeys = mergeCodexHTTPRequestAccountKeys(dispatchUnavailable, []codex.AccountKey{choice.AccountKey})
-			resetInput.ProbeUnavailableAccountKeys = excludeCodexHTTPRequestAccountKeys(dispatchInput.ProbeUnavailableAccountKeys, []codex.AccountKey{choice.AccountKey})
-			resetInput.requireConfirmedQuotaProbe = true
 			resetInput.Inventory = resetInventory
-			resetInput.AffinityAccountKey = ""
-			resetInput.AffinityEffectiveModel = ""
-			resetInput.BoundAccountKey = ""
-			resetInput.fallbackFor = &choice
-			resetPlan, err = factory.buildDispatch(ctx, resetInput)
+			resetInput.UnavailableAccountKeys = dispatchUnavailable
+			resetPlan, err = factory.planAccountReset(ctx, resetInput, choice)
 			if err != nil {
-				var exhausted *CachedUsageLimitError
-				if !errors.As(err, &exhausted) {
-					return result, newCodexHTTPRequestPlanError(CodexHTTPRequestPlanDispatch, err)
-				}
-				// No reset route remains, but the bound attempt is still valid.
-				resetPlan = CodexFrozenDispatchPlan{}
+				return result, err
 			}
 		}
 		dispatch = dispatch.withAccountUnavailableResetCandidates(resetPlan, choice)
@@ -1012,6 +999,27 @@ func (factory *CodexHTTPRequestPlanFactory) buildOnce(ctx context.Context, input
 	return result, nil
 }
 
+// planAccountReset checks the permitted pool without the socket's binding.
+// A historical quota mark requires fresh positive capacity before reuse.
+func (factory *CodexHTTPRequestPlanFactory) planAccountReset(ctx context.Context, input CodexFrozenDispatchInput, choice RouteChoice) (CodexFrozenDispatchPlan, error) {
+	input.UnavailableAccountKeys = mergeCodexHTTPRequestAccountKeys(input.UnavailableAccountKeys, []codex.AccountKey{choice.AccountKey})
+	input.ProbeUnavailableAccountKeys = excludeCodexHTTPRequestAccountKeys(input.ProbeUnavailableAccountKeys, []codex.AccountKey{choice.AccountKey})
+	input.requireConfirmedQuotaProbe = true
+	input.AffinityAccountKey = ""
+	input.AffinityEffectiveModel = ""
+	input.BoundAccountKey = ""
+	input.fallbackFor = &choice
+	plan, err := factory.buildDispatch(ctx, input)
+	if err != nil {
+		var exhausted *CachedUsageLimitError
+		if errors.As(err, &exhausted) {
+			return CodexFrozenDispatchPlan{}, nil
+		}
+		return CodexFrozenDispatchPlan{}, newCodexHTTPRequestPlanError(CodexHTTPRequestPlanDispatch, err)
+	}
+	return plan, nil
+}
+
 func codexHTTPRequestAccountUnavailablePortable(protocol CodexProtocolRequest) bool {
 	return protocol.PreviousResponseID == "" && !protocol.HasPreviousResponseID &&
 		!protocol.HasTurnState
@@ -1020,7 +1028,12 @@ func codexHTTPRequestAccountUnavailablePortable(protocol CodexProtocolRequest) b
 func codexHTTPRequestDetachPortableUnavailableRoute(snapshot CodexLeaseRouteSnapshot, protocol CodexProtocolRequest, expected *CodexLeaseBoundExpectation) CodexLeaseRouteSnapshot {
 	// A completed bound request proves recovery even if an older quota marker
 	// remains. Preserve its continuity and let the bound quota probe recover it.
-	if expected != nil || snapshot.RestartableFailedHead || snapshot.BoundRequestCompleted || !codexHTTPRequestAccountUnavailablePortable(protocol) {
+	if expected != nil || snapshot.BoundRequestCompleted || !codexHTTPRequestAccountUnavailablePortable(protocol) {
+		return snapshot
+	}
+	// Preserve a restartable request's own binding. An unbound failed
+	// request may still need to shed affinity inherited from the prior turn.
+	if snapshot.RestartableFailedHead && snapshot.BoundAccountKey != "" {
 		return snapshot
 	}
 	// A stale quota marker cannot release continuity after a later uncertain
@@ -1401,7 +1414,7 @@ func (factory *CodexHTTPRequestPlanFactory) adoptWebSocketPrewarm(ctx context.Co
 			return result, newCodexHTTPRequestPlanError(CodexHTTPRequestPlanDispatch, ErrCapabilityRouteUnavailable)
 		}
 	}
-	dispatch, err := factory.buildDispatch(ctx, CodexFrozenDispatchInput{
+	dispatchInput := CodexFrozenDispatchInput{
 		Inventory:         inventory,
 		Capacity:          factory.Capacity,
 		Requirements:      codexHTTPRequestPlanRequirements(protocol),
@@ -1410,7 +1423,8 @@ func (factory *CodexHTTPRequestPlanFactory) adoptWebSocketPrewarm(ctx context.Co
 		BoundAccountKey:   reservation.AccountKey,
 		AcceptedRevision:  input.AcceptedRevision,
 		Now:               now,
-	})
+	}
+	dispatch, err := factory.buildDispatch(ctx, dispatchInput)
 	if err != nil {
 		return result, newCodexHTTPRequestPlanError(CodexHTTPRequestPlanDispatch, err)
 	}
@@ -1419,6 +1433,13 @@ func (factory *CodexHTTPRequestPlanFactory) adoptWebSocketPrewarm(ctx context.Co
 		return result, newCodexHTTPRequestPlanError(CodexHTTPRequestPlanDispatch, ErrCodexContinuity)
 	}
 	choice := dispatchAccounts[0].Choice()
+	if factory.PinnedAccountKey == "" && len(inventory.Accounts) > 1 {
+		resetPlan, err := factory.planAccountReset(ctx, dispatchInput, choice)
+		if err != nil {
+			return result, err
+		}
+		dispatch = dispatch.withAccountUnavailableResetCandidates(resetPlan, choice)
+	}
 	frozen, err := factory.freeze(ctx, inspection, choice)
 	if err != nil {
 		return result, newCodexHTTPRequestPlanError(CodexHTTPRequestPlanFreeze, err)

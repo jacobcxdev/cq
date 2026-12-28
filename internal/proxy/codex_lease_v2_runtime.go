@@ -202,6 +202,7 @@ type CodexLeaseRequestHandle struct {
 	runtime                     *CodexLeaseRuntime
 	newTurn                     bool
 	relatchTurnStateOnAdmission bool
+	displacedAffinityState      string
 	key                         LeaseKey
 	accounts                    []codex.AccountKey
 	authority                   CodexLeaseAuthorityPolicy
@@ -816,6 +817,14 @@ func (runtime *CodexLeaseRuntime) BeginRequestContext(ctx context.Context, plan 
 		return nil, err
 	}
 	handle.newTurn = newTurn
+	// An unadmitted successor has no turn-state hash of its own. The
+	// client can still send the predecessor's state with its full retry.
+	if restartingFailedHead && !requiresAccountContinuity && restored.Affinity != nil && restored.Affinity.Resolved &&
+		codexLeaseCurrentAttemptState(current.Record) == CodexAttemptAccountUnavailable {
+		if source, ok := runtime.restoredRecord(restored, restored.Affinity.Source); ok {
+			handle.displacedAffinityState = source.Record.TurnStateHash
+		}
+	}
 	handle.relatchTurnStateOnAdmission = runtime.canRelatchAuthenticatedTurnState(current.Record, selected.AccountKey, plan.Evidence, plan.authenticatedCallerContinuity) ||
 		(current.Record.HasTurnState && (redistributing || codexLeasePortableUnavailableContinuation(current.Record, plan.Evidence) || preTurnCompactionReset))
 	return handle, nil
@@ -1577,6 +1586,9 @@ func (handle *CodexLeaseRequestHandle) applyAccountUnavailableRebind(desired *Co
 // journal binding. Its predecessor's token remains scoped to the old account.
 func (handle *CodexLeaseRequestHandle) displacedWebSocketTurnState() string {
 	record := handle.record
+	if handle.displacedAffinityState != "" {
+		return handle.displacedAffinityState
+	}
 	if record.EverAdmitted && !record.NonMigratable && codexLeaseCurrentAttemptAccountDiffersFromBinding(record) {
 		return record.TurnStateHash
 	}

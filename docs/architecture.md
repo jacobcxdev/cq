@@ -320,6 +320,13 @@ continuity and fail-closed policy boundaries across HTTP, SSE and WebSocket.
 Ambiguous/admitted attempts cannot be replayed. A complete pre-admission hard
 quota rejection is distinct from a transient, transport or policy error.
 
+When a local reserve or extra-credit check blocks a WebSocket turn or
+compaction before dispatch, CQ tries another eligible account. If the request
+refers to a previous response, CQ closes the socket with code `1012` so Codex
+can resend full history. CQ never sends the incremental request to a different
+account. Account pins and pool restrictions still apply. Without an eligible
+replacement, Codex receives the limit.
+
 Routing pools narrow the globally eligible account set. Internal schema v2 uses
 stable UUID `PoolID` values; public `RoutingPolicyDocument` schema v1 exposes
 names. Names retain casing, reject control characters and collide under Unicode
