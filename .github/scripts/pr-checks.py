@@ -37,7 +37,7 @@ def focused_tests(paths):
     for path in files:
         if not path.is_file() or str(path.parent.absolute()) not in active:
             continue
-        packages.add("./" + str(path.parent))
+        packages.add("./" + path.parent.as_posix())
         names.update(re.findall(r"^func\s+(Test\w+)\s*\(", path.read_text(), re.MULTILINE))
     return ["go", "test", "-race", "-vet=all", "-count=1", "-run", "^(" + "|".join(sorted(names)) + ")$",
             *sorted(packages)]
