@@ -46,7 +46,7 @@ func TestReleaseEmbedsCodexStage11Provenance(t *testing.T) {
 }
 
 func TestReleaseDoesNotEmbedAntigravityCredentials(t *testing.T) {
-	for _, path := range []string{"../../.github/workflows/ci.yml", "../../.github/workflows/release.yml", "../../.goreleaser.yml"} {
+	for _, path := range []string{"../../.github/workflows/ci.yml", "../../.github/workflows/extended-ci.yml", "../../.github/workflows/release.yml", "../../.goreleaser.yml"} {
 		data, err := readReleaseSource(path)
 		if err != nil {
 			t.Fatal(err)
@@ -58,7 +58,7 @@ func TestReleaseDoesNotEmbedAntigravityCredentials(t *testing.T) {
 }
 
 func TestReleaseBindsReviewedNativeCompanionToCask(t *testing.T) {
-	for _, name := range []string{"release", "ci"} {
+	for _, name := range []string{"release", "extended-ci"} {
 		workflow, err := readReleaseSource("../../.github/workflows/" + name + ".yml")
 		if err != nil {
 			t.Fatal(err)
@@ -310,7 +310,7 @@ func TestReleasePublishesHomebrewCaskLifecycle(t *testing.T) {
 	for _, required := range []string{
 		`for token in cq-network cq; do`,
 		`.github/scripts/format-homebrew-cask.sh "$cask"`,
-		`GH_TOKEN="$HOMEBREW_TAP_TOKEN" bash .github/scripts/publish-homebrew-casks.sh "$RUNNER_TEMP/homebrew-cask"`,
+		`GH_TOKEN="$HOMEBREW_TAP_TOKEN" bash .github/scripts/publish-homebrew-casks.sh "$GITHUB_WORKSPACE/dist/homebrew/Casks"`,
 		"secrets.HOMEBREW_TAP_TOKEN",
 		"brew audit --cask --strict jacobcxdev/tap/cq",
 		`.github/scripts/validate-homebrew-cask.sh "$PWD/dist/homebrew/Casks/cq.rb" "$archive"`,
@@ -348,7 +348,7 @@ func TestReleaseRequiresVerifiedDistributionWrites(t *testing.T) {
 	if strings.Contains(text, "--assignee") {
 		t.Fatal("automated WinGet publication requires upstream assignment permission")
 	}
-	for _, workflow := range []string{"pr", "ci"} {
+	for _, workflow := range []string{"pr", "extended-ci"} {
 		source, err := readReleaseSource("../../.github/workflows/" + workflow + ".yml")
 		if err != nil {
 			t.Fatal(err)
@@ -506,7 +506,8 @@ func TestReleasePublishesAfterNativePackageProof(t *testing.T) {
 		`false) echo "Release $RELEASE_TAG already public; resuming publication" ;;`,
 		`.github/scripts/format-homebrew-cask.sh "$cask"`,
 		`for arch in amd64 arm64; do`,
-		`needs: [release, windows-packages, windows-acceptance, release-regressions, native-package-regressions]`,
+		`needs: [macos-bundles, windows-acceptance, release-regressions]`,
+		`needs: [publish, windows-packages]`,
 		`needs: [windows-deployed, linux-install]`,
 		`test "$(jq '.assets | length' <<<"$release")" -ge 14`,
 		`git fetch --force --tags origin`,
@@ -514,6 +515,10 @@ func TestReleasePublishesAfterNativePackageProof(t *testing.T) {
 		if !strings.Contains(text, required) {
 			t.Errorf("release workflow missing macOS publication gate %q", required)
 		}
+	}
+	_, deployed, ok := strings.Cut(text, "\n  windows-deployed:\n")
+	if !ok || !strings.Contains(deployed, "-VerifyLegacyRollback -VerifyDesktopCommit") || strings.Count(text, "-VerifyLegacyRollback") != 1 {
+		t.Error("test rollback exactly once against the deployed Windows installer")
 	}
 	if count := strings.Count(text, "args: release --clean"); count != 1 {
 		t.Errorf("release workflow builds artifacts %d times, want one exact draft build", count)
@@ -546,14 +551,17 @@ func TestReleasePublishesAfterNativePackageProof(t *testing.T) {
 	if count := strings.Count(text, "git fetch --force --tags origin"); count != 2 {
 		t.Errorf("release workflow refreshes tag inventory %d times, want Linux and Windows deployment jobs", count)
 	}
-	releaseStart := strings.Index(text, "\n  release:\n")
+	releaseStart := strings.Index(text, "\n  homebrew-lifecycle:\n")
 	publishStart := strings.Index(text, "\n  publish:\n")
 	if releaseStart < 0 || publishStart <= releaseStart || !strings.Contains(text[releaseStart:publishStart], "fetch-depth: 0") {
 		t.Error("release job does not fetch prior tags for upgrade validation")
 	}
 	styleIndex := strings.Index(text, "- name: Format draft Homebrew Casks before testing")
 	lifecycleIndex := strings.Index(text, ".github/scripts/validate-homebrew-install.sh")
-	if styleIndex < 0 || lifecycleIndex < 0 || styleIndex > lifecycleIndex {
+	artifactIndex := strings.Index(text, "name: release-homebrew-inputs")
+	if styleIndex < 0 || artifactIndex <= styleIndex || releaseStart <= artifactIndex || lifecycleIndex <= releaseStart ||
+		!strings.Contains(text[artifactIndex:releaseStart], "dist/previous-cq.rb") ||
+		!strings.Contains(text[releaseStart:lifecycleIndex], `cp dist/previous-cq.rb "$previous_root/cq.rb"`) {
 		t.Error("release workflow does not validate formatted Homebrew Cask bytes")
 	}
 	publishEnd := strings.Index(text[publishStart+1:], "\n      - name: Audit published Homebrew Cask\n")
@@ -562,7 +570,7 @@ func TestReleasePublishesAfterNativePackageProof(t *testing.T) {
 	}
 	publishBlock := text[publishStart : publishStart+1+publishEnd]
 	if strings.Contains(publishBlock, "format-homebrew-cask.sh") {
-		t.Error("publication reformats Cask files after lifecycle validation")
+		t.Error("publication reformats shared Cask files")
 	}
 	if strings.Contains(publishBlock, `releases/tags/${RELEASE_TAG}`) {
 		t.Error("release workflow queries the public-only tag endpoint before publishing its draft")
@@ -570,7 +578,7 @@ func TestReleasePublishesAfterNativePackageProof(t *testing.T) {
 }
 
 func TestCICoversSupportedNativePlatforms(t *testing.T) {
-	workflow, err := readReleaseSource("../../.github/workflows/ci.yml")
+	workflow, err := readReleaseSource("../../.github/workflows/extended-ci.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,14 +633,17 @@ func TestCICoversSupportedNativePlatforms(t *testing.T) {
 		t.Fatal("no Windows CI job")
 	}
 	windows, _, _ = strings.Cut(windows, "\n  windows-msi:\n")
-	const race = "go test -race -count=1 ./internal/proxy ./..."
-	for name, job := range map[string]string{"Linux": linux, "Windows": windows} {
-		if strings.Count(job, race) != 1 {
-			t.Errorf("%s must run the full race suite once per supported architecture", name)
+	if strings.Count(linux, "go test -race -count=1 ./internal/proxy ./...") != 1 {
+		t.Error("Linux must run the full race suite once per architecture")
+	}
+	for _, part := range []string{"lane: [proxy, other]", "go list ./...", `($_ -cmatch '/internal/proxy$') -eq $proxy`,
+		"go test -race -count=1 -v @packages", "$LASTEXITCODE", "Missing passing Windows test"} {
+		if !strings.Contains(windows, part) {
+			t.Errorf("incomplete Windows race partition: missing %s", part)
 		}
 	}
 	for _, line := range strings.Split(windows, "\n") {
-		if strings.Contains(line, race) && (strings.Contains(line, " -run") || strings.Contains(line, " -skip") || strings.Contains(line, " -short")) {
+		if strings.Contains(line, "go test -race") && (strings.Contains(line, " -run") || strings.Contains(line, " -skip") || strings.Contains(line, " -short")) {
 			t.Errorf("Windows race run excludes cases in %s", line)
 		}
 	}

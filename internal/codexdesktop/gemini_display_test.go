@@ -477,6 +477,53 @@ func TestGeminiDisplayUsageBoundary(t *testing.T) {
 	}
 }
 
+func TestGeminiContinuationGoalRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			delay, cancel time.Duration
+			thread, want  string
+		}{
+			{"slow", 6 * time.Second, 0, "chat", "objective\n\ncontinue"},
+			{"cancelled", 6 * time.Second, time.Second, "chat", ""},
+			{"foreign", time.Millisecond, 0, "other", ""},
+			{"timeout", 2 * time.Minute, 0, "chat", ""},
+		} {
+			ctx, cancel := context.WithCancel(t.Context())
+			if tc.cancel != 0 {
+				time.AfterFunc(tc.cancel, cancel)
+			}
+			b := &cloudBridge{ctx: t.Context()}
+			h := &cloudHarness{b: b, calls: make(map[string]chan cloudMessage), prefix: "cq-harness/goal/"}
+			b.harness = h
+			calls := 0
+			b.local = &cloudLocal{input: cloudTestWriter{write: func(raw []byte) (int, error) {
+				calls++
+				req := cloudHarnessObject(raw)
+				if req.method() != "thread/goal/get" || cloudHarnessString(cloudHarnessObject(req["params"]), "threadId") != "chat" {
+					t.Fatal("wrong goal request")
+				}
+				response := cloudHarnessRaw(map[string]any{"id": req["id"], "result": map[string]any{"goal": cloudHarnessGoal{ThreadID: tc.thread, Objective: "objective", Status: "paused", CreatedAt: 1, UpdatedAt: 2}}})
+				time.AfterFunc(tc.delay, func() { h.observe(response) })
+				return len(raw), nil
+			}}}
+			turn := geminiTurn{b: b, thread: "chat"}
+			start := time.Now()
+			got, err := turn.goalPrompt(ctx, "continue")
+			cancel()
+			if got != tc.want || (err == nil) != (tc.want != "") || calls != 1 || len(h.calls) != 0 {
+				t.Fatalf("%s: got %q, %v, calls %d", tc.name, got, err, calls)
+			}
+			if tc.cancel != 0 && (!errors.Is(err, context.Canceled) || time.Since(start) != tc.cancel) {
+				t.Fatal("goal read outlived the turn")
+			}
+			if tc.name == "timeout" && !strings.Contains(err.Error(), "timed out") {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
 func TestGeminiAutomaticTurnIdentity(t *testing.T) {
 	const model = geminiPrefix + "gemini-helium"
 	g := testGemini(t)

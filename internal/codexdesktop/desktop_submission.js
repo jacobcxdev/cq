@@ -186,12 +186,67 @@ async (load, target) => {
         panel = box;
         setTimeout(() => box.remove(), 60000);
     }
+    const editForm = 'form.user-message-edit';
+    const retries = new Map();
+    function allowRetry(form) {
+        if (!form?.isConnected || retries.has(form)) return;
+        const button = form.querySelector('button[type="submit"]');
+        if (!button) return;
+        const prop = Object.keys(button).find(k => k.startsWith('__reactFiber$'));
+        let controls, editor, bubble, owner;
+        for (let f = button[prop]; f; f = f.return) {
+            const p = f.memoizedProps;
+            if (typeof p?.submit === 'function' && 'submitDisabled' in p) controls = p;
+            if (p?.sentEdit) editor = p;
+            if (typeof p?.onEditMessage === 'function' && p.threadId) bubble = p;
+            if (p?.mcpTurn) { owner = f; break; }
+        }
+        if (!owner || !bubble || !controls || controls.pending || controls.cancelDisabled || controls.viewOnly ||
+            typeof editor?.onDraftChange !== 'function' || typeof editor.onSubmit !== 'function') return;
+        const {hostId, threadId, turnId} = bubble;
+        const {sentEdit, initialDraft} = editor;
+        const session = initialDraft?.session;
+        const latest = initialDraft?.historyAtOpen?.latestTurnId;
+        if (!hostId || !turnId || !latest || sentEdit.hostId !== hostId || sentEdit.threadId !== threadId ||
+            typeof session?.id !== 'string' || !session.id) return;
+        // React can keep the original DOM fibre after committing its alternate.
+        // Recheck the live turn on both render and submit, even before a DOM mutation.
+        const eligible = () => {
+            let root = owner;
+            while (root.return) root = root.return;
+            const current = root.alternate && root.stateNode?.current === root.alternate ? owner.alternate : owner;
+            const p = current?.memoizedProps;
+            return form.isConnected && p?.isMostRecentTurn === (turnId === latest) && !p.isReadOnly &&
+                p.hostId === hostId && p.conversationId === threadId && p.turnId === turnId &&
+                p.mcpTurn?.turnId === turnId && p.mcpTurn.status === 'failed';
+        };
+        const original = Object.getOwnPropertyDescriptor(sentEdit, 'originalMessage');
+        if (!eligible() || !original?.configurable || typeof original.value !== 'string') return;
+        // Only the unchanged-text predicate reads this baseline. Compare with
+        // the unique edit session ID and refresh the same draft. Desktop still
+        // owns validation, history confirmation, serialisation, and submission.
+        const draft = session.content?.get?.();
+        if (draft?.historyAtOpen?.latestTurnId !== latest) return;
+        const restore = () => Object.defineProperty(sentEdit, 'originalMessage', original);
+        Object.defineProperty(sentEdit, 'originalMessage', {get:() => eligible() ? session.id : original.value});
+        try {
+            editor.onDraftChange({...draft});
+            retries.set(form, restore);
+        } catch { restore(); }
+    }
+
     const alerts = '[role="alert"],[role="status"],[data-sonner-toast],[aria-live="assertive"]';
     const observer = new MutationObserver(records => {
+        for (const [form, restore] of retries) {
+            if (form.isConnected) continue;
+            restore();
+            retries.delete(form);
+        }
         for (const record of records) {
             for (const node of record.addedNodes) {
                 const el = node.nodeType === 1 ? node : node.parentElement;
                 if (!el || el === panel || panel?.contains(el)) continue;
+                if (node.nodeType === 1) allowRetry(el.closest(editForm) ?? el.querySelector(editForm));
                 const toast = el.closest(alerts) ?? el.querySelector(alerts);
                 if (!toast?.textContent.includes('An earlier turn submission is not yet confirmed')) continue;
                 const chat = selection();
@@ -205,4 +260,5 @@ async (load, target) => {
     });
     observer.observe(document.documentElement, {childList:true, subtree:true});
     window[key] = observer;
+    document.querySelectorAll(editForm).forEach(allowRetry);
 }

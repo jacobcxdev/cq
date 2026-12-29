@@ -30,13 +30,14 @@ func TestCodexBarRenewalStalledExchangeKeepsOwnerRPCResponsive(t *testing.T) {
 	home, _ := c.Store.FS.UserHomeDir()
 	makeCodexBarFixtureDir(t, filepath.Join(home, ".codex"), 0o700)
 	writeCodexBarFixtureFile(t, filepath.Join(home, ".codex", "auth.json"), inventoryAuth(fakeCodexJWTWithExpiry("two@example.test", "acct-2", "user-2", "plus", now.Add(time.Hour).Unix()), "acct-2", fakeCodexJWT("two@example.test", "acct-2", "user-2", "plus"), 0), 0o600)
-	started, release := make(chan struct{}), make(chan struct{})
+	started := make(chan struct{})
+	stall, release := context.WithCancel(t.Context())
 	var calls atomic.Int32
 	c.RefreshExchange = func(ctx context.Context, _ string) (*auth.CodexTokenResponse, error) {
 		calls.Add(1)
 		close(started)
 		select {
-		case <-release:
+		case <-stall.Done():
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -50,6 +51,7 @@ func TestCodexBarRenewalStalledExchangeKeepsOwnerRPCResponsive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer owner.Close()
+	defer release()
 	delegate, err := OpenCredentialControlPrepared(context.Background(), path, c, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -79,14 +81,27 @@ func TestCodexBarRenewalStalledExchangeKeepsOwnerRPCResponsive(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("renewal did not start")
 	}
+	renewal := c.codexBarRenewal
+	renewal.runMu.Lock()
+	done := renewal.done
+	renewal.runMu.Unlock()
 	closed := make(chan error, 1)
 	go func() { closed <- owner.Close() }()
-	select {
-	case err := <-closed:
-		t.Fatalf("owner released before renewal: %v", err)
-	case <-time.After(20 * time.Millisecond):
+	waitForCredentialControlCloseStart(owner)
+	owner.ownerMu.Lock()
+	waiting := !owner.ownerRevoked && owner.ownerOps > 0
+	owner.ownerMu.Unlock()
+	if !waiting || done == nil {
+		t.Fatal("owner did not wait for the stalled renewal")
 	}
-	close(release)
+	// The exchange and durable publication are part of the renewal. Only
+	// start the close deadline once that operation has finished.
+	release()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("renewal did not finish after exchange release")
+	}
 	select {
 	case err := <-closed:
 		if err != nil {

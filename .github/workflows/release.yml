@@ -149,25 +149,6 @@ jobs:
       - name: Verify companion upgrade reconciliation
         run: go test -race -count=1 ./cmd/cq -run '^TestHomebrewCompanionReconciliation$'
 
-  native-package-regressions:
-    needs: [release-source]
-    runs-on: macos-15
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: ./.github/actions/setup-go
-        with:
-          go-version-file: go.mod
-      - name: Test the tagged native package tooling
-        run: go test -race -count=1 ./internal/tools/nativepackage
-
   draft-build:
     needs: release-source
     runs-on: macos-15
@@ -294,10 +275,29 @@ jobs:
           cp "$native_zip" dist/
           cp "$RUNNER_TEMP/native-network/native-network-release.json" dist/
 
+      - name: Format draft Homebrew Casks before testing
+        run: |
+          set -euo pipefail
+          for token in cq-network cq; do
+            cask="dist/homebrew/Casks/$token.rb"
+            .github/scripts/format-homebrew-cask.sh "$cask"
+          done
+
+      # The tap may already contain this release when the lifecycle check starts.
+      - name: Save the previous Cask before publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/jacobcxdev/homebrew-tap/contents/Casks/cq.rb \
+            --jq .content | base64 --decode >dist/previous-cq.rb
+          test -s dist/previous-cq.rb
+
       - uses: actions/upload-artifact@v7
         with:
           name: release-homebrew-inputs
           path: |
+            dist/previous-cq.rb
             dist/cq_*_darwin_*.tar.gz
             dist/CQNetwork_*_universal.zip
             dist/native-network-release.json
@@ -309,8 +309,10 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  release:
+  homebrew-lifecycle:
     needs: macos-bundles
+    permissions:
+      contents: read
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -339,14 +341,6 @@ jobs:
             *) exit 1 ;;
           esac
           .github/scripts/install-native-network-validation.sh dist/homebrew/Casks/cq-network.rb "dist/cq_${GITHUB_REF_NAME#v}_darwin_${architecture}_bundle.tar.gz"
-
-      - name: Format draft Homebrew Casks before testing
-        run: |
-          set -euo pipefail
-          for token in cq-network cq; do
-            cask="dist/homebrew/Casks/$token.rb"
-            .github/scripts/format-homebrew-cask.sh "$cask"
-          done
 
       - name: Validate Homebrew Cask quarantine handling
         run: |
@@ -381,8 +375,7 @@ jobs:
           esac
           previous_root="$RUNNER_TEMP/cq-homebrew-previous"
           mkdir -p "$previous_root"
-          gh api repos/jacobcxdev/homebrew-tap/contents/Casks/cq.rb \
-            --jq .content | base64 --decode >"$previous_root/cq.rb"
+          cp dist/previous-cq.rb "$previous_root/cq.rb"
           previous_archive="cq_${previous_version}_darwin_${architecture}.tar.gz"
           if grep -Eq '^ *url ".*darwin_.*_bundle.tar.gz"' "$previous_root/cq.rb"; then
             previous_archive="cq_${previous_version}_darwin_${architecture}_bundle.tar.gz"
@@ -398,14 +391,8 @@ jobs:
             "$PWD/dist/homebrew/Casks/cq-network.rb" \
             "$PWD/dist/cq_${current_version}_darwin_${architecture}_bundle.tar.gz"
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: homebrew-cask
-          path: dist/homebrew/Casks/*.rb
-          if-no-files-found: error
-          retention-days: 7
-
   windows-acceptance:
+    name: Build and validate Windows MSI (${{ matrix.architecture }})
     needs: draft-build
     strategy:
       fail-fast: false
@@ -540,28 +527,7 @@ jobs:
             .\.github\scripts\build-windows-msi.ps1 -Executable $previousExecutable -Version 0.0.1 -Architecture $architecture -Output $previousMSI -Wix $wix
           }
 
-      - name: Validate native MSI upgrade
-        timeout-minutes: 6
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          CQ_WINDOWS_ARCHITECTURE: ${{ matrix.architecture }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $version = $env:RELEASE_TAG.TrimStart("v")
-          $architecture = $env:CQ_WINDOWS_ARCHITECTURE
-          $root = Join-Path $env:RUNNER_TEMP "cq-release"
-          $currentMSI = Join-Path $root "cq_${version}_windows_${architecture}.msi"
-          if ([version]$version -gt [version]"0.53.5") {
-            $previousMSI = Join-Path $root "cq_0.53.5_windows_${architecture}.msi"
-            $legacyPatch = Join-Path $root "cq_0.53.5_windows_${architecture}_quiet-upgrade.msp"
-            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.53.5 -CurrentVersion $version -LegacyPatch $legacyPatch -VerifyLegacyRollback -VerifyDesktopCommit
-          }
-          else {
-            $previousMSI = Join-Path $root "cq_0.0.1_windows_${architecture}.msi"
-            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.0.1 -CurrentVersion $version -VerifyDesktopCommit
-          }
-
+      # Run the lifecycle once against the verified public assets before WinGet submission.
       - uses: actions/upload-artifact@v7
         with:
           name: windows-msi-${{ matrix.architecture }}
@@ -590,7 +556,7 @@ jobs:
           pattern: windows-msi-*
           merge-multiple: true
           path: ${{ runner.temp }}/cq-release
-      - name: Validate WinGet manifests against the tested installers
+      - name: Validate WinGet manifests against the built installers
         shell: pwsh
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -660,7 +626,7 @@ jobs:
           .github/scripts/validate-linux-install.sh "$GITHUB_REF_NAME" "$previous_tag"
 
   publish:
-    needs: [release, windows-packages, windows-acceptance, release-regressions, native-package-regressions]
+    needs: [macos-bundles, windows-acceptance, release-regressions]
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -673,11 +639,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: homebrew-cask
-          path: ${{ runner.temp }}/homebrew-cask
 
       - uses: actions/download-artifact@v8
         with:
@@ -694,7 +655,8 @@ jobs:
           merge-multiple: true
           path: ${{ runner.temp }}/release-windows
 
-      - name: Stage exact tested assets and one checksum manifest
+      - name: Stage exact built assets and one checksum manifest
+        id: stage-assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -757,7 +719,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          cask="$RUNNER_TEMP/homebrew-cask/cq.rb"
+          cask="$GITHUB_WORKSPACE/dist/homebrew/Casks/cq.rb"
           test -f "$cask"
           release="$(gh release view "$RELEASE_TAG" --json tagName,isDraft,assets)"
           test "$(jq -r '.tagName' <<<"$release")" = "$RELEASE_TAG"
@@ -784,9 +746,9 @@ jobs:
             *) echo "release draft state is invalid: $draft" >&2; exit 1 ;;
           esac
 
-          # Commit exactly the Cask files from the Homebrew validation job.
-          test -f "$RUNNER_TEMP/homebrew-cask/cq-network.rb"
-          GH_TOKEN="$HOMEBREW_TAP_TOKEN" bash .github/scripts/publish-homebrew-casks.sh "$RUNNER_TEMP/homebrew-cask" "$scoop/cq.json"
+          # Publish the same formatted Casks used by the lifecycle job.
+          test -f "$GITHUB_WORKSPACE/dist/homebrew/Casks/cq-network.rb"
+          GH_TOKEN="$HOMEBREW_TAP_TOKEN" bash .github/scripts/publish-homebrew-casks.sh "$GITHUB_WORKSPACE/dist/homebrew/Casks" "$scoop/cq.json"
 
       - name: Audit published Homebrew Cask
         run: |
@@ -1028,7 +990,7 @@ jobs:
           if ([version]$version -gt [version]"0.53.5") {
             $previousMSI = Join-Path $validationRoot "cq_0.53.5_windows_${architecture}.msi"
             $legacyPatch = Join-Path $publicRoot "cq_0.53.5_windows_${architecture}_quiet-upgrade.msp"
-            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.53.5 -CurrentVersion $version -LegacyPatch $legacyPatch -VerifyDesktopCommit
+            .\.github\scripts\validate-windows-msi.ps1 -PreviousMSI $previousMSI -CurrentMSI $currentMSI -PreviousVersion 0.53.5 -CurrentVersion $version -LegacyPatch $legacyPatch -VerifyLegacyRollback -VerifyDesktopCommit
           }
           else {
             $previousMSI = Join-Path $validationRoot "cq_0.0.1_windows_${architecture}.msi"

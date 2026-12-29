@@ -32,8 +32,10 @@ environment setup, initial Worker secrets, and device enrolment.
    prove the final release commit is the current
    `origin/main` tip. Do not release a feature branch, pre-merge candidate, stale
    checkout or a different commit with equivalent changes.
-4. Complete the relevant build/vet/race, platform and installed-client gates.
-   Retain the exact source, client version, package inputs and outcomes.
+4. Check the required PR jobs and the signed main tree match. Extended CI
+   runs the affected platform and installed-client suites in parallel with
+   publication. Track their results against that commit and investigate any
+   failure even if the assets have already shipped.
 5. Create one signed release tag at that current main commit, then
    dispatch the Release workflow with an increasing `native_build_number`, using
    the [native release guide](native-network-releases.md). CI builds, signs and
@@ -56,13 +58,13 @@ Fetching is required again if `main` advances before the tag is created.
 
 ## Installed Codex qualification
 
-The required **Harness compatibility** workflow first runs every
+The **Harness compatibility** workflow runs every
 `internal/codexdesktop` `TestHarnessInstalled*` conformance family against the current
 official Codex client and the pinned desktop-version baseline. It starts isolated native
 app-server processes with temporary homes, synthetic capabilities and a loopback
 provider; it does not read account credentials, call a real model or alter the
-running desktop app. Both clients must pass without skipped cases before a PR's
-existing required check succeeds or the release can build its draft packages.
+running desktop app. Both clients must pass without skipped cases. Extended CI runs this
+matrix for relevant changes on main independently of publication.
 The same matrix runs weekly and on manual dispatch to detect upstream drift
 without waiting for a CQ release.
 
@@ -176,16 +178,21 @@ The workflow stages are:
 | --- | --- |
 | `release-source` | Current reviewed main provenance, sequential stable version and successful exact-commit main CI |
 | `native-network` | Build, sign, notarise and verify the tagged native asset |
-| `release-regressions`, `native-package-regressions` | Check the reviewed Codex corpus, companion upgrade reconciliation and macOS package tooling on the tagged source alongside notarisation |
+| `release-regressions` | Check the reviewed Codex corpus and companion upgrade reconciliation alongside notarisation |
 | `draft-build` | Build all six tagged CLI archives once, alongside native signing |
-| `macos-bundles` | Bind the verified same-version companion to the Cask and bundle each macOS CLI |
-| `release` | macOS Cask formatting, quarantine and actual predecessor-to-candidate lifecycle checks |
-| `windows-acceptance` | Build and test each per-user MSI on its native architecture as soon as CLI archives are ready |
-| `windows-packages` | Validate WinGet manifests against both tested MSIs |
+| `macos-bundles` | Bind the verified same-version companion to the Cask and bundle each macOS CLI, format both Casks once, and capture the predecessor |
+| `homebrew-lifecycle` | Verify quarantine and the upgrade from the saved predecessor using the same formatted Casks as publication |
+| `windows-acceptance` | Build each per-user MSI and its upgrade inputs on its native architecture as soon as CLI archives are ready |
+| `windows-packages` | Validate WinGet manifests against both built MSIs |
 | `publish` | Verify the combined asset inventory, stage one checksum manifest, publish the qualified draft and sign the package manifests |
 | `linux-install`, `windows-deployed` | Verify public packages and installer behaviour, with Windows package-manager lifecycles and native MSI upgrades running on separate runners |
 | `scoop-deployed` | Verify public Scoop installation, upgrade and removal on native Windows AMD64 and ARM64 |
 | `winget-publish` | Submit the community manifest after deployed checks, then account for superseded candidates |
+
+Publication waits for the two MSI builds, macOS bundles, and release regressions.
+Homebrew lifecycle and WinGet manifest validation run concurrently. The deployed
+Windows jobs test rollback and Desktop adoption once against public MSI bytes.
+WinGet submission still waits for deployed Windows and Linux validation.
 
 Before first Scoop publication, dispatch **Published Windows validation** with
 `scoop_preflight=true` and an existing stable `release_tag`. Native Windows
@@ -311,8 +318,8 @@ and contents remain available for installer compatibility. The `cq` and
 same bundle URL and SHA-256 for the host architecture. The companion dependency
 applies on macOS 13 and later, preserving core CQ's macOS 12 support.
 
-The PR, Linux, and Windows AMD64 race suites put the longest package first. Go
-de-duplicates the overlapping package patterns and runs the full suite once.
+Linux runs the longest package first. Windows AMD64 partitions `go list ./...`
+into the proxy package and all other packages, with no test exclusions.
 CI tests scheduled, standalone, and legacy Windows upgrades on separate fresh
 runners for each architecture. All three exercise rollback. A successful MSI
 operation must return zero. Exit code 3010 requests a reboot and fails validation.

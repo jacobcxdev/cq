@@ -165,6 +165,11 @@ confirm delivery. It never fabricates a receipt or resends the request.
 The conversion grants no additional permissions. Steers, queued user inputs, and paired results
 keep their native handling.
 
+When a turn fails, the Desktop editor can send its original message again
+without a text change. Codex still validates the draft and confirms history
+changes. Opening the editor never sends the message. Retrying an earlier
+turn replaces its reply and removes later messages as with any other edit.
+
 Older saved chats may contain unpaired delegation outputs. CQ projects
 eligible items as user messages in place for HTTP, WebSocket, and
 compaction requests. Gemini receives them in quoted history under the
@@ -208,6 +213,11 @@ session, instructions, or tool catalogue invalidate the previous binding.
 Closing or rewinding a thread retires its process. CQ can replace a dead
 process before dispatch. If a request may have reached the provider, CQ
 reports the interruption and leaves the decision to retry to the user.
+
+For an automatic Gemini goal continuation, Codex supplies continuation
+instructions separately from the objective. CQ reads the objective once
+using the active turn's cancellable request deadline. Cancelling the turn
+also cancels the wait for the goal.
 
 Orchestrator reads the context meter after the reply. A late reading can
 update the saved meter only for the same turn and model selection. CQ ignores

@@ -237,6 +237,32 @@ func TestOrchestratorPublicToolSummary(t *testing.T) {
 	}
 }
 
+func TestOrchestratorFailureDetails(t *testing.T) {
+	for _, tc := range []struct {
+		detail, category string
+		want             error
+	}{
+		{"failed to construct executor: unknown model key MODEL_PLACEHOLDER_PRIVATE: model not found", "model", nil},
+		{"Post https://private.invalid: dial tcp: lookup private.invalid: no such host", "DNS", nil},
+		{"RESOURCE_EXHAUSTED: private", "", errUsageLimit},
+		{"other private failure", "", errTurn},
+	} {
+		input := fmt.Sprintf(`{"event":"init"}
+{"event":"result","result":{"status":"ERROR","error":%q}}`, tc.detail)
+		_, err := readOrchestrator(strings.NewReader(input), Request{}, &TurnUsage{}, func(string) error { t.Fatal("unexpected response"); return nil })
+		if tc.want != nil {
+			if err != tc.want {
+				t.Errorf("got %v, want %v", err, tc.want)
+			}
+			continue
+		}
+		msg, ok := err.(ToolError)
+		if !ok || !strings.Contains(string(msg), tc.category) || strings.Contains(strings.ToLower(string(msg)), "private") {
+			t.Errorf("expected a safe %s diagnostic", tc.category)
+		}
+	}
+}
+
 func TestOrchestratorStreamUsage(t *testing.T) {
 	for _, tc := range []struct {
 		name, raw string
