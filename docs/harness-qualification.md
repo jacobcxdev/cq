@@ -77,7 +77,7 @@ The validator records source commit, native version and executable SHA-256,
 discovers the installed test cases, requires the critical families, runs them
 with race detection and rejects skipped cases. The latest public CLI and pinned
 desktop-version baseline run in the reusable Harness compatibility workflow on
-pull requests, main CI, releases, manual dispatch and a weekly schedule.
+relevant pushes to main, manual dispatch, and a weekly schedule.
 
 The public binary at a desktop version can differ from the executable bundled
 with the desktop app. Local deployment also qualifies the actual bundled

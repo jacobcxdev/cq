@@ -116,16 +116,23 @@ Types: `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`, `ci`
 
 ## CI Gates
 
-Every pull request into `main` runs the required **Build, vet and race tests** check on Linux ARM64, using the Go version declared in `go.mod`. Superseded runs are cancelled. The branch must be up to date with `main` before merging.
+Every pull request into `main` requires **Build, vet and race tests**. The
+[PR workflow](.github/workflows/pr.yml) compares the merge tree with its first
+parent. Relevant changes run Go build and vet, focused race tests for edited
+tests and matching source files, and a command smoke test. Changes to release
+automation, the coordinator, or ZCode verification select their own checks.
+The aggregate rejects failed, cancelled, or unexpectedly skipped jobs. Keep
+the branch current with `main` before squash merging.
 
-The **CI** workflow runs on pushes to `main` and can also be dispatched manually.
-Its native-companion and package jobs run independently; their outputs feed
-separate macOS Codex/Cask and Homebrew lifecycle jobs. Linux and Windows each
-have AMD64 and ARM64 jobs. Linux runs the full race suite and requires its native
-transport/confinement gates to pass. Windows runs builds, vet and MSI lifecycle
-validation on both architectures. Windows AMD64 runs the full race suite and
-requires passing results for the native scheduler, Desktop handoff, remote
-messaging, model picker, and release bundle checks.
+On push, [CI](.github/workflows/ci.yml) checks the signed squash commit against
+the merged PR, its exact tree, and its successful required check. The release
+workflow requires this proof on the exact commit before building.
+
+[Extended CI](.github/workflows/extended-ci.yml) runs independently on relevant
+main changes. It covers the Desktop harness, macOS packaging, the full Linux
+race suite on AMD64 and ARM64, Windows builds and MSI lifecycles on both
+architectures, and the Windows AMD64 race suite in two parallel jobs. Dispatch
+CI manually for a complete run or select `windows_only` for Windows.
 
 The shared setup action installs Go from `go.mod` and caches downloaded modules
 separately from compiler outputs. Keys include runner image, OS, architecture,
@@ -139,16 +146,11 @@ and [setup action](.github/actions/setup-go/action.yml) for exact gates.
 Release publication is a separate manually dispatched **Release** workflow. Its
 platform, installed-client and package gates are described in the release guide.
 
-All checks must pass before merge:
-
-The existing required **Build, vet and race tests** check includes both the Go
-suite and the reusable native harness matrix. Its final gate rejects a failed,
-cancelled or skipped dependency. The native matrix qualifies the latest official
-Codex client and a pinned desktop-version baseline using isolated homes and a
-synthetic loopback provider. Follow [the release guide](docs/releases.md#live-codex-qualification)
-to run the same gate against the actual desktop executable before deployment.
-The [harness qualification contract](docs/harness-qualification.md) records the
-required failure families and observable recovery outcomes.
+The native matrix checks the latest official Codex client and a pinned
+Desktop baseline in isolated homes with a synthetic loopback provider. Follow
+[the release guide](docs/releases.md#live-codex-qualification) for installed
+validation and [the harness contract](docs/harness-qualification.md) for
+required recovery outcomes.
 
 Cache prefix contracts are part of the required race suite. Inference adapters,
 tool projection and harness changes must preserve append-only reuse or include a

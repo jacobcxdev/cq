@@ -233,14 +233,14 @@ func TestCodexValidationWorkflowsRunHardLimitFailoverGate(t *testing.T) {
 	repositoryRoot := validateCodexReleaseRepositoryRoot(t)
 	const testName = "TestCodexInstalledTaskAffinityUsesHardLimitOnlyFailover"
 	const optIn = `CQ_RUN_CODEX_TASK_AFFINITY_ACCEPTANCE: "1"`
-	ci, err := os.ReadFile(filepath.Join(repositoryRoot, ".github/workflows/ci.yml"))
+	ci, err := os.ReadFile(filepath.Join(repositoryRoot, ".github/workflows/extended-ci.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ciContents := string(ci)
 	if strings.Count(ciContents, testName) != 2 || strings.Count(ciContents, optIn) != 1 ||
 		!strings.Contains(ciContents, `grep -F -- "--- PASS: ${test_name} " "$test_log"`) {
-		t.Fatalf("main CI must opt in, select, and require PASS evidence for %s", testName)
+		t.Fatalf("extended CI must opt in, select, and require PASS evidence for %s", testName)
 	}
 
 	release, err := os.ReadFile(filepath.Join(repositoryRoot, ".github/workflows/release.yml"))

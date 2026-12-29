@@ -12,52 +12,66 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  harness:
-    uses: ./.github/workflows/harness.yml
-
-  build-vet-test:
-    name: Go build, vet and race tests
+  changes:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    outputs:
+      build: ${{ steps.checks.outputs.build }}
+      release: ${{ steps.checks.outputs.release }}
+      coordinator: ${{ steps.checks.outputs.coordinator }}
+      browser: ${{ steps.checks.outputs.browser }}
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0 # The native release preflight fixture fetches from local Git history.
+          fetch-depth: 2
           persist-credentials: false
+      - run: python3 .github/scripts/test-pr-checks.py
+      - id: checks
+        run: python3 .github/scripts/pr-checks.py scope >> "$GITHUB_OUTPUT"
 
+  build:
+    name: Go build, vet and focused race tests
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - uses: ./.github/actions/setup-go
         with:
-          go-version-file: go.mod
-
-      - name: Check command and installer contracts before the full suite
-        run: go test -race -count=1 ./cmd/cq -run '^(TestCommandDispatcherRosterCoversSource|TestREADMEListsEveryPublicCommandPath|TestWindowsMSIPackageOwnsCompleteLifecycle|TestWindowsMSIRecoversUnmanagedProxyBeforeReplacingFiles)$'
-
+          build-cache-scope: linux
       - run: go build ./...
       - run: go vet ./...
-      # Start the longest package first. Go de-duplicates overlapping patterns.
-      - run: go test -race -count=1 ./internal/proxy ./...
+      - run: python3 .github/scripts/pr-checks.py test
 
-  release-automation:
-    name: Release and coordinator regressions
+  coordinator:
+    needs: changes
+    if: needs.changes.outputs.coordinator == 'true'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0 # The native release preflight fixture fetches from local Git history.
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-go
-        with:
-          go-version-file: go.mod
-
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Test shared reset coordinator
-        run: node --test coordinator/*.test.mjs
+      - run: node --test coordinator/*.test.mjs
 
+  release:
+    name: Release automation
+    needs: changes
+    if: needs.changes.outputs.release == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # Native release preflight fixture uses local Git history.
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go
+        with:
+          build-cache-scope: linux
       - run: bash .github/scripts/test-release-source.sh
       - run: bash .github/scripts/test-release-qualification.sh
       - run: bash .github/scripts/test-prepare-native-ci-release.sh
@@ -75,20 +89,9 @@ jobs:
       - run: bash .github/scripts/test-homebrew-install-companion.sh
       - run: bash .github/scripts/test-harness-installed-validator.sh
 
-  qualification:
-    name: Build, vet and race tests
-    needs: [build-vet-test, release-automation, harness]
-    if: always()
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - name: Require Go, release, coordinator and native harness checks
-        env:
-          GO_RESULT: ${{ needs.build-vet-test.result }}
-          AUTOMATION_RESULT: ${{ needs.release-automation.result }}
-          HARNESS_RESULT: ${{ needs.harness.result }}
-        run: test "$GO_RESULT" = success && test "$AUTOMATION_RESULT" = success && test "$HARNESS_RESULT" = success
-
-  zcode-headless-browser:
+  browser:
+    needs: changes
+    if: needs.changes.outputs.browser == 'true'
     name: ZCode headless browser (Linux AMD64)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -99,3 +102,21 @@ jobs:
           go-version-file: go.mod
       - name: Verify silent startup and callback delivery
         run: go test -race -vet=all -count=1 -v ./internal/provider/zai/zcode -run '^(TestSilentVerificationHeadlessState|TestVerificationPageStartsSDKWithoutClick|TestVerifySilentFirstFallback)$'
+
+  qualification:
+    name: Build, vet and race tests
+    needs: [changes, build, coordinator, release, browser]
+    if: always()
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Require every selected check
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '
+            . as $jobs | .changes.result == "success" and
+            all(["build", "coordinator", "release", "browser"][];
+              . as $id | $jobs.changes.outputs[$id] as $enabled |
+              ($enabled == "true" and $jobs[$id].result == "success") or
+              ($enabled == "false" and $jobs[$id].result == "skipped"))
+          ' <<< "$RESULTS"
