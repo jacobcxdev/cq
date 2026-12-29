@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/jacobcxdev/cq/internal/fsutil"
 	"github.com/jacobcxdev/cq/internal/provider/codex"
 	"github.com/jacobcxdev/cq/internal/testutil"
 )
@@ -36,7 +35,7 @@ func TestRescueOpenSocketSurvivesCreditToggle(t *testing.T) {
 	}))
 	defer upstream.Close()
 	target, _ := url.Parse(upstream.URL)
-	policy := &codex.ExtraCreditsPolicy{FS: fsutil.NewMemFS(), Path: testutil.Abs("/state/codex-extra-credits.json")}
+	policy := &codex.ExtraCreditsPolicy{FS: testutil.MemFS(), Path: testutil.Abs("/state/codex-extra-credits.json")}
 	relay := &RescueRelay{Origin: testRescueOrigin(t), Transport: rescueRoundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		out := r.Clone(r.Context())
 		u := *r.URL
