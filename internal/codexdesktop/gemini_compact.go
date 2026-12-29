@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
+	"io"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -13,8 +15,6 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/antigravity"
-	"github.com/jacobcxdev/cq/internal/httputil"
-	"github.com/jacobcxdev/cq/internal/proxy"
 )
 
 // A manual compact has no client metadata patch. Bind it to the local RPC
@@ -76,6 +76,38 @@ func (g *geminiDesktop) prepareCompact(b *cloudBridge, key string, raw []byte, t
 	return raw, true, nil
 }
 
+// A long thread must still be able to compact. As for routed compaction,
+// require one bare trigger at the end, without retaining the transcript.
+func geminiCompactRequest(r io.Reader, model string) bool {
+	var request struct {
+		Model  string
+		Input  geminiResponseInput
+		Stream jsontext.Value
+	}
+	trigger := false
+	request.Input = func(d *jsontext.Decoder) error {
+		if trigger {
+			return errors.New("non-terminal compaction trigger")
+		}
+		var item struct {
+			Type string `json:"type"`
+		}
+		raw, err := d.ReadValue()
+		if err != nil {
+			return err
+		}
+		if err := jsonv2.Unmarshal(raw, &item, geminiResponseNames); err != nil {
+			return err
+		}
+		if item.Type == "compaction_trigger" {
+			trigger = true
+			return jsonv2.Unmarshal(raw, &item, jsonv2.RejectUnknownMembers(true))
+		}
+		return nil
+	}
+	return jsonv2.UnmarshalRead(r, &request, geminiResponseNames) == nil && request.Model == model && trigger
+}
+
 // The app server can race its own turn/started notification. Wait only for
 // a compact already authorised over stdio. Claim at most once.
 func (d *geminiDisplay) claimCompact(r *http.Request, id, turn, parent string) (string, *geminiDisplayTask) {
@@ -115,13 +147,7 @@ func (d *geminiDisplay) claimCompact(r *http.Request, id, turn, parent string) (
 	if c.turn != turn {
 		return "", nil
 	}
-	data, err := httputil.ReadBodyLimit(r.Body, 64<<20)
-	var request struct{ Model string }
-	if err != nil || json.Unmarshal(data, &request) != nil || request.Model != c.model {
-		return "", nil
-	}
-	trigger, err := proxy.DesktopCompactionTrigger(data)
-	if err != nil || !trigger {
+	if !geminiCompactRequest(r.Body, c.model) {
 		return "", nil
 	}
 	d.mu.Lock()

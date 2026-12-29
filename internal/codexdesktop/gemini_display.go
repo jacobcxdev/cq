@@ -373,7 +373,6 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUpgradeRequired)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 	if d.serveNativeChild(w, r) {
 		return
 	}
