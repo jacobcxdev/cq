@@ -656,6 +656,7 @@ jobs:
           path: ${{ runner.temp }}/release-windows
 
       - name: Stage exact built assets and one checksum manifest
+        id: stage-assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

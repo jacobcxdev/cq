@@ -71,7 +71,7 @@ printf 'validated MSI %s\n' arm64 >"windows/cq_${version}_windows_arm64.msi"
 # Run the staging step with an in-memory GitHub API fixture. Exercise both
 # first publication and a retry after the parent is already public.
 awk '
-  /- name: Stage exact tested assets and one checksum manifest/ {found=1}
+  /^        id: stage-assets$/ {found=1}
   found && /^        run: \|$/ {script=1; next}
   script && /^      - name:/ {exit}
   script {print substr($0, 11)}
