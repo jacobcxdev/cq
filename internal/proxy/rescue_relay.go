@@ -30,14 +30,15 @@ func (relay *RescueRelay) ServeHTTP(writer http.ResponseWriter, request *http.Re
 		return
 	}
 	for name := range request.Header {
-		switch http.CanonicalHeaderKey(name) {
-		case "Authorization":
+		key := http.CanonicalHeaderKey(name)
+		switch {
+		case key == "Authorization":
 			bearer, err := exactBearer(request)
 			if name != "Authorization" || err != nil || subtle.ConstantTimeCompare([]byte(bearer), []byte(relay.LocalToken)) == 1 {
 				http.Error(writer, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 				return
 			}
-		case "Proxy-Authorization", "X-Api-Key", "X-Cq-Token", runtimeCallerAuthorityHeader:
+		case key == "Proxy-Authorization", key == "X-Api-Key", strings.HasPrefix(key, "X-Cq-"):
 			delete(request.Header, name)
 		}
 	}
