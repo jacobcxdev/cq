@@ -942,6 +942,14 @@ func (factory *CodexHTTPRequestPlanFactory) buildOnce(ctx context.Context, input
 		permitDigest = permit.Digest
 	}
 	leasePlan := codexHTTPRequestLeasePlan(key, accounts, factory.Authority, protocol, choice, dispatch, expectedBound, continuityAccountKey != "" || authenticatedBoundContinuation, authenticatedCallerContinuity, permitDigest, quotaExhaustionProbe)
+	// A turn started on a rescue socket can reach normal routing for the
+	// first time as a full compaction. Give that request its own admission
+	// without inventing a preceding turn or changing the provider payload.
+	if snapshot.Classification == CodexRestoredLaneUnseen && expectedBound == nil &&
+		metadata.RequestKind == CodexRequestCompaction && metadata.CompactionPhase == CodexCompactionMidTurn &&
+		protocol.Metadata.Strong && codexHTTPRequestAccountUnavailablePortable(protocol) {
+		leasePlan.CompactionPhase = CodexCompactionStandalone
+	}
 	leasePlan.RedistributionGeneration = redistributionGeneration
 	leasePlan.Evidence.displacedTurnState = displacedTurnState
 	leasePlan.ingressContinuity = ingressContinuity
