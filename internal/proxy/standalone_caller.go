@@ -10,14 +10,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"time"
 )
 
 // ServeAdoptedListenerWithCallerAuthority applies the supervised runtime's
 // caller admission checks when the normal proxy serves its listener directly.
-func (s *Server) ServeAdoptedListenerWithCallerAuthority(ctx context.Context, listener net.Listener, admissions *NormalCallerAdmissionStore, source NormalCallerCredentialSource, mode RuntimeModeEvidenceStore, credits rescueCreditPolicy) error {
+func (s *Server) ServeAdoptedListenerWithCallerAuthority(ctx context.Context, listener net.Listener, admissions *NormalCallerAdmissionStore, source NormalCallerCredentialSource, mode RuntimeModeEvidenceStore) error {
 	var stop func()
 	defer func() {
 		if stop != nil {
@@ -38,7 +37,7 @@ func (s *Server) ServeAdoptedListenerWithCallerAuthority(ctx context.Context, li
 			return normal, err
 		}
 		lifetime, cancel := context.WithCancel(ctx)
-		supervisor, err := s.newStandaloneRescue(lifetime, normal, admissions, key[:], mode, credits)
+		supervisor, err := s.newStandaloneRescue(lifetime, normal, admissions, key[:], mode)
 		if err != nil {
 			cancel()
 			return nil, err
@@ -60,8 +59,8 @@ func (supervisor *RuntimeSupervisor) stopStandalone(cancel context.CancelFunc) {
 
 // The standalone listener already owns normal caller admission, the mode
 // selector, and Codex egress. Reuse them without creating a worker process.
-func (s *Server) newStandaloneRescue(ctx context.Context, normal http.Handler, admissions NormalCallerAdmissionConsumer, key []byte, mode RuntimeModeEvidenceStore, credits rescueCreditPolicy) (*RuntimeSupervisor, error) {
-	if s.CodexModelsTransport == nil || credits == nil {
+func (s *Server) newStandaloneRescue(ctx context.Context, normal http.Handler, admissions NormalCallerAdmissionConsumer, key []byte, mode RuntimeModeEvidenceStore) (*RuntimeSupervisor, error) {
+	if s.CodexModelsTransport == nil {
 		return nil, ErrRuntimeSupervisorUnavailable
 	}
 	authority, err := NewNormalCallerAuthority(key, 1, []NormalCallerCredentialV1{{
@@ -74,31 +73,11 @@ func (s *Server) newStandaloneRescue(ctx context.Context, normal http.Handler, a
 	if err != nil {
 		return nil, err
 	}
-	relay := &RescueRelay{Origin: origin, Transport: s.CodexModelsTransport, ExtraCredits: credits}
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Control credentials and private routes never belong on the Codex relay.
-		if strings.HasPrefix(r.URL.Path, "/_cq/") || normalCallerPolicy(r) == normalCallerRouteLocal {
-			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
-			return
-		}
-		for name := range r.Header {
-			switch http.CanonicalHeaderKey(name) {
-			case "Authorization":
-				bearer, err := exactBearer(r)
-				if name != "Authorization" || err != nil || authority.DeniesBearer([]byte(bearer)) {
-					http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
-					return
-				}
-			case "Proxy-Authorization", "X-Api-Key", "X-Cq-Token", runtimeCallerAuthorityHeader:
-				delete(r.Header, name)
-			}
-		}
-		relay.ServeHTTP(w, r)
-	})
+	relay := &RescueRelay{Origin: origin, Transport: s.CodexModelsTransport, LocalToken: s.Config.LocalToken}
 	supervisor := newRuntimeIngress(ctx)
 	supervisor.standalone = normal
 	supervisor.callerAuthority = authority
-	if err := supervisor.ConfigureRescue(ctx, handler, mode); err != nil {
+	if err := supervisor.ConfigureRescue(ctx, relay, mode); err != nil {
 		return nil, err
 	}
 	if err := supervisor.ReconcileRescue(ctx, WorkerManifestV1{}); err != nil {

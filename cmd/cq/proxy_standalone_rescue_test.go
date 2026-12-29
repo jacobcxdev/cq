@@ -78,7 +78,10 @@ func TestStandaloneProxyRescueCLIReopensMode(t *testing.T) {
 					{Domain: proxy.NormalCallerCodex, Bearer: "client", SubjectID: "system"},
 				}, nil
 			}
-			credits := &codex.ExtraCreditsPolicy{FS: fixture.fsys, Path: filepath.Join(fixture.paths.StateDir, "credits.json")}
+			credits := &codex.ExtraCreditsPolicy{FS: fixture.fsys, Path: filepath.Join(fixture.paths.StateDir, "codex-extra-credits.json")}
+			if err := credits.Set("unrelated-account", false); err != nil {
+				t.Fatal(err)
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error, 1)
 			go func() {
@@ -87,7 +90,7 @@ func TestStandaloneProxyRescueCLIReopensMode(t *testing.T) {
 						done <- errors.New("standalone listener panicked")
 					}
 				}()
-				done <- srv.ServeAdoptedListenerWithCallerAuthority(ctx, listener, admissions, source, mode, credits)
+				done <- srv.ServeAdoptedListenerWithCallerAuthority(ctx, listener, admissions, source, mode)
 			}()
 			defer func() {
 				cancel()

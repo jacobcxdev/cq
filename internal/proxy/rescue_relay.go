@@ -1,20 +1,18 @@
 package proxy
 
 import (
+	"crypto/subtle"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	stdhttputil "net/http/httputil"
 	"net/url"
+	"strings"
 )
 
 type RescueRelay struct {
-	// Rescue has no credential coordinator or fresh quota reader. Refuse when
-	// any account prohibits credits instead of bypassing worker admission.
-	ExtraCredits interface{ Restricted() (bool, error) }
-	Transport    http.RoundTripper
-	Origin       *url.URL
+	LocalToken string
+	Transport  http.RoundTripper
+	Origin     *url.URL
 	// Unavailable refuses rather than running a competing VPN identity while
 	// a separate normal worker drains or recovers.
 	Unavailable bool
@@ -25,11 +23,23 @@ func (relay *RescueRelay) ServeHTTP(writer http.ResponseWriter, request *http.Re
 		writeRescueError(writer, http.StatusServiceUnavailable, "rescue_unavailable")
 		return
 	}
-	if relay.ExtraCredits != nil {
-		restricted, err := relay.ExtraCredits.Restricted()
-		if err != nil || restricted {
-			writeRescueError(writer, http.StatusServiceUnavailable, "extra_credits_policy_unavailable")
-			return
+	// Explicit rescue bypasses worker routing and spending policy. Only
+	// upstream credentials may cross this boundary, even without a worker.
+	if strings.HasPrefix(request.URL.Path, "/_cq/") || normalCallerPolicy(request) == normalCallerRouteLocal {
+		http.Error(writer, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+		return
+	}
+	for name := range request.Header {
+		key := http.CanonicalHeaderKey(name)
+		switch {
+		case key == "Authorization":
+			bearer, err := exactBearer(request)
+			if name != "Authorization" || err != nil || subtle.ConstantTimeCompare([]byte(bearer), []byte(relay.LocalToken)) == 1 {
+				http.Error(writer, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+				return
+			}
+		case key == "Proxy-Authorization", key == "X-Api-Key", strings.HasPrefix(key, "X-Cq-"):
+			delete(request.Header, name)
 		}
 	}
 
@@ -38,49 +48,13 @@ func (relay *RescueRelay) ServeHTTP(writer http.ResponseWriter, request *http.Re
 			proxyRequest.SetURL(relay.Origin)
 			proxyRequest.Out.URL.RawQuery = proxyRequest.In.URL.RawQuery
 		},
-		Transport:     rescuePolicyTransport{inner: relay.Transport, policy: relay.ExtraCredits},
+		Transport:     relay.Transport,
 		FlushInterval: -1,
 		ErrorHandler: func(writer http.ResponseWriter, _ *http.Request, _ error) {
 			writeRescueError(writer, http.StatusBadGateway, "rescue_upstream_unavailable")
 		},
 	}
 	proxy.ServeHTTP(writer, request)
-}
-
-type rescueCreditPolicy interface{ Restricted() (bool, error) }
-
-// Upgraded connections outlive ServeHTTP's initial policy check. Check every
-// client write as well, so a later toggle cannot bypass admission on that tunnel.
-type rescuePolicyTransport struct {
-	inner  http.RoundTripper
-	policy rescueCreditPolicy
-}
-
-func (t rescuePolicyTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	inner := t.inner
-	if inner == nil {
-		inner = http.DefaultTransport
-	}
-	response, err := inner.RoundTrip(request)
-	if err == nil && response != nil && response.StatusCode == http.StatusSwitchingProtocols && t.policy != nil {
-		if body, ok := response.Body.(io.ReadWriteCloser); ok {
-			response.Body = &rescuePolicyConnection{ReadWriteCloser: body, policy: t.policy}
-		}
-	}
-	return response, err
-}
-
-type rescuePolicyConnection struct {
-	io.ReadWriteCloser
-	policy rescueCreditPolicy
-}
-
-func (c *rescuePolicyConnection) Write(data []byte) (int, error) {
-	restricted, err := c.policy.Restricted()
-	if err != nil || restricted {
-		return 0, errors.New("rescue extra credits policy rejected forwarding")
-	}
-	return c.ReadWriteCloser.Write(data)
 }
 
 func validRescueOrigin(origin *url.URL) bool {

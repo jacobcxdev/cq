@@ -60,7 +60,7 @@ func (p *ExtraCreditsPolicy) Allowed(account AccountKey) (bool, error) {
 	return !disabled[account], nil
 }
 
-// Restricted reports whether unidentifiable rescue traffic must be refused.
+// Restricted reports whether any account has extra credits disabled.
 func (p *ExtraCreditsPolicy) Restricted() (bool, error) {
 	disabled, err := p.read()
 	return len(disabled) != 0, err

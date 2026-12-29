@@ -1790,7 +1790,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		if resilienceState != nil {
 			mode = resilienceState.RuntimeMode
 		}
-		err = srv.ServeAdoptedListenerWithCallerAuthority(proxyCtx, standaloneListener, admissions, credentialSource, mode, extraCreditPolicy)
+		err = srv.ServeAdoptedListenerWithCallerAuthority(proxyCtx, standaloneListener, admissions, credentialSource, mode)
 	} else {
 		err = srv.ListenAndServe(proxyCtx)
 	}
@@ -2156,16 +2156,11 @@ func runtimeRescueConfiguration(ctx context.Context, admissions proxy.NormalCall
 		state.Close()
 		return nil, nil, err
 	}
-	extraCreditPolicy, err := codexprov.DefaultExtraCreditsPolicy()
-	if err != nil {
-		state.Close()
-		return nil, nil, err
-	}
 	configure := func(supervisor *proxy.RuntimeSupervisor) error {
 		if err := supervisor.SetCallerAuthority(authority); err != nil {
 			return err
 		}
-		return supervisor.ConfigureRescue(ctx, &proxy.RescueRelay{Origin: origin, Transport: egress.HTTP, ExtraCredits: extraCreditPolicy}, state.RuntimeMode)
+		return supervisor.ConfigureRescue(ctx, &proxy.RescueRelay{Origin: origin, Transport: egress.HTTP, LocalToken: bootstrap.LocalToken}, state.RuntimeMode)
 	}
 	return configure, state.Close, nil
 }

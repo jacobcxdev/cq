@@ -1,51 +1,48 @@
 package proxy
 
 import (
-	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
-	"strings"
 	"testing"
 )
 
-type extraCreditRestriction struct {
-	blocked bool
-	err     error
-}
-
-func (p extraCreditRestriction) Restricted() (bool, error) { return p.blocked, p.err }
-
-func TestExtraCreditsRescueCannotBypassPolicy(t *testing.T) {
-	origin, _ := url.Parse(DefaultCodexUpstream)
-	for _, tc := range []struct {
-		name   string
-		policy extraCreditRestriction
-		status int
-	}{
-		{"disabled", extraCreditRestriction{blocked: true}, 503},
-		{"unreadable", extraCreditRestriction{err: errors.New("unavailable")}, 503},
-		{"enabled", extraCreditRestriction{}, 200},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+func TestRescueForwardsOnlyUpstreamCredentials(t *testing.T) {
+	const control = "test-control"
+	privateHeaders := []string{"Proxy-Authorization", "X-Api-Key", "X-Cq-Token", runtimeCallerAuthorityHeader, "X-CQ-Candidate-Control", "X-CQ-Serving-Challenge", "X-CQ-Native-Caller"}
+	for _, path := range []string{"/responses", "/responses/compact"} {
+		t.Run(path, func(t *testing.T) {
 			calls := 0
-			relay := &RescueRelay{Origin: origin, ExtraCredits: tc.policy, Transport: rescueRoundTripperFunc(func(*http.Request) (*http.Response, error) {
+			relay := &RescueRelay{Origin: testRescueOrigin(t), LocalToken: control, Transport: rescueRoundTripperFunc(func(r *http.Request) (*http.Response, error) {
 				calls++
-				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+				if r.URL.String() != DefaultCodexUpstream+path || r.Header.Get("Authorization") != "Bearer opaque-token" || r.Header.Get("OpenAI-Beta") != "preserved" {
+					t.Error("rescue changed destination or caller")
+				}
+				for _, name := range privateHeaders {
+					if r.Header.Get(name) != "" {
+						t.Errorf("forwarded private header %s", name)
+					}
+				}
+				return &http.Response{StatusCode: http.StatusAccepted, Header: make(http.Header), Body: http.NoBody}, nil
 			})}
-			for _, method := range []string{http.MethodPost, http.MethodGet} {
-				response := httptest.NewRecorder()
-				request := httptest.NewRequest(method, "http://localhost/responses", strings.NewReader(`{"model":"gpt-6-astra"}`))
-				request.Header.Set("Connection", "Upgrade")
-				request.Header.Set("Upgrade", "websocket")
-				relay.ServeHTTP(response, request)
-				if response.Code != tc.status {
-					t.Fatalf("%s status=%d", method, response.Code)
+			for _, auth := range []string{"Bearer " + control, "Bearer opaque-token"} {
+				r := testRescueRequest(t, http.MethodPost, path, nil)
+				r.Header.Set("Authorization", auth)
+				r.Header.Set("OpenAI-Beta", "preserved")
+				for _, name := range privateHeaders {
+					r.Header.Set(name, control)
+				}
+				w := httptest.NewRecorder()
+				relay.ServeHTTP(w, r)
+				want := http.StatusAccepted
+				if auth == "Bearer "+control {
+					want = http.StatusForbidden
+				}
+				if w.Code != want {
+					t.Fatalf("status %d, want %d", w.Code, want)
 				}
 			}
-			if tc.status != 200 && calls != 0 {
-				t.Fatalf("protected rescue dispatched %d requests", calls)
+			if calls != 1 {
+				t.Fatalf("upstream calls = %d, want 1", calls)
 			}
 		})
 	}
