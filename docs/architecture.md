@@ -157,8 +157,10 @@ CQ checks the active profile on discovery and on subsequent searches.
 Desktop delivers a delegated task in a standalone tool output. For a
 retained delivery with an empty input list, CQ recognises the sending
 operation and the complete `<codex_delegation>` envelope before model
-selection. It puts the exact envelope in a single text input on the same
-`turn/start`. The request retains its source and any client message ID.
+selection. It accepts both the current `kind: "delegation"` and older
+deliveries without a kind. It puts the exact envelope in a single text
+input on the same `turn/start`, including when joining an active turn.
+The request retains its source and any client message ID.
 Desktop can match a recorded user message to that ID after a disconnect.
 If the request never arrived or the sender omitted the ID, CQ cannot
 confirm delivery. It never fabricates a receipt or resends the request.

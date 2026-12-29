@@ -237,9 +237,14 @@ func geminiTurnInput(params cloudMessage) (geminiTask, error) {
 		return geminiInput(params["input"])
 	}
 	var in []json.RawMessage
-	var tool struct{ Namespace, Name, Output string }
+	// Tagged deliveries were normalised before provider selection. Never
+	// reinterpret a rejected one as a legacy plain-text assignment.
+	var tool struct {
+		Namespace, Name, Output string
+		Kind                    json.RawMessage
+	}
 	invalid := errors.New("invalid Gemini delegation")
-	if json.Unmarshal(params["input"], &in) != nil || in == nil || len(in) != 0 || json.Unmarshal(raw, &tool) != nil || strings.TrimSpace(tool.Output) == "" {
+	if json.Unmarshal(params["input"], &in) != nil || in == nil || len(in) != 0 || json.Unmarshal(raw, &tool) != nil || tool.Kind != nil || strings.TrimSpace(tool.Output) == "" {
 		return geminiTask{}, invalid
 	}
 	desktop := tool.Namespace == "codex_app" && (tool.Name == "create_thread" || tool.Name == "send_message_to_thread" || tool.Name == "handoff_thread")
