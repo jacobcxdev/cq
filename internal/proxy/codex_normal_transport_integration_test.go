@@ -1364,6 +1364,8 @@ func newNormalTransportGateHarnessWithCaller(t *testing.T, scenario normalTransp
 		apply(server)
 	}
 	if scenario == normalTransportGateWSOversizePrefetch {
+		// The fake provider records the entire 128 MiB body before sending headers.
+		httpTransport.transport.ResponseHeaderTimeout = normalTransportGateLargeRequestTimeout
 		server.HarnessObserver = func(string, string) {}
 	}
 	handler, err := server.RuntimeHandler()

@@ -335,10 +335,11 @@ licence](../LICENCE).
 
 The shared setup action uses Go from `go.mod`. It caches modules by runner
 image, architecture, toolchain, and dependencies. Compiler cache keys also
-include the Go source and job scope. Tagged builds, Homebrew checks, and MSI
-checks use the corresponding CI compiler caches. The bundle, WinGet manifest,
-and publication jobs use only standard-library Go tooling and skip restoring
-the CLI caches. All jobs retain their own build, provenance, and test gates.
+include the Go source and job scope. Tagged CLI builds, Homebrew checks, and deployed MSI
+checks use the corresponding CI compiler caches. The signing, bundle, MSI
+assembly, WinGet manifest, and publication jobs skip restoring the CLI caches.
+Extended CI uses at most three concurrent macOS jobs per run so release builds
+can start while the platform checks run. All jobs retain their own build, provenance, and test gates.
 Workflows use Node24-or-later action generations.
 
 ## Credentials and publication permissions
