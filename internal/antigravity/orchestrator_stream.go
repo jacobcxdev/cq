@@ -113,6 +113,15 @@ func (scanner *orchestratorStream) read(req Request, totals *TurnUsage, emit fun
 				return "", errUsageLimit
 			}
 			if result.Status != "SUCCESS" {
+				// The CLI may only report an unknown model when its
+				// catalogue lookup failed. Do not infer a DNS failure from
+				// that alone, or relay arbitrary provider text into the chat.
+				switch {
+				case strings.Contains(result.Error, "dial tcp: lookup "), strings.Contains(result.Error, "no such host"):
+					return "", ToolError("Antigravity reported a DNS lookup failure. Check connectivity and the last action before retrying.")
+				case strings.Contains(result.Error, "unknown model key"):
+					return "", ToolError("Antigravity could not resolve the selected model. Check connectivity and model availability before retrying.")
+				}
 				return "", errTurn
 			}
 			if !initialised || !sessionID.MatchString(result.ID) || id != "" && result.ID != id || req.SessionID != "" && result.ID != req.SessionID {

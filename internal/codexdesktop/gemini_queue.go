@@ -60,13 +60,11 @@ func (g *geminiDesktop) bindAutomaticTurn(id string, t geminiThread) {
 				return g.runTask(ctx, b, id, variant, t.scope, task, emit, n)
 			}
 			if n.goal != "" {
-				goal, err := b.harness.readGoal(id)
-				// Codex owns scheduling. A pause can already be in effect for
-				// the next turn while this accepted one is still running.
-				if err != nil || goal == nil {
-					return antigravity.ToolError("Could not read the current Codex goal.")
+				turn := geminiTurn{b: b, thread: id}
+				task.Prompt, err = turn.goalPrompt(ctx, n.goal)
+				if err != nil {
+					return err
 				}
-				task.Prompt = goal.Objective + "\n\n" + n.goal
 			} else {
 				select {
 				case content := <-input:
@@ -102,6 +100,27 @@ func (g *geminiDesktop) bindAutomaticTurn(id string, t geminiThread) {
 		d.mu.Unlock()
 		return
 	}
+}
+
+// An accepted continuation needs the objective as well as Codex's current
+// instructions. Wait on the turn's cancellable RPC, not the background
+// harness probe deadline. Codex may pause the next turn in the meantime.
+func (t geminiTurn) goalPrompt(ctx context.Context, instructions string) (string, error) {
+	result, err := t.call(ctx, "thread/goal/get", map[string]string{"threadId": t.thread})
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if rpc, ok := err.(*cloudHarnessRPCError); ok && rpc.reason == "rpc_timeout" {
+			return "", antigravity.ToolError("Codex timed out reading the goal before Gemini started.")
+		}
+		return "", antigravity.ToolError("Could not read the current Codex goal.")
+	}
+	goal, err := cloudHarnessGoalResult(t.thread, result)
+	if err != nil || goal == nil {
+		return "", antigravity.ToolError("Codex returned no valid goal for this conversation.")
+	}
+	return goal.Objective + "\n\n" + instructions, nil
 }
 
 // The same wrapper can appear in user text and in earlier turns.

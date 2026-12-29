@@ -94,7 +94,7 @@ async function run(overrides = {}) {
     const fibre = {get memoizedProps(){return {conversationId:selected,hostId}}};
     const editor = {getClientRects:()=>[{}],__reactFiber$fixture:fibre};
     const document = {
-        querySelectorAll:()=>[editor],
+        querySelectorAll:s=>s==='[data-codex-composer]'?[editor]:[],
         createElement:()=>({style:{},setAttribute(){},append(...items){this.items=items},remove(){this.removed=true},contains(){return false}}),
         body:{append(el){panel=el;el.isConnected=true}}
     };
@@ -117,6 +117,75 @@ async function run(overrides = {}) {
     selected = "00000000-0000-7000-8000-000000000002";
     await panel.items[1].onclick({isTrusted:true});
     assert.equal(panel.removed,true);
+})().catch(err=>{console.error(err);process.exitCode=1});
+
+// Desktop uses the same original-message comparison for the observable
+// Send state and in the submission callback, after checking the session.
+(async()=>{
+    let listener;
+    const document = {querySelectorAll:()=>[]};
+    const start = vm.runInNewContext(source,{document,window:{},MutationObserver:class{
+        constructor(fn){listener=fn}
+        observe(){}
+    }});
+    await start(()=>assert.fail('retry must stay in the editor'),null);
+    const fire = (...addedNodes) => listener([{addedNodes}]);
+    const turnId='last', originalMessage='Use [$skill](skill://fixture)';
+    const base={hostId:'local',conversationId:threadId,turnId,isMostRecentTurn:true,
+        mcpTurn:{turnId,status:'failed',items:[]}};
+    const open = ({turn={}, latest=turnId, controls={}, message=originalMessage, host='local'}={})=>{
+        const sentEdit={hostId:host,threadId,originalMessage:message};
+        const submissions=[];
+        const draft={historyAtOpen:{latestTurnId:latest},message,document:{},attachments:{files:[{}]}};
+        const session={id:'session',content:{get:()=>draft}};
+        const bubble={hostId:host,threadId,turnId,onEditMessage:(...args)=>submissions.push(args)};
+        let disabled=true;
+        const unchanged=()=>sentEdit.originalMessage.trim()===draft.message.trim();
+        const editor={sentEdit,initialDraft:{...draft,session},onSubmit:bubble.onEditMessage,
+            onDraftChange(next){
+                assert.deepEqual({...next},draft);
+                assert.equal(next.document,draft.document);
+                assert.equal(next.attachments,draft.attachments);
+                disabled=controls.pending || controls.viewOnly || controls.blocked || unchanged();
+            }};
+        const owner={memoizedProps:{...base,hostId:host,...turn}};
+        const fibre={memoizedProps:editor,return:{memoizedProps:bubble,return:owner}};
+        const button={__reactFiber$fixture:{memoizedProps:{submit(){},submitDisabled:true,...controls},return:fibre}};
+        const form={nodeType:1,isConnected:true,
+            querySelector:s=>s.includes('submit')?button:null,closest:s=>s==='form.user-message-edit'?form:null};
+        fire(form);
+        assert.equal(submissions.length,0);
+        return {form,owner,sentEdit,submissions,disabled,send(){
+            if (!disabled && !unchanged()) editor.onSubmit(draft.message,draft.attachments,latest);
+        }};
+    };
+    const retry=open();
+    assert.equal(retry.disabled,false);
+    retry.send();
+    assert.deepEqual(retry.submissions,[[originalMessage,{files:[{}]},turnId]]);
+    retry.form.isConnected=false;
+    fire();
+    assert.equal(retry.sentEdit.originalMessage,originalMessage);
+    assert.equal(Object.getOwnPropertyDescriptor(retry.sentEdit,'originalMessage').writable,true);
+    const attachment=open({message:'',host:hostId});
+    attachment.send();
+    assert.deepEqual(attachment.submissions,[['',{files:[{}]},turnId]]);
+    const earlier=open({turn:{isMostRecentTurn:false},latest:'newer'});
+    earlier.send();
+    assert.deepEqual(earlier.submissions,[[originalMessage,{files:[{}]},'newer']]);
+    const stale=open();
+    const alternate={};
+    stale.owner.return={alternate,stateNode:{current:alternate}};
+    stale.owner.alternate={memoizedProps:{...base,isMostRecentTurn:false}};
+    stale.send();
+    assert.equal(stale.submissions.length,0);
+    assert.equal(stale.sentEdit.originalMessage,originalMessage);
+    for (const options of [
+        {latest:'newer'},{turn:{isMostRecentTurn:false}},{turn:{hostId:'other'}},{turn:{conversationId:'other'}},
+        {turn:{turnId:'other'}},{turn:{mcpTurn:{turnId:'other',status:'failed'}}},{turn:{isReadOnly:true}},
+        ...['completed','interrupted','inProgress',undefined].map(status=>({turn:{mcpTurn:{turnId,status}}})),
+        {controls:{pending:true}},{controls:{cancelDisabled:true}},{controls:{viewOnly:true}},{controls:{blocked:true}}
+    ]) assert.equal(open(options).disabled,true);
 })().catch(err=>{console.error(err);process.exitCode=1});
 
 // A failed cross-host tool send can have no composer or toast. Reconnect
@@ -154,7 +223,7 @@ async function run(overrides = {}) {
         const sessionStorage={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
         const renderer=()=>vm.runInNewContext(source,{
             navigator:{locks:{request:(_k,_o,fn)=>fn({})}},Symbol,window:{},sessionStorage,setTimeout:fn=>timers.push(fn),
-            document:{},MutationObserver:class{observe(){}}
+            document:{querySelectorAll:()=>[]},MutationObserver:class{observe(){}}
         });
         let start=renderer();
         const reload=async()=>{
