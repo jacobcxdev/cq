@@ -417,3 +417,45 @@ func TestNormalCallerCredentialsFailWhenExternalCodexBearerCannotResolve(t *test
 		t.Fatalf("normalCallerCredentials error = %v, want %v", err, want)
 	}
 }
+
+func TestNormalCallerCredentialsIsolateBlockedCandidates(t *testing.T) {
+	ready := codexprov.CredentialCandidate{
+		Ref:      codexprov.CandidateRef{AccountKey: "account", CandidateID: "system"},
+		Revision: "current", Source: codexprov.SourceSystem, Routable: true,
+	}
+	blocked := codexprov.CredentialCandidate{
+		Ref:      codexprov.CandidateRef{AccountKey: "account", CandidateID: "managed"},
+		Revision: "uncertain", Source: codexprov.SourceManaged, Routable: true, DispatchBlocked: true,
+	}
+	account := codexprov.LogicalAccount{
+		Key: "account", Routable: true,
+		Identity:   codexprov.AccountIdentity{AccountID: "a", UserID: "u"},
+		Candidates: []codexprov.CredentialCandidate{blocked, ready},
+	}
+	cfg := &proxy.Config{LocalToken: "local"}
+	resolve := runtimeSupervisorCallerResolver(func(_ context.Context, plan codexprov.PlannedCandidate) (codexprov.CredentialMaterial, error) {
+		if plan.Ref == blocked.Ref {
+			return codexprov.CredentialMaterial{}, codexprov.ErrStaleRevision
+		}
+		return codexprov.CredentialMaterial{AccessToken: "current"}, nil
+	})
+	inventory := codexprov.Inventory{Accounts: []codexprov.LogicalAccount{account}}
+	got, err := normalCallerCredentials(t.Context(), cfg, nil, inventory, resolve)
+	if err != nil || len(got) != 2 || got[1].Bearer != "current" {
+		t.Fatalf("healthy caller lost alongside blocked candidate: count=%d err=%v", len(got), err)
+	}
+	// A blocked record must not become a caller even when material is already populated.
+	blocked.Credential.AccessToken = "blocked"
+	inventory.Accounts[0].Candidates = []codexprov.CredentialCandidate{blocked}
+	got, err = normalCallerCredentials(t.Context(), cfg, nil, inventory, resolve)
+	if err != nil || len(got) != 1 || got[0].Domain != proxy.NormalCallerLocal {
+		t.Fatalf("expected only local control with all candidates blocked: count=%d err=%v", len(got), err)
+	}
+	// An unexpected resolution failure for an eligible candidate still invalidates the index.
+	blocked.Credential.AccessToken = ""
+	blocked.DispatchBlocked = false
+	inventory.Accounts[0].Candidates = []codexprov.CredentialCandidate{ready, blocked}
+	if _, err = normalCallerCredentials(t.Context(), cfg, nil, inventory, resolve); !errors.Is(err, codexprov.ErrStaleRevision) {
+		t.Fatalf("unexpected eligible candidate failure was hidden: %v", err)
+	}
+}
