@@ -25,7 +25,6 @@ func TestStandaloneRescueControlsAndRouting(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	credits := &rescueDynamicCredits{}
 	transport := rescueRoundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		relayed.Add(1)
 		if r.URL.String() != DefaultCodexUpstream+"/responses" || r.Header.Get("Authorization") != "Bearer upstream" {
@@ -39,7 +38,7 @@ func TestStandaloneRescueControlsAndRouting(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusAccepted, Header: make(http.Header), Body: http.NoBody}, nil
 	})
 	store := &runtimeEvidenceTestStore{failAt: 1}
-	h := standaloneRescueFixture(t, t.Context(), next, transport, credits, store)
+	h := standaloneRescueFixture(t, t.Context(), next, transport, store)
 	serve := func(method, path, bearer string, status int) string {
 		t.Helper()
 		request := httptest.NewRequest(method, path, nil)
@@ -69,8 +68,7 @@ func TestStandaloneRescueControlsAndRouting(t *testing.T) {
 	serve(http.MethodPost, "/responses", "local-token", http.StatusForbidden)
 	serve(http.MethodGet, RuntimePolicyPath, "local-token", http.StatusForbidden)
 	serve(http.MethodPost, "/v1/registry/refresh", "upstream", http.StatusForbidden)
-	credits.blocked.Store(true)
-	serve(http.MethodPost, "/responses", "upstream", http.StatusServiceUnavailable)
+	serve(http.MethodPost, "/responses/compact", "local-token", http.StatusForbidden)
 	if normal.Load() != 2 || relayed.Load() != 1 {
 		t.Fatalf("normal = %d, relayed = %d", normal.Load(), relayed.Load())
 	}
@@ -94,7 +92,7 @@ func TestStandaloneRescueDrainsAcrossTransitions(t *testing.T) {
 		<-rescueCtx.Done()
 		return &http.Response{StatusCode: http.StatusAccepted, Header: make(http.Header), Body: http.NoBody}, nil
 	})
-	h := standaloneRescueFixture(t, t.Context(), next, transport, &rescueDynamicCredits{}, &runtimeEvidenceTestStore{})
+	h := standaloneRescueFixture(t, t.Context(), next, transport, &runtimeEvidenceTestStore{})
 	request := func(query string) int {
 		req := httptest.NewRequest(http.MethodPost, "/responses?"+query, nil)
 		req.Header.Set("Authorization", "Bearer system-bearer")
@@ -171,7 +169,7 @@ func TestStandaloneRescueRetryAndShutdown(t *testing.T) {
 	store := &standalonePanicStore{}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	h := standaloneRescueFixture(t, ctx, http.NotFoundHandler(), http.DefaultTransport, &rescueDynamicCredits{}, store)
+	h := standaloneRescueFixture(t, ctx, http.NotFoundHandler(), http.DefaultTransport, store)
 	for _, tc := range []struct {
 		start              func(context.Context) error
 		pending, effective TrafficMode
@@ -196,7 +194,7 @@ func TestStandaloneRescueRetryAndShutdown(t *testing.T) {
 	}
 }
 
-func standaloneRescueFixture(t *testing.T, ctx context.Context, next http.Handler, transport http.RoundTripper, credits rescueCreditPolicy, mode RuntimeModeEvidenceStore) *RuntimeSupervisor {
+func standaloneRescueFixture(t *testing.T, ctx context.Context, next http.Handler, transport http.RoundTripper, mode RuntimeModeEvidenceStore) *RuntimeSupervisor {
 	t.Helper()
 	path := filepath.Join(testutil.PrivateRoot(t), "admissions")
 	admissions, err := OpenNormalCallerAdmissionStore(testutil.PrivateFS(t, path), path)
@@ -223,7 +221,7 @@ func standaloneRescueFixture(t *testing.T, ctx context.Context, next http.Handle
 		t.Fatal(err)
 	}
 	s := &Server{Config: &Config{LocalToken: "local-token"}, CodexModelsTransport: transport}
-	supervisor, err := s.newStandaloneRescue(ctx, h, admissions, key, mode, credits)
+	supervisor, err := s.newStandaloneRescue(ctx, h, admissions, key, mode)
 	if err != nil {
 		t.Fatal(err)
 	}

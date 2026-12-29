@@ -151,7 +151,7 @@ Account selectors vary: `switch`/`remove` take an email; routing/reset commands 
 
 Disabled accounts require a fresh upstream included-allowance check before each inference dispatch. Pinned accounts, default fallbacks, credential retries, reused WebSockets, compaction and window priming follow the same rule. Missing or invalid allowance data refuses dispatch. The permission follows the upstream account-and-user identity even when adding or removing a credential changes CQ's routing key.
 
-Rescue cannot verify per-account allowance while its worker is unavailable, so any disabled account makes rescue refuse new traffic. Existing rescue WebSockets stop forwarding when a restriction is published. Requests already admitted upstream can finish; other clients that bypass CQ remain outside this local control. Concurrent usage and upstream reporting delays mean a local check cannot guarantee zero backend charges.
+These controls apply in normal mode. Explicit rescue mode forwards requests directly with the caller’s credentials, so upstream charges can apply even when extra credits are disabled in CQ. Concurrent usage and upstream reporting delays mean a local check cannot guarantee zero backend charges.
 
 Codex account headers show a green `󱏑` when extra credits are enabled and available, red `󰾯` when enabled with no available credits, and bold red `󰗤` when disabled. Quota and credit availability come from upstream usage; CQ's permission is independent of the native app's projected credit balance.
 
@@ -1062,6 +1062,8 @@ a successful normal startup before it can accept rescue commands.
 cq proxy policy initialise --state-root (Join-Path $env:LOCALAPPDATA 'cq\state\resilience')
 cq proxy restart
 ```
+
+Rescue bypasses CQ account selection, reserve, and extra-credit checks without changing your saved settings. The upstream account may incur charges. Exit rescue to resume normal controls.
 
 Rescue keeps the configured Codex egress route, including
 WireGuard. If that route is unavailable, rescue traffic can stall too.

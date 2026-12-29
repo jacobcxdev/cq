@@ -10,12 +10,12 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/jacobcxdev/cq/internal/fsutil"
+	"github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/testutil"
 )
 
-type rescueDynamicCredits struct{ blocked atomic.Bool }
-
-func (p *rescueDynamicCredits) Restricted() (bool, error) { return p.blocked.Load(), nil }
-func TestExtraCreditsRescueOpenSocketHonoursToggle(t *testing.T) {
+func TestRescueOpenSocketSurvivesCreditToggle(t *testing.T) {
 	var calls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := (&websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}).Upgrade(w, r, nil)
@@ -36,8 +36,8 @@ func TestExtraCreditsRescueOpenSocketHonoursToggle(t *testing.T) {
 	}))
 	defer upstream.Close()
 	target, _ := url.Parse(upstream.URL)
-	policy := &rescueDynamicCredits{}
-	relay := &RescueRelay{Origin: testRescueOrigin(t), ExtraCredits: policy, Transport: rescueRoundTripperFunc(func(r *http.Request) (*http.Response, error) {
+	policy := &codex.ExtraCreditsPolicy{FS: fsutil.NewMemFS(), Path: testutil.Abs("/state/codex-extra-credits.json")}
+	relay := &RescueRelay{Origin: testRescueOrigin(t), Transport: rescueRoundTripperFunc(func(r *http.Request) (*http.Response, error) {
 		out := r.Clone(r.Context())
 		u := *r.URL
 		u.Scheme = target.Scheme
@@ -60,12 +60,20 @@ func TestExtraCreditsRescueOpenSocketHonoursToggle(t *testing.T) {
 	if _, _, err := c.ReadMessage(); err != nil {
 		t.Fatal(err)
 	}
-	policy.blocked.Store(true)
-	if err := c.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-6-astra"}`)); err != nil {
-		return
+	if err := policy.Set("account-a", false); err != nil {
+		t.Fatal(err)
 	}
-	_, _, _ = c.ReadMessage()
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("disabled rescue socket forwarded new inference: upstream calls=%d, want 1", got)
+	guard := &CodexExtraCreditsGuard{Policy: policy}
+	if err := guard.Check(t.Context(), RouteChoice{AccountKey: "account-a"}); err == nil {
+		t.Fatal("normal mode admitted restricted account without allowance")
+	}
+	if err := c.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create","model":"gpt-6-astra"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.ReadMessage(); err != nil {
+		t.Fatal(err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("upstream calls=%d, want 2", got)
 	}
 }
