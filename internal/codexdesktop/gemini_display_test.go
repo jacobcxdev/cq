@@ -577,3 +577,92 @@ func TestGeminiDisplayNativeArtifacts(t *testing.T) {
 		t.Fatalf("stream %q, saved %q; want %q", streamed, saved, want)
 	}
 }
+
+func TestGeminiDisplayLongHistory(t *testing.T) {
+	d := testGeminiDisplay(t)
+	ticket, err := d.register("chat", func(ctx context.Context, emit func(string) error, n geminiNative) error {
+		if len(n.tools) != 1 || n.goal != "goal" || len(n.rendered) != 1 || n.rendered[0].text != "developer" {
+			t.Error("lost tool or context after long history")
+			return emit("lost")
+		}
+		out, err := n.tools[0].Call(ctx, json.RawMessage(`{"cmd":"echo hi"}`))
+		if err != nil || out != "fresh" {
+			t.Errorf("continuation returned %d bytes, err=%v", len(out), err)
+		}
+		return emit("done")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	task := d.tasks[ticket]
+	task.queuedTurn, task.queuedModel = "turn", "cq-agy-gemini-pro-orchestrator-neon"
+	d.mu.Unlock()
+
+	// The native client replays its history even when the ACP session is warm.
+	post := func(tail string) string {
+		req := geminiDisplayRequest(t, d.baseURL(), "chat", "")
+		req.Header.Set("X-Codex-Turn-Metadata", `{"model":"cq-agy-gemini-pro-orchestrator-neon","thread_id":"chat","turn_id":"turn"}`)
+		req.Body = io.NopCloser(longGeminiHistory(tail))
+		req.ContentLength = -1
+		req.RequestURI = req.URL.RequestURI()
+		w := geminiHeartbeatWriter{httptest.NewRecorder()}
+		d.serve(w, req)
+		if w.Code != 200 {
+			t.Fatalf("long history: HTTP %d", w.Code)
+		}
+		return w.Body.String()
+	}
+	event := post(`{"type":"message","role":"developer","content":[{"type":"input_text","text":"developer"}]},
+	{"type":"message","role":"user","content":[{"type":"input_text","text":"goal"}],"internal_chat_message_metadata_passthrough":{"turn_id":"turn","content_item_kinds":["goal.internal_context"]}}],
+	"tools":[{"type":"function","name":"exec_command","parameters":{"type":"object"}}]}`)
+	d.mu.Lock()
+	pending := task.waiting
+	d.mu.Unlock()
+	if pending == nil || !strings.Contains(event, pending.id) {
+		t.Fatal("missing tool call")
+	}
+	event = post(`{"type":"function_call_output","call_id":"` + pending.id + `","output":"fresh"}]}`)
+	if !strings.Contains(event, "done") || !strings.Contains(event, "response.completed") {
+		t.Fatal("missing completion")
+	}
+}
+
+func longGeminiHistory(tail string) io.Reader {
+	var body []io.Reader
+	body = append(body, strings.NewReader(`{"input":[`))
+	old := `{"type":"function_call_output","call_id":"old","output":"` + strings.Repeat("x", 8192) + `"},`
+	for range 8192 {
+		body = append(body, strings.NewReader(old))
+	}
+	body = append(body, strings.NewReader(tail))
+	return io.MultiReader(body...)
+}
+
+func TestGeminiLongHistoryCompaction(t *testing.T) {
+	const trigger = `{"type":"compaction_trigger"}`
+	if !geminiCompactRequest(longGeminiHistory(trigger+`],"model":"model"}`), "model") {
+		t.Fatal("long history blocked compaction")
+	}
+	for _, input := range []string{
+		`{"Type":"compaction_trigger"}`, trigger + `,{}`, trigger + "," + trigger, `{"type":"compaction_trigger","extra":0}`, `{"type":"message","type":"compaction_trigger"}`,
+		`{"type":"message","Type":"compaction_trigger"}`, `{"type":"message"}`, trigger + `],"Model":"other","input":[` + trigger,
+	} {
+		if geminiCompactRequest(strings.NewReader(`{"input":[`+input+`],"model":"model"}`), "model") {
+			t.Fatalf("accepted %s", input)
+		}
+	}
+}
+
+func TestGeminiStreamingCallIdentity(t *testing.T) {
+	a := geminiAction{id: "test", kind: "function_call"}
+	for _, body := range []string{
+		`{"input":[{"type":"function_call_output","call-id":"test","output":"wrong"}]}`,
+		`{"input":[{"type":"function_call_output","call_id":"test","output":"wrong"}]}{}`,
+		`{"input":[{"type":"function_call_output","call_id":"test","output":"wrong"},`,
+	} {
+		if _, ok := a.output(strings.NewReader(body)); ok {
+			t.Fatal("accepted invalid continuation")
+		}
+	}
+}

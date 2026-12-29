@@ -57,7 +57,10 @@ func TestNativeChildAssignment(t *testing.T) {
 		{json.RawMessage(`{"type":"agent_message","author":"/root","recipient":"/root/child","content":[{"type":"input_text","text":"Message Type: NEW_TASK\nTask name: /root/child\nSender: /root\nPayload:\n"},{"type":"encrypted_content","encrypted_content":"gAAAAAopaque"}]}`), ""},
 		{json.RawMessage(`{"type":"message","role":"user","content":"not an assignment"}`), ""},
 	} {
-		if got := nativeChildAssignment(cloudHarnessRaw([]json.RawMessage{prior, tc.last}), "/root/child"); got != tc.want {
+		task := geminiDisplayTask{nativeAssignment: true, path: "/root/child"}
+		body := cloudHarnessRaw(map[string]any{"input": []json.RawMessage{prior, tc.last}})
+		native, err := task.nativeTools(strings.NewReader(string(body)))
+		if err != nil || native.assignment != tc.want {
 			t.Fatal("incorrect assignment")
 		}
 	}

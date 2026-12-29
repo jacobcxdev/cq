@@ -257,11 +257,7 @@ func nativeChildAssignment(input json.RawMessage, path string) string {
 	if i <= 0 || i == len(path)-1 {
 		return ""
 	}
-	var items []json.RawMessage
-	if json.Unmarshal(input, &items) != nil || len(items) == 0 {
-		return ""
-	}
-	return proxy.CodexChildAssignment(items[len(items)-1], path[:i], path)
+	return proxy.CodexChildAssignment(input, path[:i], path)
 }
 
 // Caller holds g.mu. Native parents need no saved selection or ACP session.

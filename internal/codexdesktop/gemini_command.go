@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"io"
 	"slices"
 	"strings"
@@ -29,6 +30,32 @@ type geminiToolOutput struct {
 	failure antigravity.ToolError
 }
 
+// Match the field names accepted by encoding/json without treating
+// different separators in call IDs or metadata fields as equivalent.
+var geminiResponseNames = jsonv2.JoinOptions(jsonv2.MatchCaseInsensitiveNames(true), json.MatchCaseSensitiveDelimiter(true))
+
+// Codex replays the entire transcript on every Responses POST, including
+// tool continuations. Consume one item at a time after the route is bound.
+// The agent's context window does not bound the size of this history.
+type geminiResponseInput func(*jsontext.Decoder) error
+
+func (visit geminiResponseInput) UnmarshalJSONFrom(d *jsontext.Decoder) error {
+	if d.PeekKind() != '[' {
+		// A string is also valid Responses input, but has no typed context.
+		return d.SkipValue()
+	}
+	if _, err := d.ReadToken(); err != nil {
+		return err
+	}
+	for d.PeekKind() != ']' {
+		if err := visit(d); err != nil {
+			return err
+		}
+	}
+	_, err := d.ReadToken()
+	return err
+}
+
 // Codex may end an SSE response at a commentary boundary to deliver a
 // child's reply without a tool result. Match the exact completed item and
 // take only subsequent direct-child text, never earlier input or instructions.
@@ -37,43 +64,48 @@ func childContinuation(r io.Reader, comment, recipient string) string {
 		recipient = "/root"
 	}
 	var req struct {
-		Input []struct {
-			Type, ID, Role, Phase, Author, Recipient string
-			Content                                  json.RawMessage
-		}
-	}
-	if comment == "" || json.NewDecoder(r).Decode(&req) != nil {
-		return ""
+		Input geminiResponseInput `json:"input"`
 	}
 	found := false
 	var messages []map[string]string
-	for _, item := range req.Input {
+	req.Input = func(d *jsontext.Decoder) error {
+		var item struct {
+			Type, ID, Role, Phase, Author, Recipient string
+			Content                                  jsontext.Value
+		}
+		if err := jsonv2.UnmarshalDecode(d, &item); err != nil {
+			return err
+		}
 		if item.Type == "message" && item.Role == "assistant" && item.Phase == "commentary" && item.ID == comment {
 			if found {
-				return ""
+				return geminiUnsupportedOutput
 			}
 			found = true
-			continue
+			return nil
 		}
 		if !found {
-			continue
+			return nil
 		}
 		if item.Type == "message" && item.Role == "developer" {
-			continue
+			return nil
 		}
 		child, ok := strings.CutPrefix(item.Author, recipient+"/")
 		if item.Type != "agent_message" || item.Recipient != recipient || !ok || child == "" || strings.Contains(child, "/") {
-			return ""
+			return geminiUnsupportedOutput
 		}
 		var parts []struct{ Type, Text string }
 		if json.Unmarshal(item.Content, &parts) != nil {
-			return ""
+			return geminiUnsupportedOutput
 		}
 		for _, part := range parts {
 			if part.Type == "input_text" && part.Text != "" {
 				messages = append(messages, map[string]string{"author": item.Author, "text": part.Text})
 			}
 		}
+		return nil
+	}
+	if comment == "" || jsonv2.UnmarshalRead(r, &req, geminiResponseNames) != nil {
+		return ""
 	}
 	if len(messages) == 0 {
 		return ""
@@ -121,38 +153,47 @@ func (a *geminiAction) item() map[string]any {
 // Ignore other calls, prior turns, instructions and all transcript content.
 func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 	var request struct {
-		Input []struct {
+		Input geminiResponseInput `json:"input"`
+	}
+	var result geminiToolOutput
+	found := false
+	reject := func(reason antigravity.ToolError) error {
+		result = geminiToolOutput{failure: reason}
+		found = true
+		return nil
+	}
+	request.Input = func(d *jsontext.Decoder) error {
+		var v struct {
 			Type              string
 			ID                string `json:"call_id"`
-			Output, Tools     json.RawMessage
+			Output, Tools     jsontext.Value
 			Execution, Status string
 			IsError           bool
 			Success           *bool
 			Author, Recipient string
-			Content           json.RawMessage
+			Content           jsontext.Value
 		}
-	}
-	if json.NewDecoder(r).Decode(&request) != nil {
-		return geminiToolOutput{}, false
-	}
-	var result geminiToolOutput
-	found := false
-	for _, v := range request.Input {
+		if err := jsonv2.UnmarshalDecode(d, &v); err != nil {
+			return err
+		}
+		if result.failure != "" {
+			return nil
+		}
 		if a.kind == "tool_search_call" {
 			if v.ID == a.id && v.Type == "tool_search_output" {
 				if found || v.Execution != "client" || len(v.Tools) == 0 || v.Tools[0] != '[' {
-					return geminiToolOutput{}, false
+					return geminiUnsupportedOutput
 				}
 				result.text, found = string(v.Tools), true
 			}
-			continue
+			return nil
 		}
 		// V2 appends fresh child replies after the matching tool result.
 		// Ignore all history, other recipients, and non-text content.
 		if found && v.Type == "agent_message" && a.recipient != "" && v.Recipient == a.recipient {
 			child, ok := strings.CutPrefix(v.Author, v.Recipient+"/")
 			if !ok || child == "" || strings.Contains(child, "/") {
-				continue
+				return nil
 			}
 			var parts []struct{ Type, Text string }
 			if json.Unmarshal(v.Content, &parts) == nil {
@@ -162,23 +203,23 @@ func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 					}
 				}
 			}
-			continue
+			return nil
 		}
 		if v.ID != a.id || v.Type != a.kind+"_output" {
-			continue
+			return nil
 		}
 		if found {
-			return geminiToolOutput{failure: geminiDuplicateOutput}, true
+			return reject(geminiDuplicateOutput)
 		}
 		if failure := geminiToolFailure(v.Status, v.IsError || v.Success != nil && !*v.Success); failure != "" {
-			return geminiToolOutput{failure: failure}, true
+			return reject(failure)
 		}
 		if len(v.Output) == 0 {
-			return geminiToolOutput{failure: geminiUnsupportedOutput}, true
+			return reject(geminiUnsupportedOutput)
 		}
 		if v.Output[0] == '"' {
 			if json.Unmarshal(v.Output, &result.text) != nil {
-				return geminiToolOutput{failure: geminiUnsupportedOutput}, true
+				return reject(geminiUnsupportedOutput)
 			}
 		} else {
 			var parts []struct {
@@ -187,7 +228,7 @@ func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 				URL  string `json:"image_url"`
 			}
 			if json.Unmarshal(v.Output, &parts) != nil || parts == nil {
-				return geminiToolOutput{failure: geminiUnsupportedOutput}, true
+				return reject(geminiUnsupportedOutput)
 			}
 			var lines []string
 			// Only inline images from this call. Never follow paths or URLs.
@@ -204,13 +245,17 @@ func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 					continue
 				}
 				if part.Type != "input_text" || part.Text == nil {
-					return geminiToolOutput{failure: geminiUnsupportedOutput}, true
+					return reject(geminiUnsupportedOutput)
 				}
 				lines = append(lines, *part.Text)
 			}
 			result.text = strings.Join(lines, "\n")
 		}
 		found = true
+		return nil
+	}
+	if jsonv2.UnmarshalRead(r, &request, geminiResponseNames) != nil {
+		return geminiToolOutput{}, false
 	}
 	return result, found
 }
@@ -239,26 +284,44 @@ func (task *geminiDisplayTask) nativeTools(r io.Reader) (geminiNative, error) {
 	var request struct {
 		Tools        []geminiOffer
 		Instructions string
-		Input        json.RawMessage
+		Input        geminiResponseInput
 	}
-	if err := json.NewDecoder(r).Decode(&request); err != nil {
+	var items []geminiInputItem
+	var last json.RawMessage
+	request.Input = func(d *jsontext.Decoder) error {
+		var item geminiInputItem
+		if task.nativeAssignment {
+			raw, err := d.ReadValue()
+			if err != nil {
+				return err
+			}
+			if err := jsonv2.Unmarshal(raw, &item, geminiResponseNames); err != nil {
+				return err
+			}
+			last = nil
+			if item.Type == "agent_message" {
+				last = append(last, raw...)
+			}
+		} else if err := jsonv2.UnmarshalDecode(d, &item); err != nil {
+			return err
+		}
+		switch {
+		case item.Type == "message" && (item.Role == "developer" || item.Role == "user"):
+			items = append(items, item)
+		case item.Role == "assistant" || item.Type == "function_call" || item.Type == "custom_tool_call":
+			items = append(items, geminiInputItem{Type: item.Type, Role: item.Role})
+		}
+		return nil
+	}
+	if err := jsonv2.UnmarshalRead(r, &request, geminiResponseNames); err != nil {
 		return geminiNative{}, err
 	}
-	// A string is a valid Responses input. It supplies no typed context.
-	// Never use it in place of the accepted native turn's task.
-	native := geminiNative{task: task, base: request.Instructions}
+	native := geminiNative{task: task, base: request.Instructions, blocks: geminiBlocks(items), rendered: geminiDeveloperItems(items)}
 	if task.nativeAssignment {
-		native.assignment = nativeChildAssignment(request.Input, task.path)
+		native.assignment = nativeChildAssignment(last, task.path)
 	}
-	if len(request.Input) > 0 && request.Input[0] == '[' {
-		var items []geminiInputItem
-		if json.Unmarshal(request.Input, &items) == nil {
-			native.blocks = geminiBlocks(items)
-			if task.queuedTurn != "" {
-				native.goal = geminiGoalContext(items, task.queuedTurn)
-			}
-			native.rendered = geminiDeveloperItems(items)
-		}
+	if task.queuedTurn != "" {
+		native.goal = geminiGoalContext(items, task.queuedTurn)
 	}
 	for _, spec := range request.Tools {
 		if spec.Type == "tool_search" && spec.Execution == "client" {
