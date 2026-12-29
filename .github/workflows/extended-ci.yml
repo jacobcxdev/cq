@@ -186,8 +186,10 @@ jobs:
           compression-level: 0
 
   validate-codex:
-    needs: scope
-    if: ${{ !inputs.windows_only && needs.scope.outputs.desktop == 'true' }}
+    # Reuse the packages job's macOS slot. A skipped or failed package build
+    # must not suppress this independent installed-client check.
+    needs: [scope, packages]
+    if: ${{ !cancelled() && !inputs.windows_only && needs.scope.outputs.desktop == 'true' }}
     runs-on: macos-15
     timeout-minutes: 15
     steps:

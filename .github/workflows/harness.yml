@@ -21,6 +21,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 20
     strategy:
+      # Leave macOS capacity for the two concurrent release builds.
+      max-parallel: 1
       fail-fast: false
       matrix:
         client: [latest, desktop-0.169.0-alpha.11.1]

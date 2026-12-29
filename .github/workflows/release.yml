@@ -57,9 +57,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/setup-go
+      # Only the standard-library package verifier needs Go here.
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false
       - name: Record native toolchain
         run: xcodebuild -version && swift --version
       - name: Validate native release authority and immutable draft
@@ -408,10 +410,11 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v5
-      - uses: ./.github/actions/setup-go
+      # Current installers reuse the archive. Only inspect its Go build metadata.
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-          build-cache-scope: windows-msi
+          cache: false
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
