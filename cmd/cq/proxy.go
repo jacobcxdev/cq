@@ -151,6 +151,11 @@ func normalCallerCredentialsFromInventory(ctx context.Context, cfg *proxy.Config
 	for _, account := range codexInventory.Accounts {
 		seenBearers := make(map[string]struct{}, len(account.Candidates))
 		for _, candidate := range account.Candidates {
+			// Pending operations prohibit exact resolution. Exclude these
+			// callers before resolving credentials for the shared index.
+			if candidate.DispatchBlocked {
+				continue
+			}
 			accessToken := candidate.Credential.AccessToken
 			resolvedRevision := candidate.Revision
 			if accessToken == "" && candidate.Routable {
