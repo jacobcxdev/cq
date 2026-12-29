@@ -17,13 +17,17 @@ func desktopDelivery() cloudMessage {
 
 func TestDesktopDelegationRetainedOnly(t *testing.T) {
 	for name, change := range map[string]func(cloudMessage, cloudMessage){
-		"paired":      func(_, tool cloudMessage) { tool["callId"] = cloudHarnessRaw("paired") },
-		"unrelated":   func(_, tool cloudMessage) { tool["name"] = cloudHarnessRaw("read_thread") },
-		"unknown":     func(_, tool cloudMessage) { tool["namespace"] = cloudHarnessRaw("other") },
-		"malformed":   func(_, tool cloudMessage) { tool["output"] = cloudHarnessRaw("check this") },
-		"temporary":   func(_, tool cloudMessage) { tool["retain"] = cloudHarnessRaw(false) },
-		"unspecified": func(_, tool cloudMessage) { delete(tool, "retain") },
-		"missing":     func(p, _ cloudMessage) { delete(p, "input") },
+		"other kind":   func(_, tool cloudMessage) { tool["kind"] = cloudHarnessRaw("other") },
+		"empty kind":   func(_, tool cloudMessage) { tool["kind"] = cloudHarnessRaw("") },
+		"null kind":    func(_, tool cloudMessage) { tool["kind"] = cloudHarnessRaw(nil) },
+		"invalid kind": func(_, tool cloudMessage) { tool["kind"] = cloudHarnessRaw(true) },
+		"paired":       func(_, tool cloudMessage) { tool["callId"] = cloudHarnessRaw("paired") },
+		"unrelated":    func(_, tool cloudMessage) { tool["name"] = cloudHarnessRaw("read_thread") },
+		"unknown":      func(_, tool cloudMessage) { tool["namespace"] = cloudHarnessRaw("other") },
+		"malformed":    func(_, tool cloudMessage) { tool["output"] = cloudHarnessRaw("check this") },
+		"temporary":    func(_, tool cloudMessage) { tool["retain"] = cloudHarnessRaw(false) },
+		"unspecified":  func(_, tool cloudMessage) { delete(tool, "retain") },
+		"missing":      func(p, _ cloudMessage) { delete(p, "input") },
 		"mixed": func(p, _ cloudMessage) {
 			p["input"] = cloudHarnessRaw([]any{map[string]string{"type": "text", "text": desktopBlock}})
 		},
@@ -46,6 +50,9 @@ func TestDesktopDelegationGatewayReplay(t *testing.T) {
 	native, backend := f.connect(t)
 	f.subscribe(t, native, backend, "chat")
 	delivery := desktopDelivery()
+	tool := cloudHarnessObject(delivery["toolOutput"])
+	tool["kind"] = cloudHarnessRaw("delegation")
+	delivery["toolOutput"] = cloudHarnessRaw(tool)
 	raw := cloudHarnessRaw(map[string]any{"type": "client_message", "client_id": "background", "stream_id": "shared", "seq_id": 7, "message": map[string]any{"id": "send", "method": "turn/start", "params": delivery}})
 	var first []byte
 	for range 2 {

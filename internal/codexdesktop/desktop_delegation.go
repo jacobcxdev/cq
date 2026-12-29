@@ -12,15 +12,17 @@ import (
 // reconcilable userMessage. Never submit a second turn or copy permissions
 // from another chat. Ordinary tool results retain their native role.
 func desktopDelegationInput(params cloudMessage) bool {
-	var tool struct {
+	// Older Desktop clients omitted kind. An explicit kind must match.
+	tool := struct {
+		Kind      string `json:"kind"`
 		Namespace string `json:"namespace"`
 		Name      string `json:"name"`
 		Output    string `json:"output"`
 		Retain    bool   `json:"retain"`
-	}
+	}{Kind: "delegation"}
 	var input []json.RawMessage
 	if raw := params["toolOutput"]; len(raw) == 0 || jsonv2.Unmarshal(raw, &tool, jsonv2.RejectUnknownMembers(true)) != nil ||
-		!tool.Retain || !delegation.Valid(tool.Namespace, tool.Name, tool.Output) ||
+		tool.Kind != "delegation" || !tool.Retain || !delegation.Valid(tool.Namespace, tool.Name, tool.Output) ||
 		json.Unmarshal(params["input"], &input) != nil || input == nil || len(input) != 0 {
 		return false
 	}

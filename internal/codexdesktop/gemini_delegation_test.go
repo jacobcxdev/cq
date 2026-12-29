@@ -39,6 +39,9 @@ func TestGeminiInstalledIncomingDelegation(t *testing.T) {
 	var clients []string
 	for _, name := range []string{"create_thread", "send_message_to_thread"} {
 		tool := map[string]any{"name": name, "namespace": "codex_app", "output": desktopBlock, "retain": true}
+		if name == "send_message_to_thread" {
+			tool["kind"] = "delegation"
+		}
 		client := "client-" + name
 		rpc.call("turn/start", map[string]any{"clientUserMessageId": client, "threadId": thread, "input": []any{}, "toolOutput": tool, "effort": "low"})
 		var output strings.Builder
@@ -108,6 +111,26 @@ func TestGeminiDelegationRejectsUnrelatedOutputs(t *testing.T) {
 		params := cloudMessage{"input": json.RawMessage("[]"), "toolOutput": json.RawMessage(data)}
 		if _, err := geminiTurnInput(params); err == nil {
 			t.Fatal("accepted unrelated or missing assignment")
+		}
+	}
+}
+
+// Current deliveries are converted before model selection. A tagged output
+// reaching the legacy input path failed that check.
+func TestGeminiRejectedDeliveryIsNotLegacyInput(t *testing.T) {
+	for _, kind := range []any{"delegation", "other", nil} {
+		params := desktopDelivery()
+		tool := cloudHarnessObject(params["toolOutput"])
+		tool["kind"] = cloudHarnessRaw(kind)
+		if kind == "delegation" {
+			tool["output"] = cloudHarnessRaw("missing envelope")
+		}
+		params["toolOutput"] = cloudHarnessRaw(tool)
+		if desktopDelegationInput(params) {
+			t.Fatal("converted invalid delivery")
+		}
+		if _, err := geminiTurnInput(params); err == nil {
+			t.Fatalf("accepted rejected delivery as legacy input for kind %v", kind)
 		}
 	}
 }

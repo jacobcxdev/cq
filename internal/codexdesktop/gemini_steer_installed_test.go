@@ -35,7 +35,7 @@ func TestGeminiInstalledSteering(t *testing.T) {
 	if !filepath.IsAbs(exe) {
 		t.Skip("requires the installed Codex app server")
 	}
-	for _, mode := range []string{"text", "delegation", "command", "live"} {
+	for _, mode := range []string{"text", "delegation", "neon-delegation", "command", "live"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 			defer cancel()
@@ -57,8 +57,12 @@ func TestGeminiInstalledSteering(t *testing.T) {
 			marker := rand.Text()
 			commandMode := mode == "command" || mode == "live"
 			client := rand.Text()
-			if mode == "delegation" {
+			delegated := mode == "delegation" || mode == "neon-delegation"
+			if delegated {
 				receipt = desktopBlock
+				if mode == "neon-delegation" {
+					receipt = strings.Replace(receipt, "fixture-marker", strings.Repeat("x", 3797), 1)
+				}
 			}
 			if commandMode {
 				if err := os.WriteFile(filepath.Join(cwd, "signal.txt"), []byte(marker+"\n"), 0o600); err != nil {
@@ -89,7 +93,11 @@ func TestGeminiInstalledSteering(t *testing.T) {
 					return "", ctx.Err()
 				}
 			}
-			model := geminiPrefix + "gemini-4-neon"
+			model, effort := geminiPrefix+"gemini-4-neon", "low"
+			if mode == "neon-delegation" {
+				g.models = mobileModels
+				model, effort = mobileNeon, "xhigh"
+			}
 			if mode == "live" {
 				model = geminiPrefix + "gemini-helium"
 				if os.Getenv("CQ_GEMINI_INSTALLED_ACCEPTANCE") != "1" {
@@ -109,7 +117,7 @@ func TestGeminiInstalledSteering(t *testing.T) {
 			defer finish()
 			id := cloudThreadID(rpc.call("thread/start", map[string]any{"model": model, "cwd": cwd, "permissions": ":read-only", "approvalPolicy": "never"}))
 			input := func(text string) any { return []map[string]string{{"type": "text", "text": text}} }
-			result := cloudHarnessObject(rpc.call("turn/start", map[string]any{"threadId": id, "input": input(prompt), "effort": "low"}))
+			result := cloudHarnessObject(rpc.call("turn/start", map[string]any{"threadId": id, "input": input(prompt), "effort": effort}))
 			turn := cloudHarnessString(cloudHarnessObject(result["turn"]), "id")
 			steered := false
 			var output strings.Builder
@@ -127,8 +135,11 @@ func TestGeminiInstalledSteering(t *testing.T) {
 					if mode == "live" {
 						text = "Change of plan. Do not run any further commands. Reply only with this exact value: " + receipt
 					}
-					if mode == "delegation" {
-						tool := map[string]any{"name": "send_message_to_thread", "namespace": "codex_app", "output": desktopBlock, "retain": true}
+					if delegated {
+						tool := map[string]any{"name": "send_message_to_thread", "namespace": "codex_app", "output": receipt, "retain": true}
+						if mode == "neon-delegation" {
+							tool["kind"] = "delegation"
+						}
 						reply := cloudHarnessObject(rpc.call("turn/start", map[string]any{"threadId": id, "input": []any{}, "toolOutput": tool, "clientUserMessageId": client}))
 						if cloudHarnessString(cloudHarnessObject(reply["turn"]), "id") != turn {
 							t.Fatal("second start did not join the active turn")
@@ -170,7 +181,7 @@ func TestGeminiInstalledSteering(t *testing.T) {
 			for _, item := range history.Thread.Turns[0].Items {
 				if item.Type == "userMessage" {
 					users++
-					if mode == "delegation" && users == 2 && (item.ClientID != client || len(item.Content) != 1 || item.Content[0].Text != desktopBlock) {
+					if delegated && users == 2 && (item.ClientID != client || len(item.Content) != 1 || item.Content[0].Text != receipt) {
 						t.Fatal("lost delegated input or client ID")
 					}
 				}
