@@ -10,7 +10,7 @@ import (
 // redistributionInventory deliberately requires known included quota before
 // replacing a current account. Unknown capacity cannot justify extra spend.
 func (factory *CodexHTTPRequestPlanFactory) redistributionInventory(ctx context.Context, protocol CodexProtocolRequest, snapshot CodexLeaseRouteSnapshot, inventory codex.Inventory) codex.Inventory {
-	if factory.PinnedAccountKey != "" {
+	if factory.PinnedAccountKey != "" || snapshot.RedistributionDeferred {
 		return codex.Inventory{}
 	}
 	accounts := codexHTTPRequestPlanAccountKeys(inventory)

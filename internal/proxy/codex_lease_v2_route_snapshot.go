@@ -14,6 +14,7 @@ import (
 // absent: callers own that inventory revision and must combine it explicitly.
 type CodexLeaseRouteSnapshot struct {
 	RedistributionGeneration  uint64
+	RedistributionDeferred    bool
 	Classification            CodexRestoredLaneClassification
 	BoundAccountKey           codex.AccountKey
 	BoundIdentity             CodexJournalRecordIdentity
@@ -134,7 +135,13 @@ func (coordinator *CodexContinuityCoordinator) LoadRouteSnapshot(ctx context.Con
 		}
 		if restored.Classification == CodexRestoredLaneCurrent {
 			for _, record := range restored.ResolvedRecords {
-				if record.Identity != restored.Fence.Current || (!record.Record.EverAdmitted && !record.Record.NonMigratable) {
+				if record.Identity != restored.Fence.Current {
+					continue
+				}
+				// Keep the pending generation visible, but never plan a move the
+				// journal would reject, e.g. after an indeterminate first dial.
+				snapshot.RedistributionDeferred = snapshot.RedistributionGeneration != 0 && !codexLeaseSafeRedistributionSource(record.Record)
+				if !record.Record.EverAdmitted && !record.Record.NonMigratable {
 					continue
 				}
 				boundAccount := record.AccountKey
