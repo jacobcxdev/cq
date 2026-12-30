@@ -113,6 +113,12 @@ func TestStoredWorkloadForecastUsesComparableHistory(t *testing.T) {
 			if err != nil || cached[key].WorkloadForecast != nil || len(cached[key].EligibleAccounts) != 0 {
 				t.Fatalf("stale provider input forecast=%+v err=%v", cached[key].WorkloadForecast, err)
 			}
+			inputs["codex"][0].CachedWeeklyBalance = true
+			report, err := reader.ReadUsageEstimates(inputs, now.Unix())
+			if err != nil || report[key].WorkloadForecast != nil || !slices.Equal(report[key].EligibleAccounts, eligible) {
+				t.Fatalf("report cache lost measured routes or trained model weights: %+v, %v", report[key], err)
+			}
+			inputs["codex"][0].CachedWeeklyBalance = false
 			inputs["codex"][0].CacheAge = 0
 			if _, ok := reader.PlanningWorkloadRate(key, now.Add(16*time.Minute), baseline); ok {
 				t.Fatal("stale quota qualified")

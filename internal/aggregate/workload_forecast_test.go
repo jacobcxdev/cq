@@ -133,6 +133,18 @@ func TestUnpublishedReportAndSubsetPreserveWorkloadEligibility(t *testing.T) {
 	if p == nil || p.FreeGapAt.IsZero() || !p.FreeGapAt.Before(now.Add(6*time.Minute)) {
 		t.Fatalf("an unavailable account cannot absorb restricted work: %+v", p)
 	}
+	cached := append([]quota.Result(nil), rows...)
+	for i := range cached {
+		cached[i].CacheAge = 20
+		cached[i].CachedWeeklyBalance = true
+	}
+	if next := weeklyPlanForResults(cached, now.Add(20*time.Second)); next == nil || !next.FreeGapAt.Equal(p.FreeGapAt) {
+		t.Fatalf("rereading cached pinned work moved its first gap: %+v", next)
+	}
+	cached[0].WeeklyEligibleAccounts = []string{"a", "b"}
+	if next := weeklyPlanForResults(cached, now.Add(20*time.Second)); next == nil || (!next.FreeGapAt.IsZero() && next.FreeGapAt.Before(next.Until)) {
+		t.Fatalf("portable cached work did not last through refill: %+v", next)
+	}
 	onlyA := weeklyPlanForResults(rows[:1], now)
 	if onlyA == nil || !onlyA.FreeGapAt.Equal(now.Add(5*time.Minute)) {
 		t.Fatalf("subset: %+v", onlyA)

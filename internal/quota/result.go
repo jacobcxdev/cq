@@ -145,6 +145,7 @@ type Result struct {
 	RateLimitTier          string                `json:"rate_limit_tier,omitempty"`
 	Windows                map[WindowName]Window `json:"windows,omitempty"`
 	CacheAge               int64                 `json:"cache_age_s,omitempty"` // seconds; >0 means result is from cache
+	CachedWeeklyBalance    bool                  `json:"-"`                     // Unexpired report cache hit, not error backfill or a pre-refill observation.
 	BankedResets           *BankedResetForecast  `json:"banked_resets,omitempty"`
 }
 

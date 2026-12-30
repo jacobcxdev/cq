@@ -215,7 +215,7 @@ func weeklyReportDecision(results []quota.Result, now time.Time) (*quota.WeeklyP
 func weeklyObservationMatches(plan *quota.WeeklyPlan, r quota.Result, now time.Time) bool {
 	shared := r.BankedResets != nil && r.BankedResets.SharedWeeklyPlan
 	w, ok := r.Windows[quota.Window7Day]
-	if !ok || (r.CacheAge > 0 && !shared) || plan.AsOf.Unix() > now.Unix() || !plan.Until.After(now) || plan.ResetAt[r.AccountKey].Unix() != w.ResetAtUnix {
+	if !ok || (r.CacheAge > 0 && !shared && !r.CachedWeeklyBalance) || plan.AsOf.Unix() > now.Unix() || !plan.Until.After(now) || plan.ResetAt[r.AccountKey].Unix() != w.ResetAtUnix {
 		return false
 	}
 	// The first point is the measured balance before any forecast demand.
