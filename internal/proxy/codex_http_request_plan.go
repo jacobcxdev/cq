@@ -184,9 +184,28 @@ type CodexPreparedHTTPRequest struct {
 	Frozen    *CodexFrozenRequest
 	Lifecycle CodexHTTPRequestLifecycle
 
-	leaseHandle        *CodexLeaseRequestHandle
-	receipt            *codexTurnReceiptHandle
-	portableQuotaRetry bool
+	leaseHandle            *CodexLeaseRequestHandle
+	receipt                *codexTurnReceiptHandle
+	portableQuotaRetry     bool
+	temporarilyUnavailable []codex.AccountKey
+}
+
+// Refresh stale reserve evidence outside the planning gate. The refresher
+// shares the service's in-flight and Retry-After limits. A failed read leaves
+// normal admission checks in force on the new plan.
+func (p CodexPreparedHTTPRequest) refreshStaleReserve(ctx context.Context, planner CodexNativeHTTPRequestPlanner) {
+	factory, _ := planner.(*CodexHTTPRequestPlanFactory)
+	if factory == nil || factory.Capacity == nil {
+		return
+	}
+	reserve := factory.Capacity.Reserve
+	if reserve == nil || reserve.Refresher == nil {
+		return
+	}
+	status := reserve.Status()
+	if status.Blocked && status.Reason == "usage_stale" && containsCodexHTTPRequestAccountKey(p.temporarilyUnavailable, status.AccountKey) {
+		reserve.Refresher.Refresh(ctx, []codex.AccountKey{status.AccountKey})
+	}
 }
 
 // CodexHTTPRequestPlanErrorCode classifies preparation failures without
@@ -982,6 +1001,14 @@ func (factory *CodexHTTPRequestPlanFactory) buildOnce(ctx context.Context, input
 	dispatch.quotaRecoveryRetry = len(snapshot.QuotaExhaustedAccountKeys) > 0 && !quotaExhaustionProbe
 	if !allowOpenAIAPIFallback {
 		dispatch.openAIAPIFallbackAccounts = nil
+	}
+	// A temporary exclusion (for example stale reserve data) outlives the
+	// socket which recorded it. After a definitive quota rejection allow one
+	// new admission cycle before probing historically exhausted accounts.
+	// Completion clears only request exclusions, never hard quota marks.
+	if result.portableQuotaRetry && factory.PinnedAccountKey == "" && handle.EverAdmitted() &&
+		len(snapshot.UnavailableAccountKeys) > len(snapshot.QuotaExhaustedAccountKeys) {
+		result.temporarilyUnavailable = excludeCodexHTTPRequestAccountKeys(snapshot.UnavailableAccountKeys, snapshot.QuotaExhaustedAccountKeys)
 	}
 	result.Dispatch = dispatch
 	result.Frozen = frozen

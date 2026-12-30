@@ -8,6 +8,7 @@ import (
 	"time"
 
 	codex "github.com/jacobcxdev/cq/internal/provider/codex"
+	"github.com/jacobcxdev/cq/internal/quota"
 )
 
 func TestNormalProxyTransportHTTPRecoversWithScheduledCredit(t *testing.T) {
@@ -215,4 +216,94 @@ func TestNormalProxyTransportHTTPAdmittedQuotaRecoveryAfterOrdinaryAlternate(t *
 		t.Fatalf("receipts = %#v, want A/200, A/429, identical B/429, identical C/200", receipts)
 	}
 	harness.backend.assertNoFailure(t)
+}
+
+func TestNormalProxyTransportHTTPQuotaRechecksTemporarilyUnavailableAccount(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		remaining  int
+		stale      bool
+		readFailed bool
+	}{
+		{"stale reserve", 59, true, false},
+		{"refresh unavailable", 59, true, true},
+		{"real reserve", 2, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			harness := newNormalTransportGateCodexCallerHarness(t, normalTransportGateHTTPSuccess)
+			metadata := CodexTurnMetadata{SessionID: "transient-session", ThreadID: "transient-thread", TurnID: "prior", RequestKind: CodexRequestTurn}
+			seedHTTPQuotaExclusion(t, harness, metadata, codexInstalledHTTPValidationDefault)
+			harness.httpPlanner.DefaultAccountKey = codexInstalledHTTPValidationAccountA
+			metadata.TurnID = "current"
+			encoded := normalTransportGateHTTPBody(t, metadata)
+			if status, body := normalTransportGateHTTPCall(t, harness, encoded); status != http.StatusOK {
+				t.Fatalf("seed A = %d %q", status, body)
+			}
+
+			now := time.Now()
+			reserveNow := now
+			harness.reserve.now = func() time.Time { return reserveNow }
+			harness.httpPlanner.Capacity.ObserveQuotaSnapshot(codexInstalledHTTPValidationAccountA, QuotaSnapshot{FetchedAt: now, Result: quota.Result{Windows: map[quota.WindowName]quota.Window{"7d": {RemainingPct: test.remaining, ResetAtUnix: now.Add(time.Hour).Unix()}}}})
+			if test.stale {
+				reserveNow = now.Add(2 * time.Minute)
+			}
+			if status, err := harness.reserve.Control("set", "7d", 5); err != nil || !status.Blocked {
+				t.Fatalf("control reserve: %v %v", status, err)
+			}
+			reads := 0
+			harness.reserve.Refresher = codexCapacityRefreshFunc(func(ctx context.Context, accounts []codex.AccountKey) bool {
+				reads++
+				if len(accounts) != 1 || accounts[0] != codexInstalledHTTPValidationAccountA {
+					t.Errorf("refreshed %v, want A only", accounts)
+					return false
+				}
+				if test.readFailed {
+					return false
+				}
+				restoreTestCodexQuota(harness.httpPlanner.Capacity, accounts[0], reserveNow)
+				return true
+			})
+			prepared, err := harness.httpPlanner.Build(context.Background(), CodexHTTPRequestPlanInput{Encoded: encoded})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer prepared.Frozen.Release()
+			if prepared.Lifecycle.AccountKey() != codexInstalledHTTPValidationAccountA {
+				t.Fatalf("expected A, got %s", prepared.Lifecycle.AccountKey())
+			}
+			if _, err := prepared.Lifecycle.RecordAccountUnavailableContext(context.Background(), 0); err != nil {
+				t.Fatal(err)
+			}
+			harness.backend.mu.Lock()
+			harness.backend.quotaRejectedAccounts = map[string]bool{"validation-upstream-b": true, "validation-upstream-default": true}
+			harness.backend.mu.Unlock()
+			status, body := normalTransportGateHTTPCall(t, harness, encoded)
+			receipts := normalTransportGateReceipts(harness.backend.snapshot(), "http")
+
+			wantReads := 0
+			if test.stale {
+				wantReads = 1
+			}
+			if reads != wantReads {
+				t.Fatalf("HTTP %d reserve reads = %d, want %d", status, reads, wantReads)
+			}
+			if !test.stale || test.readFailed {
+				if status != http.StatusTooManyRequests || len(receipts) < 2 || len(receipts) > 3 {
+					t.Fatalf("real reserve: status=%d reads=%d receipts=%v", status, reads, receipts)
+				}
+				for _, receipt := range receipts[1:] {
+					if receipt.accountID == "validation-upstream-a" {
+						t.Fatal("protected A was dispatched")
+					}
+				}
+				return
+			}
+			if status != http.StatusOK || bytes.Contains(body, []byte("usage_limit_reached")) || len(receipts) != 3 ||
+				receipts[1].accountID != "validation-upstream-b" || receipts[1].status != http.StatusTooManyRequests ||
+				receipts[2].accountID != "validation-upstream-a" || receipts[2].payload != receipts[1].payload {
+				t.Fatalf("HTTP %d receipts = %#v, want seed A, B/429, identical A/200", status, receipts)
+			}
+			harness.backend.assertNoFailure(t)
+		})
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -966,6 +967,62 @@ func testCodexTerminatingWSBrokerRotatesLaterPortableRequest(t *testing.T, unava
 		[]byte(`{"type":"response.completed","response":{"id":"response-b","end_turn":true}}`),
 	}) {
 		t.Fatalf("downstream writes = %#v", got)
+	}
+}
+
+func TestCodexTerminatingWSBrokerReplacementDNSFailure(t *testing.T) {
+	for _, persistent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("persistent=%t", persistent), func(t *testing.T) {
+			coordinator, _, _ := openCodexLeaseRuntimeTestCoordinator(t)
+			runtimeLease := newCodexWSBrokerContinuationRuntime(t, coordinator, "turn-a", "response-a")
+			plan := codexLeaseRuntimeTestPlan("turn-a", []CodexLeaseAttemptSlotPlan{
+				{AccountKey: "account-a", CandidateID: "candidate-a", Kind: CodexAttemptSlotDirect},
+				{AccountKey: "account-b", CandidateID: "candidate-b", Kind: CodexAttemptSlotDirect},
+			})
+			frame := codexTerminatingWSFrame("turn-a", "")
+			downstream := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{{messageType: websocket.TextMessage, payload: frame}, {err: io.EOF}}}
+			created := []byte(`{"type":"response.created","response":{"id":"response-b"}}`)
+			completed := []byte(`{"type":"response.completed","response":{"id":"response-b","end_turn":true}}`)
+			upstream := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{
+				{messageType: websocket.TextMessage, payload: created}, {messageType: websocket.TextMessage, payload: completed},
+			}}
+			failure := codexWSBrokerDialOutcome{err: &net.DNSError{Err: "temporary failure", IsTemporary: true}}
+			second := codexWSBrokerDialOutcome{conn: upstream, response: &http.Response{StatusCode: http.StatusSwitchingProtocols}}
+			dialer := &codexWSBrokerDialerStub{outcomes: map[codex.AccountKey][]codexWSBrokerDialOutcome{
+				"account-a": {{response: &http.Response{StatusCode: http.StatusTooManyRequests}, body: []byte(`{"error":{"type":"usage_limit_reached"}}`), err: websocket.ErrBadHandshake}},
+				"account-b": {failure, second},
+			}}
+			var upstreamDialer codexWSUpstreamDialer = dialer
+			if persistent {
+				// Exercise the production adapter's typed nil *websocket.Conn.
+				upstreamDialer = codexExplicitWSUpstreamDialer{executor: codexWebSocketExecutorFunc(func(ctx context.Context, choice RouteChoice, attempt CandidateAttempt, url string, header http.Header) (*websocket.Conn, *http.Response, []byte, error) {
+					_, resp, body, _, err := dialer.Dial(ctx, choice, attempt, url, header, nil)
+					return nil, resp, body, err
+				})}
+				dialer.outcomes["account-b"] = []codexWSBrokerDialOutcome{failure, failure}
+			}
+			broker, err := newCodexTerminatingWSBroker(codexTerminatingWSBrokerConfig{
+				Plans: &codexWSBrokerPlannerStub{runtime: runtimeLease, slots: plan.Slots}, Upstream: upstreamDialer,
+				UpstreamURL: "wss://example.invalid/responses", DownstreamGeneration: 41,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = broker.Serve(context.Background(), downstream)
+			if persistent {
+				if err != nil || len(upstream.writtenPayloads()) != 0 || len(downstream.writtenPayloads()) != 1 {
+					t.Fatalf("persistent DNS failure: err=%v writes=%d", err, len(upstream.writtenPayloads()))
+				}
+				if ok, reason, err := runtimeLease.requestPlanningAvailable(plan.Key, plan.Accounts, plan.Authority); err != nil || !ok {
+					t.Fatalf("same-turn retry blocked after failed handshake: %s, %v", reason, err)
+				}
+			} else if err != nil || !reflect.DeepEqual(upstream.writtenPayloads(), [][]byte{frame}) || !reflect.DeepEqual(downstream.writtenPayloads(), [][]byte{created, completed}) {
+				t.Fatalf("failover: err=%v upstream=%q downstream=%q", err, upstream.writtenPayloads(), downstream.writtenPayloads())
+			}
+			if !reflect.DeepEqual(dialer.accounts, []codex.AccountKey{"account-a", "account-b", "account-b"}) {
+				t.Fatalf("unexpected dials: %v", dialer.accounts)
+			}
+		})
 	}
 }
 

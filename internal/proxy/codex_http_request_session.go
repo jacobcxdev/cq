@@ -86,6 +86,18 @@ type codexHTTPRoundTripError struct {
 	cause  error
 }
 
+// Only a failed dial with no connection or write evidence proves that
+// replay cannot submit a second model request. A generic timeout does not.
+func codexHTTPFailedBeforeConnect(err error) bool {
+	var failure *codexHTTPRoundTripError
+	if !errors.As(err, &failure) || failure == nil {
+		return false
+	}
+	f := failure.facts
+	return (failure.reason == codexHTTPTransportFailureDNS || failure.reason == codexHTTPTransportFailureConnect) &&
+		!f.GotConn && !f.WroteRequest && !f.WriteError && !f.GotFirstResponseByte
+}
+
 func (failure *codexHTTPRoundTripError) Error() string { return "Codex HTTP round trip failed" }
 
 func (failure *codexHTTPRoundTripError) Unwrap() error {
@@ -241,16 +253,32 @@ func (executor *CodexAttemptExecutor) DispatchFrozen(
 	if err := markDispatched(actual); err != nil {
 		return nil, actual, false, err
 	}
-	transportTrace := &codexHTTPTransportTrace{}
-	out = out.WithContext(httptrace.WithClientTrace(out.Context(), transportTrace.clientTrace()))
-	response, err := roundTripCodexWithTrace(executor.Transport.inner(), out)
-	if err != nil {
+	for retry := false; ; retry = true {
+		transportTrace := &codexHTTPTransportTrace{}
+		traced := out.WithContext(httptrace.WithClientTrace(out.Context(), transportTrace.clientTrace()))
+		response, err := roundTripCodexWithTrace(executor.Transport.inner(), traced)
+		if err == nil {
+			releaseBody = false
+			return response, actual, true, nil
+		}
 		err = newCodexHTTPRoundTripError(err, transportTrace.snapshot())
+		if retry || response != nil || ctx.Err() != nil || !codexHTTPFailedBeforeConnect(err) {
+			return response, actual, true, err
+		}
+		if request.Method != http.MethodGet {
+			if admissionErr := executor.admissionError(ctx, choice); admissionErr != nil {
+				return nil, actual, true, errors.Join(admissionErr, err)
+			}
+		}
+		next, cloneErr := cloneCodexTransportRequest(request.WithContext(ctx))
+		if cloneErr != nil {
+			return nil, actual, true, errors.Join(err, cloneErr)
+		}
+		// RoundTrip owns the first body. The retry has a fresh frozen reader.
+		applyCodexTransportCredentials(next, material)
+		out = next
+		emitCodexTrace(ctx, CodexTraceEvent{Phase: "attempt", Stage: "round_trip", Outcome: "retry", AccountHint: codexTraceAccountHint(choice.AccountKey), Reason: codexTraceErrorReason(err), Retry: true})
 	}
-	if err == nil {
-		releaseBody = false
-	}
-	return response, actual, true, err
 }
 
 // CodexHTTPRequestLifecycle is the narrow immutable-handle boundary required
@@ -599,7 +627,7 @@ accountsLoop:
 					Attempt: actual.Ordinal, Reason: codexTraceErrorReason(err), Retry: attemptIndex > 0 || accountIndex > 0, Failover: accountIndex > 0,
 				})
 				discardCodexHTTPRequestResponse(ctx, response)
-				if dispatched || marked {
+				if (dispatched || marked) && (response != nil || !codexHTTPFailedBeforeConnect(err)) {
 					return session.finishIndeterminate(ctx, result, err)
 				}
 				var reserveLimit *codexReserveLimitError
@@ -641,6 +669,13 @@ accountsLoop:
 						}
 						return result, nil
 					}
+				}
+				if dispatched || marked {
+					next, finishErr := result.Lifecycle.FinishRejected()
+					if finishErr == nil {
+						result.Lifecycle = next
+					}
+					return result, errors.Join(err, finishErr)
 				}
 				return session.abandonPrepared(ctx, result, err)
 			}

@@ -644,3 +644,48 @@ func TestCodexTerminatingWSBrokerLocalLimitDuringPrewarm(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexTerminatingWSBrokerQuotaRechecksTemporarilyUnavailableAccount(t *testing.T) {
+	for _, phase := range []string{"turn", "mid_turn"} {
+		t.Run(phase, func(t *testing.T) {
+			_, _, factory, ctx := codexWSQuotaReplanFixtureWithAnchor(t, "response-a-seed")
+			frame := func(extra string) []byte {
+				body := codexTerminatingWSFrame("turn-a", extra)
+				if phase != "turn" {
+					body = bytes.Replace(body, []byte(`"request_kind":"turn"`), []byte(`"request_kind":"compaction","compaction":"mid_turn"`), 1)
+				}
+				return body
+			}
+			delta := frame(`,"previous_response_id":"response-a-seed"`)
+			full := frame("")
+			created := []byte(`{"type":"response.created","response":{"id":"recovered"}}`)
+			completed := []byte(`{"type":"response.completed","response":{"id":"recovered","end_turn":true}}`)
+			recovered := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{
+				{messageType: websocket.TextMessage, payload: created},
+				{messageType: websocket.TextMessage, payload: completed},
+			}}
+			rejected := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{{messageType: websocket.TextMessage, payload: codexWSBrokerHard429()}}}
+			blocked := true
+			dialer := &codexWSExtraCreditsDialerStub{
+				codexWSBrokerDialerStub: &codexWSBrokerDialerStub{connections: map[codex.AccountKey][]websocketRelayConn{"account-a": {recovered}, "account-b": {rejected}}},
+				guard: &CodexExtraCreditsGuard{Policy: extraCreditPolicyFunc(func(key codex.AccountKey) (bool, error) {
+					return key == "account-b" || !blocked, nil
+				})},
+			}
+			closes := make(chan codexWSBrokerWrite, 2)
+			first := codexWSQuotaReplanServeFrames(t, ctx, factory, dialer, closes, delta)
+			if got := first.writtenPayloads(); len(got) != 0 || len(dialer.accounts) != 0 || len(closes) != 1 {
+				t.Fatalf("blocked delta: downstream=%q dials=%v closes=%d", got, dialer.accounts, len(closes))
+			}
+			<-closes
+			blocked = false
+			second := codexWSQuotaReplanServeFrames(t, ctx, factory, dialer, closes, full)
+			if got := second.writtenPayloads(); !reflect.DeepEqual(got, [][]byte{created, completed}) || len(closes) != 0 || !reflect.DeepEqual(dialer.accounts, []codex.AccountKey{"account-b", "account-a"}) {
+				t.Fatalf("full retry: downstream=%q closes=%d dials=%v", got, len(closes), dialer.accounts)
+			}
+			if got := recovered.writtenPayloads(); !reflect.DeepEqual(got, [][]byte{full}) {
+				t.Fatalf("recovered account got %q, want original portable frame", got)
+			}
+		})
+	}
+}

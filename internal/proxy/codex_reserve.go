@@ -116,6 +116,8 @@ type CodexReserveStatus struct {
 
 // CodexReserve is owned by the service; command mutations are atomic and durable.
 type CodexReserve struct {
+	// Use the same in-flight guard and retry deadlines as background reads.
+	Refresher CodexCapacityRefresher
 	// Schedule and DrainRate are bound before serving requests. Automatic
 	// release never changes the configured reserve or its explicit bypass.
 	Schedule   func() (codex.ResetAutomationState, error)

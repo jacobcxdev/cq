@@ -325,6 +325,9 @@ func (dialer codexExplicitWSUpstreamDialer) Dial(ctx context.Context, choice Rou
 		return nil, nil, nil, attempt, ErrCodexLeaseWriterUnavailable
 	}
 	conn, response, body, actual, err := executeCodexWebSocketAttempt(dialer.executor, ctx, choice, attempt, upstreamURL, header, onDispatch)
+	if conn == nil {
+		return nil, response, body, actual, err
+	}
 	return conn, response, body, actual, err
 }
 
@@ -1161,7 +1164,10 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 	resetCandidates := prepared.Dispatch.AccountUnavailableResetCandidates()
 	resetAvailable := len(resetCandidates) != 0
 	if reserveRetries < 0 {
-		reserveRetries = len(prepared.Dispatch.AccountUnavailableResetCandidates())
+		reserveRetries = len(resetCandidates)
+		if len(prepared.temporarilyUnavailable) != 0 {
+			reserveRetries++
+		}
 	}
 	if idleErr := codexWSIdleUpstreamError(active); idleErr != nil {
 		closeCodexWSActiveUpstream(active)
@@ -1313,11 +1319,18 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		}
 		lifecycle := dial.lifecycle
 		lifecycle.canResynchroniseOverload = broker.overloadRecoveryCheck(ctx, requestFrame, lifecycle.handle.record, choice, resetCandidates)
-		rotated, err := broker.serveDispatchedFrame(ctx, downstream, requestFrame, lifecycle, accounts, &accountIndex, resetAvailable, resetAvailable && reserveRetries > 0 && len(accounts) == 1, active, dial)
+		replanQuota := reserveRetries > 0 && (len(prepared.temporarilyUnavailable) != 0 || (resetAvailable && len(accounts) == 1))
+		rotated, err := broker.serveDispatchedFrame(ctx, downstream, requestFrame, lifecycle, accounts, &accountIndex, resetAvailable, replanQuota, active, dial)
 		if err == errCodexWSScheduledQuotaRetry {
 			return broker.serveFrameReserveAttempt(ctx, downstream, pending, active, reserveRetries)
 		}
 		if err == errCodexWSQuotaReplan {
+			if len(prepared.temporarilyUnavailable) != 0 {
+				if err := lifecycle.CompleteAccountUnavailableCycle(ctx, lifecycle.upstreamGeneration); err != nil {
+					return err
+				}
+				prepared.refreshStaleReserve(ctx, broker.config.Plans)
+			}
 			broker.config.Headers = broker.config.Headers.Clone()
 			deleteCodexTurnStateHeader(broker.config.Headers)
 			emitCodexTrace(ctx, CodexTraceEvent{Phase: "failover", Outcome: "replan", Reason: "capacity_exhausted", Retry: true, Failover: true})
@@ -1835,12 +1848,26 @@ func (broker *codexTerminatingWSBroker) connect(ctx context.Context, handle *Cod
 			return codexWSDialResult{err: lifecycleErr}
 		}
 		upstreamID := codexWSNewUpstreamID(ctx)
-		dialCtx := withCodexWSUpstreamID(ctx, upstreamID)
-		conn, response, body, actual, dialErr := broker.config.Upstream.Dial(dialCtx, choice, attempt, broker.config.UpstreamURL, broker.config.Headers, func(actual CandidateAttempt) {
-			receipt.attempt(actual.AccountKey)
-		})
-		if _, capturesHandshake := broker.config.Upstream.(codexExplicitWSUpstreamDialer); !capturesHandshake {
-			emitCodexWSHandshakePayload(dialCtx, response, body, choice, actual, dialErr)
+		// Only the upgrade runs here. Retry a transient connection failure once
+		// before sending response.create, under the same account and lease.
+		dial := func() (websocketRelayConn, *http.Response, []byte, CandidateAttempt, error) {
+			dialCtx := withCodexWSUpstreamID(ctx, upstreamID)
+			conn, response, body, actual, err := broker.config.Upstream.Dial(dialCtx, choice, attempt, broker.config.UpstreamURL, broker.config.Headers, func(actual CandidateAttempt) {
+				receipt.attempt(actual.AccountKey)
+			})
+			if _, capturesHandshake := broker.config.Upstream.(codexExplicitWSUpstreamDialer); !capturesHandshake {
+				emitCodexWSHandshakePayload(dialCtx, response, body, choice, actual, err)
+			}
+			return conn, response, body, actual, err
+		}
+		conn, response, body, actual, dialErr := dial()
+		if reason := codexWSHandshakeRetryReason(dialErr); reason != "" && conn == nil && response == nil && ctx.Err() == nil {
+			emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_dial", Outcome: "retry", UpstreamConnectionID: upstreamID, AccountHint: codexTraceAccountHint(choice.AccountKey), Retry: true, Reason: string(reason)})
+			if err := broker.checkDispatch(ctx, choice); err != nil {
+				return codexWSDialResult{lifecycle: lifecycle, err: err}
+			}
+			upstreamID = codexWSNewUpstreamID(ctx)
+			conn, response, body, actual, dialErr = dial()
 		}
 		if dialErr == nil && conn != nil {
 			*active = codexWSActiveUpstream{
@@ -2451,11 +2478,9 @@ func (broker *codexTerminatingWSBroker) finishHandshakeFailure(ctx context.Conte
 		if !pending.portable && resetAvailable {
 			return false, writeCodexWSAccountUnavailableClose(downstream)
 		}
-	} else if dial.wrapped.Found || dial.response != nil {
-		if err := lifecycle.FinishRejected(lifecycle.upstreamGeneration); err != nil {
-			return false, err
-		}
-	} else if err := lifecycle.Indeterminate(ctx, lifecycle.upstreamGeneration); err != nil {
+	} else if err := lifecycle.FinishRejected(lifecycle.upstreamGeneration); err != nil {
+		// No WebSocket was established, so no model request could have
+		// reached the provider, even when the handshake got no response.
 		return false, errors.Join(dial.err, err)
 	}
 	if dial.wrapped.AuthFailure && lifecycle.turnAdmitted && !resetAvailable {
