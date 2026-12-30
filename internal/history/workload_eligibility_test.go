@@ -52,4 +52,18 @@ func TestWorkloadEligibilitySurvivesRestartAndRejectsMixedRoutes(t *testing.T) {
 	if got := read(at.Add(10 * time.Minute)); len(got) != 0 {
 		t.Fatalf("mixed eligibility = %q", got)
 	}
+	now := at.Add(10 * time.Minute)
+	snap, err := fresh.ReadWorkload(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, active := snap.codexWorkloadScope("a", now); active == nil || !*active {
+		t.Fatal("mixed routes lost evidence of local activity")
+	}
+	if _, active := snap.codexWorkloadScope("b", now); active == nil || *active {
+		t.Fatal("idle account with complete observation should report no local activity")
+	}
+	if _, active := snap.codexWorkloadScope("b", now.Add(3*time.Minute)); active != nil {
+		t.Fatal("stale snapshot reported local activity status")
+	}
 }

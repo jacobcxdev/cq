@@ -9,8 +9,12 @@ and WebSocket turns to finish. Each broker WebSocket session reconnects with
 `1012` after its current turn completes; idle sessions reconnect immediately.
 Normal package upgrades allow one second for drainage. If active work cannot
 finish in that time, CQ resumes admissions on the previous runtime and defers
-the upgrade. The retained candidate refresh service automatically retries the
-handoff after deferral; repeating the package upgrade is not required. Inspect
+the upgrade. The retained refresh service retries automatically, allowing
+2, 4, 8, 16, then up to 30 seconds for each drain. CQ reopens admissions
+between attempts. An individual request that outlasts every attempt can still
+defer activation. While the previous proxy serves traffic, the new refresh
+service can also update an idle, CQ-managed Desktop instance. An active
+Desktop does not have to quit for the proxy to upgrade. Inspect
 `cq service status --json` for the active/pending versions and upgrade phase.
 Raw relayed WebSocket connections
 must close before upgrading. New connections can wait in the kernel backlog
@@ -59,8 +63,9 @@ for drainage. Normal `service install` and Homebrew upgrades use one second.
 The stable package executable remains the ownership identity. LaunchAgent
 arguments name retained runtime copies; the proxy's startup reads the journal
 to select the committed copy or recover an unfinished handoff. Compatible
-upgrade does not boot out the proxy job. Refresh changes only after runtime
-commit. Linux and Windows runtime upgrades are unsupported.
+upgrade does not boot out the proxy job. The candidate refresh job can run before
+commit to retry a pending upgrade. Windows uses a separate MSI handoff.
+The retained listener protocol applies only to macOS.
 
 ## Journal recovery protocol boundary
 

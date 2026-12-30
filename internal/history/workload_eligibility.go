@@ -39,9 +39,16 @@ func (e *workloadEligibility) UnmarshalJSON(data []byte) error {
 // on this physical account had the same eligible set. Counts and durations
 // alone cannot split a measured quota rate between overlapping pools.
 func (s WorkloadSnapshot) CodexEligibleAccounts(account string, now time.Time) []string {
+	keys, _ := s.codexWorkloadScope(account, now)
+	return keys
+}
+
+// Only continuous local observation can distinguish an idle proxy from
+// one that served a mixture of routes on the same physical account.
+func (s WorkloadSnapshot) codexWorkloadScope(account string, now time.Time) ([]string, *bool) {
 	from := s.AsOf.Add(-workloadInterval)
 	if account == "" || s.Coverage != "local_proxy" || s.AsOf.After(now) || now.Sub(s.AsOf) > workloadFreshness || !s.coversInterval(from, s.AsOf) {
-		return nil
+		return nil, nil
 	}
 	var set workloadEligibility
 	for _, b := range s.Buckets {
@@ -53,17 +60,17 @@ func (s WorkloadSnapshot) CodexEligibleAccounts(account string, now time.Time) [
 				continue
 			}
 			if c.Eligibility == "" || (set != "" && c.Eligibility != set) {
-				return nil
+				return nil, new(true)
 			}
 			set = c.Eligibility
 		}
 	}
 	if set == "" {
-		return nil
+		return nil, new(false)
 	}
 	keys := strings.Split(string(set), "\x00")
 	if !slices.Contains(keys, account) {
-		return nil
+		return nil, new(true)
 	}
-	return keys
+	return keys, new(true)
 }

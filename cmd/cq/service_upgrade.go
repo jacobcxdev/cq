@@ -42,10 +42,15 @@ func (lifecycle *serviceLifecycle) reconcilePendingUpgrade(ctx context.Context, 
 		digest = installstate.DigestFile
 	}
 	nextRefresh := time.Now().Add(30 * time.Minute)
+	// The foreground hook already tried a one-second drain. Repeating that
+	// budget starves a busy service even if every turn finishes normally.
+	budget := 2 * time.Second
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		backoff := 5 * time.Second
+		var busy bool
 		done, err := func() (done bool, returnErr error) {
 			lock, err := lifecycle.MutationLocker.Acquire()
 			if errors.Is(err, installer.ErrInstallationInProgress) {
@@ -122,7 +127,14 @@ func (lifecycle *serviceLifecycle) reconcilePendingUpgrade(ctx context.Context, 
 			if status.Proxy.Registered && (!status.Proxy.Running || !status.Proxy.Healthy) {
 				return false, nil // Known managed proxy is still starting/recovering.
 			}
-			receipt, err = lifecycle.upgradeWithWaitTimeout(ctx, installstate.OwnerHomebrew, candidate.Path, time.Second)
+			receipt, err = lifecycle.upgradeWithWaitTimeout(ctx, installstate.OwnerHomebrew, candidate.Path, budget)
+			if err == nil && receipt.Phase == "deferred" && receipt.ErrorCode == "quiet_deadline" {
+				// Let the backlog clear between attempts. Stay within the
+				// predecessor's bounded handoff protocol, even on long streams.
+				busy = true
+				backoff = max(backoff, 2*budget)
+				budget = min(2*budget, 30*time.Second)
+			}
 			var rpcErr *url.Error
 			var networkErr net.Error
 			if ctx.Err() == nil && errors.As(err, &rpcErr) && errors.As(rpcErr.Err, &networkErr) {
@@ -181,6 +193,15 @@ func (lifecycle *serviceLifecycle) reconcilePendingUpgrade(ctx context.Context, 
 		if err != nil || done {
 			return err
 		}
+		// Only check Desktop between attempts, with admissions open and
+		// the installer lock released. Never block activation on app idleness.
+		if busy && lifecycle.reconcileIdleDesktop != nil {
+			check, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			if err := lifecycle.reconcileIdleDesktop(check); err != nil && ctx.Err() == nil {
+				fmt.Fprintf(os.Stderr, "cq: pending desktop reconciliation: %v\n", err)
+			}
+			cancel()
+		}
 		if !time.Now().Before(nextRefresh) {
 			if refresh != nil {
 				if err := refresh(); err != nil {
@@ -189,7 +210,7 @@ func (lifecycle *serviceLifecycle) reconcilePendingUpgrade(ctx context.Context, 
 			}
 			nextRefresh = time.Now().Add(30 * time.Minute)
 		}
-		if err := wait(ctx, 5*time.Second); err != nil {
+		if err := wait(ctx, backoff); err != nil {
 			return err
 		}
 	}

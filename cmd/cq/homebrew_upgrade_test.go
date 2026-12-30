@@ -93,7 +93,7 @@ cask "cq" do
 end
 `
 	caskPath := filepath.Join(t.TempDir(), "cq.rb")
-	if err := os.WriteFile(caskPath, []byte(caskContent), 0o600); err != nil {
+	if err := os.WriteFile(caskPath, []byte(caskContent), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if format {

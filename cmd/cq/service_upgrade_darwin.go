@@ -77,6 +77,7 @@ func reconcileDarwinRefreshRuntime(ctx context.Context, refresh func() error) er
 	if err != nil {
 		return err
 	}
+	lifecycle.reconcileIdleDesktop = reconcileDarwinDesktopUpgrade
 	return lifecycle.reconcilePendingUpgrade(ctx, receipt.Candidate, refresh)
 }
 

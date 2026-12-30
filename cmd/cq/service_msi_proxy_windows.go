@@ -27,6 +27,7 @@ type msiProxyRecovery struct {
 func init() {
 	windowsMSIProxyHook = runWindowsMSIProxyHook
 	windowsMSIPendingReplacement = pendingWindowsMSIReplacement
+	watchWindowsMSIDrain = serveWindowsMSIDrain
 }
 
 // ProcessComponents drops the predecessor's reference before its uninstall
@@ -186,27 +187,63 @@ func prepareWindowsMSIProxy(ctx context.Context, executable, recordPath string) 
 	}
 
 	var process windows.Handle
-	if record.Standalone {
+	if !listenerAbsent {
 		process, err = openWindowsMSIProxyProcess(ctx, uint32(runtime.PID), executable)
 		if err != nil {
 			return err
 		}
 		defer windows.CloseHandle(process)
 	}
+	// Older executables do not advertise a drain endpoint. Once advertised,
+	// failure to reach it or obtain a live acknowledgement must abort prepare.
+	if status.MSIProxyDrain && !listenerAbsent {
+		drain, err := requestWindowsMSIDrain(ctx, runtime.PID)
+		if err != nil {
+			return fmt.Errorf("drain CQ proxy before replacement: %w", err)
+		}
+		defer drain.Close()
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, windowsProxyStopBudget)
+		defer cancel()
+	}
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
-	if err := fsutil.SecureAtomicWrite(fsutil.OSFileSystem{}, recordPath, data); err != nil {
-		return err
+	if listenerAbsent {
+		return fsutil.SecureAtomicWrite(fsutil.OSFileSystem{}, recordPath, data)
 	}
-	if !record.Standalone {
-		if !status.Proxy.Running {
-			return nil
+	stop := func() error {
+		if !status.MSIProxyDrain {
+			// A legacy proxy remains open during scheduler validation. Recheck
+			// its identity and sockets at the last possible point before stop.
+			if err := verifyWindowsMSIProxyProcess(ctx, process, uint32(runtime.PID), executable); err != nil {
+				return err
+			}
+			if err := checkLegacyWindowsMSIIdle(ctx, runtime.Listener, runtime.PID); err != nil {
+				return err
+			}
 		}
-		// Keep the task registered so a failed file replacement can restart it.
-		return lifecycle.Platform.(*windowsTaskServicePlatform).stopMSIProxy(ctx, runtime.PID)
+		// A refused preflight must not arm RestoreCQOnError. Persist recovery
+		// only once every admission and ownership check has passed.
+		if err := fsutil.SecureAtomicWrite(fsutil.OSFileSystem{}, recordPath, data); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if record.Standalone {
+			return terminateStandaloneMSIProxy(process)
+		}
+		return installedWindowsTasks.stopMSIProxyInstance(ctx, runtime.PID)
 	}
+	if record.Standalone {
+		return stop()
+	}
+	return lifecycle.Platform.(*windowsTaskServicePlatform).stopMSIProxy(ctx, runtime.PID, stop)
+}
+
+func terminateStandaloneMSIProxy(process windows.Handle) error {
 	if err := windows.TerminateProcess(process, 0); err != nil {
 		wait, waitErr := windows.WaitForSingleObject(process, 0)
 		if waitErr == nil && wait == windows.WAIT_OBJECT_0 {
@@ -224,15 +261,37 @@ func prepareWindowsMSIProxy(ctx context.Context, executable, recordPath string) 
 	return nil
 }
 
-func (platform *windowsTaskServicePlatform) stopMSIProxy(ctx context.Context, pid int) error {
-	proxy, err := platform.inspect(ctx, windowsProxyTask)
+// The paused listener cannot answer HTTP health probes. Recheck the secured
+// task definition, user, and instance before stopping the verified process.
+func (platform *windowsTaskServicePlatform) stopMSIProxy(ctx context.Context, pid int, stop func() error) error {
+	status, state, err := platform.inspectTask(ctx, windowsProxyTask)
 	if err != nil {
 		return err
 	}
-	if !proxy.Healthy || proxy.PID != pid {
+	if !status.Running || pid <= 0 || len(state.EnginePIDs) != 1 || int(state.EnginePIDs[0]) != pid {
 		return errors.New("scheduled CQ proxy changed during MSI handoff")
 	}
-	return platform.endAndWait(ctx, windowsProxyTaskPath)
+	if err := stop(); err != nil {
+		return err
+	}
+	return platform.waitTaskStopped(ctx, windowsProxyTaskPath)
+}
+
+// Stop only the matched IRunningTask. A task-wide /End could kill a new
+// instance, and terminating a scheduled process bypasses its normal stop path.
+func (folder windowsTaskFolder) stopMSIProxyInstance(ctx context.Context, pid int) error {
+	script := fmt.Sprintf(`$ErrorActionPreference='Stop'
+$service=New-Object -ComObject 'Schedule.Service'
+$service.Connect()
+$instances=$service.GetFolder('%s').GetTask('Proxy').GetInstances(0)
+if ($instances.Count -ne 1) { throw 'CQ proxy instance count changed' }
+$instance=$instances.Item(1)
+if ([uint32]$instance.EnginePID -ne %d) { throw 'CQ proxy instance changed' }
+$instance.Stop()`, folder.path(), pid)
+	if _, err := runWindowsTaskPowerShell(ctx, script); err != nil {
+		return fmt.Errorf("stop scheduled CQ proxy instance: %w", err)
+	}
+	return nil
 }
 
 func digestWindowsMSIPredecessor(executable string) (string, error) {
@@ -265,6 +324,23 @@ func openWindowsMSIProxyProcess(ctx context.Context, pid uint32, executable stri
 }
 
 func verifyWindowsMSIProxyProcess(ctx context.Context, handle windows.Handle, pid uint32, executable string) error {
+	if err := verifyWindowsMSIUserSession(handle, pid); err != nil {
+		return err
+	}
+	// Validate the image on the same handle used for termination. Recheck the
+	// listener afterwards so a stale netstat observation cannot select a PID.
+	image, err := windowsProcessImageFromHandle(handle)
+	if err != nil {
+		return err
+	}
+	listener := inspectWindowsProxyRuntime(ctx, executable)
+	if !sameServiceExecutable(image, executable) || !listener.Healthy || listener.PID != int(pid) {
+		return errors.New("CQ proxy identity changed")
+	}
+	return nil
+}
+
+func verifyWindowsMSIUserSession(handle windows.Handle, pid uint32) error {
 	var token windows.Token
 	if err := windows.OpenProcessToken(handle, windows.TOKEN_QUERY, &token); err != nil {
 		return err
@@ -283,17 +359,7 @@ func verifyWindowsMSIProxyProcess(ctx context.Context, handle windows.Handle, pi
 		windows.ProcessIdToSessionId(pid, &session) != nil ||
 		windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &currentSession) != nil ||
 		session != currentSession {
-		return errors.New("standalone CQ proxy belongs to another user or session")
-	}
-	// Validate the image on the same handle used for termination. Recheck the
-	// listener afterwards so a stale netstat observation cannot select a PID.
-	image, err := windowsProcessImageFromHandle(handle)
-	if err != nil {
-		return err
-	}
-	listener := inspectWindowsProxyRuntime(ctx, executable)
-	if !sameServiceExecutable(image, executable) || !listener.Healthy || listener.PID != int(pid) {
-		return errors.New("standalone CQ proxy identity changed")
+		return errors.New("CQ MSI peer belongs to another user or session")
 	}
 	return nil
 }

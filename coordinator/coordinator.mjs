@@ -239,13 +239,14 @@ function activeObservation(state, observation, now) {
     }
   }
   for (const [name, window] of Object.entries(windows || {})) {
+    delete window.workload_active
     const alternatives = Object.values(state.devices).filter(device => !device.revoked)
       .map(device => device.burn?.[observation.account]?.[name])
       .filter(sample => sample?.reset_at === window.reset_at && sample.observed_at > now - observationLifetime)
       .sort((a, b) => b.observed_at - a.observed_at)
-    // The most recent qualified measurement represents the physical account.
-    // Balance samples with no measured burn cannot replace it or renew its age.
-    const sample = alternatives[0]
+    // A newer estimate must not erase a fresh directly observed rate.
+    // Keep recent demand independent of the rate used to attribute routes.
+    const sample = alternatives.find(evidence => evidence.rate_source === 'observed') ?? alternatives[0]
     if (sample) {
       for (const key of burnFields) {
         if (key in sample) window[key] = sample[key]
@@ -259,9 +260,13 @@ function activeObservation(state, observation, now) {
       .map(device => device.scopes?.[observation.account]?.[name])
       .filter(scope => scope?.reset_at === window.reset_at && scope.observed_at > now - observationLifetime)
     if (scopes.length > 1) {
-      const scope = scopes.map(sample => sample.eligible_accounts?.length ?
-        new Set([...sample.eligible_accounts, observation.account]) : new Set([observation.account]))
-      window.eligible_accounts = [...scope[0]].filter(account => scope.every(eligible => eligible.has(account))).sort()
+      // An idle peer can see the same physical burn. An active peer with
+      // mixed routes cannot safely inherit another device's portability.
+      const routes = scopes.filter(sample => sample.eligible_accounts?.length)
+        .map(sample => new Set([...sample.eligible_accounts, observation.account]))
+      if (!routes.length) delete window.eligible_accounts
+      else if (scopes.some(sample => sample.unscoped_work)) window.eligible_accounts = [observation.account]
+      else window.eligible_accounts = [...routes[0]].filter(account => routes.every(set => set.has(account))).sort()
     }
     if (scopes.length > 1 || !(window.forecast_until > now)) {
       delete window.forecast_until
@@ -307,6 +312,9 @@ function rememberScopes(device, record) {
     const old = byWindow[name]
     if (old && old.observed_at > record.observed_at) continue
     const sample = { observed_at: record.observed_at, reset_at: window.reset_at, eligible_accounts: window.eligible_accounts }
+    // Older clients cannot distinguish positive measured use from local work.
+    const positive = measured(window) && (window.recent_pct_per_second > 0 || window.burn_pct_per_second > 0)
+    if (!window.eligible_accounts?.length && (window.workload_active ?? positive)) sample.unscoped_work = true
     if (!old || withoutTime(old) !== withoutTime(sample)) changed = true
     byWindow[name] = sample
   }
@@ -395,6 +403,10 @@ function observedWindow(value, at) {
   if ('eligible_accounts' in value) {
     if (!opaqueIDs(value.eligible_accounts)) bad('invalid_window')
     result.eligible_accounts = [...new Set(value.eligible_accounts)].sort()
+  }
+  if ('workload_active' in value) {
+    if (typeof value.workload_active !== 'boolean') bad('invalid_window')
+    result.workload_active = value.workload_active
   }
   return result
 }

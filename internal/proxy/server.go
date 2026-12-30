@@ -120,6 +120,7 @@ type Server struct {
 	// public work to the selected private worker instead of running normal
 	// proxy semantics in the supervisor process.
 	RuntimeNormalHandler http.Handler
+	WatchUpgrade         func(context.Context, int, func(context.Context) error, func())
 	runtimeUpgrade       *RuntimeUpgradeAdmission
 	// RuntimeCallerCredentials remain worker-local. The runtime handler uses
 	// safe caller subject IDs to restore only the credential authorised by the
@@ -299,6 +300,19 @@ func (s *Server) serveWithIngress(ctx context.Context, listener net.Listener, wr
 		IdleTimeout:       120 * time.Second,
 	}
 
+	if s.WatchUpgrade != nil {
+		tcp, ok := listener.(*net.TCPListener)
+		if !ok {
+			return ErrRuntimeUpgradeUnsupported
+		}
+		paused, stopWatch, err := s.standaloneUpgrade(ctx, tcp, serveListener, srv)
+		if err != nil {
+			return err
+		}
+		defer stopWatch()
+		serveListener = paused
+	}
+
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var startupValidation codexHTTPStartupValidationRun
@@ -358,7 +372,11 @@ func (s *Server) serveWithIngress(ctx context.Context, listener net.Listener, wr
 	}()
 
 	if s.CodexResetScheduler != nil && s.CodexHTTPStartupValidation == nil && s.CodexCanaryStop == nil {
-		if err := s.CodexResetScheduler.Activate(ctx, NewRuntimeUpgradeAdmission()); err != nil {
+		gate := s.runtimeUpgrade
+		if gate == nil {
+			gate = NewRuntimeUpgradeAdmission()
+		}
+		if err := s.CodexResetScheduler.Activate(ctx, gate); err != nil {
 			stop()
 			return err
 		}
@@ -487,17 +505,7 @@ func (s *Server) RuntimeHandler() (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	gate := NewRuntimeUpgradeAdmission()
-	s.runtimeUpgrade = gate
-	// Passthrough WebSockets retain their HTTP admission until the socket closes.
-	// A nonnil broker must explicitly support reversible turn admission.
-	compatible := s.CodexWebSocketBroker == nil
-	if broker, ok := s.CodexWebSocketBroker.(interface {
-		SetRuntimeUpgradeAdmission(*RuntimeUpgradeAdmission)
-	}); ok {
-		broker.SetRuntimeUpgradeAdmission(gate)
-		compatible = true
-	}
+	gate, compatible := s.installUpgradeAdmission()
 	displayCtx, stopDisplayRefresh := context.WithCancel(context.Background())
 	return runtimeDrainHandler{
 		Handler: handler, server: s, upgrade: gate, upgradeCompatible: compatible,
@@ -2543,4 +2551,19 @@ func diagnosticsErrorCode(errType, message string) string {
 	default:
 		return errType
 	}
+}
+
+func (s *Server) installUpgradeAdmission() (*RuntimeUpgradeAdmission, bool) {
+	gate := NewRuntimeUpgradeAdmission()
+	s.runtimeUpgrade = gate
+	// Passthrough WebSockets retain their HTTP admission until the socket closes.
+	// A nonnil broker must explicitly support reversible turn admission.
+	compatible := s.CodexWebSocketBroker == nil
+	if broker, ok := s.CodexWebSocketBroker.(interface {
+		SetRuntimeUpgradeAdmission(*RuntimeUpgradeAdmission)
+	}); ok {
+		broker.SetRuntimeUpgradeAdmission(gate)
+		compatible = true
+	}
+	return gate, compatible
 }

@@ -200,6 +200,7 @@ func codexCallerBearerExpiry(accessToken string) time.Time {
 
 var runProxyRuntimeRoleFn = runProxyRuntimeRole
 
+var watchWindowsMSIDrain func(ctx context.Context, pid int, pause func(context.Context) error, resume func())
 var runPlatformRuntimeUpgradeEntry = func([]string) (bool, error) { return false, nil }
 var configurePlatformRuntimeUpgrade = func(context.Context, *proxy.RuntimeSupervisor, *os.File, proxy.LifecycleHolderProof) error {
 	return nil
@@ -1795,6 +1796,9 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		var mode proxy.RuntimeModeEvidenceStore
 		if resilienceState != nil {
 			mode = resilienceState.RuntimeMode
+		}
+		if cfg.Port == configuredPort && activeCanary == nil && intent == nil {
+			srv.WatchUpgrade = watchWindowsMSIDrain
 		}
 		err = srv.ServeAdoptedListenerWithCallerAuthority(proxyCtx, standaloneListener, admissions, credentialSource, mode)
 	} else {

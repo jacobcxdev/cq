@@ -135,7 +135,10 @@ timing. An additional device provides evidence about current burn, ordinary
 historical burn, and the accounts eligible for its workload. CQ chooses one
 measurement for each physical quota window. For overlapping observations it
 uses the common eligible accounts and avoids applying one device’s calibrated
-traffic forecast to both. Raw traffic, model history, and provider credentials
+traffic forecast to both. A device with continuous coverage but no local
+work can observe the same balance changes without restricting which accounts
+can serve the other device. Mixed or unknown active routes stay conservative.
+Raw traffic, model history, and provider credentials
 stay on the device. Independent pools such as Codex Cyber still have their own
 routing eligibility and display scope.
 
