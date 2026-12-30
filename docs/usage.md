@@ -860,6 +860,13 @@ cq proxy status --instance-state-root PATH
 
 `GET /health` proves runtime reachability only; strict status checks broader ownership and runtime facts.
 
+On Windows, the MSI asks a compatible proxy to stop admitting new requests
+and finish active streams and WebSocket turns before replacing its executable.
+If the drain fails, the installer leaves the predecessor running. A proxy
+without drain support needs all clients to disconnect for the first upgrade.
+The Windows listener closes during replacement, so new connections may need
+to retry. Desktop adoption has its own idle checks.
+
 On Windows, reconciled status checks the registered proxy task, its listener,
 and local health. After a proxy restart, strict status stays degraded until
 the running proxy observes a completed Codex HTTP or WebSocket response.

@@ -49,6 +49,7 @@ type serviceStatus struct {
 	ActiveRuntimeVersion  string             `json:"active_runtime_version,omitempty"`
 	PendingRuntimeVersion string             `json:"pending_runtime_version,omitempty"`
 	UpgradePhase          string             `json:"upgrade_phase,omitempty"`
+	MSIProxyDrain         bool               `json:"msi_proxy_drain,omitempty"`
 }
 
 type servicePlatform interface {
@@ -121,6 +122,7 @@ type serviceLifecycle struct {
 	RuntimeReceipt        func() (proxy.RuntimeUpgradeReceiptV1, error)
 	RuntimeExecutable     string
 	refreshExecuting      bool
+	reconcileIdleDesktop  func(context.Context) error
 }
 
 func (lifecycle *serviceLifecycle) Install(ctx context.Context, owner installstate.Owner) (returnErr error) {
@@ -319,6 +321,7 @@ func (lifecycle *serviceLifecycle) Status(ctx context.Context) (serviceStatus, e
 		return serviceStatus{}, fmt.Errorf("inspect services: %w", err)
 	}
 	status.SchemaVersion = serviceStatusSchemaVersion
+	status.MSIProxyDrain = watchWindowsMSIDrain != nil
 	record, err := lifecycle.Store.LoadForStatus()
 	if err == nil {
 		status.Owner = record.Owner

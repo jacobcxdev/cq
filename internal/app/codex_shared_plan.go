@@ -797,7 +797,9 @@ func sharedObservations(input codexResetRecommendationInputs, ids *resetcoord.Id
 					id = account.Email
 				}
 				key := history.BurnRateKey{ProviderID: string(provider.Codex), AccountKey: id, Window: string(name)}
-				if estimate, ok := input.estimates.Get(key); ok && estimate.RecentRatePctPerS != nil && finiteSharedDemandRate(*estimate.RecentRatePctPerS) {
+				estimate, _ := input.estimates.Get(key)
+				scoped.WorkloadActive = estimate.WorkloadActive
+				if estimate.RecentRatePctPerS != nil && finiteSharedDemandRate(*estimate.RecentRatePctPerS) {
 					rate := *estimate.RecentRatePctPerS
 					scoped.RecentPctPerSecond = &rate
 				} else if window.RateSource == aggregate.ResetRateObserved && finiteSharedDemandRate(window.BurnPctPerS) {

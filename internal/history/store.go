@@ -77,6 +77,7 @@ type RateEstimate struct {
 	RecentThroughUnix int64
 	WorkloadForecast  *quota.WorkloadForecast
 	EligibleAccounts  []string // Observed eligible routes for a homogeneous weekly workload.
+	WorkloadActive    *bool    // Nil when local activity cannot be established.
 }
 
 // RateEstimates is the rich read-side snapshot for burn-rate consumers.
@@ -483,16 +484,20 @@ func usageEstimates(state *BurnState, providerResults map[string][]quota.Result,
 					state.LastRemainingPctExact = cloneExact(window.RemainingPctExact)
 				}
 				estimate.RecentRatePctPerS = recentBurnRate(state, window, nowEpoch)
-				if estimate.RecentRatePctPerS != nil {
-					estimate.RecentFromUnix = state.Recent.StartedAtUnix
-					estimate.RecentThroughUnix = state.Recent.SampleAtUnix
-					if providerID == "codex" && name == quota.Window7Day && result.CacheAge == 0 {
-						at := time.Unix(nowEpoch, 0).UTC()
-						estimate.EligibleAccounts = workload.CodexEligibleAccounts(result.AccountKey, at)
+				if providerID == "codex" && name == quota.Window7Day && result.CacheAge == 0 {
+					at := time.Unix(nowEpoch, 0).UTC()
+					keys, active := workload.codexWorkloadScope(result.AccountKey, at)
+					estimate.WorkloadActive = active
+					if estimate.RecentRatePctPerS != nil {
+						estimate.EligibleAccounts = keys
 						if h := state.Workload; h != nil && h.Route == result.AccountKey && h.Epoch == window.ResetAtUnix {
 							estimate.WorkloadForecast = h.forecast(workload, at, *estimate.RecentRatePctPerS)
 						}
 					}
+				}
+				if estimate.RecentRatePctPerS != nil {
+					estimate.RecentFromUnix = state.Recent.StartedAtUnix
+					estimate.RecentThroughUnix = state.Recent.SampleAtUnix
 				}
 				estimates[key] = estimate
 			}

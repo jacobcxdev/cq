@@ -87,6 +87,7 @@ type Observation struct {
 }
 
 type ObservedWindow struct {
+	WorkloadActive           *bool    `json:"workload_active,omitempty"`
 	RecentPctPerSecond       *float64 `json:"recent_pct_per_second,omitempty"`
 	OrdinaryPctPerSecond     *float64 `json:"ordinary_pct_per_second,omitempty"`
 	ForecastRatePctPerSecond *float64 `json:"forecast_rate_pct_per_second,omitempty"`

@@ -33,7 +33,7 @@ func reconcileDarwinDesktopUpgrade(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if receipt.Phase != "committed" || !sameServiceExecutable(executable, receipt.Candidate.Path) {
+	if !sameServiceExecutable(executable, receipt.Candidate.Path) {
 		return nil
 	}
 	record, err := (installstate.Store{FS: fsys, Roots: roots}).Load()
@@ -43,7 +43,7 @@ func reconcileDarwinDesktopUpgrade(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if record.Owner != installstate.OwnerHomebrew || record.BinaryDigest != receipt.Candidate.SHA256 {
+	if record.Owner != installstate.OwnerHomebrew || !darwinDesktopUpgradeEligible(receipt, record.BinaryDigest) {
 		return nil
 	}
 	home, err := os.UserHomeDir()
@@ -55,5 +55,13 @@ func reconcileDarwinDesktopUpgrade(ctx context.Context) error {
 		return err
 	}
 	controller := codexdesktop.Controller{Root: root, Executable: record.Executable}
-	return controller.ReconcileDarwinDesktopUpgrade(ctx, record.BinaryDigest)
+	return controller.ReconcileDarwinDesktopUpgrade(ctx, receipt.Candidate.SHA256)
+}
+
+// The controller also checks the installed executable digest, app ownership,
+// drafts and idle state before requesting a graceful quit. An idle Desktop
+// holding an old connection must not have to wait for that connection to drain.
+func darwinDesktopUpgradeEligible(receipt proxy.RuntimeUpgradeReceiptV1, ownerDigest string) bool {
+	return receipt.Phase == "committed" && ownerDigest == receipt.Candidate.SHA256 ||
+		receipt.Phase == "deferred" && receipt.ErrorCode == "quiet_deadline" && ownerDigest == receipt.Previous.SHA256
 }

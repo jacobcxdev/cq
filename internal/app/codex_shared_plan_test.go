@@ -348,7 +348,7 @@ func TestSharedPlanningMatchesSingleDeviceWithSameInputs(t *testing.T) {
 				state.Hint = &remote
 			}
 			recent := 17 * unit
-			input.estimates = history.RateEstimates{{ProviderID: "codex", AccountKey: "workspace", Window: "7d"}: {RecentRatePctPerS: &recent}}
+			input.estimates = history.RateEstimates{{ProviderID: "codex", AccountKey: "workspace", Window: "7d"}: {RecentRatePctPerS: &recent, WorkloadActive: new(true)}}
 			historySource := &hintHistory{ordinary: map[history.BurnRateKey]float64{{ProviderID: "codex", AccountKey: "workspace", Window: "7d"}: 4 * unit}}
 			state.Observations = sharedObservations(input, ids, historySource)
 			loc, err := input.recommend(&aggregate.ResetScheduleConstraints{AllowedCredits: []aggregate.ResetScheduleCreditRef{{AccountKey: "mac", CreditID: "credit"}}})
@@ -404,6 +404,7 @@ func TestSharedPlanningMatchesSingleDeviceWithSameInputs(t *testing.T) {
 			}
 			observed := state.Observations[0].Windows["7d"]
 			if observed.OrdinaryPctPerSecond == nil || *observed.OrdinaryPctPerSecond != 4*unit ||
+				observed.WorkloadActive == nil || !*observed.WorkloadActive ||
 				observed.RecentPctPerSecond == nil || *observed.RecentPctPerSecond != recent ||
 				observed.ForecastRatePctPerSecond == nil || *observed.ForecastRatePctPerSecond != forecast.Rate || observed.ForecastUntil != forecast.Until.Unix() {
 				t.Fatalf("qualified history lost in shared projection: %+v", observed)

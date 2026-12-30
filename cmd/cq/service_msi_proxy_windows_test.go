@@ -63,14 +63,25 @@ func TestWindowsMSIScheduledProxyHandoff(t *testing.T) {
 				// Task Scheduler and the listener agree on a healthy replacement.
 				runner.proxyPID++
 				runner.enginePIDs[windowsProxyTaskPath] = []uint32{runner.proxyPID}
-			case "stop failed":
-				runner.failOnce[strings.Join(stop, "\x00")] = fmt.Errorf("task busy")
 			}
-			err := platform.stopMSIProxy(ctx, pid)
+			platform.inspectProxy = func(context.Context, string) componentStatus {
+				t.Fatal("paused proxy cannot serve health probes")
+				return componentStatus{}
+			}
+			stopped := false
+			err := platform.stopMSIProxy(ctx, pid, func() error {
+				stopped = true
+				if tc == "stop failed" {
+					return errors.New("task busy")
+				}
+				runner.running[windowsProxyTaskPath] = false
+				delete(runner.enginePIDs, windowsProxyTaskPath)
+				return nil
+			})
 			if (err == nil) != (tc == "running") {
 				t.Fatalf("stop: %v", err)
 			}
-			if hasWindowsTaskCall(runner.calls, stop) != (tc != "replaced") ||
+			if hasWindowsTaskCall(runner.calls, stop) || stopped != (tc != "replaced") ||
 				runner.running[windowsProxyTaskPath] != (tc != "running") ||
 				runner.tasks[windowsProxyTaskPath] == nil {
 				t.Fatalf("unexpected handoff: %v", runner.calls)

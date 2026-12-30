@@ -134,6 +134,14 @@ func TestHomebrewInstallBoundsRuntimeDrain(t *testing.T) {
 }
 
 func TestHomebrewInstallKeepsPendingPackageUntilAutomaticActivation(t *testing.T) {
+	testHomebrewPendingActivation(t, false)
+}
+
+func TestHomebrewPendingUpgradeUnderContinuousTraffic(t *testing.T) {
+	testHomebrewPendingActivation(t, true)
+}
+
+func testHomebrewPendingActivation(t *testing.T, continuous bool) {
 	lifecycle, platform, store, previous, candidate := homebrewUpgradeServiceFixture(t)
 	lifecycle.RuntimeArtifacts.(serviceUpgradeArtifacts)[lifecycle.Executable] = candidate
 	lifecycle.DigestExecutable = func(string) (string, error) { return candidate.SHA256, nil }
@@ -151,8 +159,16 @@ func TestHomebrewInstallKeepsPendingPackageUntilAutomaticActivation(t *testing.T
 	var attempts int
 	lifecycle.RuntimeApply = func(ctx context.Context, artifact installer.RuntimeArtifact, wait time.Duration) (proxy.RuntimeUpgradeReceiptV1, error) {
 		attempts++
-		if wait != time.Second {
-			t.Fatalf("automatic attempt paused admissions for %s, want 1s", wait)
+		if wait <= 0 || wait > 30*time.Second || attempts == 1 && wait != time.Second {
+			t.Fatalf("invalid drain budget %s at attempt %d", wait, attempts)
+		}
+		// Each new batch overlaps the last. Every request already admitted
+		// can finish in six seconds, but the service is never naturally idle.
+		if continuous {
+			if attempts > 6 {
+				t.Fatal("pending activation starved under continuous traffic")
+			}
+			active = wait < 6*time.Second
 		}
 		if active {
 			if platform.live != previous.Path {
@@ -186,6 +202,15 @@ func TestHomebrewInstallKeepsPendingPackageUntilAutomaticActivation(t *testing.T
 	restarted := *lifecycle
 	restarted.RuntimeReceipt = (proxy.RuntimeUpgradeStore{FS: store.FS, Roots: store.Roots}).Load
 	platform.refreshHealthy = false
+	var desktopChecks int
+	restarted.reconcileIdleDesktop = func(ctx context.Context) error {
+		desktopChecks++
+		lock, err := lifecycle.MutationLocker.Acquire()
+		if err != nil {
+			t.Fatalf("idle probe under installer lock: %v", err)
+		}
+		return lock.Close()
+	}
 	restarted.Wait = func(ctx context.Context, _ time.Duration) error {
 		lock, err := lifecycle.MutationLocker.Acquire()
 		if err != nil {
@@ -194,14 +219,17 @@ func TestHomebrewInstallKeepsPendingPackageUntilAutomaticActivation(t *testing.T
 		if err := lock.Close(); err != nil {
 			t.Fatal(err)
 		}
-		active = false // The answer reaches its terminal event without a restart.
+		active = continuous // Another batch arrives before the next probe.
 		return ctx.Err()
 	}
 	if err := restarted.reconcilePendingUpgrade(context.Background(), candidate, nil); err != nil {
 		t.Fatal(err)
 	}
+	if desktopChecks != attempts-2 {
+		t.Fatalf("got %d idle probes for %d deferred background attempts", desktopChecks, attempts-2)
+	}
 	record, err = store.Load()
-	if err != nil || record.BinaryDigest != candidate.SHA256 || platform.live != candidate.Path || receipt.Phase != "committed" || attempts != 3 {
+	if err != nil || record.BinaryDigest != candidate.SHA256 || platform.live != candidate.Path || receipt.Phase != "committed" || (!continuous && attempts != 3) {
 		t.Fatalf("pending activation did not retry through answer completion: receipt=%+v record=%+v attempts=%d err=%v", receipt, record, attempts, err)
 	}
 	if platform.refreshRuns != refreshRuns {

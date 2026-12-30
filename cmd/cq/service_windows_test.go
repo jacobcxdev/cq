@@ -212,6 +212,20 @@ func TestWindowsTaskRuntimeStateNative(t *testing.T) {
 	if !equalWindowsPath(executable, definition.Actions.Exec.Command) {
 		t.Fatalf("EnginePID executable = %q, want %q", executable, definition.Actions.Exec.Command)
 	}
+	pid := int(state.EnginePIDs[0])
+	if err := folder.stopMSIProxyInstance(ctx, os.Getpid()); err == nil {
+		t.Fatal("accepted a different PID for the running proxy task")
+	}
+	if err := folder.stopMSIProxyInstance(ctx, pid); err != nil {
+		t.Fatalf("stop original instance after rejected mismatch: %v", err)
+	}
+	platform := windowsTaskServicePlatform{queryState: folder.queryTask}
+	if err := platform.waitTaskStopped(ctx, taskPath); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := folder.queryTask(ctx, taskPath); err != nil || state.Queued || state.Running {
+		t.Fatalf("proxy restarted or queued after instance stop: %#v, %v", state, err)
+	}
 }
 
 func TestWindowsServiceRuntimeInspectionRequiresMatchingListenerProcessAndHealth(t *testing.T) {
