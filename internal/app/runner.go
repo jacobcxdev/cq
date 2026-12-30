@@ -131,6 +131,7 @@ func (r *Runner) BuildReport(ctx context.Context, req RunRequest) (Report, error
 				// A cached balance from before a confirmed refill is not a
 				// valid starting point for projecting the new allowance.
 				if found && result.CacheAge > 0 && forecast.LastRedeemedAtUnix >= now.Unix()-result.CacheAge {
+					result.CachedWeeklyBalance = false
 					forecast, found = quota.BankedResetForecast{}, false
 				}
 				weekly, hasWeekly := result.Windows[quota.Window7Day]
@@ -299,6 +300,9 @@ func (r *Runner) cacheAge(ctx context.Context, id provider.ID) int64 {
 func markCachedResults(results []quota.Result, age int64) []quota.Result {
 	marked := append([]quota.Result(nil), results...)
 	for index := range marked {
+		// Only a normal cache hit can supply a read-only estimate. Backfills
+		// can themselves have been saved by a later refresh.
+		marked[index].CachedWeeklyBalance = results[index].CacheAge == 0 && results[index].Error == nil
 		marked[index].CacheAge = max(marked[index].CacheAge, age, 1)
 	}
 	return marked

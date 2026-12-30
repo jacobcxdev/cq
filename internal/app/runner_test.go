@@ -1056,3 +1056,53 @@ func TestDisconnectedProviderIgnoresCachedUsage(t *testing.T) {
 		t.Fatalf("disconnected account fetched or displayed: %+v", got)
 	}
 }
+
+func TestCachedCodexPaceSurvivesOrdinaryReport(t *testing.T) {
+	now := time.Date(2026, 12, 30, 20, 0, 0, 0, time.UTC)
+	reset := now.Add(6 * 24 * time.Hour)
+	row := quota.Result{AccountKey: "account", Plan: "pro", RateLimitTier: "codex_pro_20x", Status: quota.StatusOK, Windows: map[quota.WindowName]quota.Window{
+		quota.Window7Day: {RemainingPct: 40, ResetAtUnix: reset.Unix()},
+	}}
+	runner := &Runner{Clock: fixedClock(now), Services: map[provider.ID]provider.Services{provider.Codex: {Usage: &mockProvider{}}}}
+	for _, test := range []struct {
+		name                   string
+		failed, redeemed, want bool
+	}{
+		{"report cache hit", false, false, true},
+		{"failed lookup", true, false, false},
+		{"refill after snapshot", false, true, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			input := row
+			if test.failed {
+				input.Error = quota.ErrorResult("fetch_error", "unavailable", 0).Error
+			}
+			runner.Cache = &mockCache{ageVal: 5 * time.Second, ageOK: true, data: map[string][]quota.Result{"codex": {input}}}
+			runner.CodexResetForecast = func(context.Context, time.Time, time.Time) map[string]quota.BankedResetForecast {
+				if test.redeemed {
+					return map[string]quota.BankedResetForecast{"account": {LastRedeemedAtUnix: now.Add(-time.Second).Unix()}}
+				}
+				return nil
+			}
+			got, err := runner.BuildReport(context.Background(), RunRequest{Providers: []provider.ID{provider.Codex}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			pr := got.Providers[0]
+			if pr.Results[0].CacheAge != 5 {
+				t.Fatal("cache age lost")
+			}
+			w := pr.Aggregate.Windows[quota.Window7Day]
+			if !test.want {
+				if w.WeeklyPlan != nil || w.PaceTargetPct != nil {
+					t.Fatal("invalid cache supplied a weekly decision")
+				}
+				return
+			}
+			fresh := buildReport(now.Add(-5*time.Second), []provider.ID{provider.Codex}, map[provider.ID][]quota.Result{provider.Codex: {row}}, nil).Providers[0].Aggregate.Windows[quota.Window7Day]
+			if w.PaceTargetPct == nil || fresh.PaceTargetPct == nil || *w.PaceTargetPct != *fresh.PaceTargetPct || w.GapStartS != fresh.GapStartS-5 || w.Burndown != fresh.Burndown-5 {
+				t.Fatalf("cached pace and gap diverged from fresh observation: cached=%+v fresh=%+v", w, fresh)
+			}
+		})
+	}
+}

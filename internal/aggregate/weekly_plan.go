@@ -379,11 +379,20 @@ func weeklyPlanForResults(results []quota.Result, now time.Time) *quota.WeeklyPl
 }
 
 func refreshWeeklyPlanForResults(results []quota.Result, now time.Time, previous *quota.WeeklyPlan) *quota.WeeklyPlan {
+	// A report cache entry covers the entire provider. Anchor estimated
+	// consumption to that observation so rereading it cannot extend runway.
+	reportAt := now
+	if len(results) > 0 && results[0].CacheAge > 0 {
+		now = now.Add(-time.Duration(results[0].CacheAge) * time.Second)
+	}
 	input := ResetScheduleInput{Now: now, AdaptivePace: true}
 	var hint *quota.DemandHint
 	var keys []string
 	for _, r := range results {
-		if !r.IsUsable() || r.CacheAge > 0 {
+		if !r.IsUsable() || r.CacheAge != results[0].CacheAge {
+			return nil
+		}
+		if r.CacheAge > 0 && (!r.CachedWeeklyBalance || r.Error != nil || r.Windows[quota.Window7Day].ResetAtUnix <= reportAt.Unix()) {
 			return nil
 		}
 		m, ok := provider.CodexUsageMultiplier(r.Plan, r.RateLimitTier)
@@ -424,7 +433,7 @@ func refreshWeeklyPlanForResults(results []quota.Result, now time.Time, previous
 		}
 		input.Accounts = append(input.Accounts, a)
 	}
-	if hint.Active(now) {
+	if hint.Active(now) && hint.Active(reportAt) {
 		input.DemandHint = hint.ForAccounts(keys)
 	}
 	input.Workloads = ObservedResetWorkloads(input.Accounts)

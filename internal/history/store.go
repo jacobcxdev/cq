@@ -484,13 +484,13 @@ func usageEstimates(state *BurnState, providerResults map[string][]quota.Result,
 					state.LastRemainingPctExact = cloneExact(window.RemainingPctExact)
 				}
 				estimate.RecentRatePctPerS = recentBurnRate(state, window, nowEpoch)
-				if providerID == "codex" && name == quota.Window7Day && result.CacheAge == 0 {
+				if providerID == "codex" && name == quota.Window7Day && (result.CacheAge == 0 || result.CachedWeeklyBalance) {
 					at := time.Unix(nowEpoch, 0).UTC()
 					keys, active := workload.codexWorkloadScope(result.AccountKey, at)
 					estimate.WorkloadActive = active
 					if estimate.RecentRatePctPerS != nil {
 						estimate.EligibleAccounts = keys
-						if h := state.Workload; h != nil && h.Route == result.AccountKey && h.Epoch == window.ResetAtUnix {
+						if h := state.Workload; result.CacheAge == 0 && h != nil && h.Route == result.AccountKey && h.Epoch == window.ResetAtUnix {
 							estimate.WorkloadForecast = h.forecast(workload, at, *estimate.RecentRatePctPerS)
 						}
 					}
