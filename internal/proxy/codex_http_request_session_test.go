@@ -2166,3 +2166,27 @@ func TestCodexHTTPRequestSessionReserveTerminalLifecycle(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexHTTPRequestSessionBoundWorkloadForecast(t *testing.T) {
+	choice := codexHTTPSessionChoice("account-a")
+	plan := CodexFrozenDispatchPlan{status: CodexRoutePlanReady, accounts: []CodexFrozenDispatchAccount{{
+		choice: choice, attempts: []CandidateAttempt{codexHTTPSessionAttempt("account-a", "candidate-a", "revision-a", 1)},
+	}}, accountUnavailableResetCandidates: []codex.AccountKey{"account-b"}}
+	frozen, encoded := newCodexHTTPSessionFrozenRequest(t, choice)
+	var events []string
+	dispatcher := &codexHTTPSessionDispatcher{t: t, events: &events, wantBody: encoded, outcomes: []codexHTTPSessionOutcome{{response: &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}}}}
+	lifecycle := &codexHTTPSessionLifecycle{account: "account-a", slotAccounts: map[uint32]codex.AccountKey{1: "account-a"}, events: &events}
+	template, err := http.NewRequest(http.MethodPost, "https://example.invalid/responses/compact", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := new(testWorkloadSink)
+	result, err := (&CodexHTTPRequestSession{Executor: dispatcher}).Do(withWorkloadRecorder(t.Context(), sink), template, plan, frozen, lifecycle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result.Response.Body.Close()
+	if dispatcher.calls != 1 || len(sink.turns) != 1 || sink.turns[0].Kind != "compaction" || sink.turns[0].Account != "account-a" || !slices.Equal(sink.turns[0].EligibleAccounts, []string{"account-a", "account-b"}) {
+		t.Fatalf("dispatches %d, workload %+v", dispatcher.calls, sink.turns)
+	}
+}

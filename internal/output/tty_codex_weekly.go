@@ -165,7 +165,7 @@ func codexPaceField(advice quota.PaceAdvice, percent *int) string {
 	return ""
 }
 
-func codexPhaseNote(plan *quota.WeeklyPlan, now int64, waste string) codexWeekNote {
+func codexPhaseNote(plan *quota.WeeklyPlan, now int64, currentPace, waste string) codexWeekNote {
 	if plan == nil {
 		return codexWeekNote{}
 	}
@@ -176,22 +176,29 @@ func codexPhaseNote(plan *quota.WeeklyPlan, now int64, waste string) codexWeekNo
 	if len(targets) < 2 {
 		return codexWeekNote{}
 	}
-	phase := targets[1]
-	if phase.Percent == nil || phase.From.Unix() <= now {
-		return codexWeekNote{}
+	// Different forecast rates can round to the same visible recommendation.
+	for _, phase := range targets[1:] {
+		if phase.Percent == nil || phase.From.Unix() <= now {
+			continue
+		}
+		advice := quota.PaceKeep
+		switch {
+		case *phase.Percent < 100:
+			advice = quota.PaceSlowDown
+		case *phase.Percent > 100:
+			advice = quota.PaceBurnHarder
+		}
+		pace := codexPaceField(advice, phase.Percent)
+		if pace == currentPace {
+			continue
+		}
+		return codexWeekNote{
+			label: dimStyle.Render(codexPhaseIcon + "  " + fmtDuration(phase.From.Unix()-now)),
+			pace:  pace,
+			gap:   waste,
+		}
 	}
-	advice := quota.PaceKeep
-	switch {
-	case *phase.Percent < 100:
-		advice = quota.PaceSlowDown
-	case *phase.Percent > 100:
-		advice = quota.PaceBurnHarder
-	}
-	return codexWeekNote{
-		label: dimStyle.Render(codexPhaseIcon + "  " + fmtDuration(phase.From.Unix()-now)),
-		pace:  codexPaceField(advice, phase.Percent),
-		gap:   waste,
-	}
+	return codexWeekNote{}
 }
 
 func codexRefillWaste(a quota.AggregateResult, refill int64, alreadyShown int) string {
@@ -352,7 +359,7 @@ func buildDashboardAggregate(name quota.WindowName, a quota.AggregateResult, now
 		}
 	}
 	waste := codexRefillWaste(a, refill, shownWaste)
-	phase := codexPhaseNote(a.WeeklyPlan, now, waste)
+	phase := codexPhaseNote(a.WeeklyPlan, now, note.pace, waste)
 	if a.WeeklyPlan != nil && a.WeeklyPlan.CreditPaceFeasibility == quota.CreditPaceWindowLimited && warning == "" {
 		warning = redStyle.Render("⚠ 5h window limits pace")
 	}

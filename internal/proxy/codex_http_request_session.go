@@ -592,7 +592,7 @@ accountsLoop:
 			kind := workloadRequestKind(template.URL != nil && strings.HasSuffix(template.URL.Path, "/compact"))
 			work := workloadFromProtocol(protocol, kind, choice)
 			if workloadRecorder(ctx) != nil {
-				work.EligibleAccounts = workloadEligibleAccounts(accounts[accountIndex:], choice, plan.accountUnavailablePortable)
+				work.EligibleAccounts = workloadEligibleAccounts(accounts[accountIndex:], choice, plan.accountUnavailablePortable, plan.accountUnavailableResetCandidates)
 			}
 			var workload *workloadAttempt
 			marked := false

@@ -81,7 +81,7 @@ func TestCodexWSResponseIdleTimeoutReleasesAttempt(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				index := 0
-				_, serveErr := broker.serveDispatchedFrame(ctx, downstream, pending, lifecycle, nil, &index, false, false, &active, codexWSDialResult{})
+				_, serveErr := broker.serveDispatchedFrame(ctx, downstream, pending, lifecycle, nil, &index, nil, false, &active, codexWSDialResult{})
 				done <- serveErr
 			}()
 			select {
