@@ -164,7 +164,7 @@ func TestCodexWSBrokerProductionExecutorTransportDiagnostics(t *testing.T) {
 					return e.Phase == "upstream_dial" && e.Outcome == "error" && e.Reason == "credential_authority_unavailable"
 				}, "credential authority classification")
 			} else {
-				if dialCalls != 1 || !errors.Is(serveErr, syscall.ECONNREFUSED) {
+				if dialCalls != 2 || !errors.Is(serveErr, syscall.ECONNREFUSED) {
 					t.Fatalf("transport identity lost: dialCalls=%d err=%v", dialCalls, serveErr)
 				}
 				requireCodexTraceEvent(t, traces, func(e CodexTraceEvent) bool {

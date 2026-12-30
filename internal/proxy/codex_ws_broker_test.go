@@ -1010,7 +1010,7 @@ func TestCodexTerminatingWSBrokerReplacementDNSFailure(t *testing.T) {
 			}
 			err = broker.Serve(context.Background(), downstream)
 			if persistent {
-				if err != nil || len(upstream.writtenPayloads()) != 0 || len(downstream.writtenPayloads()) != 1 {
+				if !errors.Is(err, failure.err) || len(upstream.writtenPayloads()) != 0 || len(downstream.writtenPayloads()) != 0 {
 					t.Fatalf("persistent DNS failure: err=%v writes=%d", err, len(upstream.writtenPayloads()))
 				}
 				if ok, reason, err := runtimeLease.requestPlanningAvailable(plan.Key, plan.Accounts, plan.Authority); err != nil || !ok {

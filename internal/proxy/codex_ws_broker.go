@@ -2478,10 +2478,13 @@ func (broker *codexTerminatingWSBroker) finishHandshakeFailure(ctx context.Conte
 		if !pending.portable && resetAvailable {
 			return false, writeCodexWSAccountUnavailableClose(downstream)
 		}
-	} else if err := lifecycle.FinishRejected(lifecycle.upstreamGeneration); err != nil {
-		// No WebSocket was established, so no model request could have
-		// reached the provider, even when the handshake got no response.
-		return false, errors.Join(dial.err, err)
+	} else {
+		// The model frame was never sent. Release the lease but preserve the
+		// original dial failure for the broker when no provider replied.
+		err := lifecycle.FinishRejected(lifecycle.upstreamGeneration)
+		if err != nil || dial.response == nil {
+			return false, errors.Join(dial.err, err)
+		}
 	}
 	if dial.wrapped.AuthFailure && lifecycle.turnAdmitted && !resetAvailable {
 		if err := lifecycle.CompleteAccountUnavailableCycle(ctx, lifecycle.upstreamGeneration); err != nil {
