@@ -798,6 +798,30 @@ func TestHarnessInstalledGatewayReload(t *testing.T) {
 				t.Fatal("sibling did not reach held provider request")
 			}
 			write("codex/skills/new-qualification/SKILL.md", "---\nname: new-qualification\ndescription: CQ_QUALIFICATION_NEW_SKILL_MARKER\n---\nSynthetic new skill.\n")
+			// Native skill discovery is asynchronous. Wait for the live server
+			// to observe the file without forcing a reload before changing profiles.
+			skillPath := filepath.Join(root, "codex/skills/new-qualification/SKILL.md")
+			deadline := time.Now().Add(15 * time.Second)
+			for {
+				listed := a.call("skills/list", map[string]any{"cwds": []string{cmd.Dir}})
+				var entries []struct{ Skills []struct{ Path string } }
+				if err := json.Unmarshal(listed["data"], &entries); err != nil {
+					t.Fatal(err)
+				}
+				found := false
+				for _, entry := range entries {
+					for _, skill := range entry.Skills {
+						found = found || skill.Path == skillPath
+					}
+				}
+				if found {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("native skill discovery did not observe the new fixture")
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
 			status := func(id, label string, want bool) {
 				runtime, err := h.readMCPRuntime(id, map[string]bool{"probe": false})
 				if err != nil {

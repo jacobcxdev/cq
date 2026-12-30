@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -391,6 +392,9 @@ func TestServiceStatusJSONSchemaIsStable(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := `{"schema_version":1,"executable":` + string(executable) + `,"proxy":{"id":"test.proxy","manager":"test","registered":true,"running":true,"configured_executable":` + string(executable) + `,"live_executable":` + string(executable) + `,"pid":41,"listener":"127.0.0.1:19280","healthy":true},"refresh":{"id":"test.refresh","manager":"test","registered":true,"running":false,"configured_executable":` + string(executable) + `,"healthy":true,"last_result":"success"}}`
+	if runtime.GOOS == "windows" {
+		want = strings.TrimSuffix(want, "}") + `,"msi_proxy_drain":true}`
+	}
 	if string(data) != want {
 		t.Fatalf("status JSON = %s\nwant        = %s", data, want)
 	}
