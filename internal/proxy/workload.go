@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/history"
+	"github.com/jacobcxdev/cq/internal/provider/codex"
 )
 
 type workloadSink interface {
@@ -63,14 +64,19 @@ func withLegacyWorkload(ctx context.Context, protocol CodexProtocolRequest, comp
 	return context.WithValue(ctx, legacyWorkloadTurnKey{}, turn)
 }
 
-// Only a portable request can spend its allowance through the other dispatch
-// candidates. A bound request retains its selected account.
-func workloadEligibleAccounts(accounts []CodexFrozenDispatchAccount, actual RouteChoice, portable bool) []string {
+// Estimate where future work can run. A bound continuation stays on its
+// current account, but the next full request can use compatible reset routes.
+// Portable retries already have the remaining dispatch candidates in order.
+func workloadEligibleAccounts(accounts []CodexFrozenDispatchAccount, actual RouteChoice, portable bool, resetCandidates []codex.AccountKey) []string {
 	if !portable {
 		if actual.AccountKey == "" {
 			return nil
 		}
-		return []string{string(actual.AccountKey)}
+		keys := []string{string(actual.AccountKey)}
+		for _, key := range resetCandidates {
+			keys = append(keys, string(key))
+		}
+		return keys
 	}
 	keys := make([]string, 0, len(accounts))
 	for _, account := range accounts {

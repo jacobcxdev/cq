@@ -143,3 +143,44 @@ func dialLegacyWorkloadWS(t *testing.T, sink *testWorkloadSink, upstreamURL stri
 	}
 	return c
 }
+
+func TestWebSocketWorkloadForecastForContinuation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pin  codex.AccountKey
+		want []string
+	}{
+		{"shared", "", []string{"account-a", "account-b"}},
+		{"pinned", "account-a", []string{"account-a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, factory, ctx := codexWSQuotaReplanFixtureWithAnchor(t, "response-a-seed")
+			factory.PinnedAccountKey = tc.pin
+			sink := new(testWorkloadSink)
+			upstream := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{
+				{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.created","response":{"id":"response-a"}}`)},
+				{messageType: websocket.TextMessage, payload: []byte(`{"type":"response.completed","response":{"id":"response-a","end_turn":true}}`)},
+			}}
+			candidate := factory.Inventory.(*codexHTTPRequestPlanTestInventory).inventory.Accounts[0].Candidates[0]
+			active := codexWSActiveUpstream{conn: upstream, account: "account-a", generation: 1, attempt: CandidateAttempt{Candidate: candidate.Ref, Source: candidate.Source}}
+			defer closeCodexWSActiveUpstream(&active)
+			frame := codexTerminatingWSFrame("turn-a", `,"previous_response_id":"response-a-seed"`)
+			pending, err := newCodexWSPendingFrame(websocket.TextMessage, frame)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pending.Release()
+			dialer := &codexWSBrokerDialerStub{}
+			broker, err := newCodexTerminatingWSBroker(codexTerminatingWSBrokerConfig{Plans: factory, Capacity: factory.Capacity, Upstream: dialer, UpstreamURL: "wss://example.invalid/responses", DownstreamGeneration: 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := broker.serveFrame(withWorkloadRecorder(ctx, sink), &codexWSBrokerConnStub{}, pending, &active); err != nil {
+				t.Fatal(err)
+			}
+			if len(dialer.accounts) != 0 || len(upstream.writtenPayloads()) != 1 || len(sink.turns) != 1 || sink.turns[0].Account != "account-a" || !slices.Equal(sink.turns[0].EligibleAccounts, tc.want) {
+				t.Fatalf("dials %v, writes %d, workload %+v, want one bound attempt with forecast routes %v", dialer.accounts, len(upstream.writtenPayloads()), sink.turns, tc.want)
+			}
+		})
+	}
+}

@@ -293,3 +293,47 @@ func TestCodexDashboardDistinguishesPacedCreditAndRawRunout(t *testing.T) {
 		t.Fatalf("pace assumptions missing or misleading: %s", status)
 	}
 }
+
+func TestCodexWeeklySkipsRepeatedPaceWithoutLosingWaste(t *testing.T) {
+	now := time.Unix(50_000, 0).UTC()
+	refill, after := now.Add(7*24*time.Hour), now.Add(5*time.Minute)
+	current, repeated, waste := 4, 4, 2
+	plan := &quota.WeeklyPlan{
+		AsOf: now, Until: refill, Advice: quota.PaceSlowDown, TargetPct: &current,
+		PaceTargets: []quota.WeeklyPaceTarget{
+			{From: now, Until: after, Rate: .041, Percent: &current},
+			{From: after, Until: refill, Rate: .049, Percent: &repeated},
+		},
+	}
+	a := quota.AggregateResult{RemainingPct: 79, WeeklyPlan: plan,
+		NextRefillWasteAtUnix: refill.Unix(), NextRefillWastePct: &waste}
+	row := buildDashboardAggregate(quota.Window7Day, a, now.Unix(), dashboardContext{})
+	_, accountRows := buildResultBlock(quota.Result{Status: quota.StatusOK, Windows: map[quota.WindowName]quota.Window{
+		quota.Window7Day: {RemainingPct: 79, ResetAtUnix: refill.Unix()},
+	}}, provider.Codex, now.Unix(), &a, nil)
+	for _, displayed := range []string{row.Note, accountRows[0].Note} {
+		note := stripANSI(displayed)
+		if strings.ContainsAny(note, "\n"+codexPhaseIcon) || strings.Count(note, "4%") != 1 || !strings.Contains(note, "      2%") {
+			t.Errorf("expected one pace and its refill waste on the same row: %q", note)
+		}
+	}
+}
+
+func TestCodexWeeklyShowsNextDistinctCreditPace(t *testing.T) {
+	now := time.Unix(50_000, 0).UTC()
+	after, change, credit := now.Add(5*time.Minute), now.Add(time.Hour), now.Add(2*time.Hour)
+	first, later := 4, 75
+	plan := &quota.WeeklyPlan{
+		AsOf: now, CreditAt: credit, Advice: quota.PaceKeep,
+		CreditPaceTargets: []quota.WeeklyPaceTarget{
+			{From: now, Until: after, Percent: &first},
+			{From: after, Until: change, Percent: &first},
+			{From: change, Until: credit, Percent: &later},
+		},
+	}
+	row := buildDashboardAggregate(quota.Window7Day, quota.AggregateResult{RemainingPct: 79, WeeklyPlan: plan}, now.Unix(), dashboardContext{})
+	note := stripANSI(row.Note)
+	if strings.Count(note, "4%") != 1 || !strings.Contains(note, codexPhaseIcon+"  1h") || !strings.Contains(note, "75%") {
+		t.Fatalf("expected the first visible change in credit pace: %q", note)
+	}
+}

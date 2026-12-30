@@ -317,6 +317,12 @@ credit, the report shows the conditional redemption time. The account balance
 and natural refill time come from observed quota. A previously published
 trajectory supplies the pace difference when available.
 
+Weekly forecasts count the accounts that could serve the next full request.
+An ongoing turn stays on its original account. Account pins and model
+restrictions still limit where later work can run. Projected waste measures
+unused allowance on the accounts due to refill at the indicated time.
+The terminal shows a later pace only when its displayed recommendation changes.
+
 Pool forecasts use only accounts eligible for that pool. When CQ cannot
 identify the pool's share of demand, it labels that uncertainty. A projected
 credit on an eligible account can still be shown with its portfolio context.

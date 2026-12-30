@@ -267,7 +267,7 @@ func buildResultBlock(r quota.Result, id provider.ID, nowEpoch int64, singleWeek
 					refill, _ := codexWeeklyClock(*singleWeekly, globalAt, nowEpoch)
 					waste := codexRefillWaste(*singleWeekly, refill, -1)
 					note := codexWeekNote{pace: codexPaceField(p.PaceAdviceAt(nowEpoch))}
-					phase := codexPhaseNote(p, nowEpoch, waste).render()
+					phase := codexPhaseNote(p, nowEpoch, note.pace, waste).render()
 					if phase == "" {
 						note.gap = waste
 					}
