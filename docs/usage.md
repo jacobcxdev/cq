@@ -407,7 +407,7 @@ For coding tasks, choose an [Orchestrator](https://antigravity.google/docs/model
 | Gemini Carbon | Low, Medium, High |
 | Claude Opus 5.5 | Low, Medium, High |
 
-Explicit Orchestrator efforts use the Antigravity CLI’s text-only streaming input. Choose a standalone model for a prompt with images. If the CLI substitutes another planner or executor, CQ rejects the turn.
+All three Orchestrator variants accept images at every available effort. CQ places temporary copies of the attachments in a private workspace for Antigravity’s image reader and removes them when the turn ends. Project files still require Codex tools. If the CLI substitutes another planner or executor, CQ rejects the turn.
 
 The [Antigravity agent](https://antigravity.google/docs/ide/extensions/acp/) runs each task under your Google subscription. OpenAI model quota and API credits are unnecessary for Gemini inference. Desktop can still require a ChatGPT sign-in and access to its workspace settings. A Google error stops the turn without switching to another provider.
 

@@ -87,13 +87,6 @@ func (g *geminiDesktop) variantSelection(variant string) (string, string) {
 	return entry.Slug, entry.Default
 }
 
-func (e *geminiEntry) modalities() []string {
-	if len(e.roles) != 0 {
-		return []string{"text"}
-	}
-	return []string{"text", "image"}
-}
-
 func (e *geminiEntry) picker() map[string]any {
 	var levels []map[string]string
 	for _, level := range e.Efforts {
@@ -101,7 +94,7 @@ func (e *geminiEntry) picker() map[string]any {
 	}
 	return map[string]any{
 		"id": e.Slug, "model": e.Slug, "displayName": e.Name, "description": geminiDescription,
-		"hidden": false, "isDefault": false, "inputModalities": e.modalities(),
+		"hidden": false, "isDefault": false, "inputModalities": []string{"text", "image"},
 		"supportedReasoningEfforts": levels, "defaultReasoningEffort": e.Default,
 		"supportsPersonality": false, "additionalSpeedTiers": []string{}, "serviceTiers": []string{},
 	}
@@ -120,7 +113,7 @@ func (e *geminiEntry) native() map[string]any {
 		"base_instructions": "", "supports_reasoning_summaries": false,
 		"default_reasoning_summary": "none", "support_verbosity": false, "supports_parallel_tool_calls": false, "supports_search_tool": true,
 		"truncation_policy": map[string]any{"mode": "tokens", "limit": 10000}, "experimental_supported_tools": []string{},
-		"input_modalities": e.modalities()}
+		"input_modalities": []string{"text", "image"}}
 }
 
 type geminiDesktop struct {
