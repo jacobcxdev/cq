@@ -1095,7 +1095,7 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 		var limit *CachedUsageLimitError
 		if errors.As(err, &limit) {
 			now := time.Now()
-			startWSWorkload(ctx, now, pending, nil, nil).finish(now, "blocked")
+			startWSWorkload(ctx, now, pending, nil, 0, nil).finish(now, "blocked")
 			retry := codexWSScheduledQuotaRetry(ctx)
 			retry.scope(limit.weeklyRefillAccounts)
 			fallback, _ := ctx.Value(codexWSSubscriptionFallbackKey{}).(*codexWSSubscriptionFallback)
@@ -1253,7 +1253,7 @@ func (broker *codexTerminatingWSBroker) serveFrameReserveAttempt(ctx context.Con
 				}
 			}
 			now := time.Now()
-			startWSWorkload(ctx, now, requestFrame, accounts[accountIndex:], resetCandidates).finish(now, "blocked")
+			startWSWorkload(ctx, now, requestFrame, accounts, accountIndex, resetCandidates).finish(now, "blocked")
 			finishLocalRejection := func(cause error) error {
 				if dial.lifecycle != nil {
 					return errors.Join(cause, dial.lifecycle.FinishRejected(dial.lifecycle.upstreamGeneration))
@@ -1426,21 +1426,23 @@ func writeCodexWSAccountUnavailableClose(downstream websocketRelayConn) error {
 	return nil
 }
 
-func startWSWorkload(ctx context.Context, at time.Time, pending *codexWSPendingFrame, accounts []CodexFrozenDispatchAccount, resetCandidates []codex.AccountKey) *workloadAttempt {
+func startWSWorkload(ctx context.Context, at time.Time, pending *codexWSPendingFrame, accounts []CodexFrozenDispatchAccount, accountIndex int, resetCandidates []codex.AccountKey) *workloadAttempt {
 	if workloadRecorder(ctx) == nil {
 		return nil
 	}
 	var choice RouteChoice
-	if len(accounts) > 0 {
-		choice = accounts[0].Choice()
+	if accountIndex < len(accounts) {
+		choice = accounts[accountIndex].Choice()
 	}
 	turn := workloadFromProtocol(pending.request, "", choice)
-	turn.EligibleAccounts = workloadEligibleAccounts(accounts, choice, pending.portable, resetCandidates)
+	// Even a full request can have a single bound route. Check the original
+	// plan so a retry on its final candidate cannot revive failed accounts.
+	turn.EligibleAccounts = workloadEligibleAccounts(accounts[accountIndex:], choice, pending.portable && len(accounts) > 1, resetCandidates)
 	return startWorkload(ctx, at, turn)
 }
 
 func (broker *codexTerminatingWSBroker) serveDispatchedFrame(ctx context.Context, downstream websocketRelayConn, requestFrame *codexWSPendingFrame, lifecycle *codexWSLifecycle, accounts []CodexFrozenDispatchAccount, accountIndex *int, resetCandidates []codex.AccountKey, replanQuota bool, active *codexWSActiveUpstream, dial codexWSDialResult) (rotated bool, err error) {
-	attempt := startWSWorkload(ctx, time.Now(), requestFrame, accounts[*accountIndex:], resetCandidates)
+	attempt := startWSWorkload(ctx, time.Now(), requestFrame, accounts, *accountIndex, resetCandidates)
 	defer func() { attempt.finish(time.Now(), "failed") }()
 	defer func() {
 		if paid := codexWSOpenAIAPIFallbackFromContext(ctx); paid != nil && lifecycle.turnAdmitted {

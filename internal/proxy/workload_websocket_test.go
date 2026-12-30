@@ -184,3 +184,15 @@ func TestWebSocketWorkloadForecastForContinuation(t *testing.T) {
 		})
 	}
 }
+
+func TestWebSocketWorkloadForecastForBoundFullRequest(t *testing.T) {
+	sink := new(testWorkloadSink)
+	ctx := withWorkloadRecorder(t.Context(), sink)
+	pending := &codexWSPendingFrame{portable: true}
+	accounts := []CodexFrozenDispatchAccount{{choice: codexHTTPSessionChoice("account-a")}}
+	now := time.Now()
+	startWSWorkload(ctx, now, pending, accounts, 0, []codex.AccountKey{"account-b"}).finish(now, "served")
+	if len(sink.turns) != 1 || !slices.Equal(sink.turns[0].EligibleAccounts, []string{"account-a", "account-b"}) {
+		t.Fatalf("forecast treated a full request with a bound route as pinned: %+v", sink.turns)
+	}
+}
