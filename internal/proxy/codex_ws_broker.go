@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -42,6 +43,7 @@ const (
 	codexWebSocketFailureStageDownstreamRead codexWebSocketFailureStage = "downstream_read"
 	codexWebSocketFailureStageFrameDecode    codexWebSocketFailureStage = "frame_decode"
 	codexWebSocketFailureStageUpstreamIdle   codexWebSocketFailureStage = "upstream_idle"
+	codexWebSocketFailureStageUpstreamWrite  codexWebSocketFailureStage = "upstream_write"
 	codexWebSocketFailureStageUpstreamRead   codexWebSocketFailureStage = "upstream_read"
 )
 
@@ -49,6 +51,8 @@ type codexWebSocketFailureReason string
 
 const (
 	codexWebSocketFailureReasonUnknown                      codexWebSocketFailureReason = "unknown"
+	codexWebSocketFailureReasonWriteFailed                  codexWebSocketFailureReason = "write_failed"
+	codexWebSocketFailureReasonWriteTimeout                 codexWebSocketFailureReason = "write_timeout"
 	codexWebSocketFailureReasonUpstreamClosed               codexWebSocketFailureReason = "upstream_closed"
 	codexWebSocketFailureReasonUpstreamOutcomeIndeterminate codexWebSocketFailureReason = "upstream_outcome_indeterminate"
 	codexWebSocketFailureReasonInvalidFrame                 codexWebSocketFailureReason = "invalid_frame"
@@ -154,6 +158,7 @@ func safeCodexWebSocketFailureStage(stage codexWebSocketFailureStage) codexWebSo
 		codexWebSocketFailureStageDownstreamRead,
 		codexWebSocketFailureStageFrameDecode,
 		codexWebSocketFailureStageUpstreamIdle,
+		codexWebSocketFailureStageUpstreamWrite,
 		codexWebSocketFailureStageUpstreamRead:
 		return stage
 	default:
@@ -165,6 +170,8 @@ func safeCodexWebSocketFailureReason(reason codexWebSocketFailureReason) codexWe
 	switch reason {
 	case codexWebSocketFailureReasonUnknown,
 		codexWebSocketFailureReasonUpstreamClosed,
+		codexWebSocketFailureReasonWriteFailed,
+		codexWebSocketFailureReasonWriteTimeout,
 		codexWebSocketFailureReasonUpstreamOutcomeIndeterminate,
 		codexWebSocketFailureReasonInvalidFrame,
 		codexWebSocketFailureReasonDownstreamReadFailed,
@@ -1458,42 +1465,73 @@ func (broker *codexTerminatingWSBroker) serveDispatchedFrame(ctx context.Context
 			err = errors.Join(err, cleanupErr)
 		}
 	}()
-	if active.conn == nil {
-		if dial.wrapped.HardUsageLimit {
-			attempt.finish(time.Now(), "blocked")
+	for retried := false; ; retried = true {
+		if active.conn == nil {
+			if dial.wrapped.HardUsageLimit {
+				attempt.finish(time.Now(), "blocked")
+			}
+			return broker.finishHandshakeFailure(ctx, downstream, requestFrame, lifecycle, accounts, accountIndex, len(resetCandidates) != 0, replanQuota, active, dial)
 		}
-		return broker.finishHandshakeFailure(ctx, downstream, requestFrame, lifecycle, accounts, accountIndex, len(resetCandidates) != 0, replanQuota, active, dial)
+		ctx = withCodexWSUpstreamID(ctx, active.traceID)
+		if dial.response != nil {
+			turnState, _, stateErr := ParseCodexTurnStateHeader(dial.response.Header)
+			if stateErr != nil {
+				_ = lifecycle.Indeterminate(ctx, active.generation)
+				return false, fmt.Errorf("Codex upstream WebSocket authority invalid")
+			}
+			if err := lifecycle.ObserveUpstreamUpgrade(ctx, active.generation, turnState); err != nil {
+				return false, err
+			}
+		}
+		beginCacheProfileWebSocket(ctx, requestFrame.encoded, codexTraceAccountHint(active.account))
+		stream := newCodexWSStreamTrace(ctx, active.conn)
+		writeStarted := time.Now()
+		if trace := requestFrame.diagnostics.trace; trace != nil {
+			trace.dispatch(writeStarted)
+		}
+		unfinished, writeErr := writeCodexWSRequest(ctx, active.conn, requestFrame.messageType, requestFrame.encoded)
+		if writeErr != nil {
+			reason := codexWebSocketFailureReasonWriteFailed
+			var timeout net.Error
+			if errors.As(writeErr, &timeout) && timeout.Timeout() {
+				reason = codexWebSocketFailureReasonWriteTimeout
+			}
+			// Only an unfinished fragmented message on a fresh socket is safe to
+			// repeat. Once FIN was attempted the peer may already be generating.
+			safe := unfinished && !lifecycle.attemptAdmitted
+			retry := safe && !retried && dial.connectionUse == "fresh" && requestFrame.portable && ctx.Err() == nil
+			emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_write", Outcome: "error", LatencyMS: time.Since(writeStarted).Milliseconds(), FrameType: codexTraceWebSocketFrameType(requestFrame.messageType), FrameBytes: len(requestFrame.encoded), Reason: string(reason), Retry: retry, AccountHint: codexTraceAccountHint(active.account)})
+			if retry {
+				choice := accounts[*accountIndex].Choice()
+				candidate := active.attempt
+				closeCodexWSActiveUpstream(active)
+				// Retain the dispatched lease, but retire the failed socket's
+				// generation before accepting any evidence from its replacement.
+				broker.upstreamGeneration++
+				lifecycle.upstreamGeneration = broker.upstreamGeneration
+				if checkErr := broker.checkDispatch(ctx, choice); checkErr != nil {
+					dial = codexWSDialResult{lifecycle: lifecycle, err: checkErr}
+				} else {
+					dial = broker.dialAttempt(ctx, choice, candidate, lifecycle, active)
+				}
+				continue
+			}
+			if safe {
+				failure := &codexWebSocketBrokerError{failure: codexWebSocketFailure{Stage: codexWebSocketFailureStageUpstreamWrite, Reason: reason}, cause: writeErr}
+				return false, errors.Join(failure, lifecycle.FinishRejected(lifecycle.upstreamGeneration))
+			}
+			indeterminateErr := codexWSMarkIndeterminate(ctx, lifecycle, active.generation)
+			if ctx.Err() != nil {
+				return false, errors.Join(ctx.Err(), indeterminateErr)
+			}
+			if indeterminateErr != nil {
+				return false, indeterminateErr
+			}
+			return false, newCodexWebSocketBrokerError(codexWebSocketFailureStageUpstreamWrite, codexWebSocketFailureReasonUpstreamOutcomeIndeterminate)
+		}
+		emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_write", Outcome: "success", LatencyMS: time.Since(writeStarted).Milliseconds(), FrameType: codexTraceWebSocketFrameType(requestFrame.messageType), FrameBytes: len(requestFrame.encoded), AccountHint: codexTraceAccountHint(active.account)})
+		return broker.readUpstreamRequest(ctx, downstream, requestFrame, lifecycle, accounts, accountIndex, resetCandidates, replanQuota, active, stream, attempt)
 	}
-	ctx = withCodexWSUpstreamID(ctx, active.traceID)
-	if dial.response != nil {
-		turnState, _, stateErr := ParseCodexTurnStateHeader(dial.response.Header)
-		if stateErr != nil {
-			_ = lifecycle.Indeterminate(ctx, active.generation)
-			return false, fmt.Errorf("Codex upstream WebSocket authority invalid")
-		}
-		if err := lifecycle.ObserveUpstreamUpgrade(ctx, active.generation, turnState); err != nil {
-			return false, err
-		}
-	}
-	beginCacheProfileWebSocket(ctx, requestFrame.encoded, codexTraceAccountHint(active.account))
-	stream := newCodexWSStreamTrace(ctx, active.conn)
-	writeStarted := time.Now()
-	if trace := requestFrame.diagnostics.trace; trace != nil {
-		trace.dispatch(writeStarted)
-	}
-	if err := writeCodexWSMessage(ctx, active.conn, requestFrame.messageType, requestFrame.encoded); err != nil {
-		emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_write", Outcome: "error", LatencyMS: time.Since(writeStarted).Milliseconds(), FrameType: codexTraceWebSocketFrameType(requestFrame.messageType), FrameBytes: len(requestFrame.encoded), Reason: codexTraceErrorReason(err), AccountHint: codexTraceAccountHint(active.account)})
-		indeterminateErr := codexWSMarkIndeterminate(ctx, lifecycle, active.generation)
-		if ctx.Err() != nil {
-			return false, errors.Join(ctx.Err(), indeterminateErr)
-		}
-		if indeterminateErr != nil {
-			return false, indeterminateErr
-		}
-		return false, newCodexWebSocketBrokerError(codexWebSocketFailureStageUpstreamRead, codexWebSocketFailureReasonUpstreamOutcomeIndeterminate)
-	}
-	emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_write", Outcome: "success", LatencyMS: time.Since(writeStarted).Milliseconds(), FrameType: codexTraceWebSocketFrameType(requestFrame.messageType), FrameBytes: len(requestFrame.encoded), AccountHint: codexTraceAccountHint(active.account)})
-	return broker.readUpstreamRequest(ctx, downstream, requestFrame, lifecycle, accounts, accountIndex, resetCandidates, replanQuota, active, stream, attempt)
 }
 
 func codexWSMarkIndeterminate(ctx context.Context, lifecycle *codexWSLifecycle, upstreamGeneration uint64) error {
@@ -1601,7 +1639,7 @@ func (broker *codexTerminatingWSBroker) servePrewarm(ctx context.Context, downst
 		if trace := pending.diagnostics.trace; trace != nil {
 			trace.dispatch(time.Now())
 		}
-		if err := writeCodexWSMessage(ctx, active.conn, pending.messageType, pending.encoded); err != nil {
+		if _, err := writeCodexWSRequest(ctx, active.conn, pending.messageType, pending.encoded); err != nil {
 			broker.cancelActivePrewarm(active)
 			closeCodexWSActiveUpstream(active)
 			if ctx.Err() != nil {
@@ -1849,40 +1887,11 @@ func (broker *codexTerminatingWSBroker) connect(ctx context.Context, handle *Cod
 		if lifecycleErr != nil {
 			return codexWSDialResult{err: lifecycleErr}
 		}
-		upstreamID := codexWSNewUpstreamID(ctx)
-		// Only the upgrade runs here. Retry a transient connection failure once
-		// before sending response.create, under the same account and lease.
-		dial := func() (websocketRelayConn, *http.Response, []byte, CandidateAttempt, error) {
-			dialCtx := withCodexWSUpstreamID(ctx, upstreamID)
-			conn, response, body, actual, err := broker.config.Upstream.Dial(dialCtx, choice, attempt, broker.config.UpstreamURL, broker.config.Headers, func(actual CandidateAttempt) {
-				receipt.attempt(actual.AccountKey)
-			})
-			if _, capturesHandshake := broker.config.Upstream.(codexExplicitWSUpstreamDialer); !capturesHandshake {
-				emitCodexWSHandshakePayload(dialCtx, response, body, choice, actual, err)
-			}
-			return conn, response, body, actual, err
+		last = broker.dialAttempt(ctx, choice, attempt, lifecycle, active)
+		if active.conn != nil {
+			return last
 		}
-		conn, response, body, actual, dialErr := dial()
-		if reason := codexWSHandshakeRetryReason(dialErr); reason != "" && conn == nil && response == nil && ctx.Err() == nil {
-			emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_dial", Outcome: "retry", UpstreamConnectionID: upstreamID, AccountHint: codexTraceAccountHint(choice.AccountKey), Retry: true, Reason: string(reason)})
-			if err := broker.checkDispatch(ctx, choice); err != nil {
-				return codexWSDialResult{lifecycle: lifecycle, err: err}
-			}
-			upstreamID = codexWSNewUpstreamID(ctx)
-			conn, response, body, actual, dialErr = dial()
-		}
-		if dialErr == nil && conn != nil {
-			*active = codexWSActiveUpstream{
-				conn: conn, traceID: upstreamID, account: choice.AccountKey, attempt: actual, generation: generation,
-				usesCallerCredential: broker.usesCallerCredential(response),
-			}
-			if broker.config.stallProbe {
-				active.probe = newCodexWSPeerProbe(upstreamID, conn)
-			}
-			return codexWSDialResult{connectionID: upstreamID, connectionUse: "fresh", lifecycle: lifecycle, response: response}
-		}
-		wrapped, providerBody, parseErr := codexWSDialError(response, body)
-		last = codexWSDialResult{connectionID: upstreamID, connectionUse: "fresh", lifecycle: lifecycle, wrapped: wrapped, response: response, body: providerBody, err: codexWSDialResultError(response, dialErr, parseErr)}
+		wrapped := last.wrapped
 		if wrapped.AuthFailure && attemptIndex+1 == len(attempts) && !refreshConsidered {
 			refreshConsidered = true
 			refreshed, refreshErr := broker.refreshAccountAttempt(ctx, account, len(attempts)+1)
@@ -1908,6 +1917,44 @@ func (broker *codexTerminatingWSBroker) connect(ctx context.Context, handle *Cod
 	}
 	return last
 }
+
+func (broker *codexTerminatingWSBroker) dialAttempt(ctx context.Context, choice RouteChoice, attempt CandidateAttempt, lifecycle *codexWSLifecycle, active *codexWSActiveUpstream) codexWSDialResult {
+	upstreamID := codexWSNewUpstreamID(ctx)
+	// Only the upgrade runs here. Retry a transient connection failure once
+	// before sending response.create, under the same account and lease.
+	dial := func() (websocketRelayConn, *http.Response, []byte, CandidateAttempt, error) {
+		dialCtx := withCodexWSUpstreamID(ctx, upstreamID)
+		conn, response, body, actual, err := broker.config.Upstream.Dial(dialCtx, choice, attempt, broker.config.UpstreamURL, broker.config.Headers, func(actual CandidateAttempt) {
+			lifecycle.receipt.attempt(actual.AccountKey)
+		})
+		if _, capturesHandshake := broker.config.Upstream.(codexExplicitWSUpstreamDialer); !capturesHandshake {
+			emitCodexWSHandshakePayload(dialCtx, response, body, choice, actual, err)
+		}
+		return conn, response, body, actual, err
+	}
+	conn, response, body, actual, dialErr := dial()
+	if reason := codexWSHandshakeRetryReason(dialErr); reason != "" && conn == nil && response == nil && ctx.Err() == nil {
+		emitCodexTrace(ctx, CodexTraceEvent{Phase: "upstream_dial", Outcome: "retry", UpstreamConnectionID: upstreamID, AccountHint: codexTraceAccountHint(choice.AccountKey), Retry: true, Reason: string(reason)})
+		if err := broker.checkDispatch(ctx, choice); err != nil {
+			return codexWSDialResult{lifecycle: lifecycle, err: err}
+		}
+		upstreamID = codexWSNewUpstreamID(ctx)
+		conn, response, body, actual, dialErr = dial()
+	}
+	if dialErr == nil && conn != nil {
+		*active = codexWSActiveUpstream{
+			conn: conn, traceID: upstreamID, account: choice.AccountKey, attempt: actual, generation: lifecycle.upstreamGeneration,
+			usesCallerCredential: broker.usesCallerCredential(response),
+		}
+		if broker.config.stallProbe {
+			active.probe = newCodexWSPeerProbe(upstreamID, conn)
+		}
+		return codexWSDialResult{connectionID: upstreamID, connectionUse: "fresh", lifecycle: lifecycle, response: response}
+	}
+	wrapped, providerBody, parseErr := codexWSDialError(response, body)
+	return codexWSDialResult{connectionID: upstreamID, connectionUse: "fresh", lifecycle: lifecycle, wrapped: wrapped, response: response, body: providerBody, err: codexWSDialResultError(response, dialErr, parseErr)}
+}
+
 func (broker *codexTerminatingWSBroker) overloadRecoveryCheck(ctx context.Context, pending *codexWSPendingFrame, record CodexJournalRecordV2, choice RouteChoice, candidates []codex.AccountKey) func() bool {
 	caller, authenticated := runtimeCallerAuthority(ctx)
 	_, identified := runtimeCallerIdentity(ctx)
@@ -2424,7 +2471,10 @@ func (broker *codexTerminatingWSBroker) finishHandshakeFailure(ctx context.Conte
 		return false, ErrCodexLeaseWriterUnavailable
 	}
 	cyberRejected := codexWSCyberAccessUnavailable(dial.wrapped)
-	accountUnavailable := dial.wrapped.HardUsageLimit || dial.wrapped.AuthFailure || cyberRejected
+	// A reserve can take effect while an incomplete upload is being retried.
+	var reserve *codexReserveLimitError
+	rotateReserve := pending.portable && *accountIndex+1 < len(accounts) && errors.As(dial.err, &reserve)
+	accountUnavailable := dial.wrapped.HardUsageLimit || dial.wrapped.AuthFailure || cyberRejected || rotateReserve
 	if accountUnavailable {
 		if cyberRejected {
 			broker.markCyberIneligible(accounts[*accountIndex].Choice().AccountKey, pending.request)
@@ -2554,6 +2604,50 @@ func readCodexWSMessage(ctx context.Context, conn websocketRelayConn) (int, []by
 }
 
 func writeCodexWSMessage(ctx context.Context, conn websocketRelayConn, messageType int, payload []byte) error {
+	return withCodexWSWrite(ctx, conn, func() error { return conn.WriteMessage(messageType, payload) })
+}
+
+// Renew the budget per chunk, not per request. Large histories may need
+// minutes to upload on a slow link. Gorilla emits FIN only on writer.Close.
+func writeCodexWSRequest(ctx context.Context, conn websocketRelayConn, messageType int, payload []byte) (unfinished bool, err error) {
+	ws, ok := conn.(interface {
+		NextWriter(int) (io.WriteCloser, error)
+	})
+	if !ok {
+		return false, writeCodexWSMessage(ctx, conn, messageType, payload)
+	}
+	const budget = 8 * time.Second
+	unfinished = true
+	err = withCodexWSWrite(ctx, conn, func() error {
+		writer, err := ws.NextWriter(messageType)
+		if err != nil {
+			return err
+		}
+		for len(payload) > 0 {
+			if err := conn.SetWriteDeadline(time.Now().Add(budget)); err != nil {
+				return err
+			}
+			n := min(len(payload), 64<<10)
+			if written, err := writer.Write(payload[:n]); err != nil {
+				return err
+			} else if written != n {
+				return io.ErrShortWrite
+			}
+			payload = payload[n:]
+		}
+		if err := conn.SetWriteDeadline(time.Now().Add(budget)); err != nil {
+			return err
+		}
+		unfinished = false
+		if err := writer.Close(); err != nil {
+			return err
+		}
+		return conn.SetWriteDeadline(time.Time{})
+	})
+	return unfinished, err
+}
+
+func withCodexWSWrite(ctx context.Context, conn websocketRelayConn, write func() error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -2565,7 +2659,7 @@ func writeCodexWSMessage(ctx context.Context, conn websocketRelayConn, messageTy
 		defer close(cancelDone)
 		_ = conn.Close()
 	})
-	err := conn.WriteMessage(messageType, payload)
+	err := write()
 	if !stop() {
 		<-cancelDone
 	}
