@@ -386,6 +386,14 @@ func refreshWeeklyPlanForResults(results []quota.Result, now time.Time, previous
 		now = now.Add(-time.Duration(results[0].CacheAge) * time.Second)
 	}
 	input := ResetScheduleInput{Now: now, AdaptivePace: true}
+	// A changed balance invalidates projected credit dates, but protection
+	// still applies to the same account and window until its next refill.
+	priorWindows := make(map[string]map[quota.WindowName]quota.ResetScheduleWindowInput)
+	if previous != nil && previous.ScopeInputs != nil {
+		for _, account := range previous.ScopeInputs.Accounts {
+			priorWindows[account.Key] = account.Windows
+		}
+	}
 	var hint *quota.DemandHint
 	var keys []string
 	for _, r := range results {
@@ -423,7 +431,12 @@ func refreshWeeklyPlanForResults(results []quota.Result, now time.Time, previous
 			if known && w.RecentBurnRate != nil {
 				source = ResetRateObserved
 			}
-			a.Windows[name] = ResetScheduleWindowInput{RemainingPct: w.RemainingPercent(), ResetAt: time.Unix(w.ResetAtUnix, 0).UTC(), Period: period, BurnPctPerS: rate, RateSource: source, WorkloadForecast: w.WorkloadForecast, EligibleAccounts: r.WeeklyEligibleAccounts}
+			window := ResetScheduleWindowInput{RemainingPct: w.RemainingPercent(), ResetAt: time.Unix(w.ResetAtUnix, 0).UTC(), Period: period, BurnPctPerS: rate, RateSource: source, WorkloadForecast: w.WorkloadForecast, EligibleAccounts: r.WeeklyEligibleAccounts}
+			old := priorWindows[key][name]
+			if !old.ReserveReleased && old.ResetAt.Equal(window.ResetAt) {
+				window.ReservePct = old.ReservePct
+			}
+			a.Windows[name] = window
 		}
 		if f := r.BankedResets; f != nil && f.GlobalResetAtUnix > now.Unix() {
 			at := time.Unix(f.GlobalResetAtUnix, 0).UTC()
