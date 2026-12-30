@@ -1152,6 +1152,55 @@ func TestCodexHTTPAttemptSlotsMatchFrozenDirectAndRefreshOrder(t *testing.T) {
 	}
 }
 
+func TestCodexHTTPRequestSessionDNSRecovery(t *testing.T) {
+	for _, test := range []struct {
+		name              string
+		wrote, persistent bool
+		want              string
+	}{
+		{"reconnected", false, false, "mark,admit"},
+		{"still offline", false, true, "mark,finish"},
+		{"possible delivery", true, false, "mark,indeterminate,drain"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			choice := codexHTTPSessionChoice("account-a")
+			attempt := codexHTTPSessionAttempt("account-a", "candidate-a", "revision", 1)
+			attempt.Identity = codex.AccountIdentity{AccountID: "account", UserID: "user"}
+			attempt.Source = codex.SourceSystem
+			plan := CodexFrozenDispatchPlan{status: CodexRoutePlanReady, accounts: []CodexFrozenDispatchAccount{{choice: choice, attempts: []CandidateAttempt{attempt}}}}
+			frozen, encoded := newCodexHTTPSessionFrozenRequest(t, choice)
+			calls := 0
+			executor := &CodexAttemptExecutor{
+				Secrets: &testExactSecretResolver{materials: map[codex.Revision]codex.CredentialMaterial{"revision": testExactCredentialMaterial(attempt.Identity, "test")}},
+				Transport: &CodexTokenTransport{Inner: codexTransportRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+					defer req.Body.Close()
+					calls++
+					if test.wrote {
+						httptrace.ContextClientTrace(req.Context()).WroteRequest(httptrace.WroteRequestInfo{})
+					}
+					if calls == 1 || test.persistent {
+						return nil, &net.DNSError{Err: "temporary failure", IsTemporary: true}
+					}
+					body, err := io.ReadAll(req.Body)
+					if err != nil || !bytes.Equal(body, encoded) {
+						t.Fatal("retry changed body")
+					}
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
+				})},
+			}
+			var events []string
+			lifecycle := &codexHTTPSessionLifecycle{account: choice.AccountKey, events: &events}
+			result, err := (&CodexHTTPRequestSession{Executor: executor}).Do(context.Background(), makeCodexRequest(""), plan, frozen, lifecycle)
+			if result.Response != nil {
+				result.Response.Body.Close()
+			}
+			if (err != nil) != (test.wrote || test.persistent) || calls != map[bool]int{true: 1, false: 2}[test.wrote] || strings.Join(events, ",") != test.want {
+				t.Fatalf("calls=%d events=%v err=%v", calls, events, err)
+			}
+		})
+	}
+}
+
 func TestCodexAttemptExecutorDispatchFrozenFencesTransportAfterResolution(t *testing.T) {
 	identity := codex.AccountIdentity{AccountID: "account", UserID: "user"}
 	attempt := CandidateAttempt{

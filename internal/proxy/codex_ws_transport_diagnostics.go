@@ -56,6 +56,20 @@ func codexWSDialResultError(response *http.Response, dialErr, parseErr error) er
 	return &codexWSDialTransportError{reason: reason, cause: cause}
 }
 
+func codexWSHandshakeRetryReason(err error) codexHTTPTransportFailureReason {
+	var transport *codexWSDialTransportError
+	if !errors.As(codexWSDialResultError(nil, err, nil), &transport) {
+		return ""
+	}
+	switch transport.reason {
+	case codexHTTPTransportFailureDNS, codexHTTPTransportFailureConnect, codexHTTPTransportFailureTimeout,
+		codexHTTPTransportFailureConnectionReset, codexHTTPTransportFailureBrokenPipe,
+		codexHTTPTransportFailureUnexpectedEOF, codexHTTPTransportFailureEOF, "connection_refused":
+		return transport.reason
+	}
+	return ""
+}
+
 func markCodexWSDialTerminal(ctx context.Context, dial codexWSDialResult, accountHint string, status int) {
 	reason, errorClass := codexWSProviderFailureClassification(dial.wrapped.HardUsageLimit, dial.wrapped.AuthFailure)
 	markCodexWSProviderTerminal(ctx, string(CodexSSEError), reason, errorClass, accountHint, status)

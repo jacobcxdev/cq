@@ -313,7 +313,7 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 
 		if remainingQuotaRetries < 0 {
 			remainingQuotaRetries = len(prepared.Dispatch.AccountUnavailableResetCandidates())
-			if prepared.Dispatch.quotaRecoveryRetry {
+			if prepared.Dispatch.quotaRecoveryRetry || len(prepared.temporarilyUnavailable) != 0 {
 				remainingQuotaRetries++
 			}
 		}
@@ -372,6 +372,13 @@ func (handler *CodexNativeHTTPHandler) serveEncoded(writer http.ResponseWriter, 
 		// reached the client. A full create can now acquire a replacement binding.
 		if result.quotaExhausted && canReplanQuota && claim == nil && remainingQuotaRetries > 0 && request.Context().Err() == nil {
 			closeCodexHTTPResponseBody(result.Response.Body)
+			if result.hardQuotaRejected && len(prepared.temporarilyUnavailable) != 0 {
+				if _, err := result.Lifecycle.CompleteAccountUnavailableCycleContext(request.Context()); err != nil {
+					writeError(writer, http.StatusBadGateway, "api_error", "Codex account failover failed")
+					return true, model
+				}
+				prepared.refreshStaleReserve(request.Context(), handler.planner)
+			}
 			remainingQuotaRetries--
 			request = request.Clone(request.Context())
 			deleteCodexTurnStateHeader(request.Header)

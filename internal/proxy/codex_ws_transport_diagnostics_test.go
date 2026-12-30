@@ -52,7 +52,7 @@ func TestCodexWSBrokerDialTransportDiagnostics(t *testing.T) {
 					downstream.reads[0].payload = []byte(`{"type":"response.create","model":"gpt-5.6-sol","generate":false,"client_metadata":{"x-codex-turn-metadata":"{\"session_id\":\"session-a\",\"thread_id\":\"thread-a\",\"turn_id\":\"\",\"request_kind\":\"prewarm\"}"},"input":[]}`)
 				}
 				cause := &url.Error{Op: "Get", URL: "wss://user:private-secret@private.invalid/responses", Err: fmt.Errorf("private-secret: %w", test.cause)}
-				dialer := &codexWSBrokerDialerStub{outcomes: map[codex.AccountKey][]codexWSBrokerDialOutcome{"account-a": {{err: cause}}}}
+				dialer := &codexWSBrokerDialerStub{outcomes: map[codex.AccountKey][]codexWSBrokerDialOutcome{"account-a": {{err: cause}, {err: cause}}}}
 				broker, err := newCodexTerminatingWSBroker(codexTerminatingWSBrokerConfig{Plans: planner, Upstream: dialer, UpstreamURL: "wss://example.invalid/responses", DownstreamGeneration: 41})
 				if err != nil {
 					t.Fatal(err)
@@ -164,7 +164,7 @@ func TestCodexWSBrokerProductionExecutorTransportDiagnostics(t *testing.T) {
 					return e.Phase == "upstream_dial" && e.Outcome == "error" && e.Reason == "credential_authority_unavailable"
 				}, "credential authority classification")
 			} else {
-				if dialCalls != 1 || !errors.Is(serveErr, syscall.ECONNREFUSED) {
+				if dialCalls != 2 || !errors.Is(serveErr, syscall.ECONNREFUSED) {
 					t.Fatalf("transport identity lost: dialCalls=%d err=%v", dialCalls, serveErr)
 				}
 				requireCodexTraceEvent(t, traces, func(e CodexTraceEvent) bool {

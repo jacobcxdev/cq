@@ -27,8 +27,11 @@ func TestCodexRedistributionAfterWebSocketDNSFailure(t *testing.T) {
 
 			frame := codexTerminatingWSFrame("turn-b", "")
 			dns := &net.DNSError{Err: "timeout", IsTimeout: true, IsTemporary: true}
+			// DNS failed before any write. Only the subsequent disconnect
+			// after sending the frame makes delivery uncertain and pins A.
+			upstream := &codexWSBrokerConnStub{reads: []codexWSBrokerRead{{err: io.ErrUnexpectedEOF}}}
 			dialer := &codexWSBrokerDialerStub{outcomes: map[codex.AccountKey][]codexWSBrokerDialOutcome{
-				"account-a": {{err: dns}},
+				"account-a": {{err: dns}, {conn: upstream}},
 			}}
 			broker, err := newCodexTerminatingWSBroker(codexTerminatingWSBrokerConfig{
 				Plans: factory, Capacity: factory.Capacity, Upstream: dialer,
@@ -41,8 +44,12 @@ func TestCodexRedistributionAfterWebSocketDNSFailure(t *testing.T) {
 				reads:         []codexWSBrokerRead{{messageType: websocket.TextMessage, payload: frame}, {err: io.EOF}},
 				controlWrites: make(chan codexWSBrokerWrite, 16),
 			}
-			if err := broker.Serve(ctx, downstream); !errors.Is(err, dns) || len(dialer.accounts) != 1 {
-				t.Fatalf("first dial = %v, accounts %v", err, dialer.accounts)
+			if err := broker.Serve(ctx, downstream); !errors.Is(err, io.ErrUnexpectedEOF) ||
+				len(dialer.accounts) != 2 || dialer.accounts[0] != "account-a" || dialer.accounts[1] != "account-a" {
+				t.Fatalf("interrupted response = %v, accounts %v", err, dialer.accounts)
+			}
+			if writes := upstream.writtenPayloads(); len(writes) != 1 || !bytes.Equal(writes[0], frame) {
+				t.Fatalf("expected exactly one original frame, got %q", writes)
 			}
 
 			// Only B now reports positive quota. A delta must not be reset

@@ -1227,6 +1227,7 @@ func runProxyStart(opts proxyCommandOptions) (returnErr error) {
 		return err
 	}
 	codexCapacityRefresher.IntervalForAccount = codexReserve.RefreshInterval
+	codexReserve.Refresher = codexCapacityRefresher
 	codexCapacityRefresher.OnInventory = func(inventory codexprov.Inventory) {
 		reserveForecast.ObserveInventory(inventory)
 		codexReserve.ObserveInventory(inventory)
