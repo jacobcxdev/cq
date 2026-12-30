@@ -41,15 +41,22 @@ func TestWeeklyPaceTargetsCompareEachPhaseToMeasuredBurn(t *testing.T) {
 	}
 }
 
-func TestWeeklyPaceTargetsNeedMeasuredDenominator(t *testing.T) {
+func TestWeeklyPaceTargetsNeedPositiveBaseline(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	for _, source := range []ResetRateSource{ResetRateObserved, ResetRateCycleAverage} {
 		w := resetTestWindow(24, now.Add(4*time.Hour), 7*24*time.Hour, 0)
 		w.RateSource = source
 		w.Samples = 0
+		if source == ResetRateCycleAverage {
+			w.RemainingPct = 100 // No consumption from which to estimate a rate.
+		}
 		input := ResetScheduleInput{Now: now, AdaptivePace: true, Accounts: []ResetScheduleAccountInput{{Key: "a", Multiplier: 1, Windows: map[quota.WindowName]ResetScheduleWindowInput{quota.Window7Day: w}}}, DemandHint: &quota.DemandHint{Start: now, Until: w.ResetAt, Multiplier: 2, ReferenceRate: 4 / time.Hour.Seconds()}}
 		p := RecommendResetSchedule(input).WeeklyPlan
-		if p == nil || p.TargetPct != nil || p.ObservedRate != 0 || p.RateKnown != (source == ResetRateObserved) || len(p.PaceTargets) != 1 || p.PaceTargets[0].Percent != nil || math.Abs(p.PaceTargets[0].Rate*time.Hour.Seconds()-6) > 1e-8 {
+		want := 6.0
+		if source == ResetRateCycleAverage {
+			want = 8
+		}
+		if p == nil || p.TargetPct != nil || p.ObservedRate != 0 || p.RateKnown != (source == ResetRateObserved) || len(p.PaceTargets) != 1 || p.PaceTargets[0].Percent != nil || math.Abs(p.PaceTargets[0].Rate*time.Hour.Seconds()-want) > 1e-8 {
 			t.Fatalf("source=%s want absolute rate only: %+v", source, p)
 		}
 	}
@@ -109,5 +116,46 @@ func TestWeeklyPacePublishesThePaceBehindADeferredCredit(t *testing.T) {
 	last := points[len(points)-1]
 	if !last.At.Equal(creditAt) || math.Abs(last.Remaining) > 1e-9 {
 		t.Fatalf("drift should follow depletion at the paced credit: %+v", points)
+	}
+}
+
+func TestWeeklyPaceMixedRates(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	h := time.Hour
+	// The 2x account contributes 4 points/h and the 1x account another 2.
+	// Forecast 12/h then 6/h for two hours each. 27 points sustain 75%.
+	measured := resetTestWindow(9, now.Add(4*h), 7*24*h, 2/h.Seconds())
+	measured.RateSource = ResetRateObserved
+	measured.WorkloadForecast = &quota.WorkloadForecast{Until: now.Add(2 * h), Rate: 5 / h.Seconds()}
+	estimated := resetTestWindow(9, now.Add(4*h), 7*24*h, 2/h.Seconds())
+	estimated.RateSource = ResetRateCycleAverage
+	input := ResetScheduleInput{Now: now, AdaptivePace: true, Accounts: []ResetScheduleAccountInput{
+		{Key: "active", Multiplier: 2, Windows: map[quota.WindowName]ResetScheduleWindowInput{quota.Window7Day: measured}},
+		{Key: "other", Multiplier: 1, Windows: map[quota.WindowName]ResetScheduleWindowInput{quota.Window7Day: estimated}},
+	}}
+	p := RecommendResetSchedule(input).WeeklyPlan
+	if p == nil || p.Advice != quota.PaceBurnHarder || p.TargetPct == nil || *p.TargetPct != 150 || len(p.PaceTargets) != 2 {
+		t.Fatalf("want 150%% now with mixed rates, got %+v", p)
+	}
+	if p.RateKnown || p.ObservedRate != 0 {
+		t.Fatal("published a partly estimated baseline as measured burn")
+	}
+	if later := p.PaceTargets[1].Percent; later == nil || *later != 75 {
+		t.Fatalf("want 75%% after forecast expires, got %+v", p.PaceTargets)
+	}
+}
+
+func TestWeeklyPaceDerivesCycleAverage(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	w := resetTestWindow(24, now.Add(4*time.Hour), 7*24*time.Hour, 0)
+	w.RateSource = ResetRateCycleAverage
+	input := ResetScheduleInput{Now: now, AdaptivePace: true,
+		Accounts:   []ResetScheduleAccountInput{{Key: "a", Multiplier: 1, Windows: map[quota.WindowName]ResetScheduleWindowInput{quota.Window7Day: w}}},
+		DemandHint: &quota.DemandHint{Start: now, Until: w.ResetAt, Multiplier: 2, ReferenceRate: 4 / time.Hour.Seconds()},
+	}
+	// 76 points used in 164 hours. 6 points/h is 1294% of that average.
+	p := RecommendResetSchedule(input).WeeklyPlan
+	if p == nil || p.TargetPct == nil || *p.TargetPct != 1294 || p.Advice != quota.PaceBurnHarder {
+		t.Fatalf("missing cycle estimate: %+v", p)
 	}
 }

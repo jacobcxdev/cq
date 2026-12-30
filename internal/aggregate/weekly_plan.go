@@ -322,11 +322,7 @@ func decideWeekly(input ResetScheduleInput, state simulationState, schedule Rese
 		}
 		switch {
 		case beforeCredit || (!phase.From.Before(firstCredit) && len(plan.PaceTargets) > 0):
-			observed := plan.ObservedRate
-			if !plan.RateKnown {
-				observed = 0
-			}
-			plan.CreditPaceTargets = weeklyRateTargets(state, phase.From, phase.Until, observed, phase.Percent, false)
+			plan.CreditPaceTargets = weeklyRateTargets(state, phase.From, phase.Until, phase.Percent, false)
 		case !phase.From.Before(firstCredit):
 			plan.NextPace = phase
 		}

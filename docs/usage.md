@@ -342,7 +342,9 @@ If you know how long a batch will run, `cq need current 2h` tells CQ to expect
 the recently measured Codex workload for the next two hours. Use `cq need 2x 30m`
 for twice that workload, or `cq need 0.5x 2 hours and 30 minutes` for half.
 CQ shows the expiry when it saves the hint. Each pace percentage compares the
-recommended rate for that interval with the burn measured now. For example,
+recommended rate for that interval with current consumption across the accounts.
+CQ uses recent measurements where available and estimates missing rates from
+consumption since the start of each account’s quota cycle. For example,
 a batch might call for 150% of current burn for two hours, then 75% until the
 refill. When CQ cannot form a percentage, it shows weighted quota points per
 hour. A hint updates the forecast even when reset automation is paused.
