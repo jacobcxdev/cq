@@ -31,7 +31,7 @@ func TestWeeklyCreditPaceFeasibility(t *testing.T) {
 		{"faster than a quiet hint but below measured", 4, aggregate.ResetRateObserved, 0.5, true, false, ""},
 		{"a busy hint does not establish achievable throughput", 2, aggregate.ResetRateObserved, 2, true, false, "unverified"},
 		{"a busy hint where measured throughput suffices", 4, aggregate.ResetRateObserved, 2, true, false, ""},
-		{"cycle average gives no measured denominator", 2, aggregate.ResetRateCycleAverage, 0, true, false, "unverified"},
+		{"cycle average estimates pace without verifying throughput", 2, aggregate.ResetRateCycleAverage, 0, true, false, "unverified"},
 		{"no credit deadline", 2, aggregate.ResetRateObserved, 0, false, false, ""},
 		{"short window closed beyond expiry", 2, aggregate.ResetRateObserved, 0, true, true, "window_limited"},
 		{"closed window with unknown demand", 0, "", 0, true, true, "window_limited"},
@@ -88,8 +88,8 @@ func TestWeeklyCreditPaceFeasibility(t *testing.T) {
 			if tc.status == "window_limited" && (p.TargetPct != nil || len(p.PaceTargets) > 0) {
 				t.Errorf("impossible credit target: %+v", p)
 			}
-			if tc.source == aggregate.ResetRateCycleAverage && (strings.Contains(note, "󰓅") || strings.Contains(note, "weighted points/hour")) {
-				t.Errorf("expected blank relative pace with unknown denominator; %s", note)
+			if tc.source == aggregate.ResetRateCycleAverage && (!strings.Contains(note, "󰓅") || !strings.Contains(note, "151%") || p.RateKnown || p.ObservedRate != 0) {
+				t.Errorf("expected estimated pace without claiming measured throughput; %s", note)
 			}
 		})
 	}
