@@ -123,6 +123,7 @@ type serviceLifecycle struct {
 	RuntimeExecutable     string
 	refreshExecuting      bool
 	reconcileIdleDesktop  func(context.Context) error
+	unansweredRequests    func(context.Context, proxy.RuntimeUpgradeReceiptV1) map[string]bool
 }
 
 func (lifecycle *serviceLifecycle) Install(ctx context.Context, owner installstate.Owner) (returnErr error) {

@@ -13,7 +13,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jacobcxdev/cq/internal/fsutil"
@@ -78,6 +81,7 @@ func reconcileDarwinRefreshRuntime(ctx context.Context, refresh func() error) er
 		return err
 	}
 	lifecycle.reconcileIdleDesktop = reconcileDarwinDesktopUpgrade
+	lifecycle.unansweredRequests = darwinUnansweredRequests
 	return lifecycle.reconcilePendingUpgrade(ctx, receipt.Candidate, refresh)
 }
 
@@ -562,4 +566,43 @@ func checkDarwinRuntimeSnapshot(ctx context.Context, snapshot servicePlatformSna
 		}
 	}
 	return nil
+}
+
+// Older supervisors expose no per-request completion signal to the retained
+// refresh job. Socket metadata can postpone a retry, never authorise a handoff.
+// If unavailable, continue using the supervisor's bounded drain protocol.
+func darwinUnansweredRequests(ctx context.Context, receipt proxy.RuntimeUpgradeReceiptV1) map[string]bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	data, err := exec.CommandContext(ctx, "/usr/sbin/netstat", "-anv", "-p", "tcp", "-f", "inet").Output()
+	if err != nil {
+		return nil
+	}
+	return darwinUnansweredSockets(data, receipt)
+}
+
+func darwinUnansweredSockets(data []byte, receipt proxy.RuntimeUpgradeReceiptV1) map[string]bool {
+	port, ok := strings.CutPrefix(receipt.ListenerIdentity, "tcp|127.0.0.1:")
+	if !ok || receipt.SupervisorPID < 1 {
+		return nil
+	}
+	local := "127.0.0.1." + port
+	owner := ":" + strconv.Itoa(receipt.SupervisorPID)
+	sockets := make(map[string]bool)
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 14 || fields[0] != "tcp4" || fields[3] != local || fields[5] != "ESTABLISHED" ||
+			fields[7] != "0" || !strings.HasSuffix(fields[10], owner) {
+			continue
+		}
+		received, err := strconv.ParseUint(fields[6], 10, 64)
+		if err != nil || received == 0 {
+			continue
+		}
+		// Darwin's gencnt distinguishes successive uses of the same port.
+		if gen, err := strconv.ParseUint(fields[13], 16, 64); err == nil && gen != 0 {
+			sockets[fields[4]+"/"+fields[13]] = true
+		}
+	}
+	return sockets
 }

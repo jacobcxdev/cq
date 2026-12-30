@@ -45,6 +45,7 @@ func (lifecycle *serviceLifecycle) reconcilePendingUpgrade(ctx context.Context, 
 	// The foreground hook already tried a one-second drain. Repeating that
 	// budget starves a busy service even if every turn finishes normally.
 	budget := 2 * time.Second
+	var unanswered map[string]bool
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -126,6 +127,21 @@ func (lifecycle *serviceLifecycle) reconcilePendingUpgrade(ctx context.Context, 
 			}
 			if status.Proxy.Registered && (!status.Proxy.Running || !status.Proxy.Healthy) {
 				return false, nil // Known managed proxy is still starting/recovering.
+			}
+			// An HTTP request that has yet to receive its first byte cannot
+			// have drained. Leave admissions open while it survives. Keep the
+			// original set fixed so overlapping arrivals cannot starve a retry.
+			if lifecycle.unansweredRequests != nil && receipt.Phase == "deferred" && receipt.ErrorCode == "quiet_deadline" {
+				current := lifecycle.unansweredRequests(ctx, receipt)
+				for id := range unanswered {
+					if current[id] {
+						busy = true
+						return false, nil
+					}
+				}
+				unanswered = current
+			} else {
+				unanswered = nil
 			}
 			receipt, err = lifecycle.upgradeWithWaitTimeout(ctx, installstate.OwnerHomebrew, candidate.Path, budget)
 			if err == nil && receipt.Phase == "deferred" && receipt.ErrorCode == "quiet_deadline" {
