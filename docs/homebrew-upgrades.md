@@ -11,8 +11,14 @@ Normal package upgrades allow one second for drainage. If active work cannot
 finish in that time, CQ resumes admissions on the previous runtime and defers
 the upgrade. The retained refresh service retries automatically, allowing
 2, 4, 8, 16, then up to 30 seconds for each drain. CQ reopens admissions
-between attempts. An individual request that outlasts every attempt can still
-defer activation. While the previous proxy serves traffic, the new refresh
+between attempts. If a loopback connection has received data and sent no
+reply since it opened, CQ watches it across the drain attempt. CQ keeps
+admitting traffic while those same connections remain unanswered. Later
+arrivals cannot extend that wait. Reused connections, streams that have sent
+headers, and unavailable socket counters still use bounded retries. Requests
+that outlast every drain can still defer activation.
+
+While the previous proxy serves traffic, the new refresh
 service can also update an idle, CQ-managed Desktop instance. An active
 Desktop does not have to quit for the proxy to upgrade. Inspect
 `cq service status --json` for the active/pending versions and upgrade phase.

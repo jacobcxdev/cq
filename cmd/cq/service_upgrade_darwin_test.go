@@ -815,3 +815,19 @@ func TestDarwinRuntimeSnapshotRejectsLegacyProtocolBeforeRestore(t *testing.T) {
 		t.Fatalf("legacy snapshot changed platform: %v", platform.calls)
 	}
 }
+
+func TestDarwinUnansweredSockets(t *testing.T) {
+	receipt := proxy.RuntimeUpgradeReceiptV1{ListenerIdentity: "tcp|127.0.0.1:19280", SupervisorPID: 42}
+	const row = "tcp4 0 0 127.0.0.1.19280 127.0.0.1.51001 ESTABLISHED 321 0 131072 131072 cq:42 00104 00000204 000000000000abcd 00000001"
+	for _, tc := range []struct{ from, to string }{
+		{"321 0", "321 1"}, {"321 0", "0 0"}, {"321 0", "x 0"}, {"cq:42", "cq:142"}, {"19280", "19281"}, {"ESTABLISHED", "CLOSE_WAIT"}, {"abcd", "zzzz"},
+	} {
+		if got := darwinUnansweredSockets([]byte(strings.Replace(row, tc.from, tc.to, 1)), receipt); len(got) != 0 {
+			t.Errorf("counted non-blocker %q", tc.to)
+		}
+	}
+	got := darwinUnansweredSockets([]byte(row+"\n"+strings.Replace(row, "abcd", "abce", 1)), receipt)
+	if len(got) != 2 {
+		t.Fatalf("socket generations collapsed: %v", got)
+	}
+}

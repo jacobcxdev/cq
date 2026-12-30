@@ -1127,3 +1127,56 @@ func TestHomebrewUpgradeProtocolBoundaryPreservesLivePredecessor(t *testing.T) {
 		t.Fatal("protocol rejection changed package ownership")
 	}
 }
+
+func TestPendingUpgradeLetsUnansweredRequestsFinishBetweenDrains(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		last map[string]bool
+	}{
+		{"original closed", map[string]bool{"second": true}},
+		{"sample unavailable", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+
+			lifecycle, platform, _, previous, candidate := homebrewUpgradeServiceFixture(t)
+			receipt := proxy.RuntimeUpgradeReceiptV1{SchemaVersion: 1, TransactionID: "busy", Generation: 1, Phase: "deferred", Previous: previous, Candidate: candidate, ListenerIdentity: "tcp|127.0.0.1:12345", SupervisorPID: 41, ErrorCode: "quiet_deadline"}
+			lifecycle.RuntimeReceipt = func() (proxy.RuntimeUpgradeReceiptV1, error) { return receipt, nil }
+			lifecycle.DigestExecutable = func(string) (string, error) { return candidate.SHA256, nil }
+			platform.refresh = candidate.Path
+			waits, attempts, checks := 0, 0, 0
+			lifecycle.unansweredRequests = func(context.Context, proxy.RuntimeUpgradeReceiptV1) map[string]bool {
+				// The second request overlaps the first and stays open after it finishes.
+				switch waits {
+				case 0:
+					return map[string]bool{"first": true}
+				case 1, 2:
+					return map[string]bool{"first": true, "second": true}
+				default:
+					return tc.last
+				}
+			}
+			lifecycle.reconcileIdleDesktop = func(context.Context) error { checks++; return nil }
+			lifecycle.Wait = func(ctx context.Context, delay time.Duration) error {
+				waits++
+				if waits > 3 || delay > 5*time.Second {
+					t.Fatalf("did not retry promptly after the original request finished: waits=%d delay=%v", waits, delay)
+				}
+				return ctx.Err()
+			}
+			apply := lifecycle.RuntimeApply
+			lifecycle.RuntimeApply = func(ctx context.Context, target installer.RuntimeArtifact, delay time.Duration) (proxy.RuntimeUpgradeReceiptV1, error) {
+				attempts++
+				if attempts == 1 {
+					return receipt, nil
+				}
+				if waits != 3 || checks != 3 {
+					t.Fatalf("paused new traffic again with the original request outstanding: waits=%d desktop checks=%d", waits, checks)
+				}
+				return apply(ctx, target, delay)
+			}
+			if err := lifecycle.reconcilePendingUpgrade(context.Background(), candidate, nil); err != nil || attempts != 2 || platform.live != candidate.Path {
+				t.Fatalf("handoff failed: attempts=%d err=%v", attempts, err)
+			}
+		})
+	}
+}
