@@ -84,6 +84,7 @@ func writeOrchestratorTools(dir string, req Request) error {
 type roleEvent struct {
 	Event, Session, Model, Tool string
 	Artifact                    string `json:",omitempty"`
+	ReadPath                    string `json:",omitempty"`
 	Summary                     string `json:",omitempty"`
 	Index                       int
 }
@@ -118,9 +119,13 @@ func RunOrchestratorHook(args []string, in io.Reader, out io.Writer) bool {
 		// stream-json strips toolSummary from the parameters. A missing or
 		// malformed optional caption must not change the permission decision.
 		if event.Event == "PreToolUse" {
-			var args struct{ ToolSummary string }
+			var args struct{ ToolSummary, Path any }
 			if json.Unmarshal(v.ToolCall.Args, &args) == nil {
-				event.Summary = strings.TrimSpace(args.ToolSummary)
+				summary, _ := args.ToolSummary.(string)
+				event.Summary = strings.TrimSpace(summary)
+				if event.Tool == "read_file" {
+					event.ReadPath, _ = args.Path.(string)
+				}
 			}
 		}
 		data, err := json.Marshal(event)
@@ -162,6 +167,7 @@ func stopHook(event, tool string) fields {
 }
 
 type orchestratorState struct {
+	images          orchestratorImages
 	req             Request
 	mu              sync.Mutex
 	session, active string
@@ -214,17 +220,23 @@ func (h *orchestratorState) handle(ctx context.Context, e roleEvent) fields {
 		h.active, h.index, h.session = e.Model, e.Index, e.Session
 		if e.Index == 0 {
 			instructions := h.req.Instructions + "\nUse only the MCP tools on the cq server for all Codex operations. Use Antigravity's own planning handoff to delegate execution."
+			instructions += "\nFor attached images only, use Antigravity's built-in read_file with the supplied attachment path to see the pixels. These images are outside the Codex project."
 			return fields{"injectSteps": []fields{{"systemMessage": fields{"systemMessage": instructions}}}}
 		}
 		if h.req.Steer != nil {
 			select {
 			case s, ok := <-h.req.Steer:
 				if ok {
-					if len(s.Images) != 0 {
-						h.err = orchestratorTextOnly
+					if !validImages(s.Images) {
+						h.err = errTurn
 						return deny
 					}
-					return fields{"injectSteps": []fields{{"userMessage": s.Prompt}}}
+					prompt, err := h.images.attach(s.Prompt, s.Images)
+					if err != nil {
+						h.err = err
+						return deny
+					}
+					return fields{"injectSteps": []fields{{"userMessage": prompt}}}
 				}
 			default:
 			}
@@ -246,6 +258,14 @@ func (h *orchestratorState) handle(ctx context.Context, e roleEvent) fields {
 		}
 	case "PreToolUse":
 		if h.active == "" || h.active != e.Model {
+			return deny
+		}
+		if e.Tool == "read_file" {
+			for _, path := range h.images.paths {
+				if e.ReadPath == path || e.ReadPath == filepath.Base(path) {
+					return fields{"decision": "auto_approve", "overwrite": fields{"Path": path}}
+				}
+			}
 			return deny
 		}
 		if (e.Tool == "write_file" || e.Tool == "edit_file") && e.Artifact != "" {

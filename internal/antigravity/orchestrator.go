@@ -86,8 +86,6 @@ func OrchestratorVariants(models []Model) []OrchestratorVariant {
 	return pairs
 }
 
-const orchestratorTextOnly = ToolError("Antigravity Orchestrator accepts text only. Select a standalone model for image attachments.")
-
 // ACP currently exposes neither role selector. Use the official CLI's
 // session-only settings with the same signed-in account and CQ MCP bridge.
 func runOrchestrator(ctx context.Context, binary string, req Request, emit func(string) error) (string, error) {
@@ -139,9 +137,6 @@ func startOrchestrator(ctx context.Context, binary string, req Request) (*orches
 	}
 	if !req.CodexProfile || !filepath.IsAbs(req.Dir) {
 		return nil, ErrPermissionDenied
-	}
-	if len(req.Images) > 0 {
-		return nil, orchestratorTextOnly
 	}
 	if req.SessionID != "" && !sessionID.MatchString(req.SessionID) {
 		return nil, ErrSessionUnavailable
@@ -229,28 +224,35 @@ func startOrchestrator(ctx context.Context, binary string, req Request) (*orches
 
 func (p *orchestratorProcess) prompt(ctx context.Context, req Request, emit func(string) error, once bool) (string, TurnUsage, error) {
 	var totals TurnUsage
-	if len(req.Images) > 0 {
-		return "", totals, orchestratorTextOnly
-	}
 	if len(req.MCPServers) > 0 && req.Permission == nil {
 		return "", totals, ErrPermissionDenied
+	}
+	h := &p.state
+	h.mu.Lock()
+	h.req, h.session, h.active, h.receipt, h.err = req, "", "", OrchestratorReceipt{}, nil
+	h.images.dir = p.dir
+	prompt, err := h.images.attach(req.Prompt, req.Images)
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.req = Request{}
+		h.images.clear()
+	}()
+	if err != nil {
+		return "", totals, err
 	}
 	// Keep inputs off argv, the environment and the private hook files.
 	var blocks []fields
 	for _, text := range req.UserContext {
 		blocks = append(blocks, fields{"type": "text", "text": text})
 	}
-	blocks = append(blocks, fields{"type": "text", "text": req.Prompt})
+	blocks = append(blocks, fields{"type": "text", "text": prompt})
 	data, err := json.Marshal(fields{"event": "user", "message": fields{"content": blocks}})
 	if err != nil {
 		return "", totals, err
 	}
 
-	h := &p.state
-	h.mu.Lock()
-	h.req, h.session, h.active, h.receipt, h.err = req, "", "", OrchestratorReceipt{}, nil
-	h.mu.Unlock()
-	defer func() { h.mu.Lock(); h.req = Request{}; h.mu.Unlock() }()
 	// The CLI can fill stdout with its init event before reading stdin.
 	// Drain both pipes concurrently and join the writer before reuse.
 	written := make(chan error, 1)

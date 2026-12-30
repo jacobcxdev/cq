@@ -3,6 +3,7 @@ package antigravity
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -195,6 +196,80 @@ func TestOrchestratorHookBoundary(t *testing.T) {
 		if check("PreToolUse", pair.Planner, tool)["decision"] != "allow" {
 			t.Errorf("denied %s", tool)
 		}
+	}
+}
+
+func TestOrchestratorImageScope(t *testing.T) {
+	steer := make(chan Steer, 1)
+	const planner = "gemini-4-neon-xhigh"
+	h := orchestratorState{req: Request{Steer: steer, Orchestrator: OrchestratorVariant{planner, hydrogenHigh}}}
+	h.images.dir = t.TempDir()
+	png := Image{testPNG, "image/png"}
+	prompt, err := h.images.attach("compare", []Image{png, png})
+	if err != nil || len(h.images.paths) != 2 || strings.Contains(prompt, testPNG) || strings.Contains(prompt, h.images.dir) {
+		t.Fatalf("staging: %v %q", err, prompt)
+	}
+	first, second := h.images.paths[0], h.images.paths[1]
+	if !strings.HasSuffix(prompt, "\n"+filepath.Base(first)+"\n"+filepath.Base(second)) || first == second {
+		t.Fatal("attachment order")
+	}
+	check := func(model, path, want string) {
+		t.Helper()
+		out := h.handle(t.Context(), roleEvent{Event: "PreToolUse", Session: "chat", Model: model, Tool: "read_file", ReadPath: path})
+		if out["decision"] != want {
+			t.Fatalf("read %q: %v", path, out)
+		}
+		if want == "auto_approve" {
+			data, err := os.ReadFile(out["overwrite"].(fields)["Path"].(string))
+			if err != nil || base64.StdEncoding.EncodeToString(data) != testPNG {
+				t.Fatalf("original image unavailable: %v", err)
+			}
+		}
+	}
+	check(planner, first, "deny")
+	h.handle(t.Context(), roleEvent{Event: "PreInvocation", Session: "chat", Model: planner})
+	check(planner, filepath.Base(first), "auto_approve")
+	check(planner, second, "auto_approve")
+	check(hydrogenHigh, first, "deny")
+	check(planner, filepath.Join(t.TempDir(), filepath.Base(first)), "deny")
+	check(planner, "../"+filepath.Base(first), "deny")
+	check(planner, ".agents/hooks.json", "deny")
+	endpoint, closeServer, err := serveTurn(t.Context(), h.handler)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeServer()
+	raw, _ := json.Marshal(fields{"hookEventName": "PreToolUse", "modelName": planner, "conversationId": "chat",
+		"toolCall": fields{"name": "read_file", "args": fields{"Path": first, "toolSummary": 12}}})
+	var out bytes.Buffer
+	RunOrchestratorHook([]string{hookCommand, endpoint}, bytes.NewReader(raw), &out)
+	var reply struct {
+		Decision  string
+		Overwrite struct{ Path string }
+	}
+	if json.Unmarshal(out.Bytes(), &reply) != nil || reply.Decision != "auto_approve" || reply.Overwrite.Path != first {
+		t.Fatalf("optional caption broke image read: %s", out.String())
+	}
+	h.handle(t.Context(), roleEvent{Event: "PostInvocation", Session: "chat", Model: planner})
+	steer <- Steer{Images: []Image{png}}
+	step := h.handle(t.Context(), roleEvent{Event: "PreInvocation", Session: "chat", Model: hydrogenHigh, Index: 1})
+	if len(h.images.paths) != 3 || !strings.Contains(fmt.Sprint(step), filepath.Base(h.images.paths[2])) {
+		t.Fatalf("missing image-only steer: %v", step)
+	}
+	check(hydrogenHigh, h.images.paths[2], "auto_approve")
+	paths := h.images.paths
+	h.images.clear()
+	for _, path := range paths {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("retained attachment %s", path)
+		}
+		check(hydrogenHigh, path, "deny")
+	}
+	h.handle(t.Context(), roleEvent{Event: "PostInvocation", Session: "chat", Model: hydrogenHigh, Index: 1})
+	steer <- Steer{Images: []Image{{testPNG, "image/jpeg"}}}
+	step = h.handle(t.Context(), roleEvent{Event: "PreInvocation", Session: "chat", Model: planner, Index: 2})
+	if step["terminationBehavior"] != "terminate" || h.err != errTurn || len(h.images.paths) != 0 {
+		t.Fatal("accepted mismatched image type")
 	}
 }
 

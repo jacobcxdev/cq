@@ -45,6 +45,9 @@ func TestGeminiOrchestratorProjection(t *testing.T) {
 			t.Fatalf("wrong picker entry %+v", e)
 		}
 		picker := e.picker()["supportedReasoningEfforts"].([]map[string]string)
+		if !slices.Contains(e.picker()["inputModalities"].([]string), "image") || !slices.Contains(e.native()["input_modalities"].([]string), "image") {
+			t.Errorf("%s did not advertise image inputs in both catalogues", f.name)
+		}
 		native := e.native()["supported_reasoning_levels"].([]map[string]string)
 		if len(picker) != len(f.levels) || len(native) != len(f.levels) {
 			t.Fatal("picker/native mismatch")

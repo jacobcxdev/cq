@@ -1,13 +1,21 @@
 package codexdesktop
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
+	prng "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +82,7 @@ func TestDesktopOrchestratorInstalled(t *testing.T) {
 				var list struct {
 					Data []struct {
 						Model                     string
+						InputModalities           []string
 						SupportedReasoningEfforts []struct{ ReasoningEffort string }
 					}
 				}
@@ -83,6 +92,9 @@ func TestDesktopOrchestratorInstalled(t *testing.T) {
 				found := false
 				for _, m := range list.Data {
 					if m.Model == model {
+						if !slices.Contains(m.InputModalities, "image") {
+							t.Fatalf("%s missing image modality: %v", model, m.InputModalities)
+						}
 						for _, effort := range m.SupportedReasoningEfforts {
 							found = found || effort.ReasoningEffort == level
 						}
@@ -99,8 +111,10 @@ func TestDesktopOrchestratorInstalled(t *testing.T) {
 				if thread == "" {
 					t.Fatal("missing thread")
 				}
-				prompt := "In invoice.txt increase the count by three. Keep the first line unchanged. Verify the saved file and return the first line and new count."
-				start := rpc.call("turn/start", map[string]any{"threadId": thread, "model": model, "effort": level, "input": []any{map[string]string{"type": "text", "text": prompt}}})
+
+				attachment, key := orchestratorImageChallenge(t)
+				prompt := "Read the attached PNG visually. It shows seven vertical bars in a random order. Encode them left to right as R=red, G=green, B=blue, Y=yellow, M=magenta, C=cyan, K=black. Delegate the following project edit to your executor. In invoice.txt increase the count by three. Keep the first line unchanged. Append a third line containing just the seven uppercase letters without spaces. Verify the saved file and return the first line, new count, and seven letters. If the image is missing, report NO_IMAGE instead of guessing."
+				start := rpc.call("turn/start", map[string]any{"threadId": thread, "model": model, "effort": level, "input": []any{map[string]string{"type": "text", "text": prompt}, attachment}})
 				turn := cloudHarnessString(cloudHarnessObject(cloudHarnessObject(start)["turn"]), "id")
 				var output strings.Builder
 				for {
@@ -127,9 +141,10 @@ func TestDesktopOrchestratorInstalled(t *testing.T) {
 					t.Fatalf("missing or mismatched role proof: %v %+v", err, proof)
 				}
 				t.Logf("verified planner %s x%d, executor %s x%d", proof.Planner, proof.PlannerCalls, proof.Executor, proof.ExecutorCalls)
+				t.Logf("random visual key %s, attachment %s", key, attachment["type"])
 				saved, err := os.ReadFile(target)
-				if err != nil || strings.TrimSpace(strings.ReplaceAll(string(saved), "\r\n", "\n")) != nonce+"\ncount=18" || !strings.Contains(output.String(), nonce) || !strings.Contains(output.String(), "18") {
-					t.Fatal("saved edit or returned marker mismatched")
+				if err != nil || strings.TrimSpace(strings.ReplaceAll(string(saved), "\r\n", "\n")) != nonce+"\ncount=18\n"+key || !strings.Contains(output.String(), key) || !strings.Contains(output.String(), nonce) || !strings.Contains(output.String(), "18") {
+					t.Fatal("saved edit, visual key or returned marker mismatched")
 				}
 			})
 		}
@@ -137,4 +152,22 @@ func TestDesktopOrchestratorInstalled(t *testing.T) {
 	if !matched {
 		t.Fatal("unknown planner")
 	}
+}
+
+// Only the PNG encodes the order. Both the executor's edit and the final
+// response must match it, independently of the role receipts.
+func orchestratorImageChallenge(t *testing.T) (map[string]string, string) {
+	t.Helper()
+	bars := []color.RGBA{{255, 0, 0, 255}, {0, 255, 0, 255}, {0, 0, 255, 255}, {255, 255, 0, 255}, {255, 0, 255, 255}, {0, 255, 255, 255}, {0, 0, 0, 255}}
+	pic := image.NewRGBA(image.Rect(0, 0, 700, 200))
+	var key strings.Builder
+	for i, j := range prng.Perm(len(bars)) {
+		key.WriteByte("RGBYMCK"[j])
+		draw.Draw(pic, image.Rect(100*i, 0, 100*(i+1), 200), image.NewUniform(bars[j]), image.Point{}, draw.Src)
+	}
+	var b bytes.Buffer
+	if err := png.Encode(&b, pic); err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{"type": "image", "url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(b.Bytes())}, key.String()
 }
