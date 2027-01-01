@@ -1087,6 +1087,11 @@ func (h *cloudHarness) callOn(source, method string, params any) (cloudMessage, 
 	timeout := h.b.deps.harnessTimeout
 	if timeout <= 0 {
 		timeout = 5 * time.Second
+		// Rebinding a model can cold-start the native session. Allow that
+		// work to finish before rolling back the route on either transport.
+		if method == "thread/resume" {
+			timeout = 30 * time.Second
+		}
 	}
 	return h.callContext(h.b.ctx, source, method, params, timeout)
 }
