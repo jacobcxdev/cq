@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -41,7 +42,10 @@ func TestDesktopModelSwitchInstalled(t *testing.T) {
 		{glm, glm},
 	} {
 		t.Run(models[0], func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
+			// The longest sequence rebinds the same native thread 20 times.
+			// Keep a scenario deadline separate from each resume's RPC deadline.
+			budget := 2*time.Minute + time.Duration(len(models)-1)*10*time.Second
+			ctx, cancel := context.WithTimeout(t.Context(), budget)
 			defer cancel()
 			home := t.TempDir()
 			auth := catalogueTestDocument("switch-fixture", time.Now().Add(time.Hour).Unix())
@@ -451,6 +455,47 @@ func TestDesktopModelSwitchInstalledAfterQuotaError(t *testing.T) {
 			}
 			break
 		}
+	}
+}
+
+func TestDesktopModelSwitchResumeDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, method string
+		delay, limit         time.Duration
+		wantTimeout          bool
+	}{
+		{"local", "stdio", "thread/resume", 20 * time.Second, 0, false},
+		{"remote", "gateway/1", "thread/resume", 20 * time.Second, 0, false},
+		{"unresponsive", "stdio", "thread/resume", time.Minute, 0, true},
+		{"short override", "gateway/1", "thread/resume", time.Second, 100 * time.Millisecond, true},
+		{"ordinary", "stdio", "thread/read", 6 * time.Second, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := &cloudHarness{b: &cloudBridge{ctx: t.Context()}, calls: make(map[string]chan cloudMessage), prefix: "cq-harness/test/"}
+				h.b.deps.harnessTimeout = tc.limit
+				write := func(source string, raw []byte) error {
+					id := cloudHarnessObject(raw)["id"]
+					time.AfterFunc(tc.delay, func() {
+						h.observeFrom(source, cloudHarnessRaw(cloudMessage{"id": id, "result": cloudHarnessRaw(map[string]string{"model": "glm-5.4"})}))
+					})
+					return nil
+				}
+				h.gateway = cloudHarnessSourceGateway{write: write}
+				h.b.local = &cloudLocal{input: cloudTestWriter{write: func(raw []byte) (int, error) { return len(raw), write("stdio", raw) }}}
+				result, err := h.callOn(tc.source, tc.method, map[string]string{"threadId": "target"})
+				if tc.wantTimeout {
+					if failure, ok := err.(*cloudHarnessRPCError); !ok || failure.reason != "rpc_timeout" {
+						t.Fatalf("expected RPC timeout, got %v", err)
+					}
+				} else if err != nil || cloudHarnessString(result, "model") != "glm-5.4" {
+					t.Fatalf("delayed model resume failed: %v", err)
+				}
+				if len(h.calls) != 0 {
+					t.Fatal("pending request retained")
+				}
+			})
+		})
 	}
 }
 

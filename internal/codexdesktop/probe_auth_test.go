@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -80,6 +81,7 @@ func TestInstalledNativeSecondaryAuthenticationBoundary(t *testing.T) {
 		{`W="never"!==l&&`, `const x={status:test.status},b={attachAuth:true,token:'fixture-native-token'},T=null,l='default',i='GET',o='https://chatgpt.com/backend-api/resource',ei={d33:'/uploads'};let u,h;`},
 		{`B="never"!==c&&`, `const F={status:test.status},S={attachAuth:true,token:'fixture-native-token'},j=null,c='default',i='GET',l='https://chatgpt.com/backend-api/resource',th={d33:'/uploads'};let g,f;`},
 		{`W="never"!==d&&`, `const L={status:test.status},k={attachAuth:true,token:'fixture-native-token'},B=null,d='default',s='GET',c='https://chatgpt.com/backend-api/resource',tp={d33:'/uploads'};let f,w;`},
+		{`Q="never"!==g&&`, `const J={status:test.status},M={attachAuth:true,token:'fixture-native-token'},X=null,g='default',u='GET',m='https://chatgpt.com/backend-api/resource',c={Sd:'/uploads'};`},
 	}
 	for _, source := range installedBootstrapSourcesForTest(t, app) {
 		for _, fixture := range fixtures {
@@ -88,11 +90,20 @@ func TestInstalledNativeSecondaryAuthenticationBoundary(t *testing.T) {
 				continue
 			}
 			end := strings.Index(source[start:], ";if(401===")
-			if end < 0 || retry != "" {
+			if end < 0 || retry != "" || strings.Count(source, fixture.start) != 1 {
 				t.Fatal("installed authentication retry contract ambiguous")
 			}
 			retry = source[start+2 : start+end]
 			inputs = fixture.inputs
+			// Newer builds factor the decision out of the retry expression.
+			// Execute the installed predicate with the same synthetic inputs.
+			if strings.Contains(retry, "S.F(M,J)") {
+				predicates := regexp.MustCompile(`F:function\(e,t\)\{return e\.attachAuth&&[^{};]+\}`).FindAllString(source, 2)
+				if len(predicates) != 1 {
+					t.Fatal("installed authentication retry predicate missing or ambiguous")
+				}
+				inputs += "const S={" + predicates[0] + "};"
+			}
 		}
 	}
 	if retry == "" {

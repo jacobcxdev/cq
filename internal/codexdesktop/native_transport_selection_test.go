@@ -32,20 +32,23 @@ func TestInstalledNativeTransportSelection(t *testing.T) {
 	// The imported predicates are host classification and the local host's
 	// optional websocket route. Keep their inputs explicit; the production
 	// function itself decides whether the environment overrides those routes.
-	pattern := regexp.MustCompile(`function (` + jsIdentifier + `)\((` + jsIdentifier + `)\)\{return"1"===process\.env\.CODEX_APP_SERVER_FORCE_CLI\?null:\(0,(` + jsIdentifier + `)\.(` + jsIdentifier + `)\)\(` + jsIdentifier + `\.id\)\?` + jsIdentifier + `\.websocket_url\?\?null:\(0,(` + jsIdentifier + `)\.(` + jsIdentifier + `)\)\(` + jsIdentifier + `\)\}`)
+	// Bundles call imported functions either directly or through (0, fn).
+	imported := `(?:\(0,)?(` + jsIdentifier + `)\.(` + jsIdentifier + `)\)?`
+	pattern := regexp.MustCompile(`function (` + jsIdentifier + `)\((` + jsIdentifier + `)\)\{return"1"===process\.env\.CODEX_APP_SERVER_FORCE_CLI\?null:` + imported + `\(` + jsIdentifier + `\.id\)\?` + jsIdentifier + `\.websocket_url\?\?null:` + imported + `\(` + jsIdentifier + `\)\}`)
+	const daemonFlag = `"1"===process.env.CODEX_APP_SERVER_USE_LOCAL_DAEMON`
 	var match []string
 	var localConnect string
 	for _, source := range installedBootstrapSourcesForTest(t, app) {
-		if found := pattern.FindStringSubmatch(source); found != nil {
+		for _, found := range pattern.FindAllStringSubmatch(source, 2) {
 			if match != nil {
 				t.Fatal("installed host routing function ambiguous")
 			}
 			match = found
 		}
-		if index := strings.Index(source, `"1"===process.env.CODEX_APP_SERVER_USE_LOCAL_DAEMON`); index >= 0 {
+		if index := strings.Index(source, daemonFlag); index >= 0 {
 			start := strings.LastIndex(source[:index], "async connect(")
 			end := strings.Index(source[index:], "getIoStatsSnapshot(){")
-			if start < 0 || end < 0 || localConnect != "" {
+			if start < 0 || end < 0 || localConnect != "" || strings.Count(source, daemonFlag) != 1 {
 				t.Fatal("installed local transport function ambiguous")
 			}
 			localConnect = source[start : index+end]
@@ -64,6 +67,12 @@ func TestInstalledNativeTransportSelection(t *testing.T) {
 	if environmentValue(env, "CODEX_CLI_PATH") == "" {
 		t.Fatal("local CQ bridge missing")
 	}
+	localImports := `const G=async()=>({executablePath:process.env.CODEX_CLI_PATH,args:[]}),Y=G,o=require('node:path'),p={D:()=>'/fixture'},L=()=>{daemonProbes++;throw Error('local daemon unavailable')},U=L,T={parse:JSON.parse},$=T,u={dlm:()=>true},i={createConnection:()=>{throw Error('local daemon connected')}},C={b:class{constructor(){throw Error('local daemon transport selected')}}},H=class{constructor(command){this.executablePath=command.executablePath}},K=H;` +
+		`const J=()=>({executablePath:process.env.CODEX_CLI_PATH,args:[]}),a=o,m=p,j=L,Q=H;`
+	// The newer resolver returns a command factory and U constructs stdio.
+	if strings.Contains(localConnect, "new U({...") {
+		localImports = `const G=async()=>()=>({executablePath:process.env.CODEX_CLI_PATH,args:[]}),o=require('node:path'),h={D:()=>'/fixture'},M=()=>{daemonProbes++;throw Error('local daemon unavailable')},U=class{constructor(command){this.executablePath=command.executablePath}};`
+	}
 	script := `const assert=require('node:assert/strict');` +
 		`const ` + match[3] + `={` + match[4] + `:id=>id==='durable'};` +
 		`const ` + match[5] + `={` + match[6] + `:host=>host.websocket_url??null};` +
@@ -71,8 +80,7 @@ func TestInstalledNativeTransportSelection(t *testing.T) {
 		`assert.equal(` + match[1] + `({id:'durable',websocket_url:'wss://fixture.invalid/rpc'}),'wss://fixture.invalid/rpc','CQ must preserve durable websocket ownership');` +
 		`assert.equal(` + match[1] + `({id:'local'}),null,'local host must retain CLI bridge');` +
 		`process.env.CODEX_APP_SERVER_USE_LOCAL_DAEMON='1';` +
-		`let daemonProbes=0;const G=async()=>({executablePath:process.env.CODEX_CLI_PATH,args:[]}),Y=G,o=require('node:path'),p={D:()=>'/fixture'},L=()=>{daemonProbes++;throw Error('local daemon unavailable')},U=L,T={parse:JSON.parse},$=T,u={dlm:()=>true},i={createConnection:()=>{throw Error('local daemon connected')}},C={b:class{constructor(){throw Error('local daemon transport selected')}}},H=class{constructor(command){this.executablePath=command.executablePath}},K=H;` +
-		`const J=()=>({executablePath:process.env.CODEX_CLI_PATH,args:[]}),a=o,m=p,j=L,Q=H;` +
+		`let daemonProbes=0;` + localImports +
 		`const local={options:{hostConfig:{kind:'local'}},ioStatsTracker:{},` + localConnect + `};` +
 		`local.connect().then(transport=>{assert.equal(daemonProbes,0,'CQ CLI override must skip local daemon discovery');assert.equal(local.kind,'stdio');assert.equal(transport.executablePath,process.env.CODEX_CLI_PATH);}).catch(error=>{console.error(error);process.exitCode=1});`
 	command := exec.Command(node, "-e", script)
