@@ -374,8 +374,8 @@ CQ_HARNESS_INSTALLED_MCP_HELPER = "1"
 		finished := make(chan error, 1)
 		deps := cloudStdioDependencies{
 			environment: command.Env, now: time.Now, statusInterval: 25 * time.Millisecond,
-			harnessTimeout: 5 * time.Second, harnessReceipts: receipts,
-			readRoots: func(string, string) ([]byte, error) { return nil, os.ErrNotExist },
+			harnessReceipts: receipts,
+			readRoots:       func(string, string) ([]byte, error) { return nil, os.ErrNotExist },
 			event: func(value map[string]any) {
 				if value["harness_profile"] != nil {
 					t.Logf("bridge-policy-event: profile=%v source=%v state=%v", value["harness_profile"], value["source"], value["state"])
@@ -1118,8 +1118,11 @@ CQ_HARNESS_INSTALLED_MCP_HELPER = "1"
 				break
 			}
 		}
+		// Allow a cold native resume (up to 30 seconds) before checking
+		// the resulting continuation or persisted receipt.
+		const applicationTimeout = 40 * time.Second
 		reached := false
-		deadline = time.Now().Add(10 * time.Second)
+		deadline = time.Now().Add(applicationTimeout)
 		for goalScenario.mutation == "" && !reached {
 			if time.Now().After(deadline) {
 				t.Fatal("CQ did not resume the accounted goal after applying the chat policy")
@@ -1141,7 +1144,7 @@ CQ_HARNESS_INSTALLED_MCP_HELPER = "1"
 				t.Fatal("automatic continuation changed chat identity")
 			}
 		}
-		deadline = time.Now().Add(10 * time.Second)
+		deadline = time.Now().Add(applicationTimeout)
 		for {
 			receipt, err := receipts.Load(full)
 			if err == nil && receipt.GoalHold == nil && receipt.Profile == harness.Minimal && receipt.Source == "chat" && (receipt.State == "applied" || receipt.State == "partial") {

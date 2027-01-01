@@ -369,7 +369,7 @@ func TestHarnessInstalledGatewayReload(t *testing.T) {
 			var policyEnabled atomic.Bool
 			var siblingPolicy atomic.Value
 			siblingPolicy.Store("")
-			bridge := &cloudBridge{ctx: ctx, deps: cloudStdioDependencies{harnessTimeout: 8 * time.Second, harnessReceipts: harness.Receipts{FS: fsutil.OSFileSystem{}, Dir: filepath.Join(root, "receipts")}, readHarnessPolicy: func() (harness.Policy, error) {
+			bridge := &cloudBridge{ctx: ctx, deps: cloudStdioDependencies{harnessReceipts: harness.Receipts{FS: fsutil.OSFileSystem{}, Dir: filepath.Join(root, "receipts")}, readHarnessPolicy: func() (harness.Policy, error) {
 				chats := map[string]harness.Profile{}
 				if sibling := siblingPolicy.Load().(string); sibling != "" {
 					chats[sibling] = harness.Full
@@ -798,8 +798,9 @@ func TestHarnessInstalledGatewayReload(t *testing.T) {
 				t.Fatal("sibling did not reach held provider request")
 			}
 			write("codex/skills/new-qualification/SKILL.md", "---\nname: new-qualification\ndescription: CQ_QUALIFICATION_NEW_SKILL_MARKER\n---\nSynthetic new skill.\n")
-			// Native skill discovery is asynchronous. Wait for the live server
-			// to observe the file without forcing a reload before changing profiles.
+			// Refresh the native inventory after writing the new fixture, just
+			// as for fresh-disabled below. Verify the cached view before switching.
+			a.call("skills/list", map[string]any{"cwds": []string{cmd.Dir}, "forceReload": true})
 			skillPath := filepath.Join(root, "codex/skills/new-qualification/SKILL.md")
 			deadline := time.Now().Add(15 * time.Second)
 			for {
