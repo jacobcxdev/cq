@@ -185,9 +185,14 @@ func (d *geminiDisplay) split(task *geminiDisplayTask) bool {
 // In a streaming reply, Codex can close the first HTTP request immediately
 // on turn/steer, even before acknowledging it via stdio. Keep ACP alive only
 // for a pending receipt. Cancellation still discards the task via turn/completed.
-func (d *geminiDisplay) yieldSteer(task *geminiDisplayTask, disconnected bool) bool {
+func (d *geminiDisplay) yieldSteer(task *geminiDisplayTask, offered *geminiAction, disconnected bool) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	// The replacement POST may already own the task when the original
+	// writer notices the disconnect. It consumes the action, not handoff.
+	if offered != nil {
+		return task.waiting != offered || len(task.steering.pending) != 0
+	}
 	// In a child the native sendInput event can race the old stream closing.
 	child := d.children.active[task.thread]
 	awaitingChild := disconnected && (d.tasks[child.ticket] == task || task.streamTurn != "" && task.lastComment != "") && !task.steering.finished
