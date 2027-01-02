@@ -3,7 +3,6 @@
 package antigravity
 
 import (
-	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -95,10 +94,7 @@ func (s Steer) params(session string, before ...string) fields {
 	return fields{"sessionId": session, "prompt": prompt}
 }
 
-const maxImageBytes = 10 << 20
-
-// Image is a base64-encoded, inline ACP prompt attachment. A request accepts
-// images with a combined decoded size of up to 10 MiB.
+// Image is a base64-encoded, inline ACP prompt attachment.
 type Image struct {
 	Data, MIMEType string
 }
@@ -200,21 +196,19 @@ func (c *client) selectModel(model string) error {
 }
 
 func validImages(images []Image) bool {
-	remaining := maxImageBytes
 	for _, img := range images {
 		switch img.MIMEType {
 		case "image/png", "image/jpeg", "image/gif", "image/webp":
 		default:
 			return false
 		}
-		if len(img.Data) > base64.StdEncoding.EncodedLen(remaining) || strings.ContainsAny(img.Data, "\r\n") {
+		if strings.ContainsAny(img.Data, "\r\n") {
 			return false
 		}
 		data, err := base64.StdEncoding.Strict().DecodeString(img.Data)
-		if err != nil || len(data) > remaining || http.DetectContentType(data) != img.MIMEType {
+		if err != nil || http.DetectContentType(data) != img.MIMEType {
 			return false
 		}
-		remaining -= len(data)
 	}
 	return true
 }
@@ -433,12 +427,11 @@ func start(ctx context.Context, binary, dir string, codexProfile bool) (*client,
 // the agent is thinking or waiting for a tool. Only the caller dispatches RPCs.
 func (c *client) readMessages() {
 	defer func() { _ = recover(); close(c.incoming) }()
-	scanner := bufio.NewScanner(c.out)
 	// session/load can replay an entire encoded image in a single update.
-	scanner.Buffer(nil, (4<<20)+base64.StdEncoding.EncodedLen(maxImageBytes))
-	for scanner.Scan() {
+	decoder := json.NewDecoder(c.out)
+	for {
 		var msg message
-		if json.Unmarshal(scanner.Bytes(), &msg) != nil || msg.JSONRPC != "2.0" {
+		if decoder.Decode(&msg) != nil || msg.JSONRPC != "2.0" {
 			return
 		}
 		select {

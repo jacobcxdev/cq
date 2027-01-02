@@ -40,7 +40,6 @@ func geminiInput(raw json.RawMessage) (geminiTask, error) {
 	}
 	var parts []string
 	selected := make(map[string]bool)
-	budget := 10 << 20
 	for _, v := range items {
 		switch v.Type {
 		case "text":
@@ -66,11 +65,10 @@ func geminiInput(raw json.RawMessage) (geminiTask, error) {
 			if v.FileID != "" {
 				return task, errors.New("Gemini cannot open a Codex file ID. Attach the original image instead")
 			}
-			image, size, err := geminiImage(v.Type, v.Path, v.URL, budget)
+			image, _, err := geminiImage(v.Type, v.Path, v.URL, -1)
 			if err != nil {
 				return task, err
 			}
-			budget -= size
 			task.images = append(task.images, image)
 		default:
 			return task, errors.New("Gemini supports text, images, skills, and mentions")
@@ -86,7 +84,7 @@ func geminiInput(raw json.RawMessage) (geminiTask, error) {
 	return task, nil
 }
 
-// Use the same image validation and combined size budget as a fresh turn.
+// Use the same image validation as a fresh turn.
 func (task *geminiTask) restoreImages(content json.RawMessage) error {
 	var items []cloudMessage
 	if json.Unmarshal(content, &items) != nil {
@@ -109,8 +107,9 @@ func (task *geminiTask) restoreImages(content json.RawMessage) error {
 	return err
 }
 
+// Only inline tool results have a wire budget. A negative limit denotes user input.
 func geminiImage(kind, path, url string, limit int) (antigravity.Image, int, error) {
-	bad := errors.New("attach a local PNG, JPEG, GIF, or WebP image within the 10 MiB total limit")
+	bad := errors.New("attach a local PNG, JPEG, GIF, or WebP image")
 	var data []byte
 	var err error
 	if kind == "localImage" {
@@ -118,7 +117,7 @@ func geminiImage(kind, path, url string, limit int) (antigravity.Image, int, err
 			return antigravity.Image{}, 0, bad
 		}
 		info, e := os.Lstat(path)
-		if e != nil || !info.Mode().IsRegular() || info.Size() > int64(limit) {
+		if e != nil || !info.Mode().IsRegular() {
 			return antigravity.Image{}, 0, bad
 		}
 		file, e := os.Open(path)
@@ -126,15 +125,22 @@ func geminiImage(kind, path, url string, limit int) (antigravity.Image, int, err
 			return antigravity.Image{}, 0, bad
 		}
 		defer file.Close()
-		data, err = io.ReadAll(io.LimitReader(file, int64(limit)+1))
+		opened, e := file.Stat()
+		if e != nil || !os.SameFile(info, opened) || !opened.Mode().IsRegular() {
+			return antigravity.Image{}, 0, bad
+		}
+		data, err = io.ReadAll(io.LimitReader(file, opened.Size()))
+		if int64(len(data)) != opened.Size() {
+			return antigravity.Image{}, 0, bad
+		}
 	} else {
 		prefix, encoded, ok := strings.Cut(url, ";base64,")
-		if !ok || !strings.HasPrefix(prefix, "data:image/") || len(encoded) > base64.StdEncoding.EncodedLen(limit) {
+		if !ok || !strings.HasPrefix(prefix, "data:image/") || limit >= 0 && len(encoded) > base64.StdEncoding.EncodedLen(limit) {
 			return antigravity.Image{}, 0, bad
 		}
 		data, err = base64.StdEncoding.DecodeString(encoded)
 	}
-	if err != nil || len(data) > limit {
+	if err != nil || limit >= 0 && len(data) > limit {
 		return antigravity.Image{}, 0, bad
 	}
 	mime := http.DetectContentType(data)

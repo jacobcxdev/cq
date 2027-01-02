@@ -2,6 +2,7 @@ package codexdesktop
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,11 +121,29 @@ func TestGeminiInputAttachments(t *testing.T) {
 		many = append(many, map[string]string{"type": "localImage", "path": image})
 	}
 	if task, err := geminiInput(cloudHarnessRaw(many)); err != nil || len(task.images) != len(many) {
-		t.Fatal("lost small images within total budget", err)
+		t.Fatal("lost small images", err)
 	}
 	for _, bad := range []string{`[{"type":"image","url":"https://example.org/image"}]`, `[{"type":"image","url":"data:image/png;base64,eA=="}]`, `[{"type":"skill","path":"../SKILL.md"}]`, `[{"type":"audio"}]`} {
 		if _, err := geminiInput([]byte(bad)); err == nil {
 			t.Fatal("accepted unsupported or invalid attachment")
 		}
+	}
+}
+
+func TestGeminiLargeAttachments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "large.png")
+	data := make([]byte, 6<<20)
+	copy(data, "\x89PNG\r\n\x1a\n")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(data)
+	raw := cloudHarnessRaw([]map[string]string{
+		{"type": "localImage", "path": path},
+		{"type": "image", "url": "data:image/png;base64," + encoded},
+	})
+	task, err := geminiInput(raw)
+	if err != nil || len(task.images) != 2 || task.images[0] != task.images[1] || task.images[0].Data != encoded {
+		t.Fatal("lost or truncated attachments", err)
 	}
 }

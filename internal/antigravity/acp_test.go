@@ -106,8 +106,7 @@ func fakeAgent() bool {
 				update("active", "agent_message_chunk", "old text")
 				send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"active","update":{"sessionUpdate":"tool_call","toolCallId":"abc","title":"replayed","kind":"read"}}}`)
 				if project {
-					// A single replayed image can exceed the normal 4 MiB
-					// scanner bound even when the attachment is within budget.
+					// A session replay can contain a large inline image.
 					send(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"active","update":{"sessionUpdate":"user_message_chunk","content":{"type":"image","data":"%s","mimeType":"image/png"}}}}`, strings.Repeat("A", 4<<20))
 				}
 			} else if msg.Params.SessionID != "" {
@@ -431,26 +430,25 @@ func TestInvalidImagesRejectedBeforeLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	padded := make([]byte, 2<<20)
+	padded := make([]byte, 3<<20)
 	copy(padded, png)
 	img := Image{base64.StdEncoding.EncodeToString(padded), "image/png"}
 	batch := []Image{img, img, img, img, img}
 	if !validImages(batch) {
-		t.Fatal("valid total at limit rejected")
+		t.Fatal("valid images over 10 MiB in aggregate rejected")
 	}
 	var many []Image
 	for range 9 {
 		many = append(many, Image{testPNG, "image/png"})
 	}
 	if !validImages(many) {
-		t.Fatal("small images within the total budget were rejected")
+		t.Fatal("small images were rejected")
 	}
 	for name, imgs := range map[string][]Image{
 		"invalid base64": {{"@invalid", "image/png"}},
 		"non image":      {{testPNG, "text/plain"}},
 		"wrong mime":     {{testPNG, "image/jpeg"}},
 		"empty":          {{"", "image/png"}},
-		"combined size":  append(batch, Image{testPNG, "image/png"}),
 	} {
 		r := Request{Model: testModel, Prompt: "ready", Images: imgs}
 		if _, err := Run(t.Context(), "missing", r, func(string) error { return nil }); !errors.Is(err, errTurn) {
