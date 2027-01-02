@@ -4,8 +4,10 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -203,4 +205,111 @@ func TestGeminiSteerBeforeFirstTokenAndCancel(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("interrupt lost during handoff")
 	}
+}
+
+func TestGeminiSteerPreemptedAction(t *testing.T) {
+	d := testGeminiDisplay(t)
+	ticket, err := d.register("chat", func(ctx context.Context, emit func(string) error, n geminiNative) error {
+		_, err := n.task.sendAction(ctx, &geminiAction{id: "call_pending", kind: "function_call", name: "exec_command", args: "{}", result: make(chan geminiToolOutput, 1)})
+		if err == nil || !strings.Contains(err.Error(), "interrupted") {
+			t.Error("missing interruption", err)
+		}
+		select {
+		case msg := <-n.steer:
+			if msg.Prompt != "new" || len(n.steer) != 0 {
+				t.Error("lost or duplicated steer")
+			}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return emit("continued")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(marker, turn, body string) *http.Request {
+		r := geminiDisplayRequest(t, d.baseURL(), "chat", ticket)
+		r.Header.Set("X-Codex-Turn-Metadata", string(cloudHarnessRaw(map[string]string{"thread_id": "chat", "turn_id": turn, "cq_acp_task": ticket, "cq_acp_steer": marker})))
+		r.Body = io.NopCloser(strings.NewReader(body))
+		r.ContentLength = int64(len(body))
+		return r
+	}
+	if body := geminiDisplayResponse(t, post("", "turn", `{"input":[]}`), 200); !strings.Contains(body, "call_pending") {
+		t.Fatal("missing pending action")
+	}
+	s, err := d.steer(ticket, "chat", "turn", "second", geminiTask{Prompt: "new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ack(cloudMessage{"result": cloudHarnessRaw(map[string]string{"turnId": "turn"})})
+	const input = `{"input":[{"type":"message","role":"user","content":[]}]}`
+	geminiDisplayResponse(t, post("", "turn", input), 404)
+	geminiDisplayResponse(t, post("bogus", "turn", input), 404)
+	geminiDisplayResponse(t, post(s.marker, "other", input), 404)
+	geminiDisplayResponse(t, post(s.marker, "turn", input+"{"), 404)
+	geminiDisplayResponse(t, post(s.marker, "turn", `{"input":[]}`), 404)
+	geminiDisplayResponse(t, post(s.marker, "turn", `{"input":[{"type":"function_call","call_id":"call_pending"}]}`), 404)
+	if body := geminiDisplayResponse(t, post(s.marker, "turn", input), 200); !strings.Contains(body, "continued") || strings.Contains(body, "call_pending") {
+		t.Fatal("missing continuation or replayed action")
+	}
+	geminiDisplayResponse(t, post(s.marker, "turn", input), 404)
+}
+
+type interruptedActionWriter struct {
+	geminiHeartbeatWriter
+	resume chan struct{}
+}
+
+func (w interruptedActionWriter) Write(p []byte) (int, error) {
+	if strings.HasPrefix(string(p), "event: response.output_text.done") {
+		<-w.resume // The steer arrives while the previous commentary is closing.
+	}
+	if strings.Contains(string(p), "call_pending") {
+		return 0, io.ErrClosedPipe
+	}
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestGeminiSteerDuringActionFlush(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := &geminiDisplay{ctx: t.Context(), host: "localhost", path: "/test", tasks: make(map[string]*geminiDisplayTask)}
+		ticket, err := d.register("chat", func(ctx context.Context, emit func(string) error, n geminiNative) error {
+			if err := emit("before"); err != nil {
+				return err
+			}
+			_, err := n.task.sendAction(ctx, &geminiAction{id: "call_pending", kind: "function_call", name: "exec_command", args: "{}", result: make(chan geminiToolOutput, 1)})
+			if err != geminiSteerInterrupted {
+				t.Errorf("tool interruption: %v", err)
+			}
+			return emit((<-n.steer).Prompt)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		post := func(marker string) *http.Request {
+			r := geminiDisplayRequest(t, d.baseURL(), "chat", ticket)
+			r.Header.Set("X-Codex-Turn-Metadata", string(cloudHarnessRaw(map[string]string{"thread_id": "chat", "turn_id": "turn", "cq_acp_task": ticket, "cq_acp_steer": marker})))
+			r.RequestURI = r.URL.RequestURI()
+			r.Body = io.NopCloser(strings.NewReader(`{"input":[{"type":"message","role":"user","content":[]}]}`))
+			return r
+		}
+		w := interruptedActionWriter{geminiHeartbeatWriter{httptest.NewRecorder()}, make(chan struct{})}
+		go d.serve(w, post(""))
+		synctest.Wait()
+		s, err := d.steer(ticket, "chat", "turn", "second", geminiTask{Prompt: "after"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.ack(cloudMessage{"result": cloudHarnessRaw(map[string]string{"turnId": "turn"})})
+		next := geminiHeartbeatWriter{httptest.NewRecorder()}
+		go d.serve(next, post(s.marker))
+		synctest.Wait()
+		close(w.resume)
+		synctest.Wait()
+		body := next.Body.String()
+		if !strings.Contains(body, "response.completed") || !strings.Contains(body, `"delta":"after"`) || strings.Contains(body, "call_pending") {
+			d.discard(ticket)
+			t.Fatal("lost stream handoff during action flush")
+		}
+	})
 }

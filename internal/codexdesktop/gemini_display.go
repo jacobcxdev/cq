@@ -246,21 +246,30 @@ func (d *geminiDisplay) claim(r *http.Request) (string, *geminiDisplayTask) {
 			return "", nil
 		}
 		d.mu.Lock()
-		defer d.mu.Unlock()
 		if d.tasks[meta.Ticket] != task || q.handoff != ready {
+			d.mu.Unlock()
 			return "", nil
 		}
-		if mail {
-			if task.lastComment != comment || q.finished || len(q.pending)+len(q.input) >= cap(q.input) {
+		// The original stream may have selected an action while this
+		// request waited. Validate its result below using the unread body.
+		if task.waiting == nil {
+			defer d.mu.Unlock()
+			if mail {
+				if task.lastComment != comment || q.finished || len(q.pending)+len(q.input) >= cap(q.input) {
+					return "", nil
+				}
+				q.input <- antigravity.Steer{Prompt: reply}
+			} else if !q.receive(meta.Turn, meta.Steer) {
 				return "", nil
 			}
-			q.input <- antigravity.Steer{Prompt: reply}
-		} else if !q.receive(meta.Turn, meta.Steer) {
+			task.lastComment = ""
+			q.handoff = make(chan struct{})
+			return meta.Ticket, task
+		}
+		if mail {
+			d.mu.Unlock()
 			return "", nil
 		}
-		task.lastComment = ""
-		q.handoff = make(chan struct{})
-		return meta.Ticket, task
 	}
 	pending := task.waiting
 	if pending == nil {
@@ -283,15 +292,21 @@ func (d *geminiDisplay) claim(r *http.Request) (string, *geminiDisplayTask) {
 	}
 	d.mu.Unlock()
 	result, ok := pending.output(r.Body)
-	if !ok {
-		return "", nil
-	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.tasks[meta.Ticket] != task || task.waiting != pending {
 		return "", nil
 	}
+	if !ok {
+		// A new same-turn submission can win the race with the tool SSE.
+		// Release the caller with an interruption, never replay the tool.
+		if result.failure != geminiSteerInterrupted || meta.Thread != task.thread || meta.Turn != task.streamTurn ||
+			meta.Steer == "" || task.steering.match(meta.Turn, meta.Steer) < 0 {
+			return "", nil
+		}
+	}
 	task.waiting = nil
+	task.steering.handoff = make(chan struct{})
 	task.lastComment = ""
 	task.steering.receive(meta.Turn, meta.Steer)
 	if pending.failure != "" {
@@ -382,8 +397,9 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	continued := false
+	var offered *geminiAction
 	defer func() {
-		if !continued && !d.yieldSteer(task, r.Context().Err() != nil) {
+		if !continued && !d.yieldSteer(task, offered, r.Context().Err() != nil) {
 			d.discard(ticket)
 		}
 	}()
@@ -445,12 +461,17 @@ func (d *geminiDisplay) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	finish := func(action *geminiAction, steer bool) bool {
 		if !finishText(steer || action != nil) {
+			if action != nil {
+				action.result <- geminiToolOutput{failure: geminiSteerInterrupted}
+			}
 			return false
 		}
 		if action != nil {
 			call := action.item()
 			d.mu.Lock()
+			offered = action
 			task.waiting = action
+			close(task.steering.handoff)
 			action.recipient = task.path
 			if action.recipient == "" {
 				action.recipient = "/root"

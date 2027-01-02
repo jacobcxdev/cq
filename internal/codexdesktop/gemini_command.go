@@ -118,6 +118,7 @@ const (
 	geminiToolDeclined      = antigravity.ToolError("Codex tool request declined.")
 	geminiUnsupportedOutput = antigravity.ToolError("Codex returned an unsupported tool result. Check the operation before retrying.")
 	geminiDuplicateOutput   = antigravity.ToolError("Codex returned duplicate tool results. Check the operation before retrying.")
+	geminiSteerInterrupted  = antigravity.ToolError("New input interrupted the tool request. Check the operation before retrying.")
 )
 
 func geminiToolFailure(status string, failed bool) antigravity.ToolError {
@@ -157,6 +158,7 @@ func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 	}
 	var result geminiToolOutput
 	found := false
+	var user, referenced bool
 	reject := func(reason antigravity.ToolError) error {
 		result = geminiToolOutput{failure: reason}
 		found = true
@@ -164,7 +166,7 @@ func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 	}
 	request.Input = func(d *jsontext.Decoder) error {
 		var v struct {
-			Type              string
+			Type, Role        string
 			ID                string `json:"call_id"`
 			Output, Tools     jsontext.Value
 			Execution, Status string
@@ -179,6 +181,8 @@ func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 		if result.failure != "" {
 			return nil
 		}
+		user = user || v.Type == "message" && v.Role == "user"
+		referenced = referenced || v.ID == a.id
 		if a.kind == "tool_search_call" {
 			if v.ID == a.id && v.Type == "tool_search_output" {
 				if found || v.Execution != "client" || len(v.Tools) == 0 || v.Tools[0] != '[' {
@@ -256,6 +260,11 @@ func (a *geminiAction) output(r io.Reader) (geminiToolOutput, bool) {
 	}
 	if jsonv2.UnmarshalRead(r, &request, geminiResponseNames) != nil {
 		return geminiToolOutput{}, false
+	}
+	// Codex can replace the stream before it sees the offered call. This
+	// is still a missing result unless the display verifies a fresh steer.
+	if user && !referenced {
+		return geminiToolOutput{failure: geminiSteerInterrupted}, false
 	}
 	return result, found
 }
